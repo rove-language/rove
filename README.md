@@ -112,7 +112,26 @@ Then put `target/release` on your `PATH`. Full steps are in the
 | `rove test` | run every `test` block and output test |
 | `rove settings sort` | list every setting `sort` has |
 | `rove time app.rv` | show how long each named section took |
-| `rove add robot` | add an official package |
+| `rove add harbor` | add one of Rove's packages |
+
+## Packages
+
+Rove itself is only the language: this repository is the compiler, the
+runtime and the standard library. Everything for one kind of program is a
+package, in its own repository, added to a project with `rove add`:
+
+| Package | For |
+| --- | --- |
+| [harbor](https://github.com/rove-language/harbor) | web apps and sites: routes, pages, forms, sessions and live pages |
+| [cellar](https://github.com/rove-language/cellar) | keeping data in a database file, with SQLite |
+| [page](https://github.com/rove-language/page) | web apps that run in the browser, built from plain values |
+| [wire](https://github.com/rove-language/wire) | asking servers for data from the browser, and WebSockets |
+| [kit](https://github.com/rove-language/kit) | tabs, dialogs, toasts and more, for page apps |
+| [shape](https://github.com/rove-language/shape) | checking that data has the shape you expect |
+| [markdown](https://github.com/rove-language/markdown) | turning Markdown into HTML, safely |
+| [chart](https://github.com/rove-language/chart) | bar, line, pie and spark charts, as SVG |
+| [robot](https://github.com/rove-language/robot) | building blocks for robot programs |
+| [robot_sim](https://github.com/rove-language/robot_sim) | a simulated 2D robot to try them on |
 
 ## Learn Rove
 

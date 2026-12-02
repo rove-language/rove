@@ -1,16 +1,24 @@
 //! `rove add`: put a package into this project's rove_packages folder.
 //!
 //! ```text
-//! rove add robot            a package that comes with Rove
+//! rove add harbor           one of Rove's packages, from its repository
 //! rove add ../my_lib        a package folder (or one .rv file) on this computer
-//! rove add robot --update   replace it with a fresh copy
-//! rove add                  list the packages that come with Rove
+//! rove add harbor --update  replace it with a fresh copy
+//! rove add                  list Rove's packages
 //! ```
+//!
+//! Rove itself is only the language. Everything for one kind of program
+//! (web apps, databases, robots) is a package, each in its own repository
+//! at github.com/rove-language/NAME, so it can change at its own pace.
+//! `rove add NAME` downloads it with git. ROVE_PACKAGES_URL sets where
+//! from, for a mirror; a `packages` folder in ROVE_HOME is used instead,
+//! when it has the package, for working without a network.
 
+use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
 use rove_reader::error::did_you_mean;
 
@@ -24,7 +32,16 @@ pub fn add(args: &[String]) -> Result<ExitCode, Failure> {
         list();
         return Ok(ExitCode::SUCCESS);
     };
-    let (name, from) = locate(what)?;
+    let (name, from, downloaded) = locate(what)?;
+    let result = add_from(what, &name, &from, update);
+    if downloaded {
+        let _ = fs::remove_dir_all(&from);
+    }
+    result
+}
+
+fn add_from(what: &str, name: &str, from: &Path, update: bool) -> Result<ExitCode, Failure> {
+    let name = name.to_string();
     if !is_name(&name) {
         return Err(Failure::Other(format!(
             "Error: \"{name}\" can't be a library name. Use letters, digits and _, starting with a letter."
@@ -60,10 +77,9 @@ pub fn add(args: &[String]) -> Result<ExitCode, Failure> {
     fs::rename(&partial, &to).map_err(|e| io_failure(&to, e))?;
     let verb = if exists { "Updated" } else { "Added" };
     println!("{verb} {name} in {}.\nUse it in a program with:  use {name}", to.display());
-    // Packages that come with Rove and that this one uses come along too.
+    // Rove's packages that this one uses come along too.
     for needed in rove_file_in(&to, &name).map(|f| packages_used(&f)).unwrap_or_default() {
-        if !Path::new("rove_packages").join(&needed).exists() && available().iter().any(|(n, _)| *n == needed)
-        {
+        if !Path::new("rove_packages").join(&needed).exists() && is_known(&needed) {
             println!("{name} uses {needed}, so:");
             add(&[needed])?;
         }
@@ -71,8 +87,9 @@ pub fn add(args: &[String]) -> Result<ExitCode, Failure> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The package's name and where to copy it from.
-fn locate(what: &str) -> Result<(String, PathBuf), Failure> {
+/// The package's name, where to copy it from, and whether that's a
+/// download to throw away afterwards.
+fn locate(what: &str) -> Result<(String, PathBuf, bool), Failure> {
     let path = Path::new(what);
     if path.is_dir() {
         let full = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -83,7 +100,7 @@ fn locate(what: &str) -> Result<(String, PathBuf), Failure> {
                  Fix: a package folder is named after the package, and holds a .rv file with the same name."
             )));
         }
-        return Ok((name, full));
+        return Ok((name, full, false));
     }
     if path.is_file() {
         if !crate::compile::is_rove_file(path) {
@@ -92,23 +109,90 @@ fn locate(what: &str) -> Result<(String, PathBuf), Failure> {
             )));
         }
         let name = crate::compile::stem(path);
-        return Ok((name, path.to_path_buf()));
+        return Ok((name, path.to_path_buf(), false));
     }
-    if what.contains(['/', '\\']) || what.ends_with(".rv") || what.ends_with(".rove") {
+    if what.contains(['/', '\\']) || what.ends_with(".rv") || what.ends_with(".rove") || !is_name(what) {
         return Err(Failure::Other(format!("Error: I can't find {what}.")));
     }
-    let available = available();
-    if let Some((_, folder)) = available.iter().find(|(n, _)| n == what) {
-        return Ok((what.to_string(), folder.clone()));
+    if let Some((_, folder)) = available().into_iter().find(|(n, _)| n == what) {
+        return Ok((what.to_string(), folder, false));
     }
-    let hint = did_you_mean(what, available.iter().map(|(n, _)| n.as_str()))
-        .map(|g| format!(" Did you mean \"{g}\"?"))
-        .unwrap_or_default();
-    let names: Vec<&str> = available.iter().map(|(n, _)| n.as_str()).collect();
-    let list = if names.is_empty() { "none were found".to_string() } else { names.join(", ") };
-    Err(Failure::Other(format!(
-        "Error: there's no package called \"{what}\".{hint}\n\n  Packages that come with Rove: {list}"
-    )))
+    if !is_known(what) {
+        let names: Vec<&str> = PACKAGES.iter().map(|(n, _)| *n).collect();
+        let hint = did_you_mean(what, names.iter().copied())
+            .map(|g| format!(" Did you mean \"{g}\"?"))
+            .unwrap_or_default();
+        return Err(Failure::Other(format!(
+            "Error: there's no package called \"{what}\".{hint}\n\n  Rove's packages: {}\n  \
+             For a package of your own, give its folder: rove add ../{what}",
+            names.join(", ")
+        )));
+    }
+    Ok((what.to_string(), download(what)?, true))
+}
+
+/// Rove's packages, each in its own repository, with what it's for.
+const PACKAGES: &[(&str, &str)] = &[
+    ("cellar", "keep data in a database file, with SQLite"),
+    ("chart", "bar, line, pie and spark charts, drawn as SVG"),
+    ("harbor", "web apps and sites: routes, pages, forms, sessions and live pages"),
+    ("kit", "tabs, dialogs, toasts and more, for page apps"),
+    ("markdown", "turn Markdown into HTML, safely"),
+    ("page", "web apps that run in the browser, built from plain values"),
+    ("robot", "building blocks for robot programs"),
+    ("robot_sim", "a simulated 2D robot to try robot programs on"),
+    ("shape", "check that data has the shape you expect, with clear messages"),
+    ("wire", "ask servers for data from the browser, and WebSockets"),
+];
+
+pub fn is_known(name: &str) -> bool {
+    PACKAGES.iter().any(|(n, _)| *n == name) || available().iter().any(|(n, _)| n == name)
+}
+
+/// Where Rove's packages are downloaded from.
+fn packages_url() -> String {
+    env::var("ROVE_PACKAGES_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| "https://github.com/rove-language".to_string())
+}
+
+/// Download a package's repository into a new folder, with git.
+fn download(name: &str) -> Result<PathBuf, Failure> {
+    let url = format!("{}/{name}", packages_url().trim_end_matches('/'));
+    let into = env::temp_dir().join(format!("rove-add-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&into);
+    println!("Getting {name} from {url}...");
+    let ran = Command::new("git")
+        .args(["clone", "--quiet", "--depth", "1", &url])
+        .arg(&into)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match ran {
+        Ok(status) if status.success() => {}
+        Ok(_) => {
+            let _ = fs::remove_dir_all(&into);
+            return Err(Failure::Other(format!(
+                "Error: I couldn't download {name} from {url}.\n\n  \
+                 Fix: check that this computer is online. Or, with a copy of the package \
+                 folder, add it from there: rove add path/to/{name}"
+            )));
+        }
+        Err(_) => {
+            return Err(Failure::Other(format!(
+                "Error: downloading {name} needs git, and I can't find it.\n\n  \
+                 Fix: install git (git-scm.com), or download {url} yourself and run: rove add path/to/{name}"
+            )));
+        }
+    }
+    if rove_file_in(&into, name).is_none() {
+        let _ = fs::remove_dir_all(&into);
+        return Err(Failure::Other(format!("Error: {url} has no {name}.rv in it, so it isn't a Rove package.")));
+    }
+    Ok(into)
 }
 
 /// The libraries a package's main file uses, by name.
@@ -121,7 +205,7 @@ fn packages_used(file: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The packages that come with Rove, by name.
+/// Packages kept on this computer (in ROVE_HOME/packages), by name.
 fn available() -> Vec<(String, PathBuf)> {
     let Some(folder) = packages_folder() else { return Vec::new() };
     let Ok(entries) = fs::read_dir(&folder) else { return Vec::new() };
@@ -138,16 +222,20 @@ fn available() -> Vec<(String, PathBuf)> {
 }
 
 fn list() {
-    let packages = available();
-    if packages.is_empty() {
-        println!("No packages came with this copy of Rove. Add one from a folder with: rove add ../my_lib");
-        return;
+    println!("Rove's packages (add one with: rove add NAME)\n");
+    for (name, about) in PACKAGES {
+        println!("  {name:<10} {about}");
     }
-    println!("Packages that come with Rove (add one with: rove add NAME)\n");
-    for (name, folder) in packages {
-        let file = rove_file_in(&folder, &name).unwrap_or_else(|| folder.join(format!("{name}.rv")));
-        println!("  {name:<10} {}", about(&file));
+    let mine: Vec<(String, PathBuf)> =
+        available().into_iter().filter(|(n, _)| !PACKAGES.iter().any(|(p, _)| p == n)).collect();
+    if !mine.is_empty() {
+        println!("\nOn this computer:\n");
+        for (name, folder) in mine {
+            let file = rove_file_in(&folder, &name).unwrap_or_else(|| folder.join(format!("{name}.rv")));
+            println!("  {name:<10} {}", about(&file));
+        }
     }
+    println!("\nEach is at {}/NAME.", packages_url());
 }
 
 /// The first comment line of a package's main file.

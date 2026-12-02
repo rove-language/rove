@@ -9,7 +9,8 @@ them one at a time.
 About 13,000 lines in all. A good order, each step building on the last:
 
 1. **Write Rove first.** Run the files in `examples/` and change them.
-   `library/std/` and `packages/` are Rove too, and show bigger programs.
+   `library/std/` is Rove too, and so are the packages (each in its own
+   repository, like github.com/rove-language/harbor), for bigger programs.
 2. **`reader/src/token.rs` and `lexer.rs`**: text into words and symbols.
    Small, and nothing else needs to be known first.
 3. **`reader/src/ast.rs`**: the shapes a program is made of. Skim it, then
@@ -28,8 +29,8 @@ About 13,000 lines in all. A good order, each step building on the last:
 To add something small, like a text method, follow one that exists from
 `library/src/catalog.rs` to the runtime. `starts_with` is one line in the
 catalog and one function, `rv_m_starts_with`, in `rove.c`; the checker and
-translator handle every method the catalog lists. Then add a test, and run `cargo test`,
-`rove test examples` and `rove test packages`.
+translator handle every method the catalog lists. Then add a test, and run `cargo test`
+and `rove test examples`.
 
 ## 1. Reader (`reader/`)
 
@@ -228,9 +229,9 @@ library's C names start with its own tag (`robot__`), so names never clash;
 each file's top-level code becomes `start_<tag>()`, and `rove_main` calls
 them libraries first. Errors at run time name the right file.
 
-`rove add` (`tools/src/add.rs`) copies a package into `./rove_packages/`,
-from the `packages/` folder that comes with Rove or from a folder given by
-path.
+`rove add` (`tools/src/add.rs`) copies a package into `./rove_packages/`:
+one of Rove's, downloaded with git from its repository
+(github.com/rove-language/NAME), or one in a folder given by path.
 
 ## Errors
 

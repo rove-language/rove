@@ -131,10 +131,8 @@ impl Loader {
     /// The place in the list of the library `name`, loading it if needed.
     fn library(&mut self, name: &Name, user: &Source) -> Result<usize, Problem> {
         let Some(path) = find(&name.text, &user.path) else {
-            let fix = if packages_folder()
-                .is_some_and(|p| rove_file_in(&p.join(&name.text), &name.text).is_some())
-            {
-                format!("it comes with Rove; add it to this project with: rove add {}", name.text)
+            let fix = if crate::add::is_known(&name.text) {
+                format!("it's one of Rove's packages; add it to this project with: rove add {}", name.text)
             } else {
                 format!("put {0}.rv next to your program, or add a package with: rove add {0}", name.text)
             };
@@ -270,8 +268,9 @@ fn shown_path(path: &Path, user: &Path) -> String {
     }
 }
 
-/// The packages that come with Rove: $ROVE_HOME/packages, or a `packages`
-/// folder next to the rove command or in a folder above it.
+/// Packages kept on this computer, for `rove add` without a network:
+/// $ROVE_HOME/packages, or a `packages` folder next to the rove command or
+/// in a folder above it.
 pub fn packages_folder() -> Option<PathBuf> {
     if let Some(home) = env::var_os("ROVE_HOME") {
         return Some(PathBuf::from(home).join("packages"));

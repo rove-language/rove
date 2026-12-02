@@ -1,4 +1,4 @@
-//! Every program in examples/ and packages/ compiles to C, runs, and prints exactly its
+//! Every program in examples/ compiles to C, runs, and prints exactly its
 //! .out file. Needs a C compiler; without one the test says so and skips.
 
 use std::path::Path;
@@ -11,7 +11,7 @@ fn examples_run_and_match_their_out_files() {
         eprintln!("skipping: no C compiler found");
         return;
     }
-    for folder in ["examples", "packages"] {
+    for folder in ["examples"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(folder);
         let out = Command::new(env!("CARGO_BIN_EXE_rove")).arg("test").arg(&path).output().unwrap();
         let report = String::from_utf8_lossy(&out.stdout);

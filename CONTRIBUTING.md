@@ -27,7 +27,6 @@ $ cd rove
 $ cargo build --release
 $ cargo test
 $ ./target/release/rove test examples
-$ ./target/release/rove test packages
 ```
 
 If all of these pass, you're ready. `docs/compiler.md` is a guided tour of
