@@ -6,6 +6,17 @@ change the language.
 
 ## [Unreleased]
 
+### Added
+- Programs for web browsers: `rove build app.rv --web` makes a folder for
+  any web host, and `rove web app.rv` serves it and reloads on save.
+- `js`, for any JavaScript from Rove: browser objects and npm packages.
+- `rove add NAME` downloads one of Rove's packages from its repository.
+
+### Changed
+- The packages moved out of this repository, each into its own at
+  github.com/rove-language/NAME: harbor, cellar, robot and robot_sim,
+  joined by page, wire, kit, shape, markdown and chart for web apps.
+
 ## [0.1.0], first public release
 
 ### Added

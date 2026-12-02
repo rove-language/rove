@@ -9,8 +9,12 @@ promise: things move as we learn. For what works today, see
 Rove compiles to C and runs on Linux and macOS. It has settings tags,
 records, `match`, errors as values, tests, pipelines and sections, calling
 C, a standard library (math, files, time, random, json, system, net,
-process, cli, compare, http), and four official packages: `harbor` (web),
-`cellar` (SQLite), `robot` and `robot_sim`. The Rove Book and full docs are
+process, cli, compare, http, js). Programs also run in web browsers,
+built as WebAssembly, in place of JavaScript or TypeScript. Everything for
+one kind of program is a package in its own repository, added with
+`rove add`: `harbor` and `cellar` for servers, `page`, `wire`, `kit`,
+`shape`, `markdown` and `chart` for apps in the browser, and `robot` and
+`robot_sim`. The Rove Book and full docs are
 written, and every example in them is run on each change.
 
 ## Next: v0.2, making it easy to start
@@ -36,7 +40,6 @@ written, and every example in them is run on each change.
 - A package registry: publish packages and add them by name
 - `memory` setting: `owned` and `manual` memory alongside garbage collection
 - `import c` to read C headers directly, and `import python`
-- WebAssembly builds
 - **1.0**: a stability promise. Code that works on 1.0 keeps working on
   every 1.x release.
 
