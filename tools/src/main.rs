@@ -8,6 +8,7 @@
 //! rove settings [name]     list the built-ins, or one built-in's settings
 //! rove c hello.rv          show the C code Rove makes
 //! rove add robot           add a package to this project
+//! rove web app.rv          try a program in the browser, reloading on save
 //! rove time hello.rv        run, then show how long each named section took
 //! ```
 
@@ -16,6 +17,7 @@ mod compile;
 mod load;
 mod settings;
 mod test;
+mod web;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -28,6 +30,8 @@ const USAGE: &str = "Rove
   rove build FILE.rv [-o OUT]  make a fast program file you can share
       --static               with everything it needs inside, to run on computers without Rove
       --target KIND          for another kind of computer, like aarch64-linux-musl (needs zig)
+      --web                  for web browsers: a folder with the page, to put on any web host
+  rove web FILE.rv             try a program in the browser: serves it, and reloads it when you save
   rove test [FOLDER or FILE]   run every test block, and every .rv/.rove with a .out next to it
   rove test FILE.rv NAME       only the tests with NAME in their name, or in a section like '<setup>'
   rove check FILE.rv           look for mistakes without running anything
@@ -88,6 +92,7 @@ fn rove() -> ExitCode {
             run(&file, &rest[1..])
         }),
         "build" => build(rest),
+        "web" => web::serve(rest),
         "test" => Ok(test::run_tests(rest)),
         "check" => need_file(rest, "check").and_then(|file| check(&file)),
         "c" => need_file(rest, "c").and_then(|file| show_c(&file)),
@@ -171,6 +176,7 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
     let mut file = None;
     let mut output = None;
     let mut how = compile::BuildFor::default();
+    let mut for_web = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -180,6 +186,10 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
             }
             "--static" => {
                 how.single_file = true;
+                i += 1;
+            }
+            "--web" => {
+                for_web = true;
                 i += 1;
             }
             "--target" => {
@@ -203,6 +213,9 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
     let Some(file) = file else {
         return Err(Failure::Other("Error: tell me which file, like: rove build hello.rv".into()));
     };
+    if for_web {
+        return web::build(&file, output);
+    }
     let source = compile::load(&file)?;
     let c_code = compile::to_c(&source)?;
     let output = output.unwrap_or_else(|| {

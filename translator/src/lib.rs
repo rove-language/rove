@@ -1739,6 +1739,11 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
         "int main(int argc, char **argv) {{\n    rv_setup(rv_all_files, {}, argc, argv);\n    return rv_run(rove_main);\n}}\n",
         units.len()
     ));
+    // Built for a web browser, the page starts the program instead.
+    out.push_str(&format!(
+        "#ifdef RV_WEB\nRV_WEB_EXPORT(\"rove_start\") void rove_start(void) {{ rv_web_start(rv_all_files, {}, rove_main); }}\n#endif\n",
+        units.len()
+    ));
     out
 }
 

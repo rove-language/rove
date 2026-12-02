@@ -650,6 +650,46 @@ pub static NET: &[Builtin] = &[
     tool("peer", &["connection"], Returns::Unknown, "the address of who is on the other end, like \"127.0.0.1\""),
 ];
 
+/// The `js` module: a program built for the web (`rove build --web`) using
+/// the browser and any JavaScript library. Values are copied across as
+/// JSON; things that can't be, like a canvas or a library, come back as a
+/// handle (a dictionary like {"$js": 3}) to pass to js.method and the rest.
+/// A path is text like "document.title" or "Math.max", read from the page's
+/// global names, or a handle.
+pub static JS: &[Builtin] = &[
+    tool(
+        "call",
+        &["path", "values"],
+        Returns::Unknown,
+        "call a JavaScript function, like js.call(\"Math.max\", [3, 9]), with a list of values; \
+         Rove functions in the list can be called back",
+    ),
+    tool(
+        "method",
+        &["object", "name", "values"],
+        Returns::Unknown,
+        "call a method on a handle or a path, like js.method(canvas, \"getContext\", [\"2d\"])",
+    ),
+    tool("get", &["path"], Returns::Unknown, "read a value, like js.get(\"location.hash\") or js.get([handle, \"width\"])"),
+    tool("set", &["path", "value"], Returns::Nothing, "change a value, like js.set(\"document.title\", \"Hi\")"),
+    tool("new", &["path", "values"], Returns::Unknown, "make a new object, like js.new(\"Date\", []), and give back its handle"),
+    tool(
+        "run",
+        &["code", "values"],
+        Returns::Unknown,
+        "run a few lines of JavaScript, which see the list of values as `values`, and give back what it returns",
+    ),
+    tool(
+        "load",
+        &["name", "then"],
+        Returns::Nothing,
+        "load a JavaScript module: an npm package name like \"canvas-confetti\" (from esm.sh) or an address; \
+         then(ok(handle)) is called once it's ready, or then(err(why))",
+    ),
+    tool("free", &["object"], Returns::Nothing, "let go of a handle once it's not needed"),
+    tool("in_browser", &[], Returns::Bool, "true when the program is running in a web browser"),
+];
+
 pub static MODULES: &[BuiltinModule] = &[
     BuiltinModule {
         name: "math",
@@ -672,6 +712,12 @@ pub static MODULES: &[BuiltinModule] = &[
         constants: &[],
     },
     BuiltinModule { name: "json", about: "reading and writing JSON data", functions: JSON, constants: &[] },
+    BuiltinModule {
+        name: "js",
+        about: "the web browser and JavaScript libraries, for programs built with --web",
+        functions: JS,
+        constants: &[],
+    },
     BuiltinModule {
         name: "net",
         about: "connections over the network (TCP): servers and clients",

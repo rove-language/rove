@@ -24,7 +24,6 @@
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
-#include <setjmp.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -35,7 +34,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
-#ifndef _WIN32
+/* RV_WEB: built for a web browser, as WebAssembly (rove build --web). There
+ * are no other programs, terminals or network sockets there; the `js`
+ * library reaches the page instead. */
+#if defined(__wasi__)
+#define RV_WEB 1
+#include <fcntl.h>
+#include <unistd.h>
+#elif !defined(_WIN32)
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -61,8 +67,38 @@
 #include <locale.h>
 #include <regex.h>
 #endif
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(RV_WEB)
 #include <pthread.h>
+#endif
+#ifdef RV_WEB
+/* What the browser page gives a Rove program: functions written in
+ * JavaScript, in rove-web.js. */
+#define RV_WEB_IMPORT(name) __attribute__((import_module("rove"), import_name(name))) extern
+#define RV_WEB_EXPORT(name) __attribute__((export_name(name)))
+/* A stop inside attempt(...) can't jump back with longjmp in WebAssembly
+ * without extra compiler support, so the page does it: it throws, which
+ * unwinds the Rove code back to where attempt called in (rv_attempt).
+ * Test blocks don't run in a browser, so their jumps only need to stop. */
+RV_WEB_IMPORT("throw") void rv_web_throw(void) __attribute__((noreturn));
+typedef int jmp_buf[1];
+#define setjmp(buffer) 0
+#define longjmp(buffer, value) rv_web_throw()
+#else
+#include <setjmp.h>
+#endif
+/* A stop ends the program. In a browser the page shows the report and the
+ * page keeps going, so one mistake in a button's code doesn't end it all. */
+#ifdef RV_WEB
+RV_WEB_IMPORT("stopped") void rv_web_stopped(void) __attribute__((noreturn));
+#define RV_STOPPED() (fflush(stdout), fflush(stderr), rv_web_stopped())
+#else
+#define RV_STOPPED() exit(1)
+#endif
+/* For reports about the parts of Rove a computer doesn't have yet. */
+#ifdef RV_WEB
+#define RV_NOT_HERE "in a web browser"
+#else
+#define RV_NOT_HERE "on Windows"
 #endif
 
 /* ---------------------------------------------------------------- values */
@@ -517,19 +553,33 @@ static void rv_sweep(void) {
 }
 
 static void __attribute__((noinline)) rv_collect_here(void) {
+#ifndef RV_WEB
     jmp_buf registers; /* setjmp puts the CPU's registers where we can see them */
     setjmp(registers);
     volatile char here = 0;
     char *bottom = (char *)&here;
     if ((char *)&registers < bottom) bottom = (char *)&registers;
     if (rv_stack_top) rv_mark_range(bottom, rv_stack_top);
+#endif
+    /* In a browser, WebAssembly keeps its own stack where the collector
+     * can't look, so it only runs when no Rove code is running at all (see
+     * rv_web_idle), and the roots are everything there is. */
     for (size_t i = 0; i < rv_root_count; i++)
         rv_mark_range(rv_roots[i].start, (char *)rv_roots[i].start + rv_roots[i].bytes);
     rv_mark_everything();
     rv_sweep();
 }
 
+#ifdef RV_WEB
+static bool rv_web_want_collect = false;
+#endif
+
 static void rv_collect(void) {
+#ifdef RV_WEB
+    rv_web_want_collect = true; /* rv_web_idle collects, once Rove code has finished */
+    rv_heap_since = 0;
+    return;
+#endif
     if (!rv_stack_top) { /* not running yet: nothing to look through */
         rv_heap_since = 0;
         return;
@@ -557,7 +607,11 @@ typedef struct {
 static const RvFile *rv_files = NULL;
 static int rv_file_count = 0;
 static int rv_depth = 0;
+#ifdef RV_WEB
+#define RV_MAX_DEPTH 8000 /* a browser gives WebAssembly a smaller stack */
+#else
 #define RV_MAX_DEPTH 100000
+#endif
 
 /* ---------------------------------------------------------------- errors */
 
@@ -855,12 +909,12 @@ static void rv_stop(RvWhere w, const char *fix, const char *fmt, ...) {
         rv_test_fail(why, w);
     }
     rv_report("Stopped", w, message, NULL, fix);
-    exit(1);
+    RV_STOPPED();
 }
 
 static void rv_out_of_memory(void) {
     rv_report("Stopped", RV_NOWHERE, "the computer ran out of memory.", NULL, NULL);
-    exit(1);
+    RV_STOPPED();
 }
 
 static const char *rv_type_name(RV v) {
@@ -2483,7 +2537,13 @@ static RV rv_m_find_all(RV target, RV pattern, RvWhere w) {
     while (at <= n) {
         m.rm_so = at;
         m.rm_eo = n;
+#ifdef REG_STARTEND
         if (regexec(re, s, 1, &m, REG_STARTEND | (at > 0 ? REG_NOTBOL : 0)) != 0) break;
+#else
+        if (regexec(re, s + at, 1, &m, at > 0 ? REG_NOTBOL : 0) != 0) break;
+        m.rm_so += at;
+        m.rm_eo += at;
+#endif
         rv_list_push(out, rv_text_n(s + m.rm_so, m.rm_eo - m.rm_so));
         if (m.rm_eo > m.rm_so) at = m.rm_eo;
         else { /* an empty match: step past one whole character */
@@ -3172,6 +3232,19 @@ static RV rv_try_top(RV v, RvWhere w) {
  * it stopped, so any mistake can be handled instead of ending the program.
  * A result f gives back is passed on as it is. */
 
+#ifdef RV_WEB
+typedef struct {
+    RV f, got;
+    RvWhere w;
+} RvAttemptCall;
+/* The page calls this inside a JavaScript try, and gives back 1 if a stop
+ * threw instead of it finishing. */
+RV_WEB_IMPORT("attempt") int rv_web_attempt(RvAttemptCall *call);
+RV_WEB_EXPORT("rove_attempt_run") void rove_attempt_run(RvAttemptCall *call) {
+    call->got = rv_call(call->f, 0, NULL, call->w);
+}
+#endif
+
 static RV rv_attempt(RV f, RvWhere w) {
     RvAttempt *a = rv_alloc(sizeof(RvAttempt));
     a->outer = rv_attempts;
@@ -3179,6 +3252,20 @@ static RV rv_attempt(RV f, RvWhere w) {
     a->library_depth = rv_library_depth;
     a->sections = rv_section_depth;
     rv_attempts = a;
+#ifdef RV_WEB
+    RvAttemptCall *call = rv_alloc(sizeof(RvAttemptCall));
+    call->f = f;
+    call->w = w;
+    if (rv_web_attempt(call) != 0) {
+        rv_attempts = a->outer;
+        rv_depth = a->depth;
+        rv_library_depth = a->library_depth;
+        rv_section_depth = a->sections;
+        return rv_err(rv_text(a->message));
+    }
+    rv_attempts = a->outer;
+    return call->got.kind == RV_RESULT ? call->got : rv_ok(call->got);
+#endif
     if (setjmp(a->jump) != 0) {
         rv_attempts = a->outer;
         rv_depth = a->depth;
@@ -3496,8 +3583,14 @@ static RV rv_files_temp_folder(RvWhere w) {
     const char *base = getenv("TMPDIR");
     if (!base || !*base) base = "/tmp";
     char *path = rv_path_join(base, "rove-XXXXXX");
+#ifdef RV_WEB
+    (void)path;
+    rv_stop(w, NULL, "files.temp_folder doesn't work in a web browser, which has no files.");
+    return rv_nothing();
+#else
     if (!mkdtemp(path)) rv_stop(w, NULL, "I couldn't make a temporary folder: %s.", rv_file_why(errno));
     return rv_text(path);
+#endif
 }
 
 static void rv_delete_tree(const char *path, RvWhere w) {
@@ -3667,7 +3760,10 @@ static RV rv_random_token(RV bytes, RvWhere w) {
         rv_stop(w, NULL, "random.token needs a whole number of bytes from 1 to 1024, but got %s.", rv_brief(bytes));
     unsigned char raw[1024];
     size_t n = (size_t)bytes.as.i, got = 0;
-#ifndef _WIN32
+#if defined(RV_WEB)
+    for (size_t at = 0; at < n; at += 256) getentropy(raw + at, n - at > 256 ? 256 : n - at);
+    got = n;
+#elif !defined(_WIN32)
     int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     while (fd >= 0 && got < n) {
         ssize_t r = read(fd, raw + got, n - got);
@@ -3767,7 +3863,7 @@ static RV rv_system_is_terminal(RvWhere w) {
 #endif
 }
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(RV_WEB)
 /* What to run, as the argument list exec wants: text goes to the shell,
  * a list is the program and its arguments. */
 /* Is this shell command one program with its arguments, like
@@ -4439,12 +4535,12 @@ static RV rv_system_run_all(RV jobs, RV at_once, RvWhere w) {
 #else
 static RV rv_system_run(RV command, RV options, RvWhere w) {
     (void)command; (void)options;
-    rv_stop(w, NULL, "system.run doesn't work on Windows yet.");
+    rv_stop(w, NULL, "system.run doesn't work " RV_NOT_HERE " yet.");
     return rv_nothing();
 }
 static RV rv_system_run_all(RV jobs, RV at_once, RvWhere w) {
     (void)jobs; (void)at_once;
-    rv_stop(w, NULL, "system.run_all doesn't work on Windows yet.");
+    rv_stop(w, NULL, "system.run_all doesn't work " RV_NOT_HERE " yet.");
     return rv_nothing();
 }
 #endif
@@ -4769,7 +4865,7 @@ static RV rv_json_pretty(RV v, RvWhere w) {
  *
  * Text here is bytes: it can hold anything, pictures included. */
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(RV_WEB)
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -5077,10 +5173,10 @@ static RV rv_net_peer(RV conn, RvWhere w) {
     return rv_text(name);
 }
 
-#else /* Windows: not yet */
+#else /* Windows and web browsers: not yet */
 
 static RV rv_net_missing(RvWhere w) {
-    rv_stop(w, NULL, "the net library doesn't work on Windows yet.");
+    rv_stop(w, NULL, "the net library doesn't work " RV_NOT_HERE " yet.");
     return rv_nothing();
 }
 static RV rv_net_listen(RV h, RV p, RvWhere w) { (void)h; (void)p; return rv_net_missing(w); }
@@ -5094,6 +5190,280 @@ static RV rv_net_port(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_peer(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_ready(RV h, RV t, RvWhere w) { (void)h; (void)t; return rv_net_missing(w); }
 
+#endif
+
+/* ------------------------------------------------------ js: the browser */
+
+/*
+ * A program built with `rove build --web` runs as WebAssembly in a web
+ * page, next to rove-web.js, which loads it. The two talk in JSON:
+ *
+ *   Rove to the page: rv_web_ask() sends {"op": ..., "a": ..., "b": ...,
+ *   "c": ...} and gets back the answer. The `js` library and the `page`
+ *   and `wire` libraries built on it all go through here.
+ *
+ *   The page to Rove: rove_call() calls a Rove function the page was
+ *   given, like a button's on_click, with its values as a JSON list.
+ *
+ * Values cross as JSON, with a few marks for what JSON has no words for:
+ * {"$fn": 3} is a Rove function (kept in rv_web_functions until the page
+ * lets it go), {"$js": 7} is something of JavaScript's that can't be
+ * copied, like a canvas or a library, {"$ok": v} and {"$err": v} are
+ * results, and a record is an object with its fields and "$type".
+ */
+
+#ifdef RV_WEB
+RV_WEB_IMPORT("request") int32_t rv_web_request(const char *json, int32_t len);
+RV_WEB_IMPORT("take") void rv_web_take(char *into);
+
+static RV rv_web_functions;   /* a list: the functions the page holds, by number */
+static int64_t *rv_web_free_ids = NULL, rv_web_free_count = 0, rv_web_free_cap = 0;
+static int rv_web_running = 0; /* how many calls from the page are underway */
+
+static int64_t rv_web_keep(RV f) {
+    if (rv_web_functions.kind != RV_LIST) {
+        rv_web_functions = rv_list_value(rv_list_new(64));
+        rv_add_root(&rv_web_functions, sizeof(RV));
+    }
+    RvList *l = rv_web_functions.as.l;
+    if (rv_web_free_count) {
+        int64_t id = rv_web_free_ids[--rv_web_free_count];
+        l->items[id] = f;
+        return id;
+    }
+    rv_list_push(l, f);
+    return l->len - 1;
+}
+
+RV_WEB_EXPORT("rove_release") void rove_release(int32_t id) {
+    if (rv_web_functions.kind != RV_LIST || id < 0 || id >= rv_web_functions.as.l->len) return;
+    if (rv_web_functions.as.l->items[id].kind == RV_NOTHING) return;
+    rv_web_functions.as.l->items[id] = rv_nothing();
+    if (rv_web_free_count == rv_web_free_cap) {
+        rv_web_free_cap = rv_web_free_cap ? rv_web_free_cap * 2 : 64;
+        rv_web_free_ids = rv_malloc_realloc(rv_web_free_ids, (size_t)rv_web_free_cap * sizeof(int64_t));
+    }
+    rv_web_free_ids[rv_web_free_count++] = id;
+}
+#endif
+
+static void rv_web_write(RvBuf *b, RV v, int depth, RvWhere w) {
+    if (depth > 1000) rv_stop(w, NULL, "this value holds itself, or is nested more than 1000 levels, so it can't go to the page.");
+    switch (v.kind) {
+    case RV_NOTHING:
+    case RV_UNSET:
+    case RV_POINTER: rv_buf_cstr(b, "null"); break;
+    case RV_BOOL: rv_buf_cstr(b, v.as.b ? "true" : "false"); break;
+    case RV_WHOLE:
+    case RV_DECIMAL:
+        if (v.kind == RV_DECIMAL && (isnan(v.as.d) || isinf(v.as.d))) rv_buf_cstr(b, "null");
+        else rv_json_write(b, v, 0, 0, w);
+        break;
+    case RV_TEXT: rv_json_quote(b, v.as.t->data, v.as.t->len); break;
+    case RV_LIST:
+        rv_buf_cstr(b, "[");
+        for (int64_t i = 0; i < v.as.l->len; i++) {
+            if (i) rv_buf_cstr(b, ",");
+            rv_web_write(b, v.as.l->items[i], depth + 1, w);
+        }
+        rv_buf_cstr(b, "]");
+        break;
+    case RV_DICT:
+        rv_buf_cstr(b, "{");
+        rv_tidy(v.as.dict);
+        for (int64_t i = 0; i < v.as.dict->len; i++) {
+            RV key = v.as.dict->keys[i];
+            if (key.kind != RV_TEXT) key = rv_to_text(key);
+            if (i) rv_buf_cstr(b, ",");
+            rv_json_quote(b, key.as.t->data, key.as.t->len);
+            rv_buf_cstr(b, ":");
+            rv_web_write(b, v.as.dict->values[i], depth + 1, w);
+        }
+        rv_buf_cstr(b, "}");
+        break;
+    case RV_RECORD: {
+        const RvType *t = v.as.r->type;
+        rv_buf_cstr(b, "{\"$type\":");
+        rv_json_quote(b, t->name, (int64_t)strlen(t->name));
+        for (int i = 0; i < t->nfields; i++) {
+            rv_buf_cstr(b, ",");
+            rv_json_quote(b, t->fields[i], (int64_t)strlen(t->fields[i]));
+            rv_buf_cstr(b, ":");
+            rv_web_write(b, v.as.r->fields[i], depth + 1, w);
+        }
+        rv_buf_cstr(b, "}");
+        break;
+    }
+    case RV_RESULT:
+        rv_buf_cstr(b, v.as.res->ok ? "{\"$ok\":" : "{\"$err\":");
+        rv_web_write(b, v.as.res->value, depth + 1, w);
+        rv_buf_cstr(b, "}");
+        break;
+    case RV_FUNC: {
+#ifdef RV_WEB
+        char mark[48];
+        snprintf(mark, sizeof mark, "{\"$fn\":%" PRId64 "}", rv_web_keep(v));
+        rv_buf_cstr(b, mark);
+#else
+        rv_buf_cstr(b, "null");
+#endif
+        break;
+    }
+    default: rv_buf_cstr(b, "null");
+    }
+}
+
+/* What the page sent back, with its marks turned into Rove values again. */
+static RV rv_web_unmark(RV v) {
+    if (v.kind == RV_LIST) {
+        for (int64_t i = 0; i < v.as.l->len; i++) v.as.l->items[i] = rv_web_unmark(v.as.l->items[i]);
+        return v;
+    }
+    if (v.kind != RV_DICT) return v;
+    RvDict *d = rv_tidy(v.as.dict);
+    if (d->len == 1 && d->keys[0].kind == RV_TEXT) {
+        const char *k = d->keys[0].as.t->data;
+        if (strcmp(k, "$ok") == 0) return rv_ok(rv_web_unmark(d->values[0]));
+        if (strcmp(k, "$err") == 0) return rv_err(rv_web_unmark(d->values[0]));
+#ifdef RV_WEB
+        if (strcmp(k, "$fn") == 0 && d->values[0].kind == RV_WHOLE && rv_web_functions.kind == RV_LIST) {
+            int64_t id = d->values[0].as.i;
+            if (id >= 0 && id < rv_web_functions.as.l->len) return rv_web_functions.as.l->items[id];
+        }
+#endif
+    }
+    for (int64_t i = 0; i < d->len; i++) d->values[i] = rv_web_unmark(d->values[i]);
+    return v;
+}
+
+static RV rv_web_read(const char *data, int64_t len, RvWhere w) {
+    if (len == 0) return rv_nothing();
+    return rv_web_unmark(rv_json_parse(rv_text_n(data, len), w));
+}
+
+static RV rv_web_ask(const char *op, const char *shown, RV a, RV b, RV c, RvWhere w) {
+#ifdef RV_WEB
+    RvBuf buf;
+    rv_buf_init(&buf);
+    rv_buf_cstr(&buf, "{\"op\":\"");
+    rv_buf_cstr(&buf, op);
+    rv_buf_cstr(&buf, "\",\"a\":");
+    rv_web_write(&buf, a, 0, w);
+    rv_buf_cstr(&buf, ",\"b\":");
+    rv_web_write(&buf, b, 0, w);
+    rv_buf_cstr(&buf, ",\"c\":");
+    rv_web_write(&buf, c, 0, w);
+    rv_buf_cstr(&buf, "}");
+    fflush(stdout); /* so what was printed shows up before what the page does */
+    int32_t n = rv_web_request(buf.data, (int32_t)buf.len);
+    rv_buf_free(&buf);
+    /* The answer: its length, or minus its length if JavaScript threw an
+     * error, which is then the message. */
+    int32_t size = n < 0 ? -n : n;
+    char *answer = rv_malloc((size_t)size + 1);
+    rv_web_take(answer);
+    answer[size] = 0;
+    if (n < 0) {
+        char message[900];
+        snprintf(message, sizeof message, "%s", answer);
+        free(answer);
+        rv_stop(w, NULL, "%s: %s", shown, message);
+    }
+    RV got = rv_web_read(answer, size, w);
+    free(answer);
+    return got;
+#else
+    (void)op; (void)a; (void)b; (void)c;
+    rv_stop(w, "build it for the web: rove build app.rv --web, or try it with rove web app.rv",
+            "%s only works in a web browser.", shown);
+    return rv_nothing();
+#endif
+}
+
+static RV rv_js_call(RV path, RV args, RvWhere w) { return rv_web_ask("call", "js.call", path, args, rv_nothing(), w); }
+static RV rv_js_method(RV object, RV name, RV args, RvWhere w) { return rv_web_ask("method", "js.method", object, name, args, w); }
+static RV rv_js_get(RV path, RvWhere w) { return rv_web_ask("get", "js.get", path, rv_nothing(), rv_nothing(), w); }
+static RV rv_js_set(RV path, RV value, RvWhere w) { return rv_web_ask("set", "js.set", path, value, rv_nothing(), w); }
+static RV rv_js_new(RV path, RV args, RvWhere w) { return rv_web_ask("new", "js.new", path, args, rv_nothing(), w); }
+static RV rv_js_run(RV code, RV values, RvWhere w) { return rv_web_ask("run", "js.run", code, values, rv_nothing(), w); }
+static RV rv_js_load(RV name, RV then, RvWhere w) {
+    if (then.kind != RV_FUNC) rv_stop(w, NULL, "js.load needs a function to call once it's loaded, but got %s.", rv_type_name(then));
+    return rv_web_ask("load", "js.load", name, then, rv_nothing(), w);
+}
+static RV rv_js_free(RV object, RvWhere w) { return rv_web_ask("free", "js.free", object, rv_nothing(), rv_nothing(), w); }
+static RV rv_js_in_browser(RvWhere w) {
+    (void)w;
+#ifdef RV_WEB
+    return rv_bool(true);
+#else
+    return rv_bool(false);
+#endif
+}
+
+#ifdef RV_WEB
+/* Room for what the page sends: rove_call's values. */
+static char *rv_web_in = NULL;
+static int32_t rv_web_in_cap = 0;
+static RvBuf rv_web_out;
+static bool rv_web_out_ready = false;
+
+RV_WEB_EXPORT("rove_buffer") char *rove_buffer(int32_t len) {
+    if (len + 1 > rv_web_in_cap) {
+        rv_web_in_cap = len + 1 > 4096 ? len + 1 : 4096;
+        free(rv_web_in);
+        rv_web_in = rv_malloc((size_t)rv_web_in_cap);
+    }
+    return rv_web_in;
+}
+
+RV_WEB_EXPORT("rove_reply") char *rove_reply(void) { return rv_web_out.data; }
+
+static void rv_web_enter(void) {
+    if (rv_web_running++ == 0) { /* a fresh start, even if the last call stopped part way */
+        rv_depth = 0;
+        rv_library_depth = 0;
+        rv_section_depth = 0;
+        rv_attempts = NULL;
+    }
+}
+
+static void rv_web_leave(void) {
+    rv_web_running--;
+    fflush(stdout);
+    fflush(stderr);
+}
+
+/* Call function number `id` with the values the page put in rove_buffer
+ * (a JSON list). Gives back the length of the answer, in rove_reply. A
+ * function that takes fewer values than the page offers gets the first
+ * ones, so on_click can be fn() or fn(event). */
+RV_WEB_EXPORT("rove_call") int32_t rove_call(int32_t id, int32_t len) {
+    rv_web_enter();
+    RV f = rv_web_functions.kind == RV_LIST && id >= 0 && id < rv_web_functions.as.l->len
+               ? rv_web_functions.as.l->items[id] : rv_nothing();
+    RV got = rv_nothing();
+    if (f.kind == RV_FUNC) {
+        RV args = rv_web_read(rv_web_in, len, RV_NOWHERE);
+        int argc = args.kind == RV_LIST ? (int)args.as.l->len : 0;
+        if (f.as.f->nparams >= 0 && argc > f.as.f->nparams) argc = f.as.f->nparams;
+        got = rv_call(f, argc, argc ? args.as.l->items : NULL, RV_NOWHERE);
+    }
+    if (rv_web_out_ready) rv_buf_free(&rv_web_out);
+    rv_buf_init(&rv_web_out);
+    rv_web_out_ready = true;
+    rv_web_write(&rv_web_out, got, 0, RV_NOWHERE);
+    rv_web_leave();
+    return (int32_t)rv_web_out.len;
+}
+
+/* The page calls this when no Rove code is running: the only time the
+ * collector can tell for sure what's in use (see rv_collect_here). */
+RV_WEB_EXPORT("rove_idle") void rove_idle(void) {
+    if (rv_web_running == 0 && rv_web_want_collect && rv_stack_top) {
+        rv_web_want_collect = false;
+        rv_collect_here();
+    }
+}
 #endif
 
 /* The library functions as values, like map(paths, files.read). */
@@ -5111,6 +5481,8 @@ RV_LIB1(json, parse) RV_LIB1(json, text) RV_LIB1(json, pretty)
 #define RV_LIB3(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], argv[1], argv[2], RV_NOWHERE); }
 RV_LIB2(net, listen) RV_LIB2(net, accept) RV_LIB3(net, connect) RV_LIB2(net, send) RV_LIB2(net, send_file) RV_LIB2(net, receive)
 RV_LIB1(net, close) RV_LIB1(net, port) RV_LIB1(net, peer) RV_LIB2(net, ready)
+RV_LIB2(js, call) RV_LIB3(js, method) RV_LIB1(js, get) RV_LIB2(js, set) RV_LIB2(js, new) RV_LIB2(js, run)
+RV_LIB2(js, load) RV_LIB1(js, free) RV_LIB0(js, in_browser)
 RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(random, shuffle) RV_LIB1(random, seed) RV_LIB1(random, token)
 
 /* -------------------------------------------------------------- startup */
@@ -5134,6 +5506,19 @@ static void rv_setup(const RvFile *files, int count, int argc, char **argv) {
     }
 }
 
+#ifdef RV_WEB
+/* In a browser the program's top-level code runs when the page starts it,
+ * then the page calls Rove functions as things happen. */
+static void rv_web_start(const RvFile *files, int count, void (*program)(void)) {
+    rv_setup(files, count, 0, NULL);
+    volatile char top = 0;
+    rv_stack_top = (char *)&top; /* only used to tell that the program has started */
+    rv_web_enter();
+    program();
+    rv_web_leave();
+}
+#endif
+
 static void *rv_thread_main(void *program) {
     volatile char top = 0;
     rv_stack_top = (char *)&top + sizeof top;
@@ -5144,7 +5529,7 @@ static void *rv_thread_main(void *program) {
 /* Run the program on a thread with a big stack, so deep recursion stops
  * with a clear message instead of crashing. */
 static int rv_run(void (*program)(void)) {
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(RV_WEB)
     pthread_attr_t attr;
     pthread_t thread;
     pthread_attr_init(&attr);
