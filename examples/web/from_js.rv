@@ -1,0 +1,32 @@
+# Using JavaScript from Rove: the browser's own tools, and any library.
+#
+#   rove web from_js.rv
+#
+# js.call, js.get and the rest copy values across as JSON. Things that
+# can't be copied, like a Date or a whole library, come back as handles to
+# pass to js.method. What a program prints shows on the page.
+
+use js
+
+print("Your browser says its language is {js.get("navigator.language")}.")
+print("The biggest of 3, 9 and 4 is {js.call("Math.max", [3, 9, 4])}.")
+
+# A JavaScript object, kept as a handle.
+let today = js.new("Date", [])
+print("Today is {js.method(today, "toDateString", [])}.")
+
+# Numbers written the way people expect where they are.
+let money = js.new("Intl.NumberFormat", ["en-IN", {"style": "currency", "currency": "INR"}])
+print("Formatted: {js.method(money, "format", [1234567.5])}")
+
+# A few lines of JavaScript, when that's simplest. They see `values`.
+print(js.run("return values.map(w => w[0].toUpperCase() + w.slice(1)).join(' ')", ["hello", "from", "rove"]))
+
+# Any npm package, loaded from esm.sh, or a module by its address. Loading
+# takes a moment, so it calls back.
+fn loaded(result):
+    match result:
+        ok(library) => print("Loaded it: {js.method(library, "slugify", ["Rove In The Browser"])}")
+        err(why) => print("Couldn't load it: {why}")
+
+js.load("./slug.mjs", loaded)

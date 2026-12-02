@@ -1,0 +1,28 @@
+# A button in a web page, made with the browser's own document object.
+#
+#   rove web clicks.rv
+#
+# Rove functions can be given to JavaScript, which calls them like its
+# own: here add() handles the button's clicks. For whole apps, the page
+# package (rove add page) builds pages from plain values instead.
+
+use js
+
+var count = 0
+
+let doc = js.get("document")
+let app = js.method(doc, "querySelector", ["#app"])
+let heading = js.method(doc, "createElement", ["h1"])
+let button = js.method(doc, "createElement", ["button"])
+
+fn add():
+    count += 1
+    show()
+
+fn show():
+    js.set([heading, "textContent"], "Clicks: {count}")
+
+js.set([button, "textContent"], "Add one")
+js.method(button, "addEventListener", ["click", add])
+js.method(app, "append", [heading, button])
+show()

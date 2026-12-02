@@ -1,0 +1,16 @@
+# Makes garbage on every tick, to check that memory is collected between
+# events in the browser.
+use js
+
+var ticks = 0
+var kept = []
+
+fn tick():
+    ticks += 1
+    var junk = []
+    for i in 1...2000:
+        junk.add("item {i} of tick {ticks}")
+    kept = junk.slice(0, 10)
+    js.set("document.title", "Ticks: {ticks}")
+
+js.call("setInterval", [tick, 5])
