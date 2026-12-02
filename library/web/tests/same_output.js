@@ -4,7 +4,7 @@
 //
 //   node library/web/tests/same_output.js [path/to/rove]
 //
-// Needs clang with WebAssembly support (see docs/web.md). Examples that
+// Needs clang with WebAssembly support (see docs/browser.md). Examples that
 // use files or other programs, which a browser doesn't have, are skipped.
 
 const { execFileSync, spawnSync } = require("child_process");

@@ -1,0 +1,187 @@
+# Rove in the browser
+
+A Rove program can run inside a web page, in place of JavaScript or
+TypeScript. It's the same language as everywhere else: the same checks
+before it runs, the same clear reports when something goes wrong, and
+the same speed, since it runs as WebAssembly rather than being
+interpreted.
+
+```console
+$ rove web app.rv
+Serving app.rv at http://localhost:8000
+  It builds again, and the page reloads, when you save. Ctrl+C to stop.
+
+$ rove build app.rv --web
+Built app-web (220 KB of WebAssembly)
+```
+
+The pieces:
+
+| Piece | Where | What it does |
+| --- | --- | --- |
+| `rove build --web` | the `rove` command | a folder with the page, the program and `rove-web.js`, for any web host |
+| `rove web` | the `rove` command | builds, serves on this computer, and builds again when you save |
+| `js` | built in | any JavaScript: the browser's own objects, and npm packages |
+| `page`, `wire` and more | packages | whole apps, servers and pieces of pages, added with `rove add` |
+
+## 1. A first program
+
+What a program prints shows on the page, so any program runs in a
+browser:
+
+```
+print("Hello from the browser")
+```
+
+The `js` library reaches everything a page can do. Rove functions can be
+given to JavaScript, which calls them like its own, so a button can run
+Rove code ([examples/web/clicks.rv](../examples/web/clicks.rv)):
+
+```
+use js
+
+var count = 0
+
+let doc = js.get("document")
+let heading = js.method(doc, "createElement", ["h1"])
+let button = js.method(doc, "createElement", ["button"])
+
+fn add():
+    count += 1
+    js.set([heading, "textContent"], "Clicks: {count}")
+
+js.set([button, "textContent"], "Add one")
+js.method(button, "addEventListener", ["click", add])
+js.method(js.method(doc, "querySelector", ["#app"]), "append", [heading, button])
+```
+
+## 2. Whole apps: packages
+
+Writing the page by hand like that gets long. Rove's web packages do it
+for you, each in its own repository:
+
+| Package | For |
+| --- | --- |
+| [page](https://github.com/rove-language/page) | apps built from plain values: a `view` function describes the page, and the page follows your variables |
+| [wire](https://github.com/rove-language/wire) | asking servers for data, and WebSockets |
+| [kit](https://github.com/rove-language/kit) | tabs, dialogs, toasts, page numbers and more, for page apps |
+| [shape](https://github.com/rove-language/shape) | checking data from forms and servers, with clear messages |
+| [markdown](https://github.com/rove-language/markdown) | turning Markdown into HTML, safely |
+| [chart](https://github.com/rove-language/chart) | bar, line, pie and spark charts, as SVG |
+| [harbor](https://github.com/rove-language/harbor) | the server side: routes, pages, forms and sessions |
+
+```console
+$ rove add page
+$ rove web counter.rv
+```
+
+```
+use page
+
+var count = 0
+
+fn add():
+    count += 1
+
+fn view():
+    return page.column([
+        page.heading("Clicks: {count}"),
+        page.button("Add one", add) <look: primary>,
+    ])
+
+page.show(view)
+```
+
+## 3. JavaScript, when you want it
+
+```
+use js
+
+let language = js.get("navigator.language")
+let biggest = js.call("Math.max", [3, 9, 4])
+let today = js.new("Date", [])
+print(js.method(today, "toDateString", []))
+js.set("document.title", "Hello")
+```
+
+Values are copied across as JSON. Things that can't be copied, like a
+`Date`, a canvas or a whole library, come back as *handles*, to pass to
+`js.method`, `js.get([handle, "width"])` and the rest.
+
+Any npm package can be loaded by name (it comes from esm.sh), or any
+module by its address:
+
+```
+fn loaded(result):
+    match result:
+        ok(confetti) => js.call([confetti, "default"], [])
+        err(why) => print(why)
+
+js.load("canvas-confetti", loaded)
+```
+
+And for the odd line that's simplest in JavaScript, `js.run` runs it,
+with the values you pass as `values`:
+
+```
+js.run("return values.map(w => w.toUpperCase())", ["a", "b"])
+```
+
+When JavaScript throws an error, the Rove program stops with its message
+like any other stop, so `attempt` catches it.
+[examples/web/from_js.rv](../examples/web/from_js.rv) has each of these.
+
+## 4. When something goes wrong
+
+A mistake Rove finds before running, like a misspelled name, is shown
+on the page while `rove web` is serving, the same report the terminal
+shows, and the page reloads once it's fixed.
+
+A stop while running, like a list position that isn't there, shows its
+report at the bottom of the page, pointing at the line. The program keeps
+going: one broken button doesn't take the page down. What `print` shows
+goes to the browser's console, and also into an element with id
+`rove-output` if the page has one (the page `rove build --web` makes
+does).
+
+## 5. Putting it online
+
+`rove build app.rv --web` makes `app-web/`, holding `index.html`,
+`app.wasm` and `rove-web.js`. Any static host serves it as it is: GitHub
+Pages, Netlify, a harbor app, or any web server. For your own page around
+the program, put `app.html` next to `app.rv`, with a `<div id="app">`
+where it goes.
+
+## How it works
+
+`rove build --web` turns the program into C as usual, then compiles that
+C to WebAssembly with clang and the WASI C library. The first build
+downloads the library (about 65 MB, into `~/.rove`); clang and lld must
+be installed (`sudo apt install clang lld`, or on macOS
+`brew install llvm lld` with `ROVE_WEB_CC` set to that clang).
+`ROVE_WASI_SYSROOT` points at a library you already have.
+
+`library/web/rove-web.js` loads the program and answers its requests,
+including the ones the page and wire packages make. Rove and the page
+pass values as JSON; a Rove function given to the page is kept by number
+until the page lets it go. The runtime's garbage collector runs between
+events, when no Rove code is running, because WebAssembly keeps its stack
+where the collector can't look; a long computation still runs fine, and
+memory it used is collected when it returns.
+
+What's different from a program on a computer:
+
+- No files, no other programs, no `net` and no `input()`: the browser
+  doesn't allow them. Using one stops with a report that says so.
+- `use c` and `c fn` can't run in a browser; use `js` instead.
+- Recursion goes about 8,000 calls deep rather than 100,000.
+- Whole numbers are the same 64-bit numbers, but ones past about 9
+  quadrillion lose precision on the way to JavaScript (JavaScript's own
+  numbers can't hold them).
+
+To check the browser side after changing it:
+
+```console
+$ node library/web/tests/same_output.js   # every example prints the same in the browser
+$ node library/web/tests/in_browser.js    # the web examples, clicked through in Chromium
+```

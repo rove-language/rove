@@ -22,6 +22,8 @@ About 13,000 lines in all. A good order, each step building on the last:
 7. **`checker/`**, then **`settings/`**: the mistakes caught before running,
    and how each call's settings are worked out.
 8. **`tools/src/`**: the `rove` command that ties it together.
+9. **`library/web/rove-web.js`** and the `js` section of `rove.c`: how a
+   program built with `--web` runs in a browser (see `docs/browser.md`).
 
 To add something small, like a text method, follow one that exists from
 `library/src/catalog.rs` to the runtime. `starts_with` is one line in the

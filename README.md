@@ -78,6 +78,9 @@ Error: "formel" isn't a style that greet knows.
   time, instead of global switches that change your whole program.
 - **Mistakes caught early.** Clear error messages that say what went wrong
   and how to fix it.
+- **Runs in the browser too.** `rove build --web` turns a program into
+  WebAssembly for any web page, and `js` reaches all of JavaScript, so
+  Rove can stand in for JavaScript or TypeScript.
 - **Made for things that move.** The official `robot` and `robot_sim`
   packages, and `rove build --target` for small boards, make Rove a good fit
   for robotics, smart devices and student projects.
@@ -103,7 +106,8 @@ Then put `target/release` on your `PATH`. Full steps are in the
 | Command | What it does |
 | --- | --- |
 | `rove run app.rv` | compile and run |
-| `rove build app.rv` | make an optimised program to share (`--static`, `--target`) |
+| `rove build app.rv` | make an optimised program to share (`--static`, `--target`, `--web`) |
+| `rove web app.rv` | try a program in the browser, reloading when you save |
 | `rove check app.rv` | look for mistakes without running |
 | `rove test` | run every `test` block and output test |
 | `rove settings sort` | list every setting `sort` has |
