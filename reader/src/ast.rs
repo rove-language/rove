@@ -1,0 +1,259 @@
+//! The syntax tree: what the parser hands to the rest of Rove.
+//!
+//! Every statement and expression carries a [`Span`] so later stages can
+//! point at the exact spot when something goes wrong. For operators that is
+//! the operator itself (so "can't add text and a number" underlines the
+//! `+`), for calls it's the start of the function name, and for tags it's
+//! the opening bracket.
+
+use crate::span::Span;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Program {
+    pub statements: Vec<Stmt>,
+}
+
+/// A name as written in the source, with where it was written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Name {
+    pub text: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StmtKind {
+    /// `let x = 1` makes a value that stays the same; `var x = 1` one that can change.
+    Let {
+        name: Name,
+        value: Expr,
+        can_change: bool,
+    },
+    /// `x = 1`, `x += 1`, `items[0] = 1`
+    Assign {
+        target: Expr,
+        op: AssignOp,
+        value: Expr,
+    },
+    /// `else if` is stored as an `If` alone in the `else_body`.
+    If {
+        condition: Expr,
+        body: Vec<Stmt>,
+        else_body: Option<Vec<Stmt>>,
+    },
+    For {
+        name: Name,
+        items: Expr,
+        body: Vec<Stmt>,
+    },
+    While {
+        condition: Expr,
+        body: Vec<Stmt>,
+    },
+    Function(Function),
+    Return {
+        value: Option<Expr>,
+    },
+    Break,
+    Continue,
+    /// `using sort <method: quick>` applies to the rest of the file, or only
+    /// to `body` when the line ends with `:` and an indented block.
+    Using {
+        feature: Name,
+        settings: Vec<Setting>,
+        body: Option<Vec<Stmt>>,
+    },
+    /// An expression used as a statement, usually a call like `print(x)`.
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Function {
+    pub name: Name,
+    pub params: Vec<Param>,
+    /// The settings this function offers, from `<style: friendly | formal = friendly>`.
+    pub settings: Vec<SettingChoices>,
+    pub body: Vec<Stmt>,
+    /// Written as `fn double(x) = x * 2`. The body is then a single `return`.
+    pub one_line: bool,
+}
+
+/// A function parameter, like `height = width` in `fn area(width, height = width)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub name: Name,
+    pub default: Option<Expr>,
+}
+
+/// A setting declared by a function: its name, the choices, and the default.
+/// Without an explicit `= ...`, the first choice is the default.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingChoices {
+    pub name: Name,
+    pub choices: Vec<Name>,
+    pub default: Name,
+}
+
+/// One `name: value` pair inside a settings tag.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Setting {
+    pub name: Name,
+    pub value: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExprKind {
+    Whole(i64),
+    Decimal(f64),
+    /// Text with no `{slots}`, escapes already turned into real characters.
+    Text(String),
+    /// Text with at least one `{slot}`, like `"Hi {name}!"`.
+    TextWithSlots(Vec<TextPart>),
+    Bool(bool),
+    Nothing,
+    Name(String),
+    /// A bare word in a settings tag, like `high_first` in `<order: high_first>`.
+    /// It's a choice, not a variable, so it gets its own kind.
+    Word(String),
+    List(Vec<Expr>),
+    Unary {
+        op: UnaryOp,
+        operand: Box<Expr>,
+    },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    /// `1...5`: both ends included.
+    Range {
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
+    /// A pipeline `a |> f(b)` is read as the plain call `f(a, b)`.
+    Call {
+        func: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Index {
+        target: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Field {
+        target: Box<Expr>,
+        name: Name,
+    },
+    /// A value or call with a settings tag after it: `sort(x) <order: high_first>`.
+    Tagged {
+        expr: Box<Expr>,
+        settings: Vec<Setting>,
+    },
+    /// A function with no name: `fn(s) = s > 50`.
+    Lambda {
+        params: Vec<Param>,
+        body: Box<Expr>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TextPart {
+    Plain(String),
+    /// A `{slot}` in text. `format` holds the settings that change how the
+    /// value is shown, like `digits` in `{avg <digits: 1>}`.
+    Slot {
+        expr: Expr,
+        format: Vec<Setting>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Negative,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+    And,
+    Or,
+}
+
+impl BinaryOp {
+    const ALL: [(BinaryOp, &'static str); 13] = [
+        (BinaryOp::Add, "+"),
+        (BinaryOp::Subtract, "-"),
+        (BinaryOp::Multiply, "*"),
+        (BinaryOp::Divide, "/"),
+        (BinaryOp::Remainder, "%"),
+        (BinaryOp::Equal, "=="),
+        (BinaryOp::NotEqual, "!="),
+        (BinaryOp::Less, "<"),
+        (BinaryOp::LessOrEqual, "<="),
+        (BinaryOp::Greater, ">"),
+        (BinaryOp::GreaterOrEqual, ">="),
+        (BinaryOp::And, "and"),
+        (BinaryOp::Or, "or"),
+    ];
+
+    pub fn from_symbol(symbol: &str) -> Option<BinaryOp> {
+        Self::ALL.iter().find(|(_, s)| *s == symbol).map(|(op, _)| *op)
+    }
+
+    pub fn symbol(self) -> &'static str {
+        Self::ALL.iter().find(|(op, _)| *op == self).map(|(_, s)| *s).unwrap()
+    }
+
+    pub fn is_comparison(self) -> bool {
+        use BinaryOp::*;
+        matches!(self, Equal | NotEqual | Less | LessOrEqual | Greater | GreaterOrEqual)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignOp {
+    Set,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+}
+
+impl AssignOp {
+    const ALL: [(AssignOp, &'static str); 5] = [
+        (AssignOp::Set, "="),
+        (AssignOp::Add, "+="),
+        (AssignOp::Subtract, "-="),
+        (AssignOp::Multiply, "*="),
+        (AssignOp::Divide, "/="),
+    ];
+
+    pub fn from_symbol(symbol: &str) -> Option<AssignOp> {
+        Self::ALL.iter().find(|(_, s)| *s == symbol).map(|(op, _)| *op)
+    }
+
+    pub fn symbol(self) -> &'static str {
+        Self::ALL.iter().find(|(op, _)| *op == self).map(|(_, s)| *s).unwrap()
+    }
+}

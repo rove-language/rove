@@ -1,0 +1,191 @@
+//! Print a syntax tree back out as Rove code.
+//!
+//! Every operator gets parentheses, so you can see exactly how the parser
+//! grouped things: `1 + 2 * 3` comes back as `(1 + (2 * 3))`. Pipelines
+//! come back as the plain calls they stand for.
+//!
+//! The output is itself valid Rove, and reading it again gives the same
+//! tree. The tests lean on that.
+
+use crate::ast::*;
+use crate::tags::{TAG_CLOSE, TAG_OPEN};
+
+pub fn show_program(program: &Program) -> String {
+    let mut out = String::new();
+    show_block(&program.statements, 0, &mut out);
+    out
+}
+
+fn show_block(statements: &[Stmt], depth: usize, out: &mut String) {
+    for stmt in statements {
+        show_stmt(stmt, depth, out);
+    }
+}
+
+fn line(depth: usize, text: &str, out: &mut String) {
+    out.push_str(&"    ".repeat(depth));
+    out.push_str(text);
+    out.push('\n');
+}
+
+fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
+    match &stmt.kind {
+        StmtKind::Let { name, value, can_change } => {
+            let word = if *can_change { "var" } else { "let" };
+            line(depth, &format!("{word} {} = {}", name.text, show_expr(value)), out);
+        }
+        StmtKind::Assign { target, op, value } => {
+            line(depth, &format!("{} {} {}", show_expr(target), op.symbol(), show_expr(value)), out);
+        }
+        StmtKind::If { condition, body, else_body } => {
+            show_if("if", condition, body, else_body.as_deref(), depth, out);
+        }
+        StmtKind::For { name, items, body } => {
+            line(depth, &format!("for {} in {}:", name.text, show_expr(items)), out);
+            show_block(body, depth + 1, out);
+        }
+        StmtKind::While { condition, body } => {
+            line(depth, &format!("while {}:", show_expr(condition)), out);
+            show_block(body, depth + 1, out);
+        }
+        StmtKind::Function(function) => show_function(function, depth, out),
+        StmtKind::Return { value: Some(value) } => line(depth, &format!("return {}", show_expr(value)), out),
+        StmtKind::Return { value: None } => line(depth, "return", out),
+        StmtKind::Break => line(depth, "break", out),
+        StmtKind::Continue => line(depth, "continue", out),
+        StmtKind::Using { feature, settings, body } => {
+            let head = format!("using {} {}", feature.text, show_tag(settings));
+            match body {
+                Some(body) => {
+                    line(depth, &format!("{head}:"), out);
+                    show_block(body, depth + 1, out);
+                }
+                None => line(depth, &head, out),
+            }
+        }
+        StmtKind::Expr(expr) => line(depth, &show_expr(expr), out),
+    }
+}
+
+fn show_if(
+    lead: &str,
+    condition: &Expr,
+    body: &[Stmt],
+    else_body: Option<&[Stmt]>,
+    depth: usize,
+    out: &mut String,
+) {
+    line(depth, &format!("{lead} {}:", show_expr(condition)), out);
+    show_block(body, depth + 1, out);
+    match else_body {
+        Some([Stmt { kind: StmtKind::If { condition, body, else_body }, .. }]) => {
+            show_if("else if", condition, body, else_body.as_deref(), depth, out);
+        }
+        Some(else_body) => {
+            line(depth, "else:", out);
+            show_block(else_body, depth + 1, out);
+        }
+        None => {}
+    }
+}
+
+fn show_function(function: &Function, depth: usize, out: &mut String) {
+    let mut head = format!("fn {}({})", function.name.text, show_params(&function.params));
+    if !function.settings.is_empty() {
+        let settings: Vec<String> = function
+            .settings
+            .iter()
+            .map(|s| {
+                let choices: Vec<&str> = s.choices.iter().map(|c| c.text.as_str()).collect();
+                format!("{}: {} = {}", s.name.text, choices.join(" | "), s.default.text)
+            })
+            .collect();
+        head = format!("{head} {TAG_OPEN}{}{TAG_CLOSE}", settings.join(", "));
+    }
+
+    match function.body.as_slice() {
+        [Stmt { kind: StmtKind::Return { value: Some(value) }, .. }] if function.one_line => {
+            line(depth, &format!("{head} = {}", show_expr(value)), out);
+        }
+        body => {
+            line(depth, &format!("{head}:"), out);
+            show_block(body, depth + 1, out);
+        }
+    }
+}
+
+fn show_params(params: &[Param]) -> String {
+    let params: Vec<String> = params
+        .iter()
+        .map(|p| match &p.default {
+            Some(default) => format!("{} = {}", p.name.text, show_expr(default)),
+            None => p.name.text.clone(),
+        })
+        .collect();
+    params.join(", ")
+}
+
+fn show_tag(settings: &[Setting]) -> String {
+    let settings: Vec<String> =
+        settings.iter().map(|s| format!("{}: {}", s.name.text, show_expr(&s.value))).collect();
+    format!("{TAG_OPEN}{}{TAG_CLOSE}", settings.join(", "))
+}
+
+fn show_list(items: &[Expr]) -> String {
+    items.iter().map(show_expr).collect::<Vec<_>>().join(", ")
+}
+
+pub fn show_expr(expr: &Expr) -> String {
+    match &expr.kind {
+        ExprKind::Whole(n) => n.to_string(),
+        ExprKind::Decimal(n) => format!("{n:?}"),
+        ExprKind::Text(text) => format!("\"{}\"", escape(text)),
+        ExprKind::TextWithSlots(parts) => {
+            let mut out = String::from("\"");
+            for part in parts {
+                match part {
+                    TextPart::Plain(text) => out.push_str(&escape(text)),
+                    TextPart::Slot { expr, format } if format.is_empty() => {
+                        out.push_str(&format!("{{{}}}", show_expr(expr)));
+                    }
+                    TextPart::Slot { expr, format } => {
+                        out.push_str(&format!("{{{} {}}}", show_expr(expr), show_tag(format)));
+                    }
+                }
+            }
+            out.push('"');
+            out
+        }
+        ExprKind::Bool(b) => b.to_string(),
+        ExprKind::Nothing => "nothing".into(),
+        ExprKind::Name(name) | ExprKind::Word(name) => name.clone(),
+        ExprKind::List(items) => format!("[{}]", show_list(items)),
+        ExprKind::Unary { op: UnaryOp::Negative, operand } => format!("(-{})", show_expr(operand)),
+        ExprKind::Unary { op: UnaryOp::Not, operand } => format!("(not {})", show_expr(operand)),
+        ExprKind::Binary { op, left, right } => {
+            format!("({} {} {})", show_expr(left), op.symbol(), show_expr(right))
+        }
+        ExprKind::Range { start, end } => format!("({}...{})", show_expr(start), show_expr(end)),
+        ExprKind::Call { func, args } => format!("{}({})", show_expr(func), show_list(args)),
+        ExprKind::Index { target, index } => format!("{}[{}]", show_expr(target), show_expr(index)),
+        ExprKind::Field { target, name } => format!("{}.{}", show_expr(target), name.text),
+        ExprKind::Tagged { expr, settings } => format!("{} {}", show_expr(expr), show_tag(settings)),
+        ExprKind::Lambda { params, body } => format!("fn({}) = {}", show_params(params), show_expr(body)),
+    }
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '"' | '\\' | '{' | '}' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
