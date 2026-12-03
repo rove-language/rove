@@ -32,6 +32,7 @@ const USAGE: &str = "Rove
       --static               with everything it needs inside, to run on computers without Rove
       --target KIND          for another kind of computer, like aarch64-linux-musl (needs zig)
       --web                  for web browsers: a folder with the page, to put on any web host
+      --wasm                 the same, with the program as WebAssembly instead of JavaScript
   rove web FILE.rv             try a program in the browser: serves it, and reloads it when you save
   rove test [FOLDER or FILE]   run every test block, and every .rv/.rove with a .out next to it
   rove test FILE.rv NAME       only the tests with NAME in their name, or in a section like '<setup>'
@@ -215,6 +216,7 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
     let mut output = None;
     let mut how = compile::BuildFor::default();
     let mut for_web = false;
+    let mut wasm = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -228,6 +230,11 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
             }
             "--web" => {
                 for_web = true;
+                i += 1;
+            }
+            "--wasm" => {
+                for_web = true;
+                wasm = true;
                 i += 1;
             }
             "--target" => {
@@ -252,7 +259,7 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
         return Err(Failure::Other("Error: tell me which file, like: rove build hello.rv".into()));
     };
     if for_web {
-        return web::build(&file, output);
+        return web::build(&file, output, wasm);
     }
     let source = compile::load(&file)?;
     let c_code = compile::to_c(&source)?;

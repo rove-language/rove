@@ -3,7 +3,10 @@
  * web page.
  *
  *   <div id="app"></div>
- *   <script src="rove-web.js" data-program="app.wasm"></script>
+ *   <script src="rove-web.js" data-program="app.js"></script>
+ *
+ * The program is JavaScript (rove build --web) or WebAssembly
+ * (rove build --web --wasm); both talk to this file the same way.
  *
  * It loads the WebAssembly, starts the program, and then:
  *
@@ -52,6 +55,7 @@
     const win = options.window || (typeof window !== "undefined" ? window : root);
 
     let instance = null;
+    let jsProgram = null; // a program built as JavaScript, instead of WebAssembly
     let memory = null;
     let exports = null;
     let stopped = false; // the program ended (system.exit) or couldn't start
@@ -186,12 +190,14 @@
     // ---- Calling Rove ----
 
     function release(id) {
-      if (exports && !stopped) exports.rove_release(id);
+      if (jsProgram && !stopped) jsProgram.release(id);
+      else if (exports && !stopped) exports.rove_release(id);
     }
 
     // Call a Rove function the page holds. Afterwards the page is drawn
     // again, since the function may have changed what it shows.
     function callRove(id, args, keepFunctions, found) {
+      if (jsProgram) return callJs(id, args, keepFunctions, found);
       if (stopped || !exports) return undefined;
       const json = encoder.encode(JSON.stringify(toRove(args || [])));
       const sp = stackPointer();
@@ -206,6 +212,21 @@
         setStackPointer(sp);
         handleThrown(e);
         result = undefined;
+      } finally {
+        depth--;
+      }
+      if (depth === 0) afterRove();
+      return result;
+    }
+
+    // A program built as JavaScript: the same, without the WebAssembly
+    // memory in between (it catches its own stops and reports them).
+    function callJs(id, args, keepFunctions, found) {
+      if (stopped) return undefined;
+      depth++;
+      let result;
+      try {
+        result = fromRove(jsProgram.call(id, JSON.stringify(toRove(args || []))), keepFunctions, found);
       } finally {
         depth--;
       }
@@ -335,10 +356,17 @@
     }
 
     function request(ptr, len) {
+      const [failed, reply] = requestText(readText(ptr, len));
+      answer = encoder.encode(reply);
+      return failed ? -answer.length : answer.length;
+    }
+
+    // What the program asks for, as JSON, and the answer: [failed, text].
+    function requestText(text) {
       let reply;
       let failed = false;
       try {
-        const asked = fromRove(readText(ptr, len), false);
+        const asked = fromRove(text, false);
         const handler = requests[asked.op];
         const result = handler(asked.a, asked.b, asked.c);
         if (result instanceof Promise) {
@@ -352,8 +380,7 @@
         failed = true;
         reply = e && e.message ? e.message : String(e);
       }
-      answer = encoder.encode(failed ? reply : JSON.stringify(reply));
-      return failed ? -answer.length : answer.length;
+      return [failed, failed ? reply : JSON.stringify(reply)];
     }
 
     function take(ptr) {
@@ -587,6 +614,7 @@
 
     // callRove without drawing again afterwards (draw does its own).
     function callRoveRaw(id, args, found) {
+      if (jsProgram) return stopped ? undefined : fromRove(jsProgram.call(id, JSON.stringify(toRove(args))), true, found);
       const json = encoder.encode(JSON.stringify(toRove(args)));
       const sp = stackPointer();
       try {
@@ -1076,7 +1104,52 @@
 
     // ---- Starting ----
 
+    // A program built as JavaScript (app.js): load it, then start it with
+    // what it needs from the page.
+    async function startJs(source) {
+      let program = source;
+      if (typeof source === "string") {
+        if (doc && doc.createElement) {
+          await new Promise((resolve, reject) => {
+            const script = doc.createElement("script");
+            script.src = source;
+            script.onload = resolve;
+            script.onerror = () => reject(new Error(`couldn't load ${source}`));
+            doc.head.appendChild(script);
+          });
+        } else {
+          require(require("path").resolve(source));
+        }
+        program = root.RoveProgram;
+      }
+      jsProgram = program;
+      if (win.addEventListener) win.addEventListener("hashchange", () => pageView && drawSoon());
+      const host = {
+        request: requestText,
+        write: (fd, text) => writeOut(text, fd === 2),
+        stopped: () => {
+          const report = errText;
+          errText = "";
+          showStop(report);
+        },
+        exited: () => {
+          stopped = true;
+          flushOutput();
+        },
+      };
+      depth++;
+      try {
+        program.start(host);
+      } finally {
+        depth--;
+      }
+      afterRove();
+      return rove;
+    }
+
     async function start(source) {
+      if ((typeof source === "string" && /\.c?js(\?|$)/.test(source)) || (source && typeof source.start === "function"))
+        return startJs(source);
       let module;
       if (source instanceof WebAssembly.Module) module = source;
       else if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) module = await WebAssembly.compile(source);

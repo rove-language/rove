@@ -1,15 +1,17 @@
 //! Programs for web browsers: `rove build app.rv --web` and `rove web app.rv`.
 //!
-//! The C a program turns into is compiled to WebAssembly with clang and
-//! the WASI C library (the "sysroot"), then put in a folder with
-//! `rove-web.js`, which loads it in a page, and an `index.html`:
+//! A program turns into JavaScript (see the translator's js.rs), put in a
+//! folder with `rove-web.js`, which runs it in a page, and an `index.html`:
 //!
 //! ```text
 //! app-web/
 //!   index.html      the page (or your own app.html, if there's one)
-//!   app.wasm        the program
+//!   app.js          the program
 //!   rove-web.js     runs it, and draws what the page package describes
 //! ```
+//!
+//! With `--wasm` the program is WebAssembly instead (app.wasm): its C is
+//! compiled with clang and the WASI C library (the "sysroot").
 //!
 //! Any web host can serve that folder as it is. `rove web` builds it,
 //! serves it on this computer, and builds again (and reloads the page)
@@ -174,12 +176,15 @@ fn compile_wasm(c_code: &str, wasm: &Path) -> Result<(), Failure> {
 
 /// The page a program is shown in: the program's own `<name>.html` next to
 /// it, if there is one, with the script added if it isn't there yet.
-fn page_html(source_path: &Path, stem: &str, live: bool) -> String {
+fn page_html(source_path: &Path, program: &str, live: bool) -> String {
+    let stem = program.rsplit_once('.').map_or(program, |(s, _)| s);
     let live_mark = if live { " data-live=\"1\"" } else { "" };
-    let script = format!("<script src=\"rove-web.js\" data-program=\"{stem}.wasm\"{live_mark}></script>");
+    let script = format!("<script src=\"rove-web.js\" data-program=\"{program}\"{live_mark}></script>");
     let own = source_path.with_file_name(format!("{stem}.html"));
     if let Ok(html) = fs::read_to_string(&own) {
         if html.contains("rove-web.js") {
+            // The page names the program file; it may be the other kind.
+            let html = html.replace(&format!("{stem}.wasm\""), &format!("{program}\"")).replace(&format!("{stem}.js\""), &format!("{program}\""));
             return if live { html.replace("data-program=", "data-live=\"1\" data-program=") } else { html };
         }
         return match html.rfind("</body>") {
@@ -194,17 +199,25 @@ fn page_html(source_path: &Path, stem: &str, live: bool) -> String {
     )
 }
 
-/// Build a program for the web into `folder`.
-fn build_into(file: &Path, folder: &Path, live: bool) -> Result<(), Failure> {
+/// Build a program for the web into `folder`: as JavaScript, or with
+/// `wasm` as WebAssembly. Gives back the program file's name.
+fn build_into(file: &Path, folder: &Path, live: bool, wasm: bool) -> Result<String, Failure> {
     let source = compile::load(file)?;
-    let c_code = compile::to_c(&source)?;
-    fs::create_dir_all(folder)
-        .map_err(|e| Failure::Other(format!("Error: couldn't make the folder {}: {e}", folder.display())))?;
     let stem = compile::stem(file);
+    let program = format!("{stem}.{}", if wasm { "wasm" } else { "js" });
     // Build beside, then move into place, so a page never loads half a file.
-    let partial = folder.join(format!(".{stem}.partial.wasm"));
-    compile_wasm(&c_code, &partial)?;
-    fs::rename(&partial, folder.join(format!("{stem}.wasm")))
+    let partial = folder.join(format!(".{stem}.partial"));
+    if wasm {
+        let c_code = compile::to_c(&source)?;
+        make_folder(folder)?;
+        compile_wasm(&c_code, &partial)?;
+    } else {
+        let js = compile::to_js(&source)?;
+        make_folder(folder)?;
+        fs::write(&partial, js)
+            .map_err(|e| Failure::Other(format!("Error: couldn't write into {}: {e}", folder.display())))?;
+    }
+    fs::rename(&partial, folder.join(&program))
         .map_err(|e| Failure::Other(format!("Error: couldn't write into {}: {e}", folder.display())))?;
     let write = |name: &str, text: &str| {
         fs::write(folder.join(name), text).map_err(|e| {
@@ -212,17 +225,22 @@ fn build_into(file: &Path, folder: &Path, live: bool) -> Result<(), Failure> {
         })
     };
     write("rove-web.js", ROVE_WEB_JS)?;
-    write("index.html", &page_html(file, &stem, live))?;
-    Ok(())
+    write("index.html", &page_html(file, &program, live))?;
+    Ok(program)
+}
+
+fn make_folder(folder: &Path) -> Result<(), Failure> {
+    fs::create_dir_all(folder)
+        .map_err(|e| Failure::Other(format!("Error: couldn't make the folder {}: {e}", folder.display())))
 }
 
 /// `rove build app.rv --web [-o folder]`
-pub fn build(file: &Path, output: Option<PathBuf>) -> Result<ExitCode, Failure> {
+pub fn build(file: &Path, output: Option<PathBuf>, wasm: bool) -> Result<ExitCode, Failure> {
     let folder = output.unwrap_or_else(|| file.with_file_name(format!("{}-web", compile::stem(file))));
-    build_into(file, &folder, false)?;
-    let size =
-        fs::metadata(folder.join(format!("{}.wasm", compile::stem(file)))).map(|m| m.len()).unwrap_or(0);
-    println!("Built {} ({} KB of WebAssembly)", folder.display(), size / 1024);
+    let program = build_into(file, &folder, false, wasm)?;
+    let size = fs::metadata(folder.join(&program)).map(|m| m.len()).unwrap_or(0);
+    let kind = if wasm { "WebAssembly" } else { "JavaScript" };
+    println!("Built {} ({} KB of {kind})", folder.display(), size / 1024);
     println!("  Put the folder on any web host, or try it here with: rove web {}", file.display());
     Ok(ExitCode::SUCCESS)
 }
@@ -239,9 +257,14 @@ struct Live {
 pub fn serve(args: &[String]) -> Result<ExitCode, Failure> {
     let mut file = None;
     let mut port: u16 = 8000;
+    let mut wasm = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--wasm" => {
+                wasm = true;
+                i += 1;
+            }
             "--port" => {
                 port = args.get(i + 1).and_then(|p| p.parse().ok()).ok_or_else(|| {
                     Failure::Other("Error: --port needs a number, like: rove web app.rv --port 3000".into())
@@ -260,7 +283,7 @@ pub fn serve(args: &[String]) -> Result<ExitCode, Failure> {
     let folder = env::temp_dir().join(format!("rove-web-{}-{}", compile::stem(&file), std::process::id()));
     let live = Arc::new(Mutex::new(Live { version: 1, error: String::new() }));
     // The first build must work, so mistakes show up right here.
-    build_into(&file, &folder, true)?;
+    build_into(&file, &folder, true, wasm)?;
 
     let listener =
         (port..port.saturating_add(20)).find_map(|p| TcpListener::bind(("127.0.0.1", p)).ok()).ok_or_else(
@@ -277,7 +300,7 @@ pub fn serve(args: &[String]) -> Result<ExitCode, Failure> {
         let file = file.clone();
         let folder = folder.clone();
         let watched = source_folder.clone();
-        thread::spawn(move || watch(&file, &folder, &watched, &live));
+        thread::spawn(move || watch(&file, &folder, &watched, &live, wasm));
     }
     for stream in listener.incoming().flatten() {
         let live = Arc::clone(&live);
@@ -317,7 +340,7 @@ fn newest_change(folder: &Path, depth: usize) -> SystemTime {
     newest
 }
 
-fn watch(file: &Path, folder: &Path, source_folder: &Path, live: &Mutex<Live>) {
+fn watch(file: &Path, folder: &Path, source_folder: &Path, live: &Mutex<Live>, wasm: bool) {
     let mut seen = newest_change(source_folder, 0);
     loop {
         thread::sleep(Duration::from_millis(300));
@@ -326,11 +349,11 @@ fn watch(file: &Path, folder: &Path, source_folder: &Path, live: &Mutex<Live>) {
             continue;
         }
         seen = now;
-        let result = build_into(file, folder, true);
+        let result = build_into(file, folder, true, wasm);
         let mut live = live.lock().unwrap();
         live.version += 1;
         match result {
-            Ok(()) => {
+            Ok(_) => {
                 live.error.clear();
                 println!("Built again: the page reloads.");
             }

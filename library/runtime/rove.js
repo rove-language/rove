@@ -2903,7 +2903,7 @@ function rv_json_pretty(v, w) {
 // Network connections need the C build: JavaScript in a page can't open them.
 
 function rv_net_missing(name) {
-    return (...args) => rv_stop(args[args.length - 1], "build it without --web, or use the js library to reach a server.", `net.${name} doesn't work in JavaScript.`);
+    return (...args) => rv_stop(args[args.length - 1], "run it with rove run, not as JavaScript; a web page reaches servers through the js library (fetch).", `net.${name} doesn't work in JavaScript.`);
 }
 const rv_net_listen = rv_net_missing("listen");
 const rv_net_accept = rv_net_missing("accept");
@@ -3043,6 +3043,7 @@ const rv_js_in_browser = (w) => rv_host !== null;
 // Run some Rove code: the program's top-level code, or a function the page
 // calls. A stop prints its report; system.exit ends the program.
 // Gives back the exit code: 0, 1 after a stop, or system.exit's.
+let rv_exited = false;
 function rv_guard(body) {
     try {
         body();
@@ -3050,6 +3051,7 @@ function rv_guard(body) {
     } catch (e) {
         if (e instanceof RvExit) {
             rv_flush();
+            rv_exited = true;
             return e.code;
         }
         if (e instanceof RvPassUp) e = new RvStop("? passed a value up outside any function.", RV_NOWHERE, null);
@@ -3124,7 +3126,8 @@ function rv_web_enter(body) {
     rv_library_calls.length = 0;
     rv_section_stack.length = 0;
     const code = rv_guard(body);
-    if (code !== 0) rv_host.stopped(code);
+    if (rv_exited) rv_host.exited(code);
+    else if (code !== 0) rv_host.stopped(code);
     return code;
 }
 
