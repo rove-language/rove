@@ -3116,8 +3116,15 @@ function rv_web_start(files, program, host) {
     rv_host = host;
     rv_page_out = (text) => host.write(1, text);
     rv_page_err = (text) => host.write(2, text);
+    // input() asks the host for a line, when it has a way (a playground's
+    // answers box); otherwise it gets "".
+    if (host.input) rv_input_line = () => text_or_empty(host.input());
     rv_setup(files, []);
     return rv_web_enter(program);
+}
+
+function text_or_empty(v) {
+    return typeof v === "string" ? v : "";
 }
 
 function rv_web_enter(body) {
