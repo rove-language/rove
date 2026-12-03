@@ -1,0 +1,737 @@
+//! The parser: tokens in, syntax tree out.
+//!
+//! It's a plain recursive-descent parser. Each statement has its own
+//! method, and expressions go through one method per level of precedence,
+//! from loosest to tightest:
+//!
+//! ```text
+//! pipeline    a |> f()
+//! or          a or b
+//! and         a and b
+//! not         not a
+//! comparison  a == b, a < b, ...
+//! range       a...b
+//! additive    a + b, a - b
+//! term        a * b, a / b, a % b
+//! unary       -a
+//! postfix     f(x), a[i], a.name, value <tag: ...>
+//! primary     numbers, text, names, lists, (grouping), fn(x) = ...
+//! ```
+//!
+//! Each level reads the next tighter one for its operands, which is how
+//! `1 + 2 * 3` ends up multiplying first.
+
+mod text;
+
+use crate::ast::*;
+use crate::error::{did_you_mean, RoveError};
+use crate::span::Span;
+use crate::tags::{TAG_CLOSE, TAG_OPEN};
+use crate::token::{Token, TokenKind, KEYWORDS};
+
+pub type ParseResult<T> = Result<T, RoveError>;
+
+pub fn parse(tokens: Vec<Token>) -> ParseResult<Program> {
+    let mut parser = Parser::new(tokens);
+    let mut statements = Vec::new();
+    while !matches!(parser.peek().kind, TokenKind::End) {
+        statements.push(parser.statement()?);
+    }
+    Ok(Program { statements })
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    pos: usize,
+    /// How many settings tags we're inside. While above zero, the closing
+    /// tag bracket ends the tag instead of meaning "greater than".
+    in_tag: usize,
+    /// True while reading a `{slot}` in text. A tag at the end of a slot
+    /// formats the whole value, so only calls get to keep their own tag.
+    in_text_slot: bool,
+}
+
+impl Parser {
+    fn new(tokens: Vec<Token>) -> Parser {
+        assert!(matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::End)), "tokens must end with End");
+        Parser { tokens, pos: 0, in_tag: 0, in_text_slot: false }
+    }
+
+    // ---- Looking at tokens ----
+
+    fn peek(&self) -> &Token {
+        self.peek_ahead(0)
+    }
+
+    fn peek_ahead(&self, n: usize) -> &Token {
+        &self.tokens[(self.pos + n).min(self.tokens.len() - 1)]
+    }
+
+    fn advance(&mut self) -> Token {
+        let token = self.peek().clone();
+        if self.pos < self.tokens.len() - 1 {
+            self.pos += 1;
+        }
+        token
+    }
+
+    fn is_sym(&self, symbol: &str) -> bool {
+        self.peek().is_symbol(symbol)
+    }
+
+    fn is_kw(&self, word: &str) -> bool {
+        self.peek().is_keyword(word)
+    }
+
+    fn take_sym(&mut self, symbol: &str) -> Option<Token> {
+        self.is_sym(symbol).then(|| self.advance())
+    }
+
+    fn error_here(&self, message: impl Into<String>) -> RoveError {
+        RoveError::new(message, self.peek().span)
+    }
+
+    fn expect_sym(&mut self, symbol: &str, where_text: &str) -> ParseResult<Token> {
+        match self.take_sym(symbol) {
+            Some(token) => Ok(token),
+            None => Err(self.error_here(format!(
+                "I expected \"{symbol}\" {where_text}, but found {}.",
+                self.peek().describe()
+            ))),
+        }
+    }
+
+    fn expect_name(&mut self, where_text: &str) -> ParseResult<Name> {
+        let token = self.peek();
+        match &token.kind {
+            TokenKind::Name(text) => {
+                let name = Name { text: text.clone(), span: token.span };
+                self.advance();
+                Ok(name)
+            }
+            TokenKind::Keyword(word) => Err(self
+                .error_here(format!("\"{word}\" is a special word in Rove, so it can't be used as a name."))
+                .with_fix("pick a different name.")),
+            _ => {
+                Err(self
+                    .error_here(format!("I expected a name {where_text}, but found {}.", token.describe())))
+            }
+        }
+    }
+
+    /// Run `read` with tag mode switched off. Inside ( ) and [ ], a `>` can
+    /// only mean "greater than", even when the brackets sit inside a tag.
+    fn outside_tag<T>(&mut self, read: impl FnOnce(&mut Self) -> ParseResult<T>) -> ParseResult<T> {
+        let saved = std::mem::replace(&mut self.in_tag, 0);
+        let result = read(self);
+        self.in_tag = saved;
+        result
+    }
+
+    // ---- Statements ----
+
+    fn statement(&mut self) -> ParseResult<Stmt> {
+        let start = self.peek().clone();
+        match &start.kind {
+            TokenKind::Indent => {
+                let next = self.peek_ahead(1).span;
+                return Err(RoveError::new(
+                    "this line is indented more than the line above it, but nothing opened a block there.",
+                    next,
+                )
+                .with_fix("remove the extra spaces, or end the line above with : to start a block."));
+            }
+            TokenKind::Keyword(word) => match *word {
+                "let" | "var" => return self.let_statement(),
+                "fn" if self.peek_ahead(1).is_name() => return self.function(),
+                "if" => return self.if_statement(),
+                "for" => return self.for_statement(),
+                "while" => return self.while_statement(),
+                "using" => return self.using_statement(),
+                "return" => {
+                    self.advance();
+                    let value = if self.peek().ends_statement() { None } else { Some(self.expression()?) };
+                    self.end_of_statement()?;
+                    return Ok(Stmt { kind: StmtKind::Return { value }, span: start.span });
+                }
+                "break" | "continue" => {
+                    self.advance();
+                    self.end_of_statement()?;
+                    let kind = if *word == "break" { StmtKind::Break } else { StmtKind::Continue };
+                    return Ok(Stmt { kind, span: start.span });
+                }
+                "else" => {
+                    return Err(
+                        self.error_here("this else doesn't have an if above it at the same indentation.")
+                    )
+                }
+                _ => {}
+            },
+            TokenKind::Name(word) => self.words_from_other_languages(word)?,
+            _ => {}
+        }
+
+        let expr = self.expression()?;
+
+        let assign = match &self.peek().kind {
+            TokenKind::Symbol(s) => AssignOp::from_symbol(s),
+            _ => None,
+        };
+        if let Some(op) = assign {
+            let op_token = self.advance();
+            if !matches!(expr.kind, ExprKind::Name(_) | ExprKind::Index { .. }) {
+                return Err(RoveError::new(
+                    "I can only store a value in a variable or a list item.",
+                    op_token.span,
+                ));
+            }
+            let value = self.expression()?;
+            self.end_of_statement()?;
+            return Ok(Stmt { kind: StmtKind::Assign { target: expr, op, value }, span: op_token.span });
+        }
+
+        // `retrun x` reads as the name "retrun" followed by stray tokens.
+        // If the name looks like a keyword, say so instead of "I didn't expect x".
+        if let ExprKind::Name(word) = &expr.kind {
+            if !self.peek().ends_statement() {
+                if let Some(keyword) = did_you_mean(word, KEYWORDS) {
+                    return Err(RoveError::new(
+                        format!("I don't know what \"{word}\" means at the start of this line."),
+                        expr.span,
+                    )
+                    .with_pointer(format!("did you mean \"{keyword}\"?")));
+                }
+            }
+        }
+
+        self.end_of_statement()?;
+        Ok(Stmt { kind: StmtKind::Expr(expr), span: start.span })
+    }
+
+    /// Catch a few words people bring along from Python or JavaScript.
+    fn words_from_other_languages(&self, word: &str) -> ParseResult<()> {
+        let next = self.peek_ahead(1);
+        let (message, example) = match word {
+            "elif" if !next.is_symbol("=") => {
+                ("Rove writes elif as two words: else if.", "else if age > 12:")
+            }
+            "def" | "function" | "func" if next.is_name() => {
+                ("Rove makes functions with fn.", "fn area(width, height):")
+            }
+            "const" if next.is_name() => ("Rove uses let for a value that never changes.", "let total = 10"),
+            _ => return Ok(()),
+        };
+        Err(self.error_here(message).with_fix(format!("like this: {example}")))
+    }
+
+    fn end_of_statement(&mut self) -> ParseResult<()> {
+        match self.peek().kind {
+            TokenKind::Newline => {
+                self.advance();
+                Ok(())
+            }
+            TokenKind::Dedent | TokenKind::End => Ok(()),
+            _ => Err(self
+                .error_here(format!("I didn't expect {} here.", self.peek().describe()))
+                .with_fix("each statement goes on its own line.")),
+        }
+    }
+
+    /// The `:` and the indented lines under an `if`, `for`, `fn` and so on.
+    fn block(&mut self, what: &str) -> ParseResult<Vec<Stmt>> {
+        if self.is_sym("=") {
+            return Err(self.error_here("a single = stores a value. To compare two values, use ==."));
+        }
+        self.expect_sym(":", &format!("at the end of the {what} line"))?;
+        if !matches!(self.peek().kind, TokenKind::Newline) {
+            return Err(self.error_here(format!(
+                "the code inside this {what} should start on the next line, indented."
+            )));
+        }
+        self.advance();
+        if !matches!(self.peek().kind, TokenKind::Indent) {
+            return Err(self
+                .error_here(format!("I expected indented lines after this {what}."))
+                .with_fix("indent the lines that belong to it by 4 spaces."));
+        }
+        self.advance();
+
+        let mut body = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::End) {
+            body.push(self.statement()?);
+        }
+        if matches!(self.peek().kind, TokenKind::Dedent) {
+            self.advance();
+        }
+        Ok(body)
+    }
+
+    fn let_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let can_change = keyword.is_keyword("var");
+        let word = if can_change { "var" } else { "let" };
+        let name = self.expect_name(&format!("after {word}"))?;
+        self.expect_sym("=", &format!("after the name, like: {word} {} = 5", name.text))?;
+        let value = self.expression()?;
+        self.end_of_statement()?;
+        Ok(Stmt { kind: StmtKind::Let { name, value, can_change }, span: keyword.span })
+    }
+
+    fn if_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let condition = self.expression()?;
+        let body = self.block("if")?;
+        let else_body = if self.is_kw("else") {
+            self.advance();
+            if self.is_kw("if") {
+                Some(vec![self.if_statement()?])
+            } else {
+                Some(self.block("else")?)
+            }
+        } else {
+            None
+        };
+        Ok(Stmt { kind: StmtKind::If { condition, body, else_body }, span: keyword.span })
+    }
+
+    fn for_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let name = self.expect_name("after for")?;
+        if !self.is_kw("in") {
+            return Err(self.error_here(format!(
+                "I expected \"in\" after the loop name, like: for {} in items:",
+                name.text
+            )));
+        }
+        self.advance();
+        let items = self.expression()?;
+        let body = self.block("for")?;
+        Ok(Stmt { kind: StmtKind::For { name, items, body }, span: keyword.span })
+    }
+
+    fn while_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let condition = self.expression()?;
+        let body = self.block("while")?;
+        Ok(Stmt { kind: StmtKind::While { condition, body }, span: keyword.span })
+    }
+
+    /// `using sort <method: quick>` for the rest of the file, or with a
+    /// trailing `:` and a block for just those lines.
+    fn using_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let example = format!("using sort {TAG_OPEN}method: quick{TAG_CLOSE}");
+        let feature = self.expect_name(&format!("after using, like: {example}"))?;
+        if !self.at_settings_tag() {
+            return Err(self.error_here(format!(
+                "I expected a settings tag after using {}, like: {example}",
+                feature.text
+            )));
+        }
+        let settings = self.settings_tag()?;
+        let body = if self.is_sym(":") {
+            Some(self.block("using")?)
+        } else {
+            self.end_of_statement()?;
+            None
+        };
+        Ok(Stmt { kind: StmtKind::Using { feature, settings, body }, span: keyword.span })
+    }
+
+    /// `fn name(params) <settings>:` with a block, or `fn name(params) = expression`.
+    fn function(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let name = self.expect_name("after fn")?;
+        let params = self.parameters()?;
+        let settings = if self.is_sym(TAG_OPEN) { self.setting_choices()? } else { Vec::new() };
+
+        let (body, one_line) = if let Some(equals) = self.take_sym("=") {
+            let value = self.expression()?;
+            self.end_of_statement()?;
+            (vec![Stmt { kind: StmtKind::Return { value: Some(value) }, span: equals.span }], true)
+        } else {
+            (self.block("fn")?, false)
+        };
+
+        let function = Function { name, params, settings, body, one_line };
+        Ok(Stmt { kind: StmtKind::Function(function), span: keyword.span })
+    }
+
+    fn parameters(&mut self) -> ParseResult<Vec<Param>> {
+        self.expect_sym("(", "after the function name")?;
+        self.outside_tag(|p| {
+            let mut params: Vec<Param> = Vec::new();
+            while !p.is_sym(")") {
+                let name = p.expect_name("for a parameter")?;
+                if params.iter().any(|existing| existing.name.text == name.text) {
+                    return Err(RoveError::new(
+                        format!("the parameter \"{}\" is listed twice.", name.text),
+                        name.span,
+                    ));
+                }
+                let default = if p.take_sym("=").is_some() { Some(p.expression()?) } else { None };
+                params.push(Param { name, default });
+                if p.take_sym(",").is_none() {
+                    break;
+                }
+            }
+            p.expect_sym(")", "to close the list of parameters")?;
+            Ok(params)
+        })
+    }
+
+    /// The settings a function offers: `<style: friendly | formal = friendly>`.
+    fn setting_choices(&mut self) -> ParseResult<Vec<SettingChoices>> {
+        self.advance(); // the opening bracket
+        let mut declared: Vec<SettingChoices> = Vec::new();
+        loop {
+            let name =
+                self.expect_name(&format!("for a setting name, like {TAG_OPEN}style: ...{TAG_CLOSE}"))?;
+            if declared.iter().any(|d| d.name.text == name.text) {
+                return Err(RoveError::new(
+                    format!("the setting \"{}\" is listed twice.", name.text),
+                    name.span,
+                ));
+            }
+            self.expect_sym(":", &format!("after the setting name {}", name.text))?;
+
+            let mut choices = vec![self.choice_word()?];
+            while self.take_sym("|").is_some() {
+                let choice = self.choice_word()?;
+                if choices.iter().any(|c| c.text == choice.text) {
+                    return Err(RoveError::new(
+                        format!("the choice \"{}\" is listed twice.", choice.text),
+                        choice.span,
+                    ));
+                }
+                choices.push(choice);
+            }
+
+            let default = if self.take_sym("=").is_some() {
+                let default = self.choice_word()?;
+                if !choices.iter().any(|c| c.text == default.text) {
+                    let names: Vec<&str> = choices.iter().map(|c| c.text.as_str()).collect();
+                    let mut err = RoveError::new(
+                        format!(
+                            "the default \"{}\" isn't one of the choices ({}).",
+                            default.text,
+                            names.join(", ")
+                        ),
+                        default.span,
+                    );
+                    if let Some(guess) = did_you_mean(&default.text, names) {
+                        err = err.with_pointer(format!("did you mean \"{guess}\"?"));
+                    }
+                    return Err(err);
+                }
+                default
+            } else {
+                choices[0].clone()
+            };
+
+            declared.push(SettingChoices { name, choices, default });
+            if self.take_sym(",").is_none() {
+                break;
+            }
+        }
+        self.expect_sym(TAG_CLOSE, "to close the settings tag")?;
+        Ok(declared)
+    }
+
+    fn choice_word(&mut self) -> ParseResult<Name> {
+        if self.peek().is_name() {
+            return self.expect_name("");
+        }
+        Err(self.error_here(format!(
+            "I expected a choice word here, like friendly, but found {}.",
+            self.peek().describe()
+        )))
+    }
+
+    // ---- Expressions ----
+
+    fn expression(&mut self) -> ParseResult<Expr> {
+        self.pipeline()
+    }
+
+    /// `a |> f(b)` means `f(a, b)`.
+    fn pipeline(&mut self) -> ParseResult<Expr> {
+        let mut left = self.or_expr()?;
+        while self.is_sym("|>") {
+            let arrow = self.advance();
+            let mut right = self.postfix()?;
+            if put_first_argument(&mut right, left).is_err() {
+                return Err(RoveError::new(
+                    "after |> I expected a function call, like sort() or take(3).",
+                    arrow.span,
+                ));
+            }
+            left = right;
+        }
+        Ok(left)
+    }
+
+    fn or_expr(&mut self) -> ParseResult<Expr> {
+        let mut left = self.and_expr()?;
+        while self.is_kw("or") {
+            let op = self.advance();
+            let right = self.and_expr()?;
+            left = binary(BinaryOp::Or, op.span, left, right);
+        }
+        Ok(left)
+    }
+
+    fn and_expr(&mut self) -> ParseResult<Expr> {
+        let mut left = self.not_expr()?;
+        while self.is_kw("and") {
+            let op = self.advance();
+            let right = self.not_expr()?;
+            left = binary(BinaryOp::And, op.span, left, right);
+        }
+        Ok(left)
+    }
+
+    fn not_expr(&mut self) -> ParseResult<Expr> {
+        if self.is_kw("not") {
+            let op = self.advance();
+            let operand = self.not_expr()?;
+            return Ok(Expr {
+                kind: ExprKind::Unary { op: UnaryOp::Not, operand: Box::new(operand) },
+                span: op.span,
+            });
+        }
+        self.comparison()
+    }
+
+    fn comparison(&mut self) -> ParseResult<Expr> {
+        let mut left = self.range()?;
+        while let Some(op) = self.binary_op(&["==", "!=", "<=", ">=", "<", ">"]) {
+            // Inside a tag, the closing bracket ends the tag.
+            if self.in_tag > 0 && (self.is_sym(TAG_CLOSE) || self.is_sym(TAG_OPEN)) {
+                break;
+            }
+            // `x <digits: 1>` is a tag, not "x is less than ...".
+            if self.at_settings_tag() {
+                break;
+            }
+            let op_token = self.advance();
+            let right = self.range()?;
+            left = binary(op, op_token.span, left, right);
+        }
+        Ok(left)
+    }
+
+    fn range(&mut self) -> ParseResult<Expr> {
+        let start = self.additive()?;
+        if let Some(dots) = self.take_sym("...") {
+            let end = self.additive()?;
+            return Ok(Expr {
+                kind: ExprKind::Range { start: Box::new(start), end: Box::new(end) },
+                span: dots.span,
+            });
+        }
+        Ok(start)
+    }
+
+    fn additive(&mut self) -> ParseResult<Expr> {
+        let mut left = self.term()?;
+        while let Some(op) = self.binary_op(&["+", "-"]) {
+            let op_token = self.advance();
+            let right = self.term()?;
+            left = binary(op, op_token.span, left, right);
+        }
+        Ok(left)
+    }
+
+    fn term(&mut self) -> ParseResult<Expr> {
+        let mut left = self.unary()?;
+        while let Some(op) = self.binary_op(&["*", "/", "%"]) {
+            let op_token = self.advance();
+            let right = self.unary()?;
+            left = binary(op, op_token.span, left, right);
+        }
+        Ok(left)
+    }
+
+    /// If the next token is one of `symbols`, the operator it stands for.
+    fn binary_op(&self, symbols: &[&str]) -> Option<BinaryOp> {
+        symbols.iter().find(|s| self.is_sym(s)).and_then(|s| BinaryOp::from_symbol(s))
+    }
+
+    fn unary(&mut self) -> ParseResult<Expr> {
+        if let Some(minus) = self.take_sym("-") {
+            let operand = self.unary()?;
+            return Ok(Expr {
+                kind: ExprKind::Unary { op: UnaryOp::Negative, operand: Box::new(operand) },
+                span: minus.span,
+            });
+        }
+        self.postfix()
+    }
+
+    /// Whatever follows a value: calls, indexing, `.name` and settings tags.
+    fn postfix(&mut self) -> ParseResult<Expr> {
+        let mut node = self.primary()?;
+        loop {
+            let span = node.span;
+            let is_call = matches!(node.kind, ExprKind::Call { .. });
+            if self.at_settings_tag() && (is_call || !self.in_text_slot) {
+                let tag_span = self.peek().span;
+                let settings = self.settings_tag()?;
+                node = Expr { kind: ExprKind::Tagged { expr: Box::new(node), settings }, span: tag_span };
+            } else if self.is_sym("(") {
+                let args = self.comma_list(")", "to close the call")?;
+                node = Expr { kind: ExprKind::Call { func: Box::new(node), args }, span };
+            } else if let Some(bracket) = self.take_sym("[") {
+                let index = self.outside_tag(|p| p.expression())?;
+                self.expect_sym("]", "to close the [")?;
+                node = Expr {
+                    kind: ExprKind::Index { target: Box::new(node), index: Box::new(index) },
+                    span: bracket.span,
+                };
+            } else if self.take_sym(".").is_some() {
+                let name = self.expect_name("after the dot")?;
+                let span = name.span;
+                node = Expr { kind: ExprKind::Field { target: Box::new(node), name }, span };
+            } else {
+                return Ok(node);
+            }
+        }
+    }
+
+    /// Items between brackets, separated by commas. A trailing comma is fine.
+    fn comma_list(&mut self, close: &str, where_text: &str) -> ParseResult<Vec<Expr>> {
+        self.advance(); // the opening bracket
+        self.outside_tag(|p| {
+            let mut items = Vec::new();
+            while !p.is_sym(close) {
+                items.push(p.expression()?);
+                if p.take_sym(",").is_none() {
+                    break;
+                }
+            }
+            p.expect_sym(close, where_text)?;
+            Ok(items)
+        })
+    }
+
+    /// Is the next thing a settings tag like `<order: high_first>`?
+    ///
+    /// `<` also means "less than", so we look a few tokens ahead: a tag is
+    /// the opening bracket, a name, a colon, then the start of a value. In
+    /// `if a < b:` the colon is followed by the end of the line instead.
+    fn at_settings_tag(&self) -> bool {
+        if !self.is_sym(TAG_OPEN) || !self.peek_ahead(1).is_name() || !self.peek_ahead(2).is_symbol(":") {
+            return false;
+        }
+        match &self.peek_ahead(3).kind {
+            TokenKind::Name(_) | TokenKind::Whole(_) | TokenKind::Decimal(_) | TokenKind::Text(_) => true,
+            TokenKind::Keyword(word) => matches!(*word, "true" | "false" | "nothing" | "fn" | "not"),
+            TokenKind::Symbol(symbol) => matches!(*symbol, "-" | "(" | "["),
+            _ => false,
+        }
+    }
+
+    /// `<name: value, name: value>`
+    fn settings_tag(&mut self) -> ParseResult<Vec<Setting>> {
+        self.advance(); // the opening bracket
+        self.in_tag += 1;
+        let mut settings: Vec<Setting> = Vec::new();
+        loop {
+            let name = self.expect_name("for a setting name")?;
+            if settings.iter().any(|s| s.name.text == name.text) {
+                return Err(RoveError::new(
+                    format!("the setting \"{}\" is given twice in this tag.", name.text),
+                    name.span,
+                )
+                .with_fix("keep just one of them."));
+            }
+            self.expect_sym(":", &format!("after the setting name {}", name.text))?;
+
+            // A lone word like `high_first` is a choice, not a variable.
+            let token = self.peek().clone();
+            let word = match &token.kind {
+                TokenKind::Name(word) => Some(word.clone()),
+                TokenKind::Keyword("nothing") => Some("nothing".to_string()),
+                _ => None,
+            };
+            let next = self.peek_ahead(1);
+            let value = match word {
+                Some(word) if next.is_symbol(",") || next.is_symbol(TAG_CLOSE) => {
+                    self.advance();
+                    Expr { kind: ExprKind::Word(word), span: token.span }
+                }
+                _ => self.or_expr()?,
+            };
+
+            settings.push(Setting { name, value });
+            if self.take_sym(",").is_none() {
+                break;
+            }
+        }
+        self.in_tag -= 1;
+        self.expect_sym(TAG_CLOSE, "to close the settings tag")?;
+        Ok(settings)
+    }
+
+    fn primary(&mut self) -> ParseResult<Expr> {
+        let token = self.peek().clone();
+        let span = token.span;
+        let kind = match &token.kind {
+            TokenKind::Whole(n) => ExprKind::Whole(*n),
+            TokenKind::Decimal(n) => ExprKind::Decimal(*n),
+            TokenKind::Text(raw) => {
+                self.advance();
+                return self.text(raw, span);
+            }
+            TokenKind::Keyword("true") => ExprKind::Bool(true),
+            TokenKind::Keyword("false") => ExprKind::Bool(false),
+            TokenKind::Keyword("nothing") => ExprKind::Nothing,
+            TokenKind::Keyword("fn") => {
+                self.advance();
+                let params = self.parameters()?;
+                self.expect_sym("=", "after the parameters, like fn(x) = x * 2")?;
+                let body = self.expression()?;
+                return Ok(Expr { kind: ExprKind::Lambda { params, body: Box::new(body) }, span });
+            }
+            TokenKind::Name(name) => ExprKind::Name(name.clone()),
+            TokenKind::Symbol("(") => {
+                self.advance();
+                let inner = self.outside_tag(|p| p.expression())?;
+                self.expect_sym(")", "to close the (")?;
+                return Ok(inner);
+            }
+            TokenKind::Symbol("[") => {
+                let items = self.comma_list("]", "to close the list")?;
+                return Ok(Expr { kind: ExprKind::List(items), span });
+            }
+            _ => {
+                return Err(
+                    self.error_here(format!("I expected a value here, but found {}.", token.describe()))
+                )
+            }
+        };
+        self.advance();
+        Ok(Expr { kind, span })
+    }
+}
+
+fn binary(op: BinaryOp, span: Span, left: Expr, right: Expr) -> Expr {
+    Expr { kind: ExprKind::Binary { op, left: Box::new(left), right: Box::new(right) }, span }
+}
+
+/// For pipelines: make `value` the first argument of the call in `target`.
+/// Hands `value` back if `target` isn't a call.
+fn put_first_argument(target: &mut Expr, value: Expr) -> Result<(), Expr> {
+    match &mut target.kind {
+        ExprKind::Call { args, .. } => {
+            args.insert(0, value);
+            Ok(())
+        }
+        ExprKind::Tagged { expr, .. } => put_first_argument(expr, value),
+        _ => Err(value),
+    }
+}
+
+#[cfg(test)]
+mod tests;

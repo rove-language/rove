@@ -13,6 +13,7 @@
 pub mod ast;
 pub mod error;
 pub mod lexer;
+pub mod parser;
 pub mod show;
 pub mod span;
 pub mod tags;
@@ -21,3 +22,9 @@ pub mod token;
 pub use ast::Program;
 pub use error::RoveError;
 pub use span::Span;
+
+/// Read a whole Rove program.
+pub fn read(source: &str) -> Result<Program, RoveError> {
+    let tokens = lexer::tokenize(source)?;
+    parser::parse(tokens)
+}
