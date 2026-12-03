@@ -402,15 +402,24 @@ function mangle(source, seed) {
 function run(cmd, cmdArgs, cwd, limit) {
   return new Promise((done) => {
     const child = spawn(cmd, cmdArgs, { cwd, stdio: ["pipe", "pipe", "pipe"] });
-    let text = "";
+    // Bytes, put together at the end (a character can be split between
+    // two pieces), and at most a megabyte of them, cut the same way
+    // whichever way the program ran.
+    const pieces = [];
+    let size = 0;
     let timedOut = false;
-    child.stdout.on("data", (d) => { if (text.length < 1e6) text += d; });
-    child.stderr.on("data", (d) => { if (text.length < 1e6) text += d; });
+    const keep = (d) => {
+      if (size < 1e6) pieces.push(d);
+      size += d.length;
+    };
+    child.stdout.on("data", keep);
+    child.stderr.on("data", keep);
     child.stdin.on("error", () => {});
     child.stdin.end("");
     const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, limit);
     child.on("close", (code, signal) => {
       clearTimeout(timer);
+      const text = Buffer.concat(pieces).subarray(0, 1e6).toString("utf8");
       done({ text, code, signal, timedOut });
     });
   });
