@@ -478,6 +478,16 @@ async function tryMangled(seed, programs) {
       const check = await run(process.execPath, ["--check", "main.cjs"], dir, 20000);
       if (check.code !== 0) bad = "rove js: the JavaScript doesn't parse";
       if (!bad) bad = trouble(await run(rove, ["build", "main.rv", "-o", "main"], dir, 60000), "rove build");
+      // Programs that don't reach outside themselves must also print the
+      // same both ways.
+      if (!bad && fs.existsSync(path.join(dir, "main")) && !/\buse (random|time|system|files|net|js|process|c)\b|^\s*c fn\b/m.test(source)) {
+        const c = await run(path.join(dir, "main"), [], dir, 10000);
+        const j = await run(process.execPath, ["main.cjs"], dir, 10000);
+        if (c.timedOut && j.timedOut) return "ran on";
+        bad = trouble(c, "C") || trouble(j, "JavaScript");
+        if (!bad && (c.text !== j.text || (c.code === 0) !== (j.code === 0)))
+          return save("mangle", seed, source, "C and JavaScript differ", `--- C (exit ${c.code})\n${c.text}\n--- JavaScript (exit ${j.code})\n${j.text}`);
+      }
     } else if (!bad && !/^(Error|Stopped)/m.test(js.text)) {
       bad = "rove js: failed without an error report";
     }
