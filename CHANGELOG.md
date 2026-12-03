@@ -46,3 +46,11 @@ change the language.
 
 ### Thanks
 Everyone who tried Rove early and reported what confused them.
+
+- A `#` inside a quoted text inside `{ }`, like `"{join(["#1"])}"`, is
+  now just a character; it used to be refused as a comment.
+- Web builds: `input()` asks the page for a line when the page gives a
+  way (the playground's answers box).
+- `tests/three_ways.js` and `tests/fuzz.js`: compare C, JavaScript and
+  WebAssembly on every program, and throw random programs at the
+  compiler.
