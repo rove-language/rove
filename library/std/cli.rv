@@ -219,9 +219,16 @@ fn show(markup):
 
 # ---- Messages ----
 
+# Print a line with a green ✓ in front.
 fn success(message) = print(paint("✓", "bold green") + " {message}")
+
+# Print a line with a red ✗ in front.
 fn failure(message) = print(paint("✗", "bold red") + " {message}")
+
+# Print a line with a yellow ! in front.
 fn warning(message) = print(paint("!", "bold yellow") + " {message}")
+
+# Print a line with a blue • in front.
 fn info(message) = print(paint("•", "bold blue") + " {message}")
 
 # ---- Lines, boxes, tables and bars ----
@@ -316,6 +323,7 @@ fn is_number(value):
 # a pipe, a log) the passing statuses are left out, and only status_done's
 # line is printed, so logs stay clean.
 
+# Show a status line that replaces itself each time (only in a terminal). End it with `status_done`.
 fn status(markup):
     if system.is_terminal():
         print("\r" + ESC + "2K" + render(markup)) <end: nothing>

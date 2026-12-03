@@ -367,9 +367,11 @@ fn write_response(connection, response):
 fn request(method, url, body = "", headers = {}) <seconds: number = 30>:
     return fetch(method, url, body, headers, settings.seconds)
 
+# Fetch an address: `ok(response)` or `err(why)`. `<seconds: 30>` is the most to wait.
 fn get(url, headers = {}) <seconds: number = 30>:
     return fetch("GET", url, "", headers, settings.seconds)
 
+# Send a body to an address: `ok(response)` or `err(why)`. `<seconds: 30>` is the most to wait.
 fn post(url, body, headers = {}) <seconds: number = 30>:
     return fetch("POST", url, body, headers, settings.seconds)
 
