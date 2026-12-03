@@ -77,8 +77,8 @@ impl Parser {
                         return Err(RoveError::new("there's nothing inside these { }.", here(close - i + 1))
                             .with_fix("put a value inside, like {name}"));
                     }
-                    if let Some(hash) = inner.find('#') {
-                        let at = col + 1 + inner[..hash].chars().count();
+                    if let Some(hash) = comment_in(&inner) {
+                        let at = col + 1 + hash;
                         return Err(RoveError::new(
                             "# starts a comment, so it can't go inside { }.",
                             Span::new(span.line, at, 1),
@@ -162,4 +162,24 @@ impl Parser {
         };
         Ok(TextPart::Slot { expr, format })
     }
+}
+
+/// Where a # that would start a comment is, in the code inside { }
+/// (counted in characters): one inside a quoted text, like {"#{n}"},
+/// is only a character of that text.
+fn comment_in(code: &str) -> Option<usize> {
+    let mut in_text = false;
+    let mut escaped = false;
+    for (at, c) in code.chars().enumerate() {
+        if escaped {
+            escaped = false;
+        } else if in_text && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            in_text = !in_text;
+        } else if c == '#' && !in_text {
+            return Some(at);
+        }
+    }
+    None
 }

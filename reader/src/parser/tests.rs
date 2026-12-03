@@ -325,6 +325,8 @@ fn a_default_before_a_required_parameter() {
 fn a_comment_inside_a_slot() {
     let err = error("print(\"{a # b}\")").message;
     assert!(err.contains("# starts a comment"), "{err}");
+    // A # in a text inside the { } is only a character.
+    assert_eq!(shown("print(\"{join([\"#1\"])}\")"), "print(\"{join([\"#1\"])}\")\n");
 }
 
 #[test]
