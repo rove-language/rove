@@ -22,6 +22,9 @@
 
 mod c;
 mod captures;
+mod js;
+
+pub use js::{js_string, translate_all_js, Problem as JsProblem};
 
 use std::collections::HashMap;
 

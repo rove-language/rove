@@ -37,9 +37,12 @@ const USAGE: &str = "Rove
   rove test FILE.rv NAME       only the tests with NAME in their name, or in a section like '<setup>'
   rove test docs/              run every Rove example in the .md pages there, and check its output
   rove test PAGE.md --fix      the same, and rewrite output blocks that differ
+  rove test --js [...]         the same, with every program run as JavaScript
   rove check FILE.rv           look for mistakes without running anything
   rove settings [NAME]         list the built-ins, or the settings of one, like: rove settings sort
   rove c FILE.rv               show the C code Rove turns a program into
+  rove js FILE.rv              show the JavaScript Rove turns a program into
+  rove run --js FILE.rv        run a program as JavaScript, with node
   rove time FILE.rv            run, then show how long each named section like <setup> took
   rove add NAME or FOLDER      add a package to this project (--update to replace it; rove add on its own lists them)
 
@@ -89,6 +92,9 @@ fn rove() -> ExitCode {
             print!("{USAGE}");
             Ok(ExitCode::SUCCESS)
         }
+        "run" if rest.first().is_some_and(|a| a == "--js") => {
+            need_file(&rest[1..], "run --js").and_then(|file| run_js(&file, &rest[2..]))
+        }
         "run" => need_file(rest, "run").and_then(|file| run(&file, &rest[1..])),
         "time" => need_file(rest, "time").and_then(|file| {
             std::env::set_var("ROVE_TIME", "1");
@@ -96,9 +102,15 @@ fn rove() -> ExitCode {
         }),
         "build" => build(rest),
         "web" => web::serve(rest),
+        "test" if rest.iter().any(|a| a == "--js") => {
+            std::env::set_var("ROVE_JS", "1");
+            let rest: Vec<String> = rest.iter().filter(|a| *a != "--js").cloned().collect();
+            Ok(test::run_tests(&rest))
+        }
         "test" => Ok(test::run_tests(rest)),
         "check" => need_file(rest, "check").and_then(|file| check(&file)),
         "c" => need_file(rest, "c").and_then(|file| show_c(&file)),
+        "js" => need_file(rest, "js").and_then(|file| show_js(&file)),
         "add" => add::add(rest),
         "settings" => Ok(settings::show(rest.first().map(String::as_str))),
         file if file.ends_with(".rv") => run(Path::new(file), rest),
@@ -121,6 +133,10 @@ fn need_file(args: &[String], command: &str) -> Result<PathBuf, Failure> {
 }
 
 fn run(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure> {
+    // `rove test --js` runs everything as JavaScript, examples in pages too.
+    if std::env::var_os("ROVE_JS").is_some() {
+        return run_js(path, program_args);
+    }
     let source = compile::load(path)?;
     let program = compile::cached_program(&source)?;
     let status = Command::new(&program.path)
@@ -128,6 +144,25 @@ fn run(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure> {
         .status()
         .map_err(|e| Failure::Other(format!("Error: couldn't start the program: {e}")))?;
     Ok(exit_code(status, program.calls_c))
+}
+
+/// `rove run --js`: the program as JavaScript, run with node. The output
+/// is the same as `rove run`'s; this is how the two are compared.
+pub fn run_js(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure> {
+    let source = compile::load(path)?;
+    let js = compile::to_js(&source)?;
+    let node = compile::node()?;
+    let dir = std::env::temp_dir().join(format!("rove-js-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| Failure::Other(format!("Error: couldn't make {}: {e}", dir.display())))?;
+    let file = dir.join(format!("{}.cjs", compile::stem(path)));
+    std::fs::write(&file, js).map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", file.display())))?;
+    let status = Command::new(node)
+        .arg(&file)
+        .args(program_args)
+        .status()
+        .map_err(|e| Failure::Other(format!("Error: couldn't start node: {e}")));
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(exit_code(status?, false))
 }
 
 /// What to say when the program was stopped by the system rather than
@@ -235,6 +270,12 @@ fn check(path: &Path) -> Result<ExitCode, Failure> {
     let source = compile::load(path)?;
     compile::to_c(&source)?;
     println!("No mistakes found in {}.", source.filename);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn show_js(path: &Path) -> Result<ExitCode, Failure> {
+    let source = compile::load(path)?;
+    print!("{}", compile::to_js(&source)?);
     Ok(ExitCode::SUCCESS)
 }
 

@@ -23,6 +23,10 @@ pub use catalog::{
 /// The C side of the library, pasted in front of every translated program.
 pub const RUNTIME_C: &str = include_str!("../runtime/rove.c");
 
+/// The JavaScript side: the same runtime for programs built as JavaScript
+/// (`rove run --js`, and web pages).
+pub const RUNTIME_JS: &str = include_str!("../runtime/rove.js");
+
 /// The standard library written in Rove: `(name, source)`. Each is a
 /// library like any other, built into the `rove` command so there's
 /// nothing to install. Read them to see how they work.

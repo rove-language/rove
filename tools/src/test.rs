@@ -204,6 +204,9 @@ fn output_of(file: &Path, testing: Option<&str>) -> (String, bool) {
         Ok(source) => source,
         Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return (text + "\n", false),
     };
+    if std::env::var_os("ROVE_JS").is_some() {
+        return js_output_of(file, &source, testing);
+    }
     let program = match compile::cached_program(&source) {
         Ok(program) => program,
         Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return (text + "\n", false),
@@ -226,4 +229,32 @@ fn output_of(file: &Path, testing: Option<&str>) -> (String, bool) {
         }
         Err(e) => (format!("Error: couldn't start the program: {e}\n"), true),
     }
+}
+
+/// The same as output_of, with the program built as JavaScript and run by node.
+fn js_output_of(file: &Path, source: &compile::Source, testing: Option<&str>) -> (String, bool) {
+    let js = match compile::to_js(source).and_then(|js| compile::node().map(|node| (js, node))) {
+        Ok(both) => both,
+        Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return (text + "\n", false),
+    };
+    let (js, node) = js;
+    let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let temp = std::env::temp_dir().join(format!("rove-js-test-{}-{}.cjs", std::process::id(), compile::stem(file)));
+    if let Err(e) = std::fs::write(&temp, js) {
+        return (format!("Error: couldn't write {}: {e}\n", temp.display()), false);
+    }
+    let mut command = Command::new(node);
+    command.arg(&temp).current_dir(dir).stdin(Stdio::null());
+    if let Some(only) = testing {
+        command.env("ROVE_TESTING", "1").env("ROVE_TEST_ONLY", only);
+    }
+    let result = match command.output() {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (text, true)
+        }
+        Err(e) => (format!("Error: couldn't start node: {e}\n"), true),
+    };
+    let _ = std::fs::remove_file(&temp);
+    result
 }

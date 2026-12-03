@@ -94,6 +94,44 @@ pub fn to_c(source: &Source) -> Result<String, Failure> {
     Ok(folders + &rove_translator::translate_all(&units))
 }
 
+/// Read, check, resolve settings and translate to JavaScript: the program
+/// and every library it uses, as one file that runs under node or in a page.
+pub fn to_js(source: &Source) -> Result<String, Failure> {
+    let main =
+        Source { path: source.path.clone(), filename: source.filename.clone(), text: source.text.clone() };
+    let loaded = crate::load::load_all(main)?;
+    let units: Vec<rove_translator::Unit> = loaded
+        .iter()
+        .map(|l| rove_translator::Unit {
+            program: &l.program,
+            checked: &l.checked,
+            resolved: &l.resolved,
+            filename: l.source.filename.clone(),
+            source: &l.source.text,
+            module: l.module.clone(),
+            uses: l.uses.clone(),
+        })
+        .collect();
+    rove_translator::translate_all_js(&units).map_err(|p| {
+        let file = &loaded[p.file].source;
+        let error = rove_reader::RoveError::new(p.message, p.span).with_fix(p.fix);
+        Failure::Rove(error.report(&file.filename, &file.text))
+    })
+}
+
+/// node, which runs programs built as JavaScript.
+pub fn node() -> Result<String, Failure> {
+    let node = env::var("ROVE_NODE").unwrap_or_else(|_| "node".into());
+    match Command::new(&node).arg("--version").output() {
+        Ok(out) if out.status.success() => Ok(node),
+        _ => Err(Failure::Other(
+            "Error: running a program as JavaScript needs node, and I couldn't find it.\n\n  \
+             Fix: install Node.js from https://nodejs.org, or set ROVE_NODE to where it is."
+                .into(),
+        )),
+    }
+}
+
 /// What `use c` lines asked for, from the marks the translator leaves in
 /// the C: folders to look for headers in, and libraries to link.
 fn c_marks(c_code: &str) -> (Vec<String>, Vec<String>) {

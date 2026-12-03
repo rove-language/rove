@@ -1,0 +1,3169 @@
+// The Rove runtime for JavaScript: what a Rove program built for the web
+// (or run with `rove run --js`) runs on.
+//
+// It is the C runtime (rove.c) written again in JavaScript, so a program
+// prints the same things and stops with the same reports either way.
+//
+// Values
+//   nothing is null, true/false are booleans, text is a string, whole
+//   numbers are BigInts (so they work up to 9223372036854775807 exactly,
+//   as in C) and decimals are plain numbers. Lists, dictionaries, results,
+//   records and functions are the classes below.
+//
+// Errors
+//   Anything that goes wrong calls rv_stop(), which throws. The top of the
+//   program catches it and prints the "Stopped:" report; attempt(...)
+//   catches it and gives back err(message).
+
+"use strict";
+
+const RV_MAX = 9223372036854775807n;
+const RV_MIN = -9223372036854775808n;
+
+class RvList {
+    constructor(items) {
+        this.items = items;
+        this.locked = false;
+    }
+}
+
+// A dictionary keeps its keys in the order they were added. `map` goes
+// from a key's tag (see rv_key_tag) to [key, value].
+class RvDict {
+    constructor() {
+        this.map = new Map();
+        this.locked = false;
+    }
+}
+
+class RvResult {
+    constructor(ok, value) {
+        this.ok = ok;
+        this.value = value;
+    }
+}
+
+class RvFunc {
+    constructor(code, name, param_names, nparams, nrequired, builtin) {
+        this.code = code; // (argv, settings) => value
+        this.name = name;
+        this.param_names = param_names;
+        this.nparams = nparams; // -1: any number
+        this.nrequired = nrequired;
+        this.builtin = builtin;
+    }
+}
+
+// A `type` written in Rove: kinds are "any", "number", "text", "bool",
+// "list", "dict", "function" or another RvType.
+class RvType {
+    constructor(name, described, fields, kinds) {
+        this.name = name;
+        this.described = described;
+        this.fields = fields;
+        this.kinds = kinds;
+    }
+}
+
+class RvRecord {
+    constructor(type, fields) {
+        this.type = type;
+        this.fields = fields;
+        this.locked = false;
+    }
+}
+
+// Something from JavaScript that can't be copied into Rove, like a canvas.
+class RvHandle {
+    constructor(object) {
+        this.object = object;
+    }
+}
+
+// Thrown by rv_stop.
+class RvStop {
+    constructor(message, w, fix) {
+        this.message = message;
+        this.w = w;
+        this.fix = fix;
+    }
+}
+
+// Thrown when an expect fails, back to its test block.
+class RvTestFail {}
+
+// Thrown by system.exit.
+class RvExit {
+    constructor(code) {
+        this.code = code;
+    }
+}
+
+const RV_NOWHERE = [0, 0, 0, 0];
+
+const rv_is_whole = (v) => typeof v === "bigint";
+const rv_is_decimal = (v) => typeof v === "number";
+const rv_is_number = (v) => typeof v === "bigint" || typeof v === "number";
+const rv_is_text = (v) => typeof v === "string";
+const rv_as_double = (v) => (typeof v === "bigint" ? Number(v) : v);
+
+// ------------------------------------------------------------ output
+
+// Where printing goes: the terminal under node, or the page's own function.
+const rv_node = typeof process !== "undefined" && process.versions && process.versions.node && typeof window === "undefined";
+let rv_fs = null;
+if (rv_node) {
+    try {
+        rv_fs = require("fs");
+    } catch (e) {
+        rv_fs = null;
+    }
+}
+
+let rv_out_chunks = [];
+let rv_out_size = 0;
+let rv_page_out = null; // set by the page: (text) => void
+let rv_page_err = null;
+
+function rv_flush() {
+    if (!rv_out_chunks.length) return;
+    const text = rv_out_chunks.join("");
+    rv_out_chunks = [];
+    rv_out_size = 0;
+    rv_write_fd(1, text);
+}
+
+function rv_write_fd(fd, text) {
+    if (rv_page_out) {
+        (fd === 1 ? rv_page_out : rv_page_err || rv_page_out)(text);
+    } else if (rv_fs) {
+        const bytes = Buffer.from(text, "utf8");
+        let done = 0;
+        while (done < bytes.length) {
+            try {
+                done += rv_fs.writeSync(fd, bytes, done, bytes.length - done);
+            } catch (e) {
+                if (e.code !== "EAGAIN") throw e;
+            }
+        }
+    } else if (fd === 1) {
+        console.log(text.replace(/\n$/, ""));
+    } else {
+        console.error(text.replace(/\n$/, ""));
+    }
+}
+
+function rv_err_write(text) {
+    rv_flush();
+    rv_write_fd(2, text);
+}
+
+// Everything the program prints goes through here.
+function rv_out(text) {
+    if (rv_testing) {
+        if (rv_in_test) rv_test_held += text;
+        return;
+    }
+    rv_out_chunks.push(text);
+    rv_out_size += text.length;
+    if (rv_out_size > 65536) rv_flush();
+}
+
+// What tests print themselves: straight out.
+function rv_test_print(text) {
+    rv_out_chunks.push(text);
+    rv_out_size += text.length;
+}
+
+// ------------------------------------------------------------ the source files
+
+let rv_files = [];
+let rv_depth = 0;
+const RV_MAX_DEPTH = 100000;
+let rv_calls = []; // [where, name] of each function running now, innermost last
+
+// ------------------------------------------------------------ sections
+
+class RvSection {
+    constructor(name, file, line) {
+        this.name = name;
+        this.file = file;
+        this.line = line;
+        this.total = 0;
+        this.started = 0;
+        this.calls = 0;
+        this.active = 0;
+        this.seen = false;
+    }
+}
+
+let rv_sections_seen = [];
+let rv_section_stack = [];
+const rv_clock_start = typeof performance !== "undefined" ? performance.now() : Date.now();
+const rv_now = () => (typeof performance !== "undefined" ? performance.now() : Date.now()) / 1000;
+
+function rv_section_enter(s) {
+    if (!s.seen) {
+        s.seen = true;
+        rv_sections_seen.unshift(s);
+    }
+    s.calls++;
+    if (s.active++ === 0) s.started = rv_now();
+    rv_section_stack.push(s);
+}
+
+function rv_section_leave(s) {
+    if (--s.active === 0) s.total += rv_now() - s.started;
+    if (rv_section_stack.length) rv_section_stack.pop();
+}
+
+function rv_print_times() {
+    rv_flush();
+    let out = "\nTime in each section:\n";
+    if (!rv_sections_seen.length) {
+        out += "  (no sections ran; name a part of the program like <setup>: to time it)\n";
+        rv_err_write(out);
+        return;
+    }
+    for (const s of rv_sections_seen) if (s.active) s.total += rv_now() - s.started;
+    const all = rv_sections_seen.slice();
+    for (let a = 1; a < all.length; a++)
+        for (let b = a; b > 0 && all[b].total > all[b - 1].total; b--) [all[b], all[b - 1]] = [all[b - 1], all[b]];
+    for (const s of all)
+        out += `  ${s.name.padEnd(24)} ${(s.total * 1000).toFixed(3).padStart(10)} ms  ${String(s.calls).padStart(8)} run${s.calls === 1 ? " " : "s"}  (line ${s.line})\n`;
+    rv_err_write(out);
+}
+
+// Where each call into a library was made, innermost last.
+let rv_library_calls = [];
+
+function rv_library_call(w) {
+    rv_library_calls.push(w);
+}
+function rv_library_return() {
+    rv_library_calls.pop();
+}
+
+function rv_is_standard(w) {
+    return w[1] > 0 && w[0] < rv_files.length && rv_files[w[0]].name.includes("(standard library)");
+}
+
+// A report about something inside the standard library points at the line
+// of your program that called it, which is the line you can change.
+function rv_your_line(w) {
+    if (!rv_is_standard(w)) return w;
+    for (let i = rv_library_calls.length - 1; i >= 0; i--)
+        if (!rv_is_standard(rv_library_calls[i])) return rv_library_calls[i];
+    return w;
+}
+
+function rv_report(label, w, message, pointer, fix) {
+    let out = `${label}: ${message}\n`;
+    const inside = w;
+    w = rv_your_line(w);
+    if (w[1] > 0 && w[0] < rv_files.length) {
+        const file = rv_files[w[0]];
+        if (rv_section_stack.length)
+            out += `  --> ${file.name}, line ${w[1]}, in ${rv_section_stack[rv_section_stack.length - 1].name}\n`;
+        else out += `  --> ${file.name}, line ${w[1]}\n`;
+        if (w[1] <= file.lines.length) {
+            const num = String(w[1]);
+            const pad = " ".repeat(num.length);
+            const code = file.lines[w[1] - 1].replace(/[ \t\r]+$/, "");
+            out += ` ${pad} |\n`;
+            out += ` ${num} | ${code}\n`;
+            out += ` ${pad} | ${" ".repeat(Math.max(w[2] - 1, 0))}${"^".repeat(w[3] > 0 ? w[3] : 1)}`;
+            if (pointer) out += ` ${pointer}`;
+            out += "\n";
+        }
+        if (inside[0] !== w[0] || inside[1] !== w[1]) {
+            out += `  (it stopped inside ${rv_files[inside[0]].name}, line ${inside[1]})\n`;
+        } else if (rv_library_calls.length > 0 && !rv_is_standard(w)) {
+            const top = Math.min(rv_library_calls.length, 256);
+            for (let i = top - 1; i >= 0 && i >= top - 5; i--) {
+                const from = rv_library_calls[i];
+                if (!rv_is_standard(from) && from[0] < rv_files.length)
+                    out += `  called from ${rv_files[from[0]].name}, line ${from[1]}\n`;
+            }
+        }
+    }
+    if (fix) out += "\n  Fix: " + fix.split("\n").join("\n       ") + "\n";
+    rv_err_write(out);
+}
+
+// ------------------------------------------------------------ tests
+
+let rv_testing = false;
+let rv_test_only = null;
+let rv_in_test = false;
+let rv_tests_passed = 0;
+let rv_tests_failed = 0;
+let rv_test_name = null;
+let rv_test_held = "";
+let rv_test_saved = null;
+
+function rv_test_begin(name) {
+    if (rv_test_only) {
+        if (rv_test_only[0] === "<") {
+            if (!rv_section_stack.some((s) => s.name === rv_test_only)) return false;
+        } else if (!name.includes(rv_test_only)) {
+            return false;
+        }
+    }
+    rv_in_test = true;
+    rv_test_name = name;
+    rv_test_held = "";
+    rv_test_saved = rv_save_state();
+    return true;
+}
+
+function rv_test_pass() {
+    rv_in_test = false;
+    rv_tests_passed++;
+    rv_test_print(`ok      ${rv_test_name}\n`);
+}
+
+function rv_test_fail(why, w) {
+    rv_in_test = false;
+    rv_tests_failed++;
+    let out = `FAILED  ${rv_test_name}\n`;
+    out += "        " + why.split("\n").join("\n        ") + "\n";
+    w = rv_your_line(w);
+    if (w[1] > 0 && w[0] < rv_files.length) out += `        --> ${rv_files[w[0]].name}, line ${w[1]}\n`;
+    if (rv_test_held.length) {
+        out += "        It printed:\n";
+        const held = rv_test_held;
+        for (let i = 0; i < held.length; i++) {
+            if (i === 0 || held[i - 1] === "\n") out += "          ";
+            out += held[i];
+        }
+        if (held[held.length - 1] !== "\n") out += "\n";
+    }
+    rv_test_print(out);
+    rv_restore_state(rv_test_saved);
+    throw new RvTestFail();
+}
+
+// A test block: runs body, catching a failed expect or a stop.
+function rv_test(name, body) {
+    if (!rv_testing || !rv_test_begin(name)) return;
+    try {
+        body();
+        rv_test_pass();
+    } catch (e) {
+        if (e instanceof RvTestFail) return;
+        const stop = rv_as_stop(e);
+        if (!stop) throw e;
+        try {
+            rv_test_fail(`it stopped: ${stop.message}`, stop.w);
+        } catch (f) {
+            if (!(f instanceof RvTestFail)) throw f;
+        }
+    }
+}
+
+function rv_expect_compare_failed(code, left_text, left, right_text, right, w) {
+    let why = `expected ${code}`;
+    if (left_text) why += `\n  ${left_text} is ${rv_brief(left)}`;
+    if (right_text) why += `\n  ${right_text} is ${rv_brief(right)}`;
+    rv_test_fail(why, w);
+}
+
+function rv_expect_check(code, value, w) {
+    if (typeof value !== "boolean")
+        rv_test_fail(`expect needs true or false, but ${code} is ${rv_type_name(value)}`, w);
+    if (value) return;
+    if (code === "false") rv_test_fail("expect false always fails", w);
+    rv_test_fail(`expected ${code}, but it was false`, w);
+}
+
+// ------------------------------------------------------------ stopping
+
+function rv_save_state() {
+    return {
+        depth: rv_depth,
+        calls: rv_calls.length,
+        sections: rv_section_stack.length,
+        library: rv_library_calls.length,
+    };
+}
+
+function rv_restore_state(s) {
+    rv_depth = s.depth;
+    rv_calls.length = s.calls;
+    rv_section_stack.length = s.sections;
+    rv_library_calls.length = s.library;
+}
+
+// Stop the program with a report. `fix` may be null.
+function rv_stop(w, fix, message) {
+    throw new RvStop(message, w, fix);
+}
+
+// A stop, or JavaScript running out of room for calls (a function that
+// calls itself forever), as a stop. Anything else is a mistake in Rove
+// itself and is left alone.
+function rv_as_stop(e) {
+    if (e instanceof RvStop) return e;
+    if (e instanceof RangeError && /call stack/i.test(e.message)) return rv_too_deep_stop();
+    return null;
+}
+
+function rv_too_deep_stop() {
+    const [w, name] = rv_calls.length ? rv_calls[rv_calls.length - 1] : [RV_NOWHERE, "fn"];
+    rv_depth = 0;
+    const message =
+        name === "fn" ? "a function kept calling itself and never stopped." : `${name} kept calling itself and never stopped.`;
+    const fix =
+        name[0] === "<"
+            ? "make sure the section doesn't run itself, directly or through code it runs."
+            : "make sure it has a way to stop, like:\n    if n == 0:\n        return 0";
+    return new RvStop(message, w, fix);
+}
+
+function rv_type_name(v) {
+    if (v === null || v === undefined) return v === null ? "nothing" : "a value";
+    switch (typeof v) {
+        case "boolean":
+            return "a true/false value";
+        case "bigint":
+        case "number":
+            return "a number";
+        case "string":
+            return "text";
+    }
+    if (v instanceof RvList) return "a list";
+    if (v instanceof RvDict) return "a dictionary";
+    if (v instanceof RvResult) return v.ok ? "an ok(...) result" : "an err(...) result";
+    if (v instanceof RvFunc) return "a function";
+    if (v instanceof RvRecord) return v.type.described;
+    if (v instanceof RvHandle) return "a JavaScript object";
+    return "a value";
+}
+
+// Reading a name before the line that makes it has run.
+function rv_read(v, name, w) {
+    if (v === undefined)
+        rv_stop(
+            w,
+            `make sure the line that makes "${name}" runs before this one.`,
+            `"${name}" hasn't been given a value yet when this line runs.`
+        );
+    return v;
+}
+
+// Every function starts with this. `w` is where its name is written.
+function rv_enter(w, name) {
+    rv_calls.push([w, name]);
+    if (++rv_depth > RV_MAX_DEPTH) throw rv_too_deep_stop();
+}
+function rv_leave() {
+    rv_depth--;
+    rv_calls.pop();
+}
+
+// ------------------------------------------------------------ text
+
+// Rove counts characters, not UTF-16 code units: "héllo😀" has 6.
+const rv_wide = /[\uD800-\uDFFF]/;
+
+function rv_chars(s) {
+    return rv_wide.test(s) ? Array.from(s) : s.split("");
+}
+
+function rv_char_count(s) {
+    if (!rv_wide.test(s)) return s.length;
+    let n = 0;
+    for (const _ of s) n++;
+    return n;
+}
+
+// Text as UTF-8, for counting bytes.
+const rv_utf8 = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+function rv_byte_length(s) {
+    if (!/[^\x00-\x7f]/.test(s)) return s.length;
+    return rv_utf8.encode(s).length;
+}
+
+// Text in the order of its characters' numbers, as C compares UTF-8 bytes.
+function rv_text_order(a, b) {
+    if (!rv_wide.test(a) && !rv_wide.test(b)) return a < b ? -1 : a > b ? 1 : 0;
+    const x = Array.from(a, (c) => c.codePointAt(0));
+    const y = Array.from(b, (c) => c.codePointAt(0));
+    const n = Math.min(x.length, y.length);
+    for (let i = 0; i < n; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+    return x.length > y.length ? 1 : x.length < y.length ? -1 : 0;
+}
+
+// ------------------------------------------------------------ numbers
+
+// C's %.*g: `precision` significant digits, the shorter of the two forms.
+function rv_format_g(d, precision) {
+    if (d === 0) return Object.is(d, -0) ? "-0" : "0";
+    const exp = d.toExponential(precision - 1); // like "1.50e+2"
+    let [mantissa, e] = exp.split("e");
+    const x = Number(e);
+    if (x < -4 || x >= precision) {
+        if (mantissa.includes(".")) mantissa = mantissa.replace(/0+$/, "").replace(/\.$/, "");
+        const sign = x < 0 ? "-" : "+";
+        const digits = String(Math.abs(x)).padStart(2, "0");
+        return `${mantissa}e${sign}${digits}`;
+    }
+    let fixed = d.toFixed(Math.max(precision - 1 - x, 0));
+    if (fixed.includes(".")) fixed = fixed.replace(/0+$/, "").replace(/\.$/, "");
+    return fixed;
+}
+
+// The shortest digits that read back as exactly d (d >= 0), and exp10 so
+// the value is 0.DIGITS x 10^exp10.
+function rv_decimal_digits(d) {
+    const [mantissa, e] = d.toExponential().split("e");
+    let digits = mantissa.replace(".", "");
+    digits = digits.replace(/0+$/, "") || "0";
+    return { digits, exp10: Number(e) + 1 };
+}
+
+// How many digits the shortest form of d has.
+function rv_shortest_precision(d) {
+    return rv_decimal_digits(Math.abs(d)).digits.length;
+}
+
+function rv_whole_text(i) {
+    return i.toString();
+}
+
+// `x` written with exactly `places` digits after the point, rounding half
+// up the way people do (2.675 -> 2.68), on the shortest digits for x.
+function rv_fixed(x, places) {
+    if (places > 300) places = 300;
+    let digits, exp10, negative;
+    if (typeof x === "bigint") {
+        negative = x < 0n;
+        digits = (negative ? -x : x).toString();
+        exp10 = digits.length;
+    } else {
+        if (Number.isNaN(x)) return "nan";
+        if (!Number.isFinite(x)) return x < 0 ? "-infinity" : "infinity";
+        negative = x < 0;
+        ({ digits, exp10 } = rv_decimal_digits(Math.abs(x)));
+        if (digits === "0") exp10 = 1;
+    }
+    places = Number(places);
+    const n = digits.length;
+    const int_len = exp10 > 0 ? exp10 : 1;
+    const total = int_len + places;
+    const offset = exp10 - int_len;
+    const kept = new Array(total + 1);
+    kept[0] = 0;
+    for (let i = 0; i < total; i++) {
+        const src = i + offset;
+        kept[i + 1] = src >= 0 && src < n ? digits.charCodeAt(src) - 48 : 0;
+    }
+    const next = total + offset;
+    if (next >= 0 && next < n && digits.charCodeAt(next) - 48 >= 5) {
+        for (let i = total; i >= 0; i--) {
+            if (kept[i] === 9) kept[i] = 0;
+            else {
+                kept[i]++;
+                break;
+            }
+        }
+    }
+    const whole_len = int_len + 1;
+    let skip = 0;
+    while (skip < whole_len - 1 && kept[skip] === 0) skip++;
+    const all_zero = kept.every((k) => k === 0);
+    let out = negative && !all_zero ? "-" : "";
+    out += kept.slice(skip, whole_len).join("");
+    if (places > 0) out += "." + kept.slice(whole_len).join("");
+    return out;
+}
+
+function rv_show_number(v) {
+    if (typeof v === "bigint") return v.toString();
+    const d = v;
+    if (Number.isNaN(d)) return "nan";
+    if (!Number.isFinite(d)) return d < 0 ? "-infinity" : "infinity";
+    if (d === Math.floor(d) && Math.abs(d) < 1e15) return BigInt(d).toString();
+    if (Math.abs(d) >= 1e15) return rv_format_g(d, rv_shortest_precision(d));
+    // Round to 10 digits after the point, which hides tiny errors like
+    // 0.30000000000000004, then use the shortest digits for that number.
+    const rounded = Number(d.toFixed(10));
+    if (rounded === 0) return "0";
+    const precision = rv_shortest_precision(rounded);
+    const exponent = Math.floor(Math.log10(Math.abs(rounded)));
+    if (exponent >= -4 && exponent < 15) {
+        const decimals = precision - 1 - exponent;
+        return rounded.toFixed(decimals > 0 ? decimals : 0);
+    }
+    return rv_format_g(rounded, precision);
+}
+
+// ------------------------------------------------------------ lists
+
+function rv_list_of(items) {
+    return new RvList(items);
+}
+
+// ------------------------------------------------------------ dictionaries
+
+const RV_LOCKED_FIX = "if it needs to change, make it with var instead of let.";
+
+function rv_check_key(key, w) {
+    const t = typeof key;
+    if (t === "string" || t === "bigint" || t === "number" || t === "boolean" || key === null) return;
+    rv_stop(w, "use text or a number as the key.", `a dictionary's key can't be ${rv_type_name(key)}.`);
+}
+
+// Equal keys get the same tag, so 1 and 1.0 are one key, as 1 == 1.0.
+function rv_key_tag(key) {
+    switch (typeof key) {
+        case "string":
+            return "t" + key;
+        case "bigint":
+            return "n" + key.toString();
+        case "number":
+            if (key === Math.floor(key) && Math.abs(key) < 9.2e18) return "n" + BigInt(key).toString();
+            return "d" + String(key);
+        case "boolean":
+            return key ? "b1" : "b0";
+    }
+    return "z";
+}
+
+function rv_dict_put(d, key, value) {
+    const tag = rv_key_tag(key);
+    const entry = d.map.get(tag);
+    if (entry) entry[1] = value;
+    else d.map.set(tag, [key, value]);
+}
+
+function rv_dict_find(d, key) {
+    return d.map.get(rv_key_tag(key));
+}
+
+// `{"a": 1, "b": 2}`: keys and values side by side.
+function rv_dict_of(pairs, w) {
+    const d = new RvDict();
+    for (let i = 0; i < pairs.length; i += 2) {
+        rv_check_key(pairs[i], w);
+        rv_dict_put(d, pairs[i], pairs[i + 1]);
+    }
+    return d;
+}
+
+function rv_changeable_dict(target, w) {
+    if (target.locked) rv_stop(w, RV_LOCKED_FIX, "this dictionary was made with let, so it can't change.");
+    return target;
+}
+
+function rv_no_key(d, key, w) {
+    if (d.map.size === 0)
+        rv_stop(
+            w,
+            "use .get(key, default) when a key might be missing.",
+            `there's no key ${rv_brief(key)}, because the dictionary is empty.`
+        );
+    let fix = "use .get(key, default) when a key might be missing. The keys are: ";
+    let i = 0;
+    for (const [k] of d.map.values()) {
+        if (i === 8) break;
+        if (i) fix += ", ";
+        fix += rv_brief(k);
+        i++;
+    }
+    if (d.map.size > 8) fix += ", ...";
+    rv_stop(w, fix, `there's no key ${rv_brief(key)} in this dictionary.`);
+}
+
+function rv_dict_get(dict, key, w) {
+    rv_check_key(key, w);
+    const entry = rv_dict_find(dict, key);
+    if (!entry) rv_no_key(dict, key, w);
+    return entry[1];
+}
+
+function rv_dict_remove(dict, key, w) {
+    const d = rv_changeable_dict(dict, w);
+    rv_check_key(key, w);
+    const tag = rv_key_tag(key);
+    if (!d.map.has(tag)) rv_no_key(d, key, w);
+    d.map.delete(tag);
+    return null;
+}
+
+// ------------------------------------------------------------ showing
+
+function rv_show_quoted(s) {
+    let out = '"';
+    for (const ch of s) {
+        const c = ch.codePointAt(0);
+        if (ch === '"') out += '\\"';
+        else if (ch === "\\") out += "\\\\";
+        else if (ch === "\n") out += "\\n";
+        else if (ch === "\t") out += "\\t";
+        else if (ch === "\r") out += "\\r";
+        else if (c < 32 || c === 127) out += `\\u{${c.toString(16)}}`;
+        else out += ch;
+    }
+    return out + '"';
+}
+
+const rv_showing = new Set();
+
+function rv_show_into(parts, v, inside) {
+    if (v === null || v === undefined) {
+        parts.push("nothing");
+        return;
+    }
+    switch (typeof v) {
+        case "boolean":
+            parts.push(v ? "true" : "false");
+            return;
+        case "bigint":
+        case "number":
+            parts.push(rv_show_number(v));
+            return;
+        case "string":
+            parts.push(inside ? rv_show_quoted(v) : v);
+            return;
+    }
+    if (v instanceof RvList) {
+        if (rv_showing.has(v)) {
+            parts.push("[...]");
+            return;
+        }
+        rv_showing.add(v);
+        parts.push("[");
+        const items = v.items;
+        for (let i = 0; i < items.length; i++) {
+            if (i) parts.push(", ");
+            rv_show_into(parts, items[i], true);
+        }
+        parts.push("]");
+        rv_showing.delete(v);
+    } else if (v instanceof RvDict) {
+        if (rv_showing.has(v)) {
+            parts.push("{...}");
+            return;
+        }
+        rv_showing.add(v);
+        parts.push("{");
+        let first = true;
+        for (const [k, value] of v.map.values()) {
+            if (!first) parts.push(", ");
+            first = false;
+            rv_show_into(parts, k, true);
+            parts.push(": ");
+            rv_show_into(parts, value, true);
+        }
+        parts.push("}");
+        rv_showing.delete(v);
+    } else if (v instanceof RvResult) {
+        parts.push(v.ok ? "ok(" : "err(");
+        rv_show_into(parts, v.value, true);
+        parts.push(")");
+    } else if (v instanceof RvRecord) {
+        const t = v.type;
+        if (rv_showing.has(v)) {
+            parts.push(t.name + "(...)");
+            return;
+        }
+        rv_showing.add(v);
+        parts.push(t.name + "(");
+        for (let i = 0; i < t.fields.length; i++) {
+            if (i) parts.push(", ");
+            parts.push(t.fields[i] + ": ");
+            rv_show_into(parts, v.fields[i], true);
+        }
+        parts.push(")");
+        rv_showing.delete(v);
+    } else if (v instanceof RvFunc) {
+        parts.push((v.builtin ? "<built-in " : "<fn ") + v.name + ">");
+    } else if (v instanceof RvHandle) {
+        parts.push("<JavaScript object>");
+    } else {
+        parts.push("nothing");
+    }
+}
+
+function rv_show(v, inside) {
+    if (typeof v === "string" && !inside) return v;
+    if (typeof v === "bigint") return v.toString();
+    const parts = [];
+    rv_show_into(parts, v, inside);
+    return parts.join("");
+}
+
+// A short text for messages: the value as shown inside a list, cut short
+// if it's long (at 57 bytes, as in C).
+function rv_brief(v) {
+    const t = rv_show(v, true);
+    if (rv_byte_length(t) <= 60) return t;
+    let out = "";
+    let bytes = 0;
+    for (const ch of t) {
+        const n = rv_byte_length(ch);
+        if (bytes + n > 57) break;
+        out += ch;
+        bytes += n;
+    }
+    return out + "...";
+}
+
+// ------------------------------------------------------------ arithmetic
+
+function rv_truthy(v) {
+    if (v === null || v === undefined) return false;
+    switch (typeof v) {
+        case "boolean":
+            return v;
+        case "bigint":
+            return v !== 0n;
+        case "number":
+            return v !== 0;
+        case "string":
+            return v.length !== 0;
+    }
+    if (v instanceof RvList) return v.items.length !== 0;
+    if (v instanceof RvDict) return v.map.size !== 0;
+    if (v instanceof RvResult) return v.ok;
+    return true;
+}
+
+function rv_too_big(w) {
+    rv_stop(
+        w,
+        "if you need bigger numbers, use a decimal, like 1.0 * x.",
+        "this number got too big for a whole number (the most is 9223372036854775807)."
+    );
+}
+
+function rv_check_whole(r, w) {
+    if (r > RV_MAX || r < RV_MIN) rv_too_big(w);
+    return r;
+}
+
+function rv_cant_do(op, a, b, w) {
+    const words = op === "-" ? "subtract" : op === "*" ? "multiply" : op === "/" ? "divide" : "find the remainder of";
+    rv_stop(w, null, `I can only ${words} numbers, but got ${rv_type_name(a)} and ${rv_type_name(b)}.`);
+}
+
+function rv_add(a, b, w) {
+    const ta = typeof a,
+        tb = typeof b;
+    if (ta === "bigint" && tb === "bigint") return rv_check_whole(a + b, w);
+    if ((ta === "number" || ta === "bigint") && (tb === "number" || tb === "bigint")) return rv_as_double(a) + rv_as_double(b);
+    if (ta === "string" && tb === "string") return a + b;
+    if (a instanceof RvList && b instanceof RvList) return new RvList(a.items.concat(b.items));
+    if (ta === "string" || tb === "string")
+        rv_stop(
+            w,
+            'put the value inside the text with curly braces, like "Total: {total}"',
+            `I can't add ${rv_type_name(a)} and ${rv_type_name(b)}.`
+        );
+    rv_stop(w, null, `I can't add ${rv_type_name(a)} and ${rv_type_name(b)}.`);
+}
+
+function rv_sub(a, b, w) {
+    if (typeof a === "bigint" && typeof b === "bigint") return rv_check_whole(a - b, w);
+    if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("-", a, b, w);
+    return rv_as_double(a) - rv_as_double(b);
+}
+
+function rv_mul(a, b, w) {
+    if (typeof a === "bigint" && typeof b === "bigint") return rv_check_whole(a * b, w);
+    if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("*", a, b, w);
+    return rv_as_double(a) * rv_as_double(b);
+}
+
+// 7 / 2 is 3.5, and 6 / 2 is the whole number 3.
+function rv_div(a, b, w) {
+    if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("/", a, b, w);
+    if (rv_as_double(b) === 0) rv_stop(w, null, "I can't divide by zero.");
+    if (typeof a === "bigint" && typeof b === "bigint") {
+        if (b === -1n && a === RV_MIN) rv_too_big(w);
+        if (a % b === 0n) return a / b;
+        return Number(a) / Number(b);
+    }
+    return rv_as_double(a) / rv_as_double(b);
+}
+
+// The remainder takes the sign of the divisor: -7 % 3 is 2.
+function rv_rem(a, b, w) {
+    if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("%", a, b, w);
+    if (rv_as_double(b) === 0) rv_stop(w, null, "I can't divide by zero.");
+    if (typeof a === "bigint" && typeof b === "bigint") {
+        if (b === -1n) return 0n;
+        let r = a % b;
+        if (r !== 0n && r < 0n !== b < 0n) r += b;
+        return r;
+    }
+    const x = rv_as_double(a),
+        y = rv_as_double(b);
+    let r = x % y;
+    if (r !== 0 && r < 0 !== y < 0) r += y;
+    return r;
+}
+
+function rv_neg(a, w) {
+    if (typeof a === "bigint") {
+        if (a === RV_MIN) rv_too_big(w);
+        return -a;
+    }
+    if (typeof a === "number") return -a;
+    rv_stop(w, null, `I can't make ${rv_type_name(a)} negative.`);
+}
+
+function rv_equal(a, b) {
+    const ta = typeof a,
+        tb = typeof b;
+    if (ta === "bigint" && tb === "bigint") return a === b;
+    if ((ta === "number" || ta === "bigint") && (tb === "number" || tb === "bigint")) {
+        // A decimal is never equal to a whole number it can't stand for exactly.
+        if (ta === "bigint") return Number(a) === b;
+        if (tb === "bigint") return a === Number(b);
+        return a === b;
+    }
+    if (ta !== tb) return false;
+    if (ta !== "object") return a === b;
+    if (a === null || b === null) return a === b;
+    if (a instanceof RvList) {
+        if (!(b instanceof RvList) || a.items.length !== b.items.length) return false;
+        for (let i = 0; i < a.items.length; i++) if (!rv_equal(a.items[i], b.items[i])) return false;
+        return true;
+    }
+    if (a instanceof RvDict) {
+        if (!(b instanceof RvDict) || a.map.size !== b.map.size) return false;
+        for (const [tag, [, value]] of a.map) {
+            const other = b.map.get(tag);
+            if (!other || !rv_equal(value, other[1])) return false;
+        }
+        return true;
+    }
+    if (a instanceof RvResult) return b instanceof RvResult && a.ok === b.ok && rv_equal(a.value, b.value);
+    if (a instanceof RvRecord) {
+        if (!(b instanceof RvRecord) || a.type !== b.type) return false;
+        for (let i = 0; i < a.fields.length; i++) if (!rv_equal(a.fields[i], b.fields[i])) return false;
+        return true;
+    }
+    if (a instanceof RvHandle) return b instanceof RvHandle && a.object === b.object;
+    return a === b;
+}
+
+// Compare two values for ordering: -1, 0 or 1, or undefined if they can't
+// be compared.
+function rv_order(a, b) {
+    const ta = typeof a,
+        tb = typeof b;
+    if (ta === "bigint" && tb === "bigint") return a > b ? 1 : a < b ? -1 : 0;
+    if ((ta === "number" || ta === "bigint") && (tb === "number" || tb === "bigint")) {
+        const x = rv_as_double(a),
+            y = rv_as_double(b);
+        return x > y ? 1 : x < y ? -1 : 0;
+    }
+    if (ta === "string" && tb === "string") return rv_text_order(a, b);
+    if (a instanceof RvList && b instanceof RvList) {
+        const n = Math.min(a.items.length, b.items.length);
+        for (let i = 0; i < n; i++) {
+            if (rv_equal(a.items[i], b.items[i])) continue;
+            return rv_order(a.items[i], b.items[i]);
+        }
+        return a.items.length > b.items.length ? 1 : a.items.length < b.items.length ? -1 : 0;
+    }
+    return undefined;
+}
+
+function rv_compare(a, b, op, w) {
+    const c = rv_order(a, b);
+    if (c === undefined) rv_stop(w, null, `I can't compare ${rv_type_name(a)} with ${rv_type_name(b)} using ${op}.`);
+    return c;
+}
+
+function rv_less(a, b, w) {
+    if (typeof a === "bigint" && typeof b === "bigint") return a < b;
+    return rv_compare(a, b, "<", w) < 0;
+}
+function rv_less_eq(a, b, w) {
+    if (typeof a === "bigint" && typeof b === "bigint") return a <= b;
+    return rv_compare(a, b, "<=", w) <= 0;
+}
+function rv_greater(a, b, w) {
+    if (typeof a === "bigint" && typeof b === "bigint") return a > b;
+    return rv_compare(a, b, ">", w) > 0;
+}
+function rv_greater_eq(a, b, w) {
+    if (typeof a === "bigint" && typeof b === "bigint") return a >= b;
+    return rv_compare(a, b, ">=", w) >= 0;
+}
+const rv_eq = (a, b) => rv_equal(a, b);
+const rv_not_eq = (a, b) => !rv_equal(a, b);
+
+// A whole number (as a BigInt) from a number value, or stop with `message`
+// (with the value shown in place of its %s).
+function rv_whole_of(v, w, message) {
+    if (typeof v === "bigint") return v;
+    if (typeof v === "number" && v === Math.floor(v) && Math.abs(v) < 9.2e18) return BigInt(v);
+    rv_stop(w, null, message.replace("%s", rv_brief(v)));
+}
+
+// ------------------------------------------------------------ lists and text
+
+const RV_RANGE_MESSAGE = "a range like 1...5 needs whole numbers, but got %s.";
+
+function rv_range(start, end, w) {
+    const s = rv_whole_of(start, w, RV_RANGE_MESSAGE);
+    const e = rv_whole_of(end, w, RV_RANGE_MESSAGE);
+    const step = e >= s ? 1n : -1n;
+    const count = (e >= s ? e - s : s - e) + 1n;
+    if (count > 1000000000n) rv_stop(w, null, "this range has more than a billion numbers in it.");
+    const items = [];
+    for (let i = s; ; i += step) {
+        items.push(i);
+        if (i === e) break;
+    }
+    return new RvList(items);
+}
+
+// `for i in s...e`: [first, step, count], counting as plain numbers while
+// that's exact.
+function rv_range_count(start, end, w) {
+    const s = rv_whole_of(start, w, RV_RANGE_MESSAGE);
+    const e = rv_whole_of(end, w, RV_RANGE_MESSAGE);
+    const step = e >= s ? 1n : -1n;
+    const count = (e >= s ? e - s : s - e) + 1n;
+    return [s, step, count];
+}
+
+// What `for x in items` walks through: a copy of a list, the letters of
+// some text, or a dictionary's keys.
+function rv_iterate(items, w) {
+    if (items instanceof RvList) return items.items.slice();
+    if (typeof items === "string") return rv_chars(items);
+    if (items instanceof RvDict) return Array.from(items.map.values(), (e) => e[0]);
+    rv_stop(w, null, `for can only walk through a list, a range, text or a dictionary, not ${rv_type_name(items)}.`);
+}
+
+function rv_position(items, index, w, length) {
+    if (!(items instanceof RvList) && typeof items !== "string")
+        rv_stop(w, null, `only lists, text and dictionaries can be looked into with [ ], but this is ${rv_type_name(items)}.`);
+    let i;
+    if (typeof index === "bigint") i = index;
+    else if (typeof index === "number" && index === Math.floor(index) && Math.abs(index) < 9.2e18) i = BigInt(index);
+    else rv_stop(w, null, `a position in [ ] must be a whole number, not ${rv_brief(index)}.`);
+    const n = BigInt(length);
+    if (i < -n || i >= n) {
+        if (length === 0) rv_stop(w, null, `there's no item at position ${i}, because it's empty.`);
+        if (length === 1)
+            rv_stop(w, "positions start at 0, so the only item is at 0.", `there's no item at position ${i}. It has 1 item, at position 0.`);
+        rv_stop(
+            w,
+            "positions start at 0, so the last one is length - 1.",
+            `there's no item at position ${i}. It has ${length} items, at positions 0 to ${length - 1}.`
+        );
+    }
+    return Number(i < 0n ? i + n : i);
+}
+
+function rv_index(items, index, w) {
+    if (items instanceof RvList) {
+        if (typeof index === "bigint" && index >= 0n && index < items.items.length) return items.items[Number(index)];
+        return items.items[rv_position(items, index, w, items.items.length)];
+    }
+    if (typeof items === "string") {
+        if (!rv_wide.test(items)) return items[rv_position(items, index, w, items.length)];
+        const chars = Array.from(items);
+        return chars[rv_position(items, index, w, chars.length)];
+    }
+    if (items instanceof RvDict) return rv_dict_get(items, index, w);
+    rv_position(items, index, w, 0);
+}
+
+// `let` locks a list, and every list inside it, so its items stay the same.
+function rv_lock(v) {
+    if (v instanceof RvRecord && !v.locked) {
+        v.locked = true;
+        for (const f of v.fields) rv_lock(f);
+    } else if (v instanceof RvDict && !v.locked) {
+        v.locked = true;
+        for (const e of v.map.values()) rv_lock(e[1]);
+    } else if (v instanceof RvList && !v.locked) {
+        v.locked = true;
+        for (const item of v.items) rv_lock(item);
+    }
+    return v;
+}
+
+const rv_can_change = (v) => v instanceof RvList || v instanceof RvDict || v instanceof RvRecord;
+
+function rv_copy_with(v, seen, lock) {
+    if (!rv_can_change(v) || v.locked === lock) return v;
+    const done = seen.get(v);
+    if (done) return done;
+    let copy;
+    if (v instanceof RvList) {
+        copy = new RvList([]);
+        seen.set(v, copy);
+        copy.locked = lock;
+        for (const item of v.items) copy.items.push(rv_copy_with(item, seen, lock));
+    } else if (v instanceof RvDict) {
+        copy = new RvDict();
+        seen.set(v, copy);
+        for (const [tag, [k, value]] of v.map) copy.map.set(tag, [k, rv_copy_with(value, seen, lock)]);
+        copy.locked = lock;
+    } else {
+        copy = new RvRecord(v.type, []);
+        seen.set(v, copy);
+        copy.locked = lock;
+        for (const f of v.fields) copy.fields.push(rv_copy_with(f, seen, lock));
+    }
+    return copy;
+}
+
+// `let snapshot = xs` takes a locked copy, so xs itself can still change.
+function rv_snapshot(v) {
+    if (!rv_can_change(v) || v.locked) return v;
+    return rv_copy_with(v, new Map(), true);
+}
+
+// A let list put into a var list or dictionary goes in as a copy that can change.
+function rv_owned(v) {
+    return rv_can_change(v) && v.locked ? rv_unlocked(v) : v;
+}
+
+// `var ys = [a, b]`: the parts that were made with let become copies.
+function rv_unlock_parts(v) {
+    if (v instanceof RvList) for (let i = 0; i < v.items.length; i++) v.items[i] = rv_owned(v.items[i]);
+    if (v instanceof RvDict) for (const e of v.map.values()) e[1] = rv_owned(e[1]);
+    return v;
+}
+
+// `var ys = xs` of a let list takes a copy that can change.
+function rv_unlocked(v) {
+    if (!rv_can_change(v) || !v.locked) return v;
+    return rv_copy_with(v, new Map(), false);
+}
+
+// ------------------------------------------------------------ records
+
+function rv_kind_word(k) {
+    switch (k) {
+        case "number":
+            return "a number";
+        case "text":
+            return "text";
+        case "bool":
+            return "a true/false value";
+        case "list":
+            return "a list";
+        case "dict":
+            return "a dictionary";
+        case "function":
+            return "a function";
+        case "any":
+            return "a value";
+    }
+    return k.described;
+}
+
+function rv_fits_kind(v, k) {
+    switch (k) {
+        case "number":
+            return rv_is_number(v);
+        case "text":
+            return typeof v === "string";
+        case "bool":
+            return typeof v === "boolean";
+        case "list":
+            return v instanceof RvList;
+        case "dict":
+            return v instanceof RvDict;
+        case "function":
+            return v instanceof RvFunc;
+        case "any":
+            return true;
+    }
+    return v === null || (v instanceof RvRecord && v.type === k);
+}
+
+// A new record; every field's value is checked against its kind.
+function rv_record_new(t, values, w) {
+    for (let i = 0; i < t.fields.length; i++)
+        if (!rv_fits_kind(values[i], t.kinds[i]))
+            rv_stop(
+                w,
+                null,
+                `${t.name}'s ${t.fields[i]} should be ${rv_kind_word(t.kinds[i])}, but it was given ${rv_brief(values[i])}.`
+            );
+    return new RvRecord(t, values);
+}
+
+function rv_no_field(v, name, w) {
+    if (v instanceof RvRecord) rv_stop(w, null, `${v.type.described} doesn't have a field called "${name}".`);
+    rv_stop(w, null, `${rv_type_name(v)} doesn't have anything called ".${name}".`);
+}
+
+function rv_get_field(v, name, w) {
+    const i = v instanceof RvRecord ? v.type.fields.indexOf(name) : -1;
+    if (i < 0) rv_no_field(v, name, w);
+    return v.fields[i];
+}
+
+function rv_set_field(v, name, value, w) {
+    const i = v instanceof RvRecord ? v.type.fields.indexOf(name) : -1;
+    if (i < 0) rv_no_field(v, name, w);
+    const t = v.type;
+    if (v.locked)
+        rv_stop(w, "if it needs to change, make it with var instead of let.", `this ${t.name} was made with let, so its fields can't change.`);
+    if (!rv_fits_kind(value, t.kinds[i]))
+        rv_stop(w, null, `${t.name}'s ${t.fields[i]} should be ${rv_kind_word(t.kinds[i])}, but it was given ${rv_brief(value)}.`);
+    v.fields[i] = rv_owned(value);
+}
+
+const rv_is_type = (v, t) => v instanceof RvRecord && v.type === t;
+
+// ------------------------------------------------------------ match
+
+function rv_in_range(v, low, high) {
+    if (!rv_is_number(v)) return false;
+    const a = rv_order(low, v),
+        b = rv_order(v, high);
+    return (a === undefined || a <= 0) && (b === undefined || b <= 0);
+}
+
+const rv_is_list_of = (v, n, more) => v instanceof RvList && (more ? v.items.length >= n : v.items.length === n);
+
+function rv_list_rest(list, k) {
+    const rest = new RvList(list.items.slice(k));
+    rest.locked = list.locked;
+    return rest;
+}
+
+function rv_no_match(v, w) {
+    rv_stop(w, "add a case for it, or one that fits everything else:  _ => ...", `no case in this match fits ${rv_brief(v)}.`);
+}
+
+function rv_set_index(items, index, value, w) {
+    if (typeof items === "string") rv_stop(w, "build new text instead, with + or {}", "text can't be changed one letter at a time.");
+    if (items instanceof RvDict) {
+        rv_check_key(index, w);
+        rv_dict_put(rv_changeable_dict(items, w), index, rv_owned(value));
+        return;
+    }
+    if (!(items instanceof RvList)) rv_position(items, index, w, 0);
+    if (items.locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so its items can't change.");
+    items.items[rv_position(items, index, w, items.items.length)] = rv_owned(value);
+}
+
+function rv_length(v, w) {
+    if (v instanceof RvRecord) return rv_get_field(v, "length", w);
+    if (v instanceof RvList) return BigInt(v.items.length);
+    if (v instanceof RvDict) return BigInt(v.map.size);
+    if (typeof v === "string") return BigInt(rv_char_count(v));
+    rv_stop(w, null, `${rv_type_name(v)} doesn't have anything called ".length".`);
+}
+
+// ------------------------------------------------------------ methods
+
+function rv_no_method(target, name, w) {
+    rv_stop(w, null, `${rv_type_name(target)} doesn't have an action called ".${name}()".`);
+}
+
+// `thing.name(...)` on a record calls the function kept in its field.
+function rv_field_call(target, name, args, w) {
+    return rv_call(rv_get_field(target, name, w), args, w);
+}
+
+function rv_m_add(target, value, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "add", [value], w);
+    if (!(target instanceof RvList)) rv_stop(w, null, `${rv_type_name(target)} doesn't have an action called ".add()".`);
+    if (target.locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so nothing can be added to it.");
+    target.items.push(rv_owned(value));
+    return null;
+}
+
+function rv_m_contains(target, value, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "contains", [value], w);
+    if (target instanceof RvList) {
+        for (const item of target.items) if (rv_equal(item, value)) return true;
+        return false;
+    }
+    if (target instanceof RvDict) {
+        rv_check_key(value, w);
+        return rv_dict_find(target, value) !== undefined;
+    }
+    if (typeof target === "string") {
+        if (typeof value !== "string") rv_stop(w, null, "text can only contain other text.");
+        return target.includes(value);
+    }
+    rv_stop(w, null, `${rv_type_name(target)} doesn't have an action called ".contains()".`);
+}
+
+function rv_m_case(target, upper, w) {
+    if (typeof target !== "string")
+        rv_stop(w, null, `${rv_type_name(target)} doesn't have an action called ".${upper ? "upper" : "lower"}()".`);
+    // Character by character, for every language, as C's towupper does:
+    // only "ß" turns into two letters.
+    let out = "";
+    for (const ch of target) {
+        if (upper && ch === "ß") {
+            out += "SS";
+            continue;
+        }
+        const changed = upper ? ch.toUpperCase() : ch.toLowerCase();
+        out += Array.from(changed).length === 1 ? changed : ch;
+    }
+    return out;
+}
+
+function rv_m_upper(target, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "upper", [], w);
+    return rv_m_case(target, true, w);
+}
+function rv_m_lower(target, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "lower", [], w);
+    return rv_m_case(target, false, w);
+}
+
+function rv_changeable_list(target, name, w) {
+    if (!(target instanceof RvList)) rv_no_method(target, name, w);
+    if (target.locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so it can't change.");
+    return target;
+}
+
+function rv_m_pop(target, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "pop", [], w);
+    const l = rv_changeable_list(target, "pop", w);
+    if (l.items.length === 0)
+        rv_stop(w, "check .length first, or that the list isn't [].", "this list is empty, so .pop() has nothing to take.");
+    return l.items.pop();
+}
+
+function rv_m_remove(target, value, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "remove", [value], w);
+    if (target instanceof RvDict) return rv_dict_remove(target, value, w);
+    const l = rv_changeable_list(target, "remove", w);
+    for (let i = 0; i < l.items.length; i++) {
+        if (rv_equal(l.items[i], value)) {
+            l.items.splice(i, 1);
+            return null;
+        }
+    }
+    rv_stop(w, "check with .contains() first.", `this list doesn't have ${rv_brief(value)} in it, so it can't be removed.`);
+}
+
+function rv_dict_target(target, name, w) {
+    if (!(target instanceof RvDict)) rv_no_method(target, name, w);
+    return target;
+}
+
+function rv_m_get(target, key, otherwise, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "get", [key, otherwise], w);
+    const d = rv_dict_target(target, "get", w);
+    rv_check_key(key, w);
+    const entry = rv_dict_find(d, key);
+    return entry === undefined ? otherwise : entry[1];
+}
+
+function rv_m_keys(target, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "keys", [], w);
+    const d = rv_dict_target(target, "keys", w);
+    return new RvList(Array.from(d.map.values(), (e) => e[0]));
+}
+
+function rv_m_values(target, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "values", [], w);
+    const d = rv_dict_target(target, "values", w);
+    return new RvList(Array.from(d.map.values(), (e) => e[1]));
+}
+
+function rv_m_items(target, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "items", [], w);
+    const d = rv_dict_target(target, "items", w);
+    return new RvList(Array.from(d.map.values(), (e) => new RvList([e[0], e[1]])));
+}
+
+function rv_text_arg(v, method, w) {
+    if (typeof v !== "string") rv_stop(w, null, `.${method}() needs text, but got ${rv_type_name(v)}.`);
+    return v;
+}
+
+function rv_m_find(target, value, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "find", [value], w);
+    if (target instanceof RvList) {
+        for (let i = 0; i < target.items.length; i++) if (rv_equal(target.items[i], value)) return BigInt(i);
+        return null;
+    }
+    if (typeof target !== "string") rv_no_method(target, "find", w);
+    const at = target.indexOf(rv_text_arg(value, "find", w));
+    return at < 0 ? null : BigInt(rv_char_count(target.slice(0, at)));
+}
+
+function rv_slice_position(index, count, w) {
+    if (typeof index === "number" && index === Math.trunc(index) && Math.abs(index) < 9.2e18) index = BigInt(index);
+    if (typeof index !== "bigint") rv_stop(w, null, `.slice() needs whole numbers for positions, but got ${rv_brief(index)}.`);
+    const n = BigInt(count);
+    let i = index < 0n ? n + index : index;
+    return Number(i < 0n ? 0n : i > n ? n : i);
+}
+
+function rv_m_slice(target, from, to, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "slice", [from, to], w);
+    if (target instanceof RvList) {
+        const n = target.items.length;
+        const a = rv_slice_position(from, n, w),
+            b = rv_slice_position(to, n, w);
+        return new RvList(b > a ? target.items.slice(a, b) : []);
+    }
+    if (typeof target !== "string") rv_no_method(target, "slice", w);
+    const chars = rv_wide.test(target) ? Array.from(target) : null;
+    const count = chars ? chars.length : target.length;
+    const a = rv_slice_position(from, count, w),
+        b = rv_slice_position(to, count, w);
+    if (b <= a) return "";
+    return chars ? chars.slice(a, b).join("") : target.slice(a, b);
+}
+
+function rv_m_starts_with(target, part, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "starts_with", [part], w);
+    if (typeof target !== "string") rv_no_method(target, "starts_with", w);
+    return target.startsWith(rv_text_arg(part, "starts_with", w));
+}
+
+function rv_m_ends_with(target, part, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "ends_with", [part], w);
+    if (typeof target !== "string") rv_no_method(target, "ends_with", w);
+    return target.endsWith(rv_text_arg(part, "ends_with", w));
+}
+
+function rv_m_replace(target, old, new_text, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "replace", [old, new_text], w);
+    if (typeof target !== "string") rv_no_method(target, "replace", w);
+    rv_text_arg(old, "replace", w);
+    rv_text_arg(new_text, "replace", w);
+    if (old.length === 0) rv_stop(w, null, '.replace() needs some text to look for, not "".');
+    return target.split(old).join(new_text);
+}
+
+const rv_is_space = (c) => c === " " || c === "\t" || c === "\n" || c === "\r";
+
+function rv_m_trim(target, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "trim", [], w);
+    if (typeof target !== "string") rv_no_method(target, "trim", w);
+    return target.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, "");
+}
+
+function rv_m_split(target, sep, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "split", [sep], w);
+    if (typeof target !== "string") rv_no_method(target, "split", w);
+    rv_text_arg(sep, "split", w);
+    if (sep.length === 0)
+        rv_stop(w, "to go through each character, use: for c in text", '.split() needs something to split at, not "".');
+    return new RvList(target.split(sep));
+}
+
+function rv_m_words(target, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "words", [], w);
+    if (typeof target !== "string") rv_no_method(target, "words", w);
+    return new RvList(target.split(/[ \t\n\r]+/).filter((p) => p.length > 0));
+}
+
+// Lines, without their "\n" (or "\r\n"). A last empty line isn't one.
+function rv_lines_of(s) {
+    const out = [];
+    let start = 0;
+    const n = s.length;
+    for (let i = 0; i <= n; i++) {
+        if (i === n || s[i] === "\n") {
+            if (i === n && start === n) break;
+            const end = i > start && s[i - 1] === "\r" ? i - 1 : i;
+            out.push(s.slice(start, end));
+            start = i + 1;
+        }
+    }
+    return new RvList(out);
+}
+
+function rv_m_lines(target, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "lines", [], w);
+    if (typeof target !== "string") rv_no_method(target, "lines", w);
+    return rv_lines_of(target);
+}
+
+function rv_m_repeat(target, times, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "repeat", [times], w);
+    if (typeof target !== "string") rv_no_method(target, "repeat", w);
+    if (typeof times !== "bigint" || times < 0n)
+        rv_stop(w, null, `.repeat() needs a whole number that's 0 or more, but got ${rv_brief(times)}.`);
+    const bytes = rv_byte_length(target);
+    if (bytes > 0 && times > BigInt(Math.floor(2 ** 32 / bytes)))
+        rv_stop(w, null, `that would make text too long to keep (${times} copies).`);
+    return target.repeat(Number(times));
+}
+
+// Patterns are POSIX extended regular expressions, like "[0-9]+" or
+// "(yes|no)", with \d \w \s and their opposites. JavaScript's own patterns
+// read the same, once the POSIX classes like [:digit:] are spelled its way.
+const rv_patterns = new Map();
+const RV_POSIX_CLASSES = {
+    alnum: "\\p{L}\\p{N}",
+    alpha: "\\p{L}",
+    digit: "0-9",
+    lower: "\\p{Ll}",
+    upper: "\\p{Lu}",
+    space: "\\s",
+    punct: "!-\\/:-@\\[-`{-~",
+    xdigit: "0-9A-Fa-f",
+    blank: " \\t",
+    cntrl: "\\x00-\\x1f\\x7f",
+    print: "\\x20-\\x7e\\u00a0-\\u{10ffff}",
+    graph: "\\x21-\\x7e\\u00a1-\\u{10ffff}",
+};
+
+function rv_pattern(pattern, whole, method, w) {
+    if (typeof pattern !== "string") rv_stop(w, null, `.${method}() needs a pattern as text, but got ${rv_brief(pattern)}.`);
+    const key = (whole ? "w" : "p") + pattern;
+    let re = rv_patterns.get(key);
+    if (re) return re;
+    let source = "";
+    let in_brackets = false;
+    for (let i = 0; i < pattern.length; i++) {
+        const c = pattern[i];
+        if (c === "\\" && i + 1 < pattern.length) {
+            source += c + pattern[++i];
+            continue;
+        }
+        if (c === "[" && !in_brackets) {
+            in_brackets = true;
+            source += c;
+            if (pattern[i + 1] === "^") source += pattern[++i];
+            if (pattern[i + 1] === "]") {
+                source += "\\]";
+                i++;
+            }
+            continue;
+        }
+        if (in_brackets && c === "[" && pattern[i + 1] === ":") {
+            const end = pattern.indexOf(":]", i + 2);
+            const name = end > 0 ? pattern.slice(i + 2, end) : "";
+            if (RV_POSIX_CLASSES[name]) {
+                source += RV_POSIX_CLASSES[name];
+                i = end + 1;
+                continue;
+            }
+        }
+        if (in_brackets && c === "[") {
+            source += "\\[";
+            continue;
+        }
+        if (c === "]" && in_brackets) in_brackets = false;
+        source += c;
+    }
+    try {
+        re = new RegExp(whole ? `^(?:${source})$` : source, whole ? "u" : "gu");
+    } catch (e) {
+        const why = String(e.message).replace(/^Invalid regular expression: \/.*\/[a-z]*: /, "");
+        rv_stop(
+            w,
+            'patterns are like "[0-9]+" (digits), "a|b" (either), ".*" (anything).',
+            `${rv_brief(pattern)} isn't a pattern I can read: ${why}.`
+        );
+    }
+    if (rv_patterns.size > 64) rv_patterns.clear();
+    rv_patterns.set(key, re);
+    return re;
+}
+
+function rv_m_matches(target, pattern, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "matches", [pattern], w);
+    if (typeof target !== "string") rv_no_method(target, "matches", w);
+    return rv_pattern(pattern, true, "matches", w).test(target);
+}
+
+function rv_m_find_all(target, pattern, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "find_all", [pattern], w);
+    if (typeof target !== "string") rv_no_method(target, "find_all", w);
+    const re = rv_pattern(pattern, false, "find_all", w);
+    re.lastIndex = 0;
+    return new RvList(Array.from(target.matchAll(re), (m) => m[0]));
+}
+
+function rv_m_code(target, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "code", [], w);
+    if (typeof target !== "string") rv_no_method(target, "code", w);
+    const count = rv_char_count(target);
+    if (count !== 1)
+        rv_stop(
+            w,
+            "take one character first, like word[0].code()",
+            `.code() needs exactly one character, but got ${rv_brief(target)}, which is ${count} characters.`
+        );
+    return BigInt(target.codePointAt(0));
+}
+
+// ------------------------------------------------------------ functions
+
+function rv_closure(code, name, param_names, nparams, nrequired) {
+    return new RvFunc(code, name, param_names, nparams, nrequired, false);
+}
+
+function rv_builtin(code, name, param_names, nparams, nrequired) {
+    return new RvFunc(code, name, param_names, nparams, nrequired, true);
+}
+
+// Call a function value, checking first that it is one and that it takes
+// this many values. `settings` is null for the function's defaults.
+function rv_call_with(f, args, settings, w) {
+    if (!(f instanceof RvFunc)) rv_stop(w, null, `${rv_brief(f)} is ${rv_type_name(f)}, not a function, so it can't be called.`);
+    const argc = args.length;
+    if (f.nparams >= 0 && (argc < f.nrequired || argc > f.nparams)) {
+        const wanted = f.nrequired === f.nparams ? `${f.nparams}` : `${f.nrequired} to ${f.nparams}`;
+        rv_stop(w, null, `${f.name} needs ${wanted} value(s) (${f.param_names}), but got ${argc}.`);
+    }
+    return f.code(args, settings);
+}
+
+const rv_call = (f, args, w) => rv_call_with(f, args, null, w);
+
+// ------------------------------------------------------------ built-ins
+
+function rv_need_list(v, fn, w) {
+    if (!(v instanceof RvList)) rv_stop(w, null, `${fn} needs a list, but got ${rv_type_name(v)}.`);
+    return v;
+}
+
+function rv_need_numbers(list, fn, w) {
+    for (const item of list.items)
+        if (!rv_is_number(item)) rv_stop(w, null, `${fn} only works on numbers, but the list has ${rv_brief(item)} in it.`);
+}
+
+// print: end is 0 new_line, 1 space, 2 nothing; to is 0 output, 1 errors.
+function rv_print(args, end, to) {
+    const parts = [];
+    for (let i = 0; i < args.length; i++) {
+        if (i) parts.push(" ");
+        const v = args[i];
+        if (typeof v === "string") parts.push(v);
+        else rv_show_into(parts, v, false);
+    }
+    if (end === 0) parts.push("\n");
+    else if (end === 1) parts.push(" ");
+    const text = parts.join("");
+    if (to === 0 || rv_testing) rv_out(text);
+    else rv_err_write(text);
+    if (end !== 0 && !rv_testing && to === 0) rv_flush();
+    return null;
+}
+
+// --- sorting: every method sorts [key, item] pairs ---
+
+function rv_sort_cmp(a, b, how) {
+    const c = rv_order(a[0], b[0]);
+    if (c === undefined) {
+        if (a[0] instanceof RvRecord || b[0] instanceof RvRecord) {
+            const r = a[0] instanceof RvRecord ? a[0] : b[0];
+            rv_stop(how.where, "say what to sort by, like <by: fn(p) = p.name>", `I don't know how to put ${r.type.name} values in order.`);
+        }
+        rv_stop(how.where, null, "I can't sort this list, because it mixes kinds of values (like text and numbers).");
+    }
+    return how.high_first ? -c : c;
+}
+
+function rv_insertion_sort(items, lo, n, how) {
+    for (let i = lo + 1; i < lo + n; i++) {
+        const p = items[i];
+        let j = i;
+        while (j > lo && rv_sort_cmp(p, items[j - 1], how) < 0) {
+            items[j] = items[j - 1];
+            j--;
+        }
+        items[j] = p;
+    }
+}
+
+function rv_merge_sort(items, lo, n, scratch, how) {
+    if (n <= 16) {
+        rv_insertion_sort(items, lo, n, how);
+        return;
+    }
+    const mid = n >> 1;
+    rv_merge_sort(items, lo, mid, scratch, how);
+    rv_merge_sort(items, lo + mid, n - mid, scratch, how);
+    let i = lo,
+        j = lo + mid,
+        k = 0;
+    const end_i = lo + mid,
+        end_j = lo + n;
+    while (i < end_i && j < end_j) scratch[k++] = rv_sort_cmp(items[j], items[i], how) < 0 ? items[j++] : items[i++];
+    while (i < end_i) scratch[k++] = items[i++];
+    while (j < end_j) scratch[k++] = items[j++];
+    for (let m = 0; m < n; m++) items[lo + m] = scratch[m];
+}
+
+function rv_quick_sort(items, lo, n, how, stable) {
+    while (n > 1) {
+        const pivot = items[lo + (n >> 1)];
+        let left, hi_start, hi;
+        if (stable) {
+            const less = [],
+                same = [],
+                more = [];
+            for (let i = lo; i < lo + n; i++) {
+                const c = rv_sort_cmp(items[i], pivot, how);
+                (c < 0 ? less : c === 0 ? same : more).push(items[i]);
+            }
+            let k = lo;
+            for (const p of less) items[k++] = p;
+            for (const p of same) items[k++] = p;
+            for (const p of more) items[k++] = p;
+            left = less.length;
+            hi_start = less.length + same.length;
+            hi = more.length;
+        } else {
+            let lt = 0,
+                i = 0,
+                gt = n - 1;
+            while (i <= gt) {
+                const c = rv_sort_cmp(items[lo + i], pivot, how);
+                if (c < 0) {
+                    const t = items[lo + lt];
+                    items[lo + lt++] = items[lo + i];
+                    items[lo + i++] = t;
+                } else if (c > 0) {
+                    const t = items[lo + gt];
+                    items[lo + gt--] = items[lo + i];
+                    items[lo + i] = t;
+                } else i++;
+            }
+            left = lt;
+            hi_start = gt + 1;
+            hi = n - gt - 1;
+        }
+        if (left < hi) {
+            rv_quick_sort(items, lo, left, how, stable);
+            lo += hi_start;
+            n = hi;
+        } else {
+            rv_quick_sort(items, lo + hi_start, hi, how, stable);
+            n = left;
+        }
+    }
+}
+
+// sort. method: 0 auto, 1 quick, 2 merge, 3 insertion, 4 radix.
+// stable: 0 yes, 1 no. A let list is copied first.
+function rv_sort(list, high_first, method, stable, by, w) {
+    rv_need_list(list, "sort", w);
+    if (by !== null && !(by instanceof RvFunc)) rv_stop(w, null, "the by setting needs a function, like <by: fn(x) = x * 2>.");
+    if (list.locked) list = new RvList(list.items.slice());
+    const items = list.items;
+    const n = items.length;
+    const pairs = new Array(n);
+    for (let i = 0; i < n; i++) pairs[i] = [by instanceof RvFunc ? rv_call(by, [items[i]], w) : items[i], items[i]];
+    const how = { high_first: high_first !== 0, where: w };
+    if (method === 0) method = stable === 1 ? 1 : 2;
+    if (method === 1) rv_quick_sort(pairs, 0, n, how, stable === 0);
+    else if (method === 3) rv_insertion_sort(pairs, 0, n, how);
+    else {
+        if (method === 4 && n >= 2) rv_radix_check(pairs, how);
+        rv_merge_sort(pairs, 0, n, new Array(n), how);
+    }
+    for (let i = 0; i < n; i++) items[i] = pairs[i][1];
+    return list;
+}
+
+// Radix sort works on numbers and text; its order is merge sort's.
+function rv_radix_check(pairs, how) {
+    let numbers = true,
+        texts = true;
+    for (const [k] of pairs) {
+        if (!rv_is_number(k)) numbers = false;
+        if (typeof k !== "string") texts = false;
+        if (!numbers && !texts) {
+            if (rv_order(pairs[0][0], k) === undefined)
+                rv_stop(how.where, null, "I can't sort this list, because it mixes kinds of values (like text and numbers).");
+            rv_stop(how.where, "use method merge or quick for other values.", `radix sort works on numbers and text, but the list has ${rv_brief(k)} in it.`);
+        }
+    }
+}
+
+function rv_sum_of(list, w) {
+    let whole = 0n,
+        decimal = 0,
+        is_decimal = false;
+    for (const v of list.items) {
+        if (typeof v === "bigint" && !is_decimal) {
+            whole = rv_check_whole(whole + v, w);
+        } else {
+            if (!is_decimal) {
+                decimal = Number(whole);
+                is_decimal = true;
+            }
+            decimal += rv_as_double(v);
+        }
+    }
+    return is_decimal ? decimal : whole;
+}
+
+function rv_sum(list, w) {
+    rv_need_list(list, "sum", w);
+    rv_need_numbers(list, "sum", w);
+    return rv_sum_of(list, w);
+}
+
+function rv_average(list, w) {
+    rv_need_list(list, "average", w);
+    if (list.items.length === 0) rv_stop(w, null, "I can't take the average of an empty list.");
+    rv_need_numbers(list, "average", w);
+    return rv_as_double(rv_sum_of(list, w)) / list.items.length;
+}
+
+function rv_extreme(list, biggest, w) {
+    const fn = biggest ? "max" : "min";
+    rv_need_list(list, fn, w);
+    if (list.items.length === 0) rv_stop(w, null, `an empty list has no ${biggest ? "biggest" : "smallest"} item.`);
+    let best = list.items[0];
+    for (let i = 1; i < list.items.length; i++) {
+        const c = rv_order(list.items[i], best);
+        if (c === undefined) rv_stop(w, null, `${fn} can't compare the items in this list, because they are different kinds of values.`);
+        if (biggest ? c > 0 : c < 0) best = list.items[i];
+    }
+    return best;
+}
+
+const rv_min = (list, w) => rv_extreme(list, false, w);
+const rv_max = (list, w) => rv_extreme(list, true, w);
+
+// A number setting like digits or width: whole, and 0 or more.
+function rv_places(v, setting, w) {
+    if (!rv_is_number(v) || (typeof v === "number" && v !== Math.floor(v)) || rv_as_double(v) < 0)
+        rv_stop(w, null, `the ${setting} setting needs a whole number that is 0 or more, like <${setting}: 2>.`);
+    return typeof v === "bigint" ? Number(v) : v;
+}
+
+function rv_round(x, digits, w) {
+    if (!rv_is_number(x)) rv_stop(w, null, `round needs a number, but got ${rv_type_name(x)}.`);
+    const places = rv_places(digits, "digits", w);
+    if (typeof x === "bigint") return places === 0 ? x : Number(x);
+    if (!Number.isFinite(x)) return x;
+    const text = rv_fixed(x, places);
+    if (places === 0) {
+        const whole = BigInt(text);
+        if (whole <= RV_MAX && whole >= RV_MIN) return whole;
+    }
+    return Number(text);
+}
+
+function rv_filter(list, f, w) {
+    rv_need_list(list, "filter", w);
+    const out = [];
+    for (const item of list.items.slice()) if (rv_truthy(rv_call(f, [item], w))) out.push(item);
+    return new RvList(out);
+}
+
+function rv_map(list, f, w) {
+    rv_need_list(list, "map", w);
+    const out = [];
+    for (const item of list.items.slice()) out.push(rv_call(f, [item], w));
+    return new RvList(out);
+}
+
+// take: from_end is 0 for start, 1 for end
+function rv_take(list, count, from_end, w) {
+    rv_need_list(list, "take", w);
+    if (!rv_is_number(count) || rv_as_double(count) < 0) rv_stop(w, null, "take needs a count that is 0 or more.");
+    let n = typeof count === "bigint" ? Number(count) : Math.trunc(count);
+    const len = list.items.length;
+    if (n > len) n = len;
+    return new RvList(from_end ? list.items.slice(len - n) : list.items.slice(0, n));
+}
+
+function rv_join(list, with_text, w) {
+    rv_need_list(list, "join", w);
+    if (typeof with_text !== "string") rv_stop(w, null, 'the with setting needs text in quotes, like <with: ", ">.');
+    const parts = [];
+    for (let i = 0; i < list.items.length; i++) {
+        if (i) parts.push(with_text);
+        rv_show_into(parts, list.items[i], false);
+    }
+    return parts.join("");
+}
+
+const rv_to_text = (v) => rv_show(v, false);
+
+function rv_to_number(v, w) {
+    if (rv_is_number(v)) return v;
+    if (typeof v === "string") {
+        const s = v.replace(/^[ \t\n\v\f\r]+/, "");
+        const digits = s[0] === "-" || s[0] === "+" ? s.slice(1) : s;
+        if (/^[0-9]/.test(digits) || /^\.[0-9]/.test(digits)) {
+            const whole = /^[-+]?[0-9]+[ \t\n\v\f\r]*$/.exec(s);
+            if (whole) {
+                const n = BigInt(s.trim());
+                if (n <= RV_MAX && n >= RV_MIN) return n;
+            }
+            const m = /^[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?/.exec(s);
+            const stop = s.length - s.replace(/^[0-9+\-.eE]*/, "").length;
+            if (m && m[0].length === stop && /^[ \t\n\v\f\r]*$/.test(s.slice(stop))) {
+                const d = Number(m[0]);
+                if (!Number.isFinite(d)) rv_stop(w, null, `${rv_brief(v)} is too big to be a number (the most is about 1.8e308).`);
+                return d;
+            }
+        }
+    }
+    rv_stop(w, null, `${rv_brief(v)} is not a number.`);
+}
+
+// Reading a line someone types. Under node it waits for it; a page can
+// give its own way with rv_set_input.
+let rv_input_line = null;
+function rv_input(argc, prompt) {
+    if (argc > 0) rv_out(rv_show(prompt, false));
+    rv_flush();
+    if (rv_input_line) return rv_input_line();
+    if (!rv_fs) return "";
+    let line = [];
+    const one = Buffer.alloc(1);
+    for (;;) {
+        let n;
+        try {
+            n = rv_fs.readSync(0, one, 0, 1, null);
+        } catch (e) {
+            if (e.code === "EAGAIN") continue;
+            if (e.code === "EOF") break;
+            throw e;
+        }
+        if (n === 0 || one[0] === 10) break;
+        line.push(one[0]);
+    }
+    if (line.length && line[line.length - 1] === 13) line.pop();
+    return Buffer.from(line).toString("utf8");
+}
+
+// A value inside { } in text, with its digits, width and align settings.
+function rv_slot(v, digits, width, align_right, w) {
+    if (digits === null && width === 0n) return rv_show(v, false);
+    let piece;
+    if (digits !== null) {
+        const places = rv_places(digits, "digits", w);
+        if (!rv_is_number(v)) rv_stop(w, null, `<digits: ...> only works on numbers, but this is ${rv_type_name(v)}.`);
+        piece = rv_fixed(v, places);
+    } else {
+        piece = rv_show(v, false);
+    }
+    const wanted = rv_places(width, "width", w);
+    const have = rv_char_count(piece);
+    const pad = " ".repeat(wanted > have ? wanted - have : 0);
+    return align_right ? pad + piece : piece + pad;
+}
+
+function rv_character(code, w) {
+    if (typeof code === "number" && code === Math.floor(code) && Number.isFinite(code)) code = BigInt(code);
+    if (typeof code !== "bigint" || code < 0n || code > 0x10ffffn)
+        rv_stop(w, null, `character needs a character's number, 0 to 1114111, but got ${rv_brief(code)}.`);
+    if (code >= 0xd800n && code <= 0xdfffn)
+        rv_stop(w, null, `${rv_brief(code)} isn't a character: 55296 to 57343 are kept for UTF-16's surrogate pairs.`);
+    return String.fromCodePoint(Number(code));
+}
+
+function rv_kind(v) {
+    if (v === null || v === undefined) return "nothing";
+    switch (typeof v) {
+        case "boolean":
+            return "bool";
+        case "bigint":
+        case "number":
+            return "number";
+        case "string":
+            return "text";
+    }
+    if (v instanceof RvList) return "list";
+    if (v instanceof RvDict) return "dict";
+    if (v instanceof RvResult) return "result";
+    if (v instanceof RvFunc) return "function";
+    if (v instanceof RvRecord) return v.type.name;
+    return "pointer";
+}
+
+function rv_stop_with(message, w) {
+    rv_stop(w, null, rv_show(message, false));
+}
+
+// Built-ins used as values, like map(xs, text) or <by: round>.
+const rvb_print = (a) => rv_print(a, 0, 0);
+const rvb_sort = (a) => rv_sort(a[0], 0, 0, 0, null, RV_NOWHERE);
+const rvb_average = (a) => rv_average(a[0], RV_NOWHERE);
+const rvb_sum = (a) => rv_sum(a[0], RV_NOWHERE);
+const rvb_min = (a) => rv_min(a[0], RV_NOWHERE);
+const rvb_max = (a) => rv_max(a[0], RV_NOWHERE);
+const rvb_round = (a) => rv_round(a[0], 0n, RV_NOWHERE);
+const rvb_filter = (a) => rv_filter(a[0], a[1], RV_NOWHERE);
+const rvb_map = (a) => rv_map(a[0], a[1], RV_NOWHERE);
+const rvb_take = (a) => rv_take(a[0], a[1], 0, RV_NOWHERE);
+const rvb_join = (a) => rv_join(a[0], ", ", RV_NOWHERE);
+const rvb_text = (a) => rv_to_text(a[0]);
+const rvb_kind = (a) => rv_kind(a[0]);
+const rvb_character = (a) => rv_character(a[0], RV_NOWHERE);
+const rvb_number = (a) => rv_to_number(a[0], RV_NOWHERE);
+const rvb_stop = (a) => rv_stop_with(a[0], RV_NOWHERE);
+const rvb_input = (a) => rv_input(a.length, a.length ? a[0] : null);
+const rvb_ok = (a) => rv_ok(a[0]);
+const rvb_err = (a) => rv_err(a[0]);
+const rvb_attempt = (a) => rv_attempt(a[0], RV_NOWHERE);
+
+// ------------------------------------------------------------ errors as values
+
+const rv_ok = (value) => new RvResult(true, value);
+const rv_err = (message) => new RvResult(false, message);
+const rv_is_result = (v, ok) => v instanceof RvResult && v.ok === ok;
+
+// `value?` inside a function: an err(...) or nothing goes straight back
+// to the caller, by throwing this to the top of the function.
+class RvPassUp {
+    constructor(value) {
+        this.value = value;
+    }
+}
+
+function rv_try(v) {
+    if (v === null || (v instanceof RvResult && !v.ok)) throw new RvPassUp(v);
+    return v instanceof RvResult ? v.value : v;
+}
+
+// `value?` outside any function: the program stops with it.
+function rv_try_top(v, w) {
+    if (v === null) rv_stop(w, null, "this is nothing, so ? stopped the program here.");
+    if (rv_is_result(v, false)) rv_stop(w, null, rv_show(v.value, false));
+    return v instanceof RvResult ? v.value : v;
+}
+
+// attempt(f): ok(what f gives back), or err(why) if it stopped.
+function rv_attempt(f, w) {
+    const saved = rv_save_state();
+    let got;
+    try {
+        got = rv_call(f, [], w);
+    } catch (e) {
+        const stop = rv_as_stop(e);
+        if (!stop) throw e;
+        rv_restore_state(saved);
+        return rv_err(stop.message);
+    }
+    return got instanceof RvResult ? got : rv_ok(got);
+}
+
+// ------------------------------------------------------------ math
+
+function rv_num(v, fn, w) {
+    if (!rv_is_number(v)) rv_stop(w, null, `math.${fn} needs a number, but got ${rv_type_name(v)}.`);
+    return rv_as_double(v);
+}
+
+// A result that is a whole number stays one, so math.abs(-3) shows 3.
+function rv_number_result(d) {
+    if (d === Math.floor(d) && Math.abs(d) < 9e15) return BigInt(d);
+    return d;
+}
+
+function rv_math_sqrt(x, w) {
+    const d = rv_num(x, "sqrt", w);
+    if (d < 0) rv_stop(w, null, `math.sqrt can't take the square root of a negative number (${rv_brief(x)}).`);
+    return Math.sqrt(d);
+}
+function rv_math_abs(x, w) {
+    if (typeof x === "bigint") return x < 0n ? rv_neg(x, w) : x;
+    return Math.abs(rv_num(x, "abs", w));
+}
+const rv_math_floor = (x, w) => (typeof x === "bigint" ? x : rv_number_result(Math.floor(rv_num(x, "floor", w))));
+const rv_math_ceil = (x, w) => (typeof x === "bigint" ? x : rv_number_result(Math.ceil(rv_num(x, "ceil", w))));
+const rv_math_sin = (x, w) => Math.sin(rv_num(x, "sin", w));
+const rv_math_cos = (x, w) => Math.cos(rv_num(x, "cos", w));
+const rv_math_tan = (x, w) => Math.tan(rv_num(x, "tan", w));
+const rv_math_atan2 = (y, x, w) => Math.atan2(rv_num(y, "atan2", w), rv_num(x, "atan2", w));
+const rv_math_hypot = (x, y, w) => Math.hypot(rv_num(x, "hypot", w), rv_num(y, "hypot", w));
+const rv_math_radians = (x, w) => rv_num(x, "radians", w) * (Math.PI / 180.0);
+const rv_math_degrees = (x, w) => rv_num(x, "degrees", w) * (180.0 / Math.PI);
+function rv_math_clamp(x, low, high, w) {
+    const l = rv_num(low, "clamp", w),
+        h = rv_num(high, "clamp", w);
+    rv_num(x, "clamp", w);
+    if (l > h) rv_stop(w, null, `math.clamp needs low to be no bigger than high, but got ${rv_brief(low)} and ${rv_brief(high)}.`);
+    if (rv_as_double(x) < l) return low;
+    if (rv_as_double(x) > h) return high;
+    return x;
+}
+
+// ------------------------------------------------------------ files
+//
+// Files are there when the program runs under node. A web page has none.
+
+function rv_need_files(fn, w) {
+    if (!rv_fs) rv_stop(w, null, `files.${fn} doesn't work in a web browser, which has no files.`);
+}
+
+function rv_path(path, fn, w) {
+    if (typeof path !== "string") rv_stop(w, null, `files.${fn} needs a path as text, but got ${rv_type_name(path)}.`);
+    rv_need_files(fn, w);
+    return path;
+}
+
+function rv_file_why(e) {
+    switch (e.code) {
+        case "ENOENT":
+            return "there's no file or folder with that name";
+        case "EACCES":
+            return "this program isn't allowed to use it";
+        case "EISDIR":
+            return "it's a folder, not a file";
+        case "ENOSPC":
+            return "the disk is full";
+        case "ENOTDIR":
+            return "part of the path is a file, not a folder";
+    }
+    return String(e.message).replace(/^[A-Z]+: /, "").replace(/, .*$/, "");
+}
+
+function rv_files_read(path, w) {
+    const p = rv_path(path, "read", w);
+    try {
+        return rv_fs.readFileSync(p, "utf8");
+    } catch (e) {
+        rv_stop(w, e.code === "ENOENT" ? "check the name, or ask first with files.exists(path)." : null, `I couldn't read "${p}": ${rv_file_why(e)}.`);
+    }
+}
+
+const rv_files_lines = (path, w) => rv_lines_of(rv_files_read(path, w));
+
+function rv_file_put(path, text, fn, append, w) {
+    const p = rv_path(path, fn, w);
+    if (typeof text !== "string")
+        rv_stop(w, "turn it into text first, like text(x).", `files.${fn} needs text to write, but got ${rv_type_name(text)}.`);
+    try {
+        if (append) rv_fs.appendFileSync(p, text);
+        else rv_fs.writeFileSync(p, text);
+    } catch (e) {
+        rv_stop(w, null, `I couldn't write to "${p}": ${rv_file_why(e)}.`);
+    }
+    return null;
+}
+
+const rv_files_write = (path, text, w) => rv_file_put(path, text, "write", false, w);
+const rv_files_append = (path, text, w) => rv_file_put(path, text, "append", true, w);
+
+function rv_stat_of(p) {
+    try {
+        return rv_fs.statSync(p);
+    } catch (e) {
+        return null;
+    }
+}
+
+const rv_files_exists = (path, w) => rv_stat_of(rv_path(path, "exists", w)) !== null;
+
+function rv_files_delete(path, w) {
+    const p = rv_path(path, "delete", w);
+    try {
+        const info = rv_fs.lstatSync(p);
+        if (info.isDirectory()) rv_fs.rmdirSync(p);
+        else rv_fs.unlinkSync(p);
+    } catch (e) {
+        rv_stop(w, null, `I couldn't delete "${p}": ${rv_file_why(e)}.`);
+    }
+    return null;
+}
+
+function rv_files_is_folder(path, w) {
+    const info = rv_stat_of(rv_path(path, "is_folder", w));
+    return info !== null && info.isDirectory();
+}
+
+function rv_files_list_into(out, p, prefix, deep, w) {
+    let names;
+    try {
+        names = rv_fs.readdirSync(p);
+    } catch (e) {
+        const why = e.code === "ENOTDIR" ? "it's a file, not a folder" : rv_file_why(e);
+        rv_stop(w, null, `I couldn't look in the folder "${p}": ${why}.`);
+    }
+    for (const name of names) {
+        const full = `${p}/${name}`;
+        const info = deep ? rv_stat_of(full) : null;
+        if (info && info.isDirectory()) rv_files_list_into(out, full, `${prefix}${name}/`, deep, w);
+        else out.push(prefix + name);
+    }
+}
+
+function rv_files_list(path, deep, w) {
+    const p = rv_path(path, "list", w);
+    const out = [];
+    rv_files_list_into(out, p, "", deep, w);
+    out.sort(rv_text_order);
+    return new RvList(out);
+}
+
+function rv_files_make_folder(path, w) {
+    const p = rv_path(path, "make_folder", w);
+    for (let i = 1; i <= p.length; i++) {
+        if (i < p.length && p[i] !== "/") continue;
+        const partial = p.slice(0, i);
+        try {
+            rv_fs.mkdirSync(partial);
+        } catch (e) {
+            if (e.code !== "EEXIST") rv_stop(w, null, `I couldn't make the folder "${partial}": ${rv_file_why(e)}.`);
+        }
+    }
+    const info = rv_stat_of(p);
+    if (!info || !info.isDirectory()) rv_stop(w, null, `I couldn't make the folder "${p}": a file already has that name.`);
+    return null;
+}
+
+function rv_copy_tree(from, to, w) {
+    let info;
+    try {
+        info = rv_fs.lstatSync(from);
+    } catch (e) {
+        rv_stop(w, null, `I couldn't copy "${from}": ${rv_file_why(e)}.`);
+    }
+    if (info.isSymbolicLink()) {
+        try {
+            rv_fs.symlinkSync(rv_fs.readlinkSync(from), to);
+        } catch (e) {
+            rv_stop(w, null, `I couldn't copy the link to "${to}": ${rv_file_why(e)}.`);
+        }
+        return;
+    }
+    if (info.isFile()) {
+        try {
+            rv_fs.copyFileSync(from, to);
+            rv_fs.chmodSync(to, info.mode & 0o777);
+        } catch (e) {
+            rv_stop(w, null, `I couldn't copy to "${to}": ${rv_file_why(e)}.`);
+        }
+        return;
+    }
+    if (!info.isDirectory())
+        rv_stop(w, null, `files.copy can only copy files, folders and links, but "${from}" is a special file (like a pipe or a device).`);
+    try {
+        rv_fs.mkdirSync(to);
+    } catch (e) {
+        if (e.code !== "EEXIST") rv_stop(w, null, `I couldn't make the folder "${to}": ${rv_file_why(e)}.`);
+    }
+    for (const name of rv_fs.readdirSync(from)) rv_copy_tree(`${from}/${name}`, `${to}/${name}`, w);
+}
+
+function rv_files_copy(from, to, w) {
+    const a = rv_path(from, "copy", w),
+        b = rv_path(to, "copy", w);
+    let x;
+    try {
+        x = rv_fs.statSync(a);
+    } catch (e) {
+        rv_stop(w, null, `I couldn't copy "${a}": ${rv_file_why(e)}.`);
+    }
+    const y = rv_stat_of(b);
+    if (y && x.dev === y.dev && x.ino === y.ino) rv_stop(w, null, `files.copy can't copy "${a}" onto itself.`);
+    if (x.isDirectory()) {
+        const path = require("path");
+        const real_a = rv_fs.realpathSync(a);
+        const real_b = path.resolve(b);
+        if (real_b === real_a || real_b.startsWith(real_a + "/")) rv_stop(w, null, `files.copy can't copy the folder "${a}" into itself.`);
+    }
+    rv_copy_tree(a, b, w);
+    return null;
+}
+
+function rv_files_move(from, to, w) {
+    const a = rv_path(from, "move", w),
+        b = rv_path(to, "move", w);
+    try {
+        rv_fs.renameSync(a, b);
+    } catch (e) {
+        if (e.code === "EINVAL") rv_stop(w, null, `files.move can't move the folder "${a}" into itself.`);
+        rv_stop(w, null, `I couldn't move "${a}" to "${b}": ${rv_file_why(e)}.`);
+    }
+    return null;
+}
+
+function rv_files_stat(path, fn, w) {
+    const p = rv_path(path, fn, w);
+    try {
+        return rv_fs.statSync(p);
+    } catch (e) {
+        rv_stop(w, null, `files.${fn} couldn't look at "${p}": ${rv_file_why(e)}.`);
+    }
+}
+
+const rv_files_modified = (path, w) => rv_files_stat(path, "modified", w).mtimeMs / 1000;
+
+function rv_files_size(path, w) {
+    const info = rv_files_stat(path, "size", w);
+    if (info.isDirectory()) rv_stop(w, null, `files.size is for files, but "${path}" is a folder.`);
+    return BigInt(info.size);
+}
+
+function rv_files_temp_folder(w) {
+    rv_need_files("temp_folder", w);
+    const base = (typeof process !== "undefined" && process.env.TMPDIR) || "/tmp";
+    try {
+        return rv_fs.mkdtempSync(`${base}/rove-`);
+    } catch (e) {
+        rv_stop(w, null, `I couldn't make a temporary folder: ${rv_file_why(e)}.`);
+    }
+}
+
+function rv_files_delete_folder(path, w) {
+    const p = rv_path(path, "delete_folder", w);
+    let real = null;
+    try {
+        real = rv_fs.realpathSync(p);
+    } catch (e) {}
+    const top = real === "/";
+    const is_home = real !== null && real === process.env.HOME;
+    if (top || is_home) rv_stop(w, null, `files.delete_folder won't delete "${p}": it's ${top ? "the whole disk" : "your home folder"}.`);
+    let info;
+    try {
+        info = rv_fs.lstatSync(p);
+    } catch (e) {
+        rv_stop(w, null, `I couldn't delete "${p}": ${rv_file_why(e)}.`);
+    }
+    if (!info.isDirectory()) rv_stop(w, "use files.delete for a file.", `files.delete_folder needs a folder, but "${p}" isn't one.`);
+    try {
+        rv_fs.rmSync(p, { recursive: true });
+    } catch (e) {
+        rv_stop(w, null, `I couldn't delete "${p}": ${rv_file_why(e)}.`);
+    }
+    return null;
+}
+
+function rv_snapshot_path(seen, path) {
+    const info = rv_stat_of(path);
+    if (!info) return;
+    if (!info.isDirectory()) {
+        seen.set(path, `${info.mtimeMs} ${info.size}`);
+        return;
+    }
+    seen.set(path, "folder");
+    let names = [];
+    try {
+        names = rv_fs.readdirSync(path);
+    } catch (e) {}
+    for (const name of names) rv_snapshot_path(seen, `${path}/${name}`);
+}
+
+function rv_snapshot_paths(paths) {
+    const seen = new Map();
+    if (typeof paths === "string") rv_snapshot_path(seen, paths);
+    else for (const p of paths.items) rv_snapshot_path(seen, p);
+    return seen;
+}
+
+function rv_sleep_ms(ms) {
+    if (ms <= 0) return;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function rv_files_wait_for_change(paths, seconds, w) {
+    rv_need_files("wait_for_change", w);
+    if (paths instanceof RvList) {
+        for (const p of paths.items)
+            if (typeof p !== "string") rv_stop(w, null, `files.wait_for_change needs paths as text, but got ${rv_brief(p)}.`);
+    } else if (typeof paths !== "string") {
+        rv_stop(w, null, `files.wait_for_change needs a path or a list of paths, but got ${rv_brief(paths)}.`);
+    }
+    if (!rv_is_number(seconds) || rv_as_double(seconds) < 0)
+        rv_stop(w, null, `files.wait_for_change needs 0 or more seconds, but got ${rv_brief(seconds)}.`);
+    const limit = rv_as_double(seconds),
+        started = rv_now();
+    let before = rv_snapshot_paths(paths);
+    for (;;) {
+        rv_flush();
+        rv_sleep_ms(100);
+        const now = rv_snapshot_paths(paths);
+        const changed = [];
+        for (const [k, v] of now) if (before.get(k) !== v) changed.push(k);
+        for (const k of before.keys()) if (!now.has(k)) changed.push(k);
+        if (changed.length) return new RvList(changed);
+        if (limit > 0 && rv_now() - started >= limit) return new RvList(changed);
+        before = now;
+    }
+}
+
+// ------------------------------------------------------------ time
+
+const rv_started_at = rv_now();
+const rv_time_now = (w) => rv_now() - rv_started_at;
+const rv_time_seconds = (w) => Date.now() / 1000;
+
+function rv_time_sleep(seconds, w) {
+    if (!rv_is_number(seconds)) rv_stop(w, null, `time.sleep needs a number of seconds, but got ${rv_type_name(seconds)}.`);
+    const d = rv_as_double(seconds);
+    if (d < 0) rv_stop(w, null, `time.sleep can't wait a negative time (${rv_brief(seconds)} seconds).`);
+    rv_flush();
+    if (typeof SharedArrayBuffer === "undefined" || !rv_node) rv_stop(w, "use a timer from the js library instead.", "time.sleep doesn't work in a web browser, which mustn't stop the page.");
+    rv_sleep_ms(d * 1000);
+    return null;
+}
+
+// ------------------------------------------------------------ random
+
+// splitmix64, as in C, so random.seed gives the same numbers either way.
+let rv_random_state = 0n;
+let rv_random_seeded = false;
+const RV_U64 = (1n << 64n) - 1n;
+
+function rv_random_next() {
+    if (!rv_random_seeded) {
+        rv_random_state = (BigInt(Math.floor(Date.now() / 1000)) * 1000000007n) ^ BigInt(Math.floor(Math.random() * 1e9));
+        rv_random_state &= RV_U64;
+        rv_random_seeded = true;
+    }
+    rv_random_state = (rv_random_state + 0x9e3779b97f4a7c15n) & RV_U64;
+    let z = rv_random_state;
+    z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & RV_U64;
+    z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & RV_U64;
+    return z ^ (z >> 31n);
+}
+
+function rv_random_below(n) {
+    const limit = RV_U64 - (RV_U64 % n);
+    let x;
+    do x = rv_random_next();
+    while (x >= limit);
+    return x % n;
+}
+
+function rv_random_token(bytes, w) {
+    if (typeof bytes !== "bigint" || bytes < 1n || bytes > 1024n)
+        rv_stop(w, null, `random.token needs a whole number of bytes from 1 to 1024, but got ${rv_brief(bytes)}.`);
+    const raw = new Uint8Array(Number(bytes));
+    globalThis.crypto.getRandomValues(raw);
+    return Array.from(raw, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function rv_random_seed(n, w) {
+    if (typeof n !== "bigint") rv_stop(w, null, `random.seed needs a whole number, but got ${rv_brief(n)}.`);
+    rv_random_state = BigInt.asUintN(64, n);
+    rv_random_seeded = true;
+    return null;
+}
+
+function rv_random_number(low, high, w) {
+    if (!rv_is_number(low) || !rv_is_number(high))
+        rv_stop(w, null, `random.number needs two numbers, but got ${rv_brief(low)} and ${rv_brief(high)}.`);
+    const a = rv_as_double(low),
+        b = rv_as_double(high);
+    if (a > b) rv_stop(w, null, `random.number needs low to be no bigger than high, but got ${rv_brief(low)} and ${rv_brief(high)}.`);
+    return a + (b - a) * (Number(rv_random_next() >> 11n) / 9007199254740992.0);
+}
+
+function rv_random_whole(low, high, w) {
+    if (typeof low !== "bigint" || typeof high !== "bigint")
+        rv_stop(w, null, `random.whole needs two whole numbers, but got ${rv_brief(low)} and ${rv_brief(high)}.`);
+    if (low > high) rv_stop(w, null, `random.whole needs low to be no bigger than high, but got ${rv_brief(low)} and ${rv_brief(high)}.`);
+    const span = BigInt.asUintN(64, high - low + 1n);
+    if (span === 0n) return BigInt.asIntN(64, rv_random_next());
+    return BigInt.asIntN(64, low + rv_random_below(span));
+}
+
+function rv_random_pick(items, w) {
+    if (!(items instanceof RvList)) rv_stop(w, null, `random.pick needs a list, but got ${rv_type_name(items)}.`);
+    if (items.items.length === 0) rv_stop(w, null, "random.pick can't pick from an empty list.");
+    return items.items[Number(rv_random_below(BigInt(items.items.length)))];
+}
+
+function rv_random_shuffle(items, w) {
+    if (!(items instanceof RvList)) rv_stop(w, null, `random.shuffle needs a list, but got ${rv_type_name(items)}.`);
+    const out = items.locked ? new RvList(items.items.slice()) : items;
+    const a = out.items;
+    for (let i = a.length - 1; i > 0; i--) {
+        const j = Number(rv_random_below(BigInt(i + 1)));
+        const t = a[i];
+        a[i] = a[j];
+        a[j] = t;
+    }
+    return out;
+}
+
+// ------------------------------------------------------------ system
+
+let rv_args = [];
+
+const rv_system_args = (w) => new RvList(rv_args.slice());
+
+function rv_system_env(name, w) {
+    if (typeof name !== "string") rv_stop(w, null, `system.env needs a name as text, but got ${rv_type_name(name)}.`);
+    if (typeof process === "undefined" || !process.env) return null;
+    const value = process.env[name];
+    return value === undefined ? null : value;
+}
+
+function rv_system_exit(code, w) {
+    if (typeof code !== "bigint" || code < 0n || code > 255n)
+        rv_stop(w, "0 means it went fine; 1 to 255 say something went wrong.", `system.exit needs a whole number from 0 to 255, but got ${rv_brief(code)}.`);
+    throw new RvExit(Number(code));
+}
+
+const rv_system_is_terminal = (w) => rv_node && !!process.stdout.isTTY;
+
+const RV_RUN_OPTIONS = ["input", "seconds", "folder", "env", "memory", "keep_input_open", "terminal", "passthrough"];
+
+function rv_option(d, name) {
+    const entry = d.map.get("t" + name);
+    return entry === undefined ? undefined : entry[1];
+}
+
+function rv_simple_command(text) {
+    if (/[|&;()`\n]/.test(text)) return false;
+    const word = text.replace(/^[ \t]+/, "").split(/[ \t]/)[0];
+    if (!word || word.includes("=")) return false;
+    const builtins = ["exit", "cd", "export", "set", "unset", "read", "eval", "source", ".", "alias", "if", "for", "while", "until", "case", "{", "!", "return", "shift", "trap", "wait", "ulimit", "umask", "exec", "command", "type"];
+    return !builtins.includes(word);
+}
+
+function rv_command_words(command, w) {
+    if (typeof command === "string") return ["/bin/sh", "-c", rv_simple_command(command) ? "exec " + command : command];
+    if (!(command instanceof RvList) || command.items.length === 0)
+        rv_stop(w, 'like system.run("ls -l", {}) or system.run(["ls", "-l"], {})', `system.run needs the command as text or a list of text, but got ${rv_brief(command)}.`);
+    for (const word of command.items)
+        if (typeof word !== "string") rv_stop(w, null, `every part of the command needs to be text, but got ${rv_brief(word)}.`);
+    return command.items.slice();
+}
+
+function rv_job_setup(command, options, w) {
+    const job = { command, words: rv_command_words(command, w), input: "", seconds: 0, folder: null, env: null, passthrough: false };
+    if (options === null) return job;
+    if (!(options instanceof RvDict))
+        rv_stop(w, 'like {"input": "Mia\\n", "seconds": 2}', `system.run needs its options as a dictionary, but got ${rv_brief(options)}.`);
+    for (const [key] of options.map.values())
+        if (typeof key !== "string" || !RV_RUN_OPTIONS.includes(key))
+            rv_stop(w, 'the options are: "input", "seconds", "folder", "env", "memory", "keep_input_open", "terminal" and "passthrough".', `system.run doesn't have an option called ${rv_brief(key)}.`);
+    const input = rv_option(options, "input"),
+        seconds = rv_option(options, "seconds"),
+        folder = rv_option(options, "folder"),
+        env = rv_option(options, "env"),
+        passthrough = rv_option(options, "passthrough"),
+        terminal = rv_option(options, "terminal");
+    if (passthrough !== undefined) {
+        if (typeof passthrough !== "boolean") rv_stop(w, null, `the "passthrough" option needs true or false, but got ${rv_brief(passthrough)}.`);
+        job.passthrough = passthrough;
+    }
+    if (terminal !== undefined && typeof terminal !== "boolean") rv_stop(w, null, `the "terminal" option needs true or false, but got ${rv_brief(terminal)}.`);
+    if (input !== undefined) {
+        if (typeof input !== "string") rv_stop(w, null, `the "input" option needs text, but got ${rv_brief(input)}.`);
+        job.input = input;
+    }
+    if (seconds !== undefined) {
+        if (!rv_is_number(seconds) || rv_as_double(seconds) < 0) rv_stop(w, null, `the "seconds" option needs 0 or more seconds, but got ${rv_brief(seconds)}.`);
+        job.seconds = rv_as_double(seconds);
+    }
+    if (folder !== undefined) {
+        if (typeof folder !== "string") rv_stop(w, null, `the "folder" option needs a path as text, but got ${rv_brief(folder)}.`);
+        job.folder = folder;
+    }
+    if (env !== undefined && env !== null) {
+        if (!(env instanceof RvDict)) rv_stop(w, 'like "env": {"LANG": "C"}', `the "env" option needs a dictionary, but got ${rv_brief(env)}.`);
+        job.env = Object.assign({}, process.env);
+        for (const [name, value] of env.map.values()) {
+            if (typeof name !== "string" || name.length === 0 || name.includes("="))
+                rv_stop(w, null, `an environment variable's name must be text without "=", but got ${rv_brief(name)}.`);
+            if (value === null) delete job.env[name];
+            else job.env[name] = typeof value === "string" ? value : rv_show(value, false);
+        }
+    }
+    return job;
+}
+
+const rv_round_to = (x, step) => Math.round(x / step) * step;
+
+function rv_run_job(job) {
+    const child = require("child_process");
+    rv_flush();
+    const started = rv_now();
+    const got = child.spawnSync(job.words[0], job.words.slice(1), {
+        input: job.input,
+        cwd: job.folder || undefined,
+        env: job.env || undefined,
+        timeout: job.seconds > 0 ? job.seconds * 1000 : undefined,
+        maxBuffer: 1 << 30,
+        stdio: job.passthrough ? ["pipe", "inherit", "inherit"] : "pipe",
+    });
+    const seconds = rv_now() - started;
+    const timed_out = !!(got.error && got.error.code === "ETIMEDOUT");
+    const d = new RvDict();
+    const put = (k, v) => rv_dict_put(d, k, v);
+    put("output", got.stdout ? got.stdout.toString("utf8") : "");
+    put("errors", got.stderr ? got.stderr.toString("utf8") : "");
+    const signal = !timed_out && got.signal ? got.signal : null;
+    let code = null;
+    if (!timed_out) {
+        if (got.status !== null) code = BigInt(got.status);
+        else if (got.signal) code = BigInt(128 + (require("os").constants.signals[got.signal] || 0));
+        else if (got.error) code = 127n;
+    }
+    put("code", code);
+    put("timed_out", timed_out);
+    put("signal", signal);
+    put("seconds", rv_round_to(seconds, 0.001));
+    put("cpu_seconds", 0.0);
+    put("memory", 0.0);
+    put("input_used", BigInt(rv_byte_length(job.input)));
+    put("stopped_while", timed_out ? "running" : null);
+    return d;
+}
+
+function rv_system_run(command, options, w) {
+    if (!rv_node) rv_stop(w, null, "system.run doesn't work in a web browser yet.");
+    return rv_run_job(rv_job_setup(command, options, w));
+}
+
+function rv_system_run_all(jobs, at_once, w) {
+    if (!rv_node) rv_stop(w, null, "system.run_all doesn't work in a web browser yet.");
+    if (!(jobs instanceof RvList))
+        rv_stop(w, 'like system.run_all([{"command": "ls"}, {"command": ["echo", "hi"]}], 0)', `system.run_all needs a list of jobs, but got ${rv_brief(jobs)}.`);
+    if (typeof at_once !== "bigint" || at_once < 0n)
+        rv_stop(w, "0 runs as many at once as the computer has processors.", `system.run_all needs how many to run at once as a whole number, 0 or more, but got ${rv_brief(at_once)}.`);
+    const all = jobs.items.map((item, i) => {
+        if (typeof item === "string" || item instanceof RvList) return rv_job_setup(item, null, w);
+        if (!(item instanceof RvDict))
+            rv_stop(w, 'like {"command": ["python3", "hello.py"], "input": "Mia\\n"}', `each job for system.run_all is a command or a dictionary, but job ${i} is ${rv_brief(item)}.`);
+        const command = item.map.get("tcommand");
+        if (!command) rv_stop(w, null, `job ${i} for system.run_all doesn't say its "command".`);
+        const options = new RvDict();
+        for (const [tag, entry] of item.map) if (tag !== "tcommand") options.map.set(tag, entry.slice());
+        return rv_job_setup(command[1], options, w);
+    });
+    return new RvList(
+        all.map((job) => {
+            const d = rv_run_job(job);
+            rv_dict_put(d, "command", job.command);
+            return d;
+        })
+    );
+}
+
+// ------------------------------------------------------------ json
+
+function rv_json_parse(text, w) {
+    if (typeof text !== "string") rv_stop(w, null, `json.parse needs text, but got ${rv_type_name(text)}.`);
+    const s = text;
+    let at = 0,
+        depth = 0;
+    const stop = (what, say_found) => {
+        let line = 1,
+            column = 1;
+        for (let i = 0; i < at; i++) {
+            if (s[i] === "\n") {
+                line++;
+                column = 1;
+            } else column++;
+        }
+        const found = at >= s.length ? "the end of the text" : s.charCodeAt(at) < 32 ? "a control character" : `"${s[at]}"`;
+        if (!say_found) rv_stop(w, null, `json.parse: ${what}, at line ${line}, column ${column}.`);
+        rv_stop(w, null, `json.parse: ${what}, but found ${found} at line ${line}, column ${column}.`);
+    };
+    const fail = (what) => stop(what, true);
+    const space = () => {
+        while (at < s.length && (s[at] === " " || s[at] === "\t" || s[at] === "\n" || s[at] === "\r")) at++;
+    };
+    const word = (wd) => {
+        if (s.startsWith(wd, at)) {
+            at += wd.length;
+            return true;
+        }
+        return false;
+    };
+    const hex4 = () => {
+        let v = 0;
+        for (let i = 0; i < 4; i++) {
+            if (at >= s.length) fail("expected 4 hex digits after \\u");
+            const d = parseInt(s[at], 16);
+            if (Number.isNaN(d)) fail("expected 4 hex digits after \\u");
+            v = v * 16 + d;
+            at++;
+        }
+        return v;
+    };
+    const string = () => {
+        at++;
+        let out = "";
+        for (;;) {
+            if (at >= s.length) fail("expected a closing quote");
+            const c = s[at];
+            if (c === '"') {
+                at++;
+                break;
+            }
+            if (s.charCodeAt(at) < 32) fail("text in JSON can't hold a raw control character (write it like \\n)");
+            if (c !== "\\") {
+                out += c;
+                at++;
+                continue;
+            }
+            at++;
+            if (at >= s.length) fail("expected a character after \\");
+            const e = s[at++];
+            const simple = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+            if (e in simple) out += simple[e];
+            else if (e === "u") {
+                let code = hex4();
+                if (code >= 0xd800 && code <= 0xdbff && s.length - at >= 6 && s[at] === "\\" && s[at + 1] === "u") {
+                    at += 2;
+                    const low = hex4();
+                    if (low >= 0xdc00 && low <= 0xdfff) code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                    else {
+                        out += "�";
+                        code = low;
+                    }
+                }
+                if (code >= 0xd800 && code <= 0xdfff) code = 0xfffd;
+                out += String.fromCodePoint(code);
+            } else {
+                at--;
+                fail('expected one of \\" \\\\ \\/ \\b \\f \\n \\r \\t \\u after \\');
+            }
+        }
+        return out;
+    };
+    const digit = () => at < s.length && s[at] >= "0" && s[at] <= "9";
+    const number = () => {
+        const from = at;
+        let whole = true;
+        if (s[at] === "-") at++;
+        if (!digit()) fail("expected a digit");
+        if (s[at] === "0") at++;
+        else while (digit()) at++;
+        if (s[at] === ".") {
+            whole = false;
+            at++;
+            if (!digit()) fail("expected a digit after the .");
+            while (digit()) at++;
+        }
+        if (s[at] === "e" || s[at] === "E") {
+            whole = false;
+            at++;
+            if (s[at] === "+" || s[at] === "-") at++;
+            if (!digit()) fail("expected a digit in the exponent");
+            while (digit()) at++;
+        }
+        const t = s.slice(from, at);
+        if (whole && t.length < 64) {
+            const v = BigInt(t);
+            if (v <= RV_MAX && v >= RV_MIN) return v;
+        }
+        const d = Number(t);
+        if (!Number.isFinite(d)) {
+            at = from;
+            stop("this number is too big for Rove (the most is about 1.8e308)", false);
+        }
+        return d;
+    };
+    const value = () => {
+        space();
+        if (at >= s.length) fail("expected a value");
+        if (++depth > 1000) fail("this JSON is nested too deeply (more than 1000 levels)");
+        let v;
+        const c = s[at];
+        if (c === "{") {
+            at++;
+            v = new RvDict();
+            space();
+            if (s[at] === "}") at++;
+            else
+                for (;;) {
+                    space();
+                    if (s[at] !== '"') fail("expected a key in quotes");
+                    const key = string();
+                    space();
+                    if (s[at] !== ":") fail("expected : after the key");
+                    at++;
+                    rv_dict_put(v, key, value());
+                    space();
+                    if (s[at] === ",") {
+                        at++;
+                        continue;
+                    }
+                    if (s[at] === "}") {
+                        at++;
+                        break;
+                    }
+                    fail("expected , or } in an object");
+                }
+        } else if (c === "[") {
+            at++;
+            const items = [];
+            space();
+            if (s[at] === "]") at++;
+            else
+                for (;;) {
+                    items.push(value());
+                    space();
+                    if (s[at] === ",") {
+                        at++;
+                        continue;
+                    }
+                    if (s[at] === "]") {
+                        at++;
+                        break;
+                    }
+                    fail("expected , or ] in a list");
+                }
+            v = new RvList(items);
+        } else if (c === '"') v = string();
+        else if (c === "-" || (c >= "0" && c <= "9")) v = number();
+        else if (word("true")) v = true;
+        else if (word("false")) v = false;
+        else if (word("null")) v = null;
+        else fail("expected a value (an object, list, text, number, true, false or null)");
+        depth--;
+        return v;
+    };
+    const v = value();
+    space();
+    if (at < s.length) fail("expected the end after the value");
+    return v;
+}
+
+function rv_json_quote(s) {
+    let out = '"';
+    for (const ch of s) {
+        const c = ch.charCodeAt(0);
+        if (ch === '"') out += '\\"';
+        else if (ch === "\\") out += "\\\\";
+        else if (ch === "\n") out += "\\n";
+        else if (ch === "\r") out += "\\r";
+        else if (ch === "\t") out += "\\t";
+        else if (c < 32 || c === 127) out += "\\u" + c.toString(16).padStart(4, "0");
+        else out += ch;
+    }
+    return out + '"';
+}
+
+function rv_json_write(parts, v, indent, depth, w) {
+    if (depth > 1000) rv_stop(w, null, "json.text can't write this: it holds itself, or is nested more than 1000 levels.");
+    const newline = (d) => {
+        if (indent) parts.push("\n" + " ".repeat(indent * d));
+    };
+    if (v === null) parts.push("null");
+    else if (typeof v === "boolean") parts.push(v ? "true" : "false");
+    else if (typeof v === "bigint") parts.push(v.toString());
+    else if (typeof v === "number") {
+        if (!Number.isFinite(v)) rv_stop(w, null, `json.text can't write ${rv_brief(v)}: JSON has no such number.`);
+        parts.push(v !== Math.floor(v) ? rv_format_g(v, rv_shortest_precision(v)) : rv_show_number(v));
+    } else if (typeof v === "string") parts.push(rv_json_quote(v));
+    else if (v instanceof RvList) {
+        parts.push("[");
+        v.items.forEach((item, i) => {
+            if (i) parts.push(",");
+            newline(depth + 1);
+            rv_json_write(parts, item, indent, depth + 1, w);
+        });
+        if (v.items.length) newline(depth);
+        parts.push("]");
+    } else if (v instanceof RvDict) {
+        parts.push("{");
+        let i = 0;
+        for (const [key, value] of v.map.values()) {
+            if (typeof key !== "string")
+                rv_stop(w, 'JSON keys are text: use text keys, like {"1": ...}', `json.text can't write the key ${rv_brief(key)}.`);
+            if (i++) parts.push(",");
+            newline(depth + 1);
+            parts.push(rv_json_quote(key), indent ? ": " : ":");
+            rv_json_write(parts, value, indent, depth + 1, w);
+        }
+        if (v.map.size) newline(depth);
+        parts.push("}");
+    } else if (v instanceof RvRecord) {
+        const t = v.type;
+        parts.push("{");
+        t.fields.forEach((name, i) => {
+            if (i) parts.push(",");
+            newline(depth + 1);
+            parts.push(rv_json_quote(name), indent ? ": " : ":");
+            rv_json_write(parts, v.fields[i], indent, depth + 1, w);
+        });
+        if (t.fields.length) newline(depth);
+        parts.push("}");
+    } else rv_stop(w, null, `json.text can't write ${rv_type_name(v)}.`);
+}
+
+function rv_json_text(v, w) {
+    const parts = [];
+    rv_json_write(parts, v, 0, 0, w);
+    return parts.join("");
+}
+
+function rv_json_pretty(v, w) {
+    const parts = [];
+    rv_json_write(parts, v, 2, 0, w);
+    return parts.join("");
+}
+
+// ------------------------------------------------------------ net
+//
+// Network connections need the C build: JavaScript in a page can't open them.
+
+function rv_net_missing(name) {
+    return (...args) => rv_stop(args[args.length - 1], "build it without --web, or use the js library to reach a server.", `net.${name} doesn't work in JavaScript.`);
+}
+const rv_net_listen = rv_net_missing("listen");
+const rv_net_accept = rv_net_missing("accept");
+const rv_net_connect = rv_net_missing("connect");
+const rv_net_send = rv_net_missing("send");
+const rv_net_receive = rv_net_missing("receive");
+const rv_net_send_file = rv_net_missing("send_file");
+const rv_net_ready = rv_net_missing("ready");
+const rv_net_close = rv_net_missing("close");
+const rv_net_port = rv_net_missing("port");
+const rv_net_peer = rv_net_missing("peer");
+
+// ------------------------------------------------------------ js: the browser
+//
+// The page (rove-web.js) and the program talk the way the WebAssembly
+// build does: values cross as JSON, with {"$fn": n} for a Rove function,
+// {"$js": n} for something of JavaScript's, {"$ok": v} and {"$err": v} for
+// results, and "$type" for a record. So the page and the packages built on
+// it (page, wire) work the same for both builds.
+
+let rv_host = null; // set by the page: { request(json) -> [failed, text] }
+let rv_web_functions = [];
+let rv_web_free_ids = [];
+
+function rv_web_keep(f) {
+    if (rv_web_free_ids.length) {
+        const id = rv_web_free_ids.pop();
+        rv_web_functions[id] = f;
+        return id;
+    }
+    rv_web_functions.push(f);
+    return rv_web_functions.length - 1;
+}
+
+function rv_web_release(id) {
+    if (id < 0 || id >= rv_web_functions.length || rv_web_functions[id] === null) return;
+    rv_web_functions[id] = null;
+    rv_web_free_ids.push(id);
+}
+
+function rv_web_write(parts, v, depth, w) {
+    if (depth > 1000) rv_stop(w, null, "this value holds itself, or is nested more than 1000 levels, so it can't go to the page.");
+    if (v === null || v === undefined) parts.push("null");
+    else if (typeof v === "boolean") parts.push(v ? "true" : "false");
+    else if (typeof v === "bigint") parts.push(v.toString());
+    else if (typeof v === "number") {
+        if (!Number.isFinite(v)) parts.push("null");
+        else rv_json_write(parts, v, 0, 0, w);
+    } else if (typeof v === "string") parts.push(rv_json_quote(v));
+    else if (v instanceof RvList) {
+        parts.push("[");
+        v.items.forEach((item, i) => {
+            if (i) parts.push(",");
+            rv_web_write(parts, item, depth + 1, w);
+        });
+        parts.push("]");
+    } else if (v instanceof RvDict) {
+        parts.push("{");
+        let i = 0;
+        for (const [key, value] of v.map.values()) {
+            if (i++) parts.push(",");
+            parts.push(rv_json_quote(typeof key === "string" ? key : rv_to_text(key)), ":");
+            rv_web_write(parts, value, depth + 1, w);
+        }
+        parts.push("}");
+    } else if (v instanceof RvRecord) {
+        parts.push('{"$type":', rv_json_quote(v.type.name));
+        v.type.fields.forEach((name, i) => {
+            parts.push(",", rv_json_quote(name), ":");
+            rv_web_write(parts, v.fields[i], depth + 1, w);
+        });
+        parts.push("}");
+    } else if (v instanceof RvResult) {
+        parts.push(v.ok ? '{"$ok":' : '{"$err":');
+        rv_web_write(parts, v.value, depth + 1, w);
+        parts.push("}");
+    } else if (v instanceof RvFunc) {
+        parts.push(rv_host ? `{"$fn":${rv_web_keep(v)}}` : "null");
+    } else parts.push("null");
+}
+
+function rv_web_unmark(v) {
+    if (v instanceof RvList) {
+        for (let i = 0; i < v.items.length; i++) v.items[i] = rv_web_unmark(v.items[i]);
+        return v;
+    }
+    if (!(v instanceof RvDict)) return v;
+    if (v.map.size === 1) {
+        const [key, value] = v.map.values().next().value;
+        if (key === "$ok") return rv_ok(rv_web_unmark(value));
+        if (key === "$err") return rv_err(rv_web_unmark(value));
+        if (key === "$fn" && typeof value === "bigint") {
+            const f = rv_web_functions[Number(value)];
+            if (f) return f;
+        }
+    }
+    for (const e of v.map.values()) e[1] = rv_web_unmark(e[1]);
+    return v;
+}
+
+function rv_web_read(text, w) {
+    if (text === "") return null;
+    return rv_web_unmark(rv_json_parse(text, w));
+}
+
+function rv_web_ask(op, shown, a, b, c, w) {
+    if (!rv_host)
+        rv_stop(w, "build it for the web: rove build app.rv --web, or try it with rove web app.rv", `${shown} only works in a web browser.`);
+    const parts = [`{"op":"${op}","a":`];
+    rv_web_write(parts, a, 0, w);
+    parts.push(',"b":');
+    rv_web_write(parts, b, 0, w);
+    parts.push(',"c":');
+    rv_web_write(parts, c, 0, w);
+    parts.push("}");
+    rv_flush();
+    const [failed, answer] = rv_host.request(parts.join(""));
+    if (failed) rv_stop(w, null, `${shown}: ${answer}`);
+    return rv_web_read(answer, w);
+}
+
+const rv_js_call = (path, args, w) => rv_web_ask("call", "js.call", path, args, null, w);
+const rv_js_method = (object, name, args, w) => rv_web_ask("method", "js.method", object, name, args, w);
+const rv_js_get = (path, w) => rv_web_ask("get", "js.get", path, null, null, w);
+const rv_js_set = (path, value, w) => rv_web_ask("set", "js.set", path, value, null, w);
+const rv_js_new = (path, args, w) => rv_web_ask("new", "js.new", path, args, null, w);
+const rv_js_run = (code, values, w) => rv_web_ask("run", "js.run", code, values, null, w);
+function rv_js_load(name, then, w) {
+    if (!(then instanceof RvFunc)) rv_stop(w, null, `js.load needs a function to call once it's loaded, but got ${rv_type_name(then)}.`);
+    return rv_web_ask("load", "js.load", name, then, null, w);
+}
+const rv_js_free = (object, w) => rv_web_ask("free", "js.free", object, null, null, w);
+const rv_js_in_browser = (w) => rv_host !== null;
+
+// ------------------------------------------------------------ startup
+
+// Run some Rove code: the program's top-level code, or a function the page
+// calls. A stop prints its report; system.exit ends the program.
+// Gives back the exit code: 0, 1 after a stop, or system.exit's.
+function rv_guard(body) {
+    try {
+        body();
+        return 0;
+    } catch (e) {
+        if (e instanceof RvExit) {
+            rv_flush();
+            return e.code;
+        }
+        if (e instanceof RvPassUp) e = new RvStop("? passed a value up outside any function.", RV_NOWHERE, null);
+        const stop = rv_as_stop(e);
+        if (!stop) throw e;
+        rv_report("Stopped", stop.w, stop.message, null, stop.fix);
+        return 1;
+    } finally {
+        rv_flush();
+    }
+}
+
+// The program's files, for reports: [[name, source], ...]
+function rv_setup(files, args) {
+    rv_files = files.map(([name, source]) => ({ name, lines: source.split("\n") }));
+    rv_args = args || [];
+    const env = typeof process !== "undefined" && process.env ? process.env : {};
+    if (env.ROVE_TESTING) {
+        rv_testing = true;
+        rv_test_only = env.ROVE_TEST_ONLY || null;
+    }
+}
+
+// Under node: run the program, then end with its exit code. The program
+// runs on a thread with a big stack, so deep recursion goes as deep as C's.
+function rv_main(files, program) {
+    const threads = require("worker_threads");
+    if (threads.isMainThread && !process.env.ROVE_JS_NO_THREAD) {
+        const worker = new threads.Worker(__filename, {
+            argv: process.argv.slice(2),
+            workerData: "rove",
+            resourceLimits: { stackSizeMb: 900 },
+            stdout: false,
+            stderr: false,
+            stdin: false,
+        });
+        worker.on("exit", (code) => process.exit(code));
+        worker.on("error", (e) => {
+            console.error(e);
+            process.exit(70);
+        });
+        return;
+    }
+    rv_setup(files, process.argv.slice(2));
+    let code = rv_guard(program);
+    if (code === 0 && rv_testing) {
+        rv_test_print(`#rove-tests ${rv_tests_passed} ${rv_tests_failed}\n`);
+        code = rv_tests_failed ? 1 : 0;
+    }
+    rv_flush();
+    if (env_has("ROVE_TIME")) rv_print_times();
+    process.exit(code);
+}
+
+function env_has(name) {
+    return typeof process !== "undefined" && process.env && !!process.env[name];
+}
+
+// In a web page: the page gives its host, then starts the program, then
+// calls Rove functions as things happen.
+function rv_web_start(files, program, host) {
+    rv_host = host;
+    rv_page_out = (text) => host.write(1, text);
+    rv_page_err = (text) => host.write(2, text);
+    rv_setup(files, []);
+    return rv_web_enter(program);
+}
+
+function rv_web_enter(body) {
+    rv_depth = 0;
+    rv_calls.length = 0;
+    rv_library_calls.length = 0;
+    rv_section_stack.length = 0;
+    const code = rv_guard(body);
+    if (code !== 0) rv_host.stopped(code);
+    return code;
+}
+
+// The page calls function number `id` with a JSON list of values, and
+// gets back JSON. A function that takes fewer values gets the first ones.
+function rv_web_call(id, json) {
+    const f = rv_web_functions[id];
+    let reply = "null";
+    rv_web_enter(() => {
+        if (!(f instanceof RvFunc)) return;
+        const args = rv_web_read(json, RV_NOWHERE);
+        let values = args instanceof RvList ? args.items : [];
+        if (f.nparams >= 0 && values.length > f.nparams) values = values.slice(0, f.nparams);
+        const got = rv_call(f, values, RV_NOWHERE);
+        const parts = [];
+        rv_web_write(parts, got, 0, RV_NOWHERE);
+        reply = parts.join("");
+    });
+    return reply;
+}
+
+// The end of a test block that threw: a failed expect (already reported),
+// or a stop, which fails the test.
+function rv_test_caught(e) {
+    if (e instanceof RvTestFail) return;
+    const stop = rv_as_stop(e);
+    if (!stop) throw e;
+    try {
+        rv_test_fail(`it stopped: ${stop.message}`, stop.w);
+    } catch (f) {
+        if (!(f instanceof RvTestFail)) throw f;
+    }
+}
+
+// A call into a library remembers where it was made, so a report from
+// inside the library can say.
+function rv_in_library(w, f, args, settings) {
+    rv_library_call(w);
+    const r = f(args, settings);
+    rv_library_return();
+    return r;
+}
