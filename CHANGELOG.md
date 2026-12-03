@@ -18,6 +18,11 @@ change the language.
   output (`--fix` rewrites output blocks that differ).
 - `files.list(folder) <deep: yes>` lists the files in the folders inside
   too.
+- `tests/three_ways.js` and `tests/fuzz.js`: compare C, JavaScript and
+  WebAssembly on every program, and throw random programs at the
+  compiler.
+- Web builds: `input()` asks the page for a line when the page gives a
+  way (the playground's answers box).
 
 ### Changed
 - Web builds are JavaScript, so they need nothing beyond `rove`;
@@ -25,6 +30,10 @@ change the language.
 - The packages moved out of this repository, each into its own at
   github.com/rove-language/NAME: harbor, cellar, robot and robot_sim,
   joined by page, wire, kit, shape, markdown and chart for web apps.
+
+### Fixed
+- A `#` inside a quoted text inside `{ }`, like `"{join(["#1"])}"`, is
+  now just a character; it used to be refused as a comment.
 
 ## [0.1.0], first public release
 
@@ -46,11 +55,3 @@ change the language.
 
 ### Thanks
 Everyone who tried Rove early and reported what confused them.
-
-- A `#` inside a quoted text inside `{ }`, like `"{join(["#1"])}"`, is
-  now just a character; it used to be refused as a comment.
-- Web builds: `input()` asks the page for a line when the page gives a
-  way (the playground's answers box).
-- `tests/three_ways.js` and `tests/fuzz.js`: compare C, JavaScript and
-  WebAssembly on every program, and throw random programs at the
-  compiler.
