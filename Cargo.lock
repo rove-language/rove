@@ -47,3 +47,14 @@ dependencies = [
  "rove-reader",
  "rove-settings",
 ]
+
+[[package]]
+name = "rove-wasm"
+version = "0.1.0"
+dependencies = [
+ "rove-checker",
+ "rove-library",
+ "rove-reader",
+ "rove-settings",
+ "rove-translator",
+]
