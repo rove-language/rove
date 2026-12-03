@@ -7,6 +7,10 @@
 //! - `test "..."` blocks inside a .rv file, each with `expect` lines. The
 //!   program runs with ROVE_TESTING set; see the runtime for what that does.
 //!
+//! A Markdown file (.md) named on the command line, or found in a folder
+//! named on it, has each of its Rove examples run and checked: see
+//! examples.rs. `--fix` rewrites the output blocks that differ.
+//!
 //! `rove test FILE '<section>'` runs only the tests inside that section, and
 //! `rove test FILE adding` only the tests whose names have "adding" in them.
 
@@ -17,6 +21,9 @@ use std::{fs, io};
 use crate::compile::{self, Failure};
 
 pub fn run_tests(args: &[String]) -> ExitCode {
+    let fix = args.iter().any(|a| a == "--fix");
+    let args: Vec<String> = args.iter().filter(|a| *a != "--fix").cloned().collect();
+    let args = &args[..];
     let (paths, filters): (Vec<&String>, Vec<&String>) =
         args.iter().partition(|a| Path::new(a.as_str()).exists());
     // A missing file is a mistake to report, not a name to look for.
@@ -31,19 +38,49 @@ pub fn run_tests(args: &[String]) -> ExitCode {
     // Files named on the command line are always checked, even with no
     // tests, so a mistake in one is reported instead of skipped.
     let mut named = Vec::new();
+    let mut pages = Vec::new();
     for root in &roots {
-        if root.is_file() {
+        if root.is_file() && is_page(root) {
+            pages.push(root.clone());
+        } else if root.is_file() {
             named.push(root.clone());
         } else if let Err(e) = collect(root, &mut files) {
             eprintln!("Error: couldn't look through {}: {e}", root.display());
             return ExitCode::FAILURE;
         }
     }
+    // Pages in a folder are checked only when the folder was named, so a
+    // plain `rove test` doesn't run the examples in a README.
+    if !paths.is_empty() {
+        for root in roots.iter().filter(|r| r.is_dir()) {
+            let mut found = Vec::new();
+            let _ = collect_pages(root, &mut found);
+            pages.extend(found.into_iter().filter(|p| crate::examples::has_examples(p)));
+        }
+    }
+    pages.sort();
+    pages.dedup();
     files.retain(|f| (only.is_none() && f.with_extension("out").exists()) || has_test_blocks(f));
     files.extend(named.iter().cloned());
     files.sort();
     files.dedup();
-    if files.is_empty() {
+    let (mut passed, mut failed) = (0, 0);
+    if !pages.is_empty() {
+        let mut skipped = 0;
+        for page in &pages {
+            let (p, f, s) = crate::examples::check_page(page, fix);
+            if f == 0 {
+                println!("ok      {} ({p} examples)", page.display());
+            }
+            passed += p;
+            failed += f;
+            skipped += s;
+        }
+        if skipped > 0 {
+            println!("({skipped} examples marked ignore weren't run)");
+        }
+    }
+    if files.is_empty() && pages.is_empty() {
         println!(
             "No tests found. A test is a .rv file with a .out file next to it, or a block like:\n\n    \
              test \"adding works\":\n        expect add(2, 3) == 5"
@@ -51,7 +88,6 @@ pub fn run_tests(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let (mut passed, mut failed) = (0, 0);
     for file in &files {
         if only.is_none() && file.with_extension("out").exists() {
             let expected = fs::read_to_string(file.with_extension("out")).unwrap_or_default();
@@ -125,6 +161,24 @@ fn test_blocks(file: &Path, only: Option<&str>) -> (usize, usize) {
             (0, 1)
         }
     }
+}
+
+fn is_page(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "md")
+}
+
+fn collect_pages(dir: &Path, pages: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            if !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.') || n == "target" || n == "rove_packages") {
+                collect_pages(&path, pages)?;
+            }
+        } else if is_page(&path) {
+            pages.push(path);
+        }
+    }
+    Ok(())
 }
 
 fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
