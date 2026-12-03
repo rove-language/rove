@@ -11,8 +11,17 @@ change the language.
   any web host, and `rove web app.rv` serves it and reloads on save.
 - `js`, for any JavaScript from Rove: browser objects and npm packages.
 - `rove add NAME` downloads one of Rove's packages from its repository.
+- Rove compiles to JavaScript as well as C: `rove run --js`, `rove js` to
+  see it, and `rove test --js`, which runs every test and example that way.
+  Programs print the same and stop with the same reports either way.
+- `rove test` runs the Rove examples in Markdown pages and checks their
+  output (`--fix` rewrites output blocks that differ).
+- `files.list(folder) <deep: yes>` lists the files in the folders inside
+  too.
 
 ### Changed
+- Web builds are JavaScript, so they need nothing beyond `rove`;
+  `--wasm` still builds WebAssembly.
 - The packages moved out of this repository, each into its own at
   github.com/rove-language/NAME: harbor, cellar, robot and robot_sim,
   joined by page, wire, kit, shape, markdown and chart for web apps.

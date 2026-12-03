@@ -2,9 +2,9 @@
 
 A Rove program can run inside a web page, in place of JavaScript or
 TypeScript. It's the same language as everywhere else: the same checks
-before it runs, the same clear reports when something goes wrong, and
-the same speed, since it runs as WebAssembly rather than being
-interpreted.
+before it runs, and the same clear reports when something goes wrong.
+Rove turns it into JavaScript, the way it turns a program into C on a
+computer, so nothing else needs installing.
 
 ```console
 $ rove web app.rv
@@ -12,7 +12,7 @@ Serving app.rv at http://localhost:8000
   It builds again, and the page reloads, when you save. Ctrl+C to stop.
 
 $ rove build app.rv --web
-Built app-web (220 KB of WebAssembly)
+Built app-web (116 KB of JavaScript)
 ```
 
 The pieces:
@@ -147,41 +147,48 @@ does).
 ## 5. Putting it online
 
 `rove build app.rv --web` makes `app-web/`, holding `index.html`,
-`app.wasm` and `rove-web.js`. Any static host serves it as it is: GitHub
+`app.js` and `rove-web.js`. Any static host serves it as it is: GitHub
 Pages, Netlify, a harbor app, or any web server. For your own page around
 the program, put `app.html` next to `app.rv`, with a `<div id="app">`
 where it goes.
 
 ## How it works
 
-`rove build --web` turns the program into C as usual, then compiles that
-C to WebAssembly with clang and the WASI C library. The first build
-downloads the library (about 65 MB, into `~/.rove`); clang and lld must
-be installed (`sudo apt install clang lld`, or on macOS
-`brew install llvm lld` with `ROVE_WEB_CC` set to that clang).
-`ROVE_WASI_SYSROOT` points at a library you already have.
+`rove build --web` turns the program into JavaScript: the runtime in
+`library/runtime/rove.js` (the C runtime, rove.c, written again with the
+same messages) followed by the program, translated by the translator's
+`js.rs` the way `lib.rs` translates it into C. `rove run --js app.rv`
+runs that JavaScript with node, and `rove test --js` runs every test
+that way, which is how the two are kept the same.
 
 `library/web/rove-web.js` loads the program and answers its requests,
 including the ones the page and wire packages make. Rove and the page
 pass values as JSON; a Rove function given to the page is kept by number
-until the page lets it go. The runtime's garbage collector runs between
-events, when no Rove code is running, because WebAssembly keeps its stack
-where the collector can't look; a long computation still runs fine, and
-memory it used is collected when it returns.
+until the page lets it go.
+
+`--wasm` builds WebAssembly instead (`app.wasm`): the program's C,
+compiled with clang and the WASI C library. The first such build
+downloads the library (about 65 MB, into `~/.rove`); clang and lld must
+be installed (`sudo apt install clang lld`, or on macOS
+`brew install llvm lld` with `ROVE_WEB_CC` set to that clang).
+`ROVE_WASI_SYSROOT` points at a library you already have. rove-web.js
+runs either kind the same way.
 
 What's different from a program on a computer:
 
 - No files, no other programs, no `net` and no `input()`: the browser
   doesn't allow them. Using one stops with a report that says so.
 - `use c` and `c fn` can't run in a browser; use `js` instead.
-- Recursion goes about 8,000 calls deep rather than 100,000.
-- Whole numbers are the same 64-bit numbers, but ones past about 9
-  quadrillion lose precision on the way to JavaScript (JavaScript's own
-  numbers can't hold them).
+- Recursion goes as deep as the browser allows (usually some thousands
+  of calls) rather than 100,000; under node it's the same as C.
+- Whole numbers are the same 64-bit numbers inside Rove, but ones past
+  about 9 quadrillion lose precision on the way to JavaScript code
+  (JavaScript's own numbers can't hold them).
 
 To check the browser side after changing it:
 
 ```console
-$ node library/web/tests/same_output.js   # every example prints the same in the browser
+$ rove test --js examples                 # every example prints the same as JavaScript
+$ node library/web/tests/same_output.js   # ... and in a page, as JavaScript and as WebAssembly
 $ node library/web/tests/in_browser.js    # the web examples, clicked through in Chromium
 ```
