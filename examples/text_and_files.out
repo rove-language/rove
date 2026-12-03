@@ -5,5 +5,7 @@
 c ["b"] 1
 total: 169
 ["scores.csv"] true
+["old", "scores.csv"]
+["old/2025.csv", "scores.csv"]
 false
 true

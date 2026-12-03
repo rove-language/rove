@@ -916,7 +916,11 @@ impl Parser {
             if !choices.iter().any(|c| c.text == default.text) {
                 let names: Vec<&str> = choices.iter().map(|c| c.text.as_str()).collect();
                 let mut err = RoveError::new(
-                    format!("the default \"{}\" isn't one of the choices ({}).", default.text, names.join(", ")),
+                    format!(
+                        "the default \"{}\" isn't one of the choices ({}).",
+                        default.text,
+                        names.join(", ")
+                    ),
                     default.span,
                 );
                 if let Some(guess) = did_you_mean(&default.text, names) {

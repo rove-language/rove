@@ -30,8 +30,11 @@ for line in files.lines("scratch/scores.csv") |> take(10):
         total += number(parts[1])
 print("total: {total}")
 print(files.list("scratch"), files.exists("scratch/scores.csv"))
-files.delete("scratch/scores.csv")
-files.delete("scratch")
+files.make_folder("scratch/old")
+files.write("scratch/old/2025.csv", "")
+print(files.list("scratch"))                # the names in this folder only
+print(files.list("scratch") <deep: yes>)    # every file, in the folders inside it too
+files.delete_folder("scratch")
 print(files.exists("scratch"))
 
 # ---- Random ----

@@ -183,7 +183,9 @@ fn show_function(function: &Function, depth: usize, out: &mut String) {
                     let choices: Vec<&str> = choices.iter().map(|c| c.text.as_str()).collect();
                     format!("{}: {} = {}", s.name.text, choices.join(" | "), default.text)
                 }
-                DeclaredKind::Number { default } => format!("{}: number = {}", s.name.text, show_expr(default)),
+                DeclaredKind::Number { default } => {
+                    format!("{}: number = {}", s.name.text, show_expr(default))
+                }
                 DeclaredKind::Text { default } => {
                     let text = Expr { kind: ExprKind::Text(default.clone()), span: s.name.span };
                     format!("{}: text = {}", s.name.text, show_expr(&text))

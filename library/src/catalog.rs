@@ -481,12 +481,19 @@ pub static FILES: &[Builtin] = &[
     tool("append", &["path", "text"], Returns::Nothing, "add text to the end of a file, making it if needed"),
     tool("exists", &["path"], Returns::Bool, "true if there is a file or folder at this path"),
     tool("delete", &["path"], Returns::Nothing, "delete a file, or a folder with nothing in it"),
-    tool(
-        "list",
-        &["folder"],
-        Returns::List,
-        "the names in a folder, in order (\".\" is the folder it runs in)",
-    ),
+    Builtin {
+        name: "list",
+        params: &["folder"],
+        about: "the names in a folder, in order (\".\" is the folder it runs in)",
+        settings: &[setting(
+            "deep",
+            SettingKind::Choice(&["no", "yes"]),
+            "no",
+            "yes: the files in the folders inside it too, as paths like \"guide/start.md\"",
+        )],
+        returns: Returns::List,
+        tip: None,
+    },
     tool("is_folder", &["path"], Returns::Bool, "true if this path is a folder"),
     tool(
         "make_folder",

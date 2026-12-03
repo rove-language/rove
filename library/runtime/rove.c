@@ -3403,20 +3403,41 @@ static RV rv_files_is_folder(RV path, RvWhere w) {
 
 static int rv_text_order(const void *a, const void *b);
 
-static RV rv_files_list(RV path, RvWhere w) {
-    const char *p = rv_path(path, "list", w);
+/* Add the names in folder `p` to `out`, each after `prefix` (like "guide/").
+   With deep, the files in the folders inside it too, and not the folders themselves. */
+static void rv_files_list_into(RvList *out, const char *p, const char *prefix, int deep, RvWhere w) {
     DIR *d = opendir(p);
     if (!d) {
         const char *why = errno == ENOTDIR ? "it's a file, not a folder" : rv_file_why(errno);
         rv_stop(w, NULL, "I couldn't look in the folder \"%s\": %s.", p, why);
     }
-    RvList *out = rv_list_new(16);
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-        rv_list_push(out, rv_text(e->d_name));
+        size_t full_len = strlen(p) + strlen(e->d_name) + 2, name_len = strlen(prefix) + strlen(e->d_name) + 2;
+        char *full = malloc(full_len), *name = malloc(name_len);
+        snprintf(full, full_len, "%s/%s", p, e->d_name);
+        snprintf(name, name_len, "%s%s", prefix, e->d_name);
+        struct stat info;
+        if (deep && stat(full, &info) == 0 && S_ISDIR(info.st_mode)) {
+            size_t inner_len = strlen(name) + 2;
+            char *inner = malloc(inner_len);
+            snprintf(inner, inner_len, "%s/", name);
+            rv_files_list_into(out, full, inner, deep, w);
+            free(inner);
+        } else {
+            rv_list_push(out, rv_text(name));
+        }
+        free(full);
+        free(name);
     }
     closedir(d);
+}
+
+static RV rv_files_list(RV path, int deep, RvWhere w) {
+    const char *p = rv_path(path, "list", w);
+    RvList *out = rv_list_new(16);
+    rv_files_list_into(out, p, "", deep, w);
     qsort(out->items, (size_t)out->len, sizeof(RV), rv_text_order);
     return rv_list_value(out);
 }
@@ -5471,7 +5492,8 @@ RV_WEB_EXPORT("rove_idle") void rove_idle(void) {
 #define RV_LIB1(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], RV_NOWHERE); }
 #define RV_LIB2(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], argv[1], RV_NOWHERE); }
 RV_LIB1(files, read) RV_LIB1(files, lines) RV_LIB2(files, write) RV_LIB2(files, append) RV_LIB1(files, exists) RV_LIB1(files, delete)
-RV_LIB1(files, list) RV_LIB1(files, is_folder) RV_LIB1(files, make_folder)
+static RV rvb_files_list(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_files_list(argv[0], 0, RV_NOWHERE); }
+RV_LIB1(files, is_folder) RV_LIB1(files, make_folder)
 RV_LIB2(files, copy) RV_LIB2(files, move) RV_LIB1(files, modified) RV_LIB1(files, size) RV_LIB0(files, temp_folder)
 RV_LIB1(files, delete_folder) RV_LIB2(files, wait_for_change)
 RV_LIB0(time, now) RV_LIB0(time, seconds) RV_LIB1(time, sleep)

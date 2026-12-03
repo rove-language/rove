@@ -1095,8 +1095,10 @@ impl<'a> Gen<'a> {
                     return CExpr::complex(format!("rv_dict_of(0, NULL, {w})"));
                 }
                 // Keys and values side by side: key, value, key, value...
-                let parts: Vec<CExpr> =
-                    pairs.iter().flat_map(|(key, value)| [self.expr(key), self.part(value, for_let)]).collect();
+                let parts: Vec<CExpr> = pairs
+                    .iter()
+                    .flat_map(|(key, value)| [self.expr(key), self.part(value, for_let)])
+                    .collect();
                 let n = pairs.len();
                 self.in_order(parts, |codes| format!("rv_dict_of({n}, (RV[]){{{}}}, {w})", codes.join(", ")))
             }
@@ -1431,8 +1433,12 @@ impl<'a> Gen<'a> {
                 if let Some(m) = rove_library::catalog::module_of(b) {
                     let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
                     let function = format!("rv_{}_{}", m.name, b.name);
+                    // Its settings, if it has any, come after the values: rv_files_list(path, deep, w).
+                    let chosen = self.resolved.call(key(call.span)).to_vec();
+                    let settings = self.settings_args(&chosen, b.settings, func.span);
                     return self.in_order(parts, |c| {
                         let mut values = c.to_vec();
+                        values.extend(settings.iter().cloned());
                         values.push(w.clone());
                         format!("{function}({})", values.join(", "))
                     });
@@ -1473,8 +1479,12 @@ impl<'a> Gen<'a> {
                     "NULL".to_string()
                 } else {
                     let chosen = self.resolved.call(key(call.span)).to_vec();
-                    let values: Vec<String> =
-                        info.settings.iter().zip(&chosen).map(|(setting, c)| self.user_setting(setting, c, call.span)).collect();
+                    let values: Vec<String> = info
+                        .settings
+                        .iter()
+                        .zip(&chosen)
+                        .map(|(setting, c)| self.user_setting(setting, c, call.span))
+                        .collect();
                     format!("(RV[]){{{}}}", values.join(", "))
                 };
                 // Functions at the top of a file are called straight away;

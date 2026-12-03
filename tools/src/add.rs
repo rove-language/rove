@@ -190,7 +190,9 @@ fn download(name: &str) -> Result<PathBuf, Failure> {
     }
     if rove_file_in(&into, name).is_none() {
         let _ = fs::remove_dir_all(&into);
-        return Err(Failure::Other(format!("Error: {url} has no {name}.rv in it, so it isn't a Rove package.")));
+        return Err(Failure::Other(format!(
+            "Error: {url} has no {name}.rv in it, so it isn't a Rove package."
+        )));
     }
     Ok(into)
 }
