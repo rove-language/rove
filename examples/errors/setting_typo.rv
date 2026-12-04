@@ -1,0 +1,3 @@
+let scores = [88, 42, 97]
+print("This line never runs, because the typo is caught first.")
+sort(scores) <order: hihg_first>

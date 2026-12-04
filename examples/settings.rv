@@ -1,0 +1,30 @@
+# Every built-in works with smart defaults.
+# A settings tag changes one setting, on one call, right where you use it.
+
+var scores = [88, 42, 97, 65, 74, 70]
+
+sort(scores)
+print(scores)
+
+sort(scores) <order: high_first>
+print(scores)
+
+sort(scores) <method: merge, order: low_first>
+print(scores)
+
+# Settings inside text: show a number with 1 digit after the point
+let avg = average(scores)
+print("Average: {avg}")
+print("Average: {avg <digits: 1>}")
+let neat = round(avg) <digits: 2>
+print("Rounded: {round(avg)}, or to 2 digits: {neat}")
+
+# A few more built-ins with settings
+print(take(scores, 2))
+print(take(scores, 2) <from: end>)
+print(join(["red", "green", "blue"]))
+print(join(["red", "green", "blue"]) <with: " and ">)
+
+# sort by something else: here, by how long each word is
+let words = ["banana", "fig", "cherry", "kiwi"]
+print(sort(words) <by: fn(w) = w.length>)

@@ -1,0 +1,3 @@
+let fruits = ["apple", "kiwi"]
+for fruit in fruits:
+    print(frut)

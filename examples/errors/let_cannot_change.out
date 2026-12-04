@@ -1,0 +1,9 @@
+Lives: 3
+Stopped: "lives" was made with let, so it can't change.
+  --> let_cannot_change.rv, line 3
+   |
+ 3 | lives -= 1
+   | ^^^^^
+
+  Fix: if it needs to change, make it with var instead of let:
+           var lives = ...

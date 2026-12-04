@@ -1,0 +1,15 @@
+# let makes a value that stays the same.
+# var makes a value that can change.
+let name = "Ava"
+var apples = 3
+apples += 2
+
+# Curly braces drop a value (or a little calculation) into text.
+print("{name} has {apples} apples")
+print("Half of that is {apples / 2}")
+print("Is that more than 4? {apples > 4}")
+
+# Text can be joined with +
+let greeting = "Hi, " + name
+print(greeting)
+print("{name} has {name.length} letters, and in capitals it's {name.upper()}")

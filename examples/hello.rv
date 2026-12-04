@@ -1,0 +1,2 @@
+# The smallest Rove program: one line.
+print("Hello, Rove!")

@@ -1,0 +1,3 @@
+let lives = 3
+print("Lives: {lives}")
+lives -= 1

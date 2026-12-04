@@ -1,0 +1,4 @@
+fn greet(name) <style: friendly | formal = friendly>:
+    print("Hi {name}")
+
+greet("Leo") <mood: formal>

@@ -1,0 +1,7 @@
+Error: greet doesn't have a setting called "mood".
+  --> unknown_setting.rv, line 4
+   |
+ 4 | greet("Leo") <mood: formal>
+   |               ^^^^
+
+  Fix: the settings greet has are: style

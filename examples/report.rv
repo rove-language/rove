@@ -1,0 +1,32 @@
+# A small real program: a class report.
+# Each student is a list: [name, [marks]]
+let class = [
+    ["Ava", [92, 88, 95]],
+    ["Leo", [67, 74, 70]],
+    ["Mia", [81, 79, 90]],
+    ["Sam", [45, 58, 53]],
+]
+
+fn grade(avg):
+    if avg >= 90:
+        return "A"
+    else if avg >= 75:
+        return "B"
+    else if avg >= 60:
+        return "C"
+    return "Needs help"
+
+fn student_average(s) = average(s[1])
+
+print("Class report")
+let ranked = sort(class) <by: student_average, order: high_first>
+for s in ranked:
+    let avg = student_average(s)
+    print("{s[0] <width: 6>}{avg <digits: 1>}  {grade(avg)}")
+
+# The |> arrow passes each result to the next step, like a recipe.
+let top_marks = class
+    |> map(fn(s) = max(s[1]))
+    |> sort() <order: high_first>
+    |> take(2)
+print("Two best marks: {top_marks}")

@@ -1,0 +1,7 @@
+Stopped: I can't add text and a number.
+  --> text_plus_number.rv, line 2
+   |
+ 2 | print("Total: " + total)
+   |                 ^
+
+  Fix: put the value inside the text with curly braces, like "Total: {total}"

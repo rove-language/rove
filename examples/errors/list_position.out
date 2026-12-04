@@ -1,0 +1,8 @@
+red
+Stopped: there's no item at position 3. It has 3 items, at positions 0 to 2.
+  --> list_position.rv, line 3
+   |
+ 3 | print(colours[3])
+   |              ^
+
+  Fix: positions start at 0, so the last one is length - 1.

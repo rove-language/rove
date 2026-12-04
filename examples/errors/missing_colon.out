@@ -1,0 +1,5 @@
+Error: a single = stores a value. To compare two values, use ==.
+  --> missing_colon.rv, line 2
+   |
+ 2 | if age = 12:
+   |        ^

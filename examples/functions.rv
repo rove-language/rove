@@ -1,0 +1,37 @@
+# A function can have default values.
+fn area(width, height = width):
+    return width * height
+
+# Short functions fit on one line.
+fn double(x) = x * 2
+
+print(area(4, 5))     # a rectangle
+print(area(3))        # a square: height defaults to width
+print(double(21))
+
+# A function can call itself.
+fn factorial(n):
+    if n <= 1:
+        return 1
+    return n * factorial(n - 1)
+
+print("10! = {factorial(10)}")
+
+# Functions without names, handed to filter and map
+let scores = [55, 91, 48, 77]
+print(filter(scores, fn(s) = s > 50))
+print(map(scores, fn(s) = s + 5))
+
+# Your own functions can have settings too.
+# Each setting lists its choices, and = picks the default.
+fn greet(name) <style: friendly | formal | pirate = friendly>:
+    if settings.style == "formal":
+        print("Good day, {name}.")
+    else if settings.style == "pirate":
+        print("Ahoy, {name}!")
+    else:
+        print("Hey {name}!")
+
+greet("Mia")
+greet("Mia") <style: formal>
+greet("Mia") <style: pirate>

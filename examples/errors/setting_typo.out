@@ -1,0 +1,7 @@
+Error: "hihg_first" isn't an order that sort knows.
+  --> setting_typo.rv, line 3
+   |
+ 3 | sort(scores) <order: hihg_first>
+   |                      ^^^^^^^^^^ did you mean "high_first"?
+
+  Fix: choices for order: low_first (default), high_first
