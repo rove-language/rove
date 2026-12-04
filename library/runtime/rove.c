@@ -3531,6 +3531,11 @@ static RV rv_attempt(RV f, RvWhere w) {
     return got.kind == RV_RESULT ? got : rv_ok(got);
 }
 
+/* ok, err and attempt handed around as values, like map(xs, ok). */
+static RV rvb_ok(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_ok(argv[0]); }
+static RV rvb_err(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_err(argv[0]); }
+static RV rvb_attempt(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_attempt(argv[0], RV_NOWHERE); }
+
 /* ------------------------------------------------------------- math */
 
 static double rv_num(RV v, const char *fn, RvWhere w) {

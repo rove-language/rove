@@ -37,3 +37,9 @@ let got = attempt(fn() = files.read("missing.txt"))
 match got:
     ok(text) => print(text)
     err(why) => print("no luck: {why}")
+
+# ok, err and attempt can be handed around like any function
+print(map([1, 2], ok))
+print(map(["late", "lost"], err))
+let tries = [fn() = 3, fn() = stop("no luck")]
+print(map(tries, attempt))

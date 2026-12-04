@@ -1,3 +1,6 @@
 couldn't: there's no file called missing.txt
 4 nothing
 no luck: I couldn't read "missing.txt": there's no file or folder with that name.
+[ok(1), ok(2)]
+[err("late"), err("lost")]
+[ok(3), err("no luck")]
