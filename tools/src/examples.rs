@@ -93,14 +93,22 @@ fn options(info: &str) -> HashMap<String, String> {
 
 /// Lines without spaces at their ends, and no empty lines at either end.
 fn tidy(text: &str) -> String {
-    text.trim_matches('\n').split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n").trim_matches('\n').to_string()
+    text.trim_matches('\n')
+        .split('\n')
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_matches('\n')
+        .to_string()
 }
 
 /// Run a command for at most a minute; what it printed (both streams) and
 /// its exit code, or None if it ran out of time.
 fn run_for(mut command: Command, input: &str) -> (String, Option<i32>) {
     let out_path = std::env::temp_dir().join(format!("rove-example-{}.out", std::process::id()));
-    let Ok(out_file) = fs::File::create(&out_path) else { return ("couldn't make a file for the output".into(), Some(1)) };
+    let Ok(out_file) = fs::File::create(&out_path) else {
+        return ("couldn't make a file for the output".into(), Some(1));
+    };
     let err_file = out_file.try_clone().expect("a file can be shared");
     command.stdin(Stdio::piped()).stdout(out_file).stderr(err_file);
     let Ok(mut child) = command.spawn() else { return ("couldn't start it".into(), Some(1)) };

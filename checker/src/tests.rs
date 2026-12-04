@@ -129,9 +129,7 @@ fn using_a_function_that_doesnt_exist() {
 
 #[test]
 fn counts_values_for_functions_held_by_let() {
-    assert!(
-        report("let double = fn(x) = x * 2\ndouble(1, 2)").contains("double needs 1 value, but got 2.")
-    );
+    assert!(report("let double = fn(x) = x * 2\ndouble(1, 2)").contains("double needs 1 value, but got 2."));
     assert!(
         report("print(filter([1], fn(a, b) = a))").contains("filter gives the function one item at a time")
     );

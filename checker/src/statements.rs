@@ -1,0 +1,602 @@
+//! Checking statements: let and var, assignments, if, loops, functions,
+//! return, break and continue, use, tests and the rest.
+
+use super::*;
+
+impl Checker {
+    /// Check a block in a new scope. `setup` defines names first, like a
+    /// function's parameters or a loop's variable.
+    pub(super) fn block(
+        &mut self,
+        statements: &[Stmt],
+        setup: Option<&dyn Fn(&mut Scopes)>,
+    ) -> CheckResult<()> {
+        self.scopes.push();
+        if let Some(setup) = setup {
+            setup(&mut self.scopes);
+        }
+        let result = self.block_in_scope(statements);
+        self.scopes.pop();
+        result
+    }
+
+    pub(super) fn block_in_scope(&mut self, statements: &[Stmt]) -> CheckResult<()> {
+        // Functions can be called above where they're written, so define
+        // them all first. Their bodies are checked at the end of the block,
+        // when every name the block makes is known.
+        for stmt in statements {
+            if let StmtKind::Type(decl) = &stmt.kind {
+                if self.in_function || self.scopes.depth() > 1 {
+                    return Err(error(
+                        "type goes at the top level of the file, not inside a block.",
+                        stmt.span,
+                    ));
+                }
+                let k = key(decl.name.span);
+                self.define(&decl.name, Entry::type_of(k))?;
+                self.info.types.insert(k, TypeInfo::new(decl));
+            }
+        }
+        for stmt in statements {
+            if let StmtKind::CFunction(f) = &stmt.kind {
+                if self.in_function || self.scopes.depth() > 1 {
+                    return Err(error(
+                        "c fn goes at the top level of the file, not inside a block.",
+                        stmt.span,
+                    ));
+                }
+                c_function_name(f)?;
+                if f.cpp {
+                    cpp_function(f, statements)?;
+                }
+                let rove_name = f.rove_name();
+                let k = key(rove_name.span);
+                self.define(&rove_name, Entry::c_function(k))?;
+                self.info.c_functions.insert(k, CFnInfo::new(f));
+            }
+        }
+        let mut functions = Vec::new();
+        for stmt in statements {
+            if let StmtKind::Function(function) = &stmt.kind {
+                let k = key(function.name.span);
+                if builtin(&function.name.text).is_some() {
+                    return Err(error(
+                        format!(
+                            "\"{}\" is one of Rove's built-in functions, so a function can't take its name.",
+                            function.name.text
+                        ),
+                        function.name.span,
+                    )
+                    .with_fix(format!("pick a different name, like my_{}", function.name.text)));
+                }
+                self.define(&function.name, Entry::function(k))?;
+                self.info.functions.insert(k, FnInfo::new(function));
+                functions.push(function);
+            }
+        }
+        for stmt in statements {
+            self.statement(stmt)?;
+        }
+        for function in functions {
+            self.function_body(function)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn define(&mut self, name: &Name, entry: Entry) -> CheckResult<()> {
+        if let Some(line) = self.use_lines.get(&name.text).filter(|_| self.scopes.depth() == 1) {
+            let message = if matches!(entry.made_with, MadeWith::Module) {
+                format!("{} is already used, on line {line}.", name.text)
+            } else {
+                format!("\"{}\" is already the name of the library used on line {line}.", name.text)
+            };
+            return Err(error(message, name.span).with_fix(if matches!(entry.made_with, MadeWith::Module) {
+                "one use line for each library is enough.".to_string()
+            } else {
+                "pick a different name.".to_string()
+            }));
+        }
+        if self.scopes.defined_here(&name.text) && matches!(entry.made_with, MadeWith::Module) {
+            return Err(error(
+                format!(
+                    "this file already has something called \"{}\", so a library can't use that name.",
+                    name.text
+                ),
+                name.span,
+            )
+            .with_fix("rename the one in this file."));
+        }
+        if let Some(Entry { type_key: Some((line, _)), .. }) =
+            self.scopes.find(&name.text).filter(|_| self.scopes.defined_here(&name.text))
+        {
+            return Err(error(format!("\"{}\" is already a type, on line {line}.", name.text), name.span)
+                .with_fix("pick a different name."));
+        }
+        if self.scopes.defined_here(&name.text) {
+            return Err(error(
+                format!("there is already something called \"{}\" here.", name.text),
+                name.span,
+            )
+            .with_fix(format!(
+                "to change it, write {} = ... (without let or var),\nor pick a different name.",
+                name.text
+            )));
+        }
+        self.scopes.define(&name.text, entry);
+        Ok(())
+    }
+
+    pub(super) fn statement(&mut self, stmt: &Stmt) -> CheckResult<()> {
+        match &stmt.kind {
+            StmtKind::Let { name, value, can_change } => {
+                let mut ty = self.expr(value)?;
+                if *can_change && self.reassigned.contains(&name.text) {
+                    ty = Ty::Unknown;
+                }
+                let made_with = if *can_change { MadeWith::Var } else { MadeWith::Let };
+                let mut entry = Entry::value(made_with, ty);
+                if !*can_change {
+                    if let ExprKind::Lambda { params, .. } = &value.kind {
+                        entry.arity = Some(lambda_arity(params));
+                    }
+                    entry.mixed_list = self.is_mixed_list(value);
+                }
+                self.define(name, entry)
+            }
+            StmtKind::Assign { target, op, value } => self.assign(target, *op, value),
+            StmtKind::If { condition, body, else_body } => {
+                self.expr(condition)?;
+                self.block(body, None)?;
+                if let Some(else_body) = else_body {
+                    self.block(else_body, None)?;
+                }
+                Ok(())
+            }
+            StmtKind::For { name, items, body } => {
+                let item_ty = match (&items.kind, self.expr(items)?) {
+                    (ExprKind::Range { .. }, _) => Ty::Number,
+                    (_, Ty::Text) => Ty::Text,
+                    (_, ty @ (Ty::Number | Ty::Bool | Ty::Nothing | Ty::Function)) => {
+                        return Err(error(
+                            format!(
+                                "for can only walk through a list, a range, text or a dictionary, not {ty}."
+                            ),
+                            items.span,
+                        ))
+                    }
+                    _ => Ty::Unknown,
+                };
+                let item_ty = if self.reassigned.contains(&name.text) { Ty::Unknown } else { item_ty };
+                self.loop_depth += 1;
+                let name_text = name.text.clone();
+                let result = self.block(
+                    body,
+                    Some(&move |scopes: &mut Scopes| {
+                        scopes.define(&name_text, Entry::value(MadeWith::Var, item_ty))
+                    }),
+                );
+                self.loop_depth -= 1;
+                result
+            }
+            StmtKind::While { condition, body } => {
+                self.expr(condition)?;
+                self.loop_depth += 1;
+                let result = self.block(body, None);
+                self.loop_depth -= 1;
+                result
+            }
+            StmtKind::Match { subject, arms } => self.match_statement(subject, arms),
+            StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
+            StmtKind::Test { name, body } => {
+                if self.in_test {
+                    return Err(error("a test can't go inside another test.", stmt.span));
+                }
+                if let Some(line) = self.test_names.insert(name.clone(), stmt.span.line) {
+                    return Err(error(
+                        format!("there is already a test called \"{name}\", on line {line}."),
+                        stmt.span,
+                    )
+                    .with_fix("give each test its own name, so rove test can find it."));
+                }
+                if self.in_function && !self.in_section {
+                    return Err(error(
+                        "a test goes at the top level of the file or inside a named section, not inside a function.",
+                        stmt.span,
+                    )
+                    .with_fix("move it out of the function, under it."));
+                }
+                let saved = (self.in_test, self.loop_depth);
+                self.in_test = true;
+                self.loop_depth = 0;
+                let result = self.block(body, None);
+                (self.in_test, self.loop_depth) = saved;
+                result
+            }
+            StmtKind::Expect { condition } => {
+                if !self.in_test {
+                    return Err(error("expect goes inside a test.", stmt.span)
+                        .with_fix("like this:\n    test \"adding works\":\n        expect add(2, 3) == 5"));
+                }
+                match self.expr(condition)? {
+                    Ty::Unknown | Ty::Bool => Ok(()),
+                    ty => {
+                        Err(error(format!("expect needs true or false, but this is {ty}."), condition.span)
+                            .with_fix("compare it with something, like expect x == 5"))
+                    }
+                }
+            }
+            StmtKind::Type(decl) => self.type_statement(decl),
+            StmtKind::CFunction(_) => Ok(()), // defined at the start of its block
+            StmtKind::UseC { header, settings, cpp } => self.use_c(stmt.span, header, settings, *cpp),
+            StmtKind::Function(_) => Ok(()), // checked at the end of its block
+            StmtKind::Return { value } => {
+                if self.in_test {
+                    return Err(error("return can't be used inside a test.", stmt.span)
+                        .with_fix("a test ends by itself at its last line."));
+                }
+                if !self.in_function {
+                    return Err(error("return can only be used inside a function.", stmt.span));
+                }
+                if let Some(value) = value {
+                    self.expr(value)?;
+                }
+                Ok(())
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                if self.loop_depth == 0 {
+                    let word = if matches!(stmt.kind, StmtKind::Break) { "break" } else { "continue" };
+                    return Err(error(format!("{word} can only be used inside a loop."), stmt.span));
+                }
+                Ok(())
+            }
+            StmtKind::Using { feature, settings, body, .. } => {
+                let callee = self.using_target(feature)?;
+                match &callee {
+                    Some(callee) => {
+                        let owner = self.info.name_of(callee);
+                        let declared = self.info.settings_of(callee);
+                        self.check_tag(&owner, &declared, settings)?;
+                    }
+                    None => {
+                        let declared: Vec<SettingInfo> =
+                            FORMAT_SETTINGS.iter().map(SettingInfo::from_builtin).collect();
+                        self.check_tag("text formatting", &declared, settings)?;
+                    }
+                }
+                self.info.usings.insert(key(stmt.span), callee);
+                match body {
+                    Some(body) => self.block(body, None),
+                    None => Ok(()),
+                }
+            }
+            StmtKind::Use { module } => {
+                if self.in_function || self.scopes.depth() > 1 {
+                    return Err(error("use goes at the top of the file, not inside a block.", stmt.span)
+                        .with_fix(format!("move it to the top: use {}", module.text)));
+                }
+                if !self.imports.contains_key(&module.text) {
+                    return Err(error(
+                        format!("I can't find a library called \"{}\".", module.text),
+                        module.span,
+                    ));
+                }
+                self.define(module, Entry::value(MadeWith::Module, Ty::Unknown))?;
+                self.use_lines.insert(module.text.clone(), module.span.line);
+                Ok(())
+            }
+            StmtKind::Expr(expr) => {
+                self.expr(expr)?;
+                self.sort_in_place(expr)
+            }
+        }
+    }
+
+    pub(super) fn is_module(&self, name: &str) -> bool {
+        self.scopes.find(name).is_some_and(|e| e.made_with == MadeWith::Module)
+    }
+
+    /// Everything a library offers, for "did you mean".
+    pub(super) fn module_names(&self, module: &str) -> Vec<String> {
+        match &self.imports[module] {
+            Import::Builtin(m) => m
+                .functions
+                .iter()
+                .map(|f| f.name.to_string())
+                .chain(m.constants.iter().map(|c| c.0.to_string()))
+                .collect(),
+            Import::Rove(i) => i
+                .functions
+                .keys()
+                .cloned()
+                .chain(i.values.iter().cloned())
+                .chain(i.types.keys().cloned())
+                .collect(),
+        }
+    }
+
+    pub(super) fn not_in_module(&self, module: &str, name: &Name) -> RoveError {
+        let mut names = self.module_names(module);
+        names.sort();
+        let err = error(format!("{module} doesn't have anything called \"{}\".", name.text), name.span);
+        match did_you_mean(&name.text, names.iter().map(String::as_str)) {
+            Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+            None => err.with_fix(format!("what {module} has: {}", names.join(", "))),
+        }
+    }
+
+    /// The function `module.name`, for a call.
+    pub(super) fn module_function(&mut self, module: &str, name: &Name) -> CheckResult<Callee> {
+        match &self.imports[module] {
+            Import::Builtin(m) => match m.function(&name.text) {
+                Some(b) => Ok(Callee::Builtin(b)),
+                None if m.constant(&name.text).is_some() => Err(error(
+                    format!("{module}.{} is a number, not a function, so it can't be called.", name.text),
+                    name.span,
+                )),
+                None => Err(self.not_in_module(module, name)),
+            },
+            Import::Rove(i) => match i.functions.get(&name.text) {
+                Some(info) => {
+                    let unit = i.unit;
+                    self.info.imported.insert((unit, name.text.clone()), info.clone());
+                    Ok(Callee::Module { unit, name: name.text.clone() })
+                }
+                None if i.values.contains(&name.text) => Err(error(
+                    format!("{module}.{} is a value, not a function you can call by name.", name.text),
+                    name.span,
+                )
+                .with_fix(format!(
+                    "if it holds a function, keep it in a name first: let f = {module}.{}",
+                    name.text
+                ))),
+                None => Err(self.not_in_module(module, name)),
+            },
+        }
+    }
+
+    /// `module.name` used as a value.
+    pub(super) fn module_value(&self, module: &str, name: &Name) -> CheckResult<Ty> {
+        match &self.imports[module] {
+            Import::Builtin(m) => {
+                if m.function(&name.text).is_some() {
+                    Ok(Ty::Function)
+                } else if m.constant(&name.text).is_some() {
+                    Ok(Ty::Number)
+                } else {
+                    Err(self.not_in_module(module, name))
+                }
+            }
+            Import::Rove(i) => {
+                if i.types.contains_key(&name.text) {
+                    Err(error(
+                        format!(
+                            "{module}.{0} is a type. To make one, call it, like {module}.{0}(...).",
+                            name.text
+                        ),
+                        name.span,
+                    ))
+                } else if i.functions.contains_key(&name.text) {
+                    Ok(Ty::Function)
+                } else if i.values.contains(&name.text) {
+                    Ok(Ty::Unknown)
+                } else {
+                    Err(self.not_in_module(module, name))
+                }
+            }
+        }
+    }
+
+    /// What `using NAME` refers to. `using text` means the settings for
+    /// values shown inside `{ }`.
+    pub(super) fn using_target(&mut self, feature: &Name) -> CheckResult<Option<Callee>> {
+        if let Some(entry) = self.scopes.find(&feature.text) {
+            if let Some(k) = entry.function {
+                return Ok(Some(Callee::User(k)));
+            }
+            return Err(error(
+                format!("\"{}\" isn't a function, so it has no settings to use.", feature.text),
+                feature.span,
+            )
+            .with_fix("using works with functions, like: using sort <order: high_first>"));
+        }
+        if feature.text == "text" {
+            return Ok(None);
+        }
+        if let Some(b) = builtin(&feature.text) {
+            return Ok(Some(Callee::Builtin(b)));
+        }
+        let mut functions = self.scopes.function_names();
+        functions.extend(
+            rove_library::BUILTINS.iter().filter(|b| !b.settings.is_empty()).map(|b| b.name.to_string()),
+        );
+        functions.push("text".into());
+        let err = error(format!("I don't know a function called \"{}\".", feature.text), feature.span)
+            .with_fix("using works with functions that have settings, like: using sort <order: high_first>");
+        Err(match did_you_mean(&feature.text, functions.iter().map(String::as_str)) {
+            Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+            None => err,
+        })
+    }
+
+    pub(super) fn function_body(&mut self, function: &Function) -> CheckResult<()> {
+        let saved = (self.in_function, self.loop_depth, self.in_section, self.in_test);
+        self.in_function = true;
+        self.loop_depth = 0;
+        self.in_section = function.name.text.starts_with('<');
+        self.in_test = false;
+        self.scopes.push();
+        let result = self.function_in_scope(function);
+        self.scopes.pop();
+        (self.in_function, self.loop_depth, self.in_section, self.in_test) = saved;
+        result
+    }
+
+    pub(super) fn function_in_scope(&mut self, function: &Function) -> CheckResult<()> {
+        self.params(&function.params)?;
+        if !function.settings.is_empty() {
+            self.scopes.define("settings", Entry::settings(key(function.name.span)));
+        }
+        let mut reassigned = HashSet::new();
+        collect_reassigned(&function.body, &mut reassigned);
+        let wider = &self.reassigned | &reassigned;
+        let saved = std::mem::replace(&mut self.reassigned, wider);
+        let result = self.block_in_scope(&function.body);
+        self.reassigned = saved;
+        result
+    }
+
+    pub(super) fn match_statement(&mut self, subject: &Expr, arms: &[MatchArm]) -> CheckResult<()> {
+        let subject_ty = self.expr(subject)?;
+        // The line of a case above that fits everything, and the values
+        // cases above already fit.
+        let mut catch_all: Option<usize> = None;
+        let mut seen: Vec<(String, usize)> = Vec::new();
+        for arm in arms {
+            let pattern = &arm.pattern;
+            if let Some(line) = catch_all {
+                return Err(error(
+                    format!("this case can never be reached: the case on line {line} above fits everything."),
+                    pattern.span,
+                )
+                .with_fix("move this case above it, or remove it."));
+            }
+            self.check_pattern(pattern, subject_ty)?;
+            let names = pattern.names();
+            for (i, name) in names.iter().enumerate() {
+                if names[..i].iter().any(|n| n.text == name.text) {
+                    return Err(error(format!("{} is used twice in this case.", name.text), name.span)
+                        .with_fix("give each part its own name, or use _ for a part you don't need."));
+                }
+            }
+            if let (PatternKind::Bind(name), None) = (&pattern.kind, &arm.guard) {
+                if self.scopes.find(&name.text).is_some() {
+                    return Err(error(
+                        format!(
+                            "\"{0}\" already means something here, but a name on its own as a case fits everything \
+                             and makes a new {0}.",
+                            name.text
+                        ),
+                        name.span,
+                    )
+                    .with_fix(format!("to compare with it, write:  n if n == {} => ...", name.text)));
+                }
+            }
+            for value in literal_values(pattern) {
+                if let Some((_, line)) = seen.iter().find(|(v, _)| *v == value.0) {
+                    return Err(error(
+                        format!("{} is already a case, on line {line}, so this one is never used.", value.0),
+                        value.1,
+                    ));
+                }
+                if arm.guard.is_none() {
+                    seen.push((value.0, value.1.line));
+                }
+            }
+            if arm.guard.is_none() && matches!(pattern.kind, PatternKind::Anything | PatternKind::Bind(_)) {
+                catch_all = Some(pattern.span.line);
+            }
+            // true and false together cover every true/false value.
+            if subject_ty == Ty::Bool && ["true", "false"].iter().all(|b| seen.iter().any(|(v, _)| v == b)) {
+                catch_all = Some(pattern.span.line);
+            }
+            self.scopes.push();
+            let result = (|| {
+                for name in pattern.names() {
+                    self.define(name, Entry::value(MadeWith::Var, Ty::Unknown))?;
+                }
+                if let Some(guard) = &arm.guard {
+                    self.expr(guard)?;
+                }
+                self.block_in_scope(&arm.body)
+            })();
+            self.scopes.pop();
+            result?;
+        }
+        Ok(())
+    }
+
+    /// A case that can never fit the value being matched is a mistake, and
+    /// so is one that names a type or field that doesn't exist.
+    pub(super) fn check_pattern(&mut self, pattern: &Pattern, subject: Ty) -> CheckResult<()> {
+        let kind_of = |e: &Expr| match &e.kind {
+            ExprKind::Whole(_) | ExprKind::Decimal(_) | ExprKind::Unary { .. } => Ty::Number,
+            ExprKind::Text(_) => Ty::Text,
+            ExprKind::Bool(_) => Ty::Bool,
+            _ => Ty::Nothing,
+        };
+        let ty = match &pattern.kind {
+            PatternKind::Value(value) => kind_of(value),
+            PatternKind::Range(low, high) => {
+                if kind_of(low) != Ty::Number || kind_of(high) != Ty::Number {
+                    return Err(error(
+                        "a range in a case only works with numbers, like 1...5.",
+                        pattern.span,
+                    ));
+                }
+                if let (Some(a), Some(b)) = (number_value(low), number_value(high)) {
+                    if a > b {
+                        return Err(error(
+                            "a range in a case goes from the low number to the high one, so this one fits nothing.",
+                            pattern.span,
+                        )
+                        .with_fix(format!(
+                            "write it low to high:  {}...{}",
+                            rove_reader::show::show_expr(high),
+                            rove_reader::show::show_expr(low)
+                        )));
+                    }
+                }
+                Ty::Number
+            }
+            PatternKind::List { items, .. } => {
+                for item in items {
+                    self.check_pattern(item, Ty::Unknown)?;
+                }
+                Ty::List
+            }
+            PatternKind::Record { module: None, type_name, fields }
+                if matches!(type_name.text.as_str(), "ok" | "err")
+                    && self.scopes.find(&type_name.text).is_none() =>
+            {
+                // A result: ok(value) or err(message), holding one thing.
+                if fields.len() != 1 {
+                    return Err(error(
+                        format!("{}(...) holds one value, like {}(x).", type_name.text, type_name.text),
+                        pattern.span,
+                    ));
+                }
+                return self.check_pattern(&fields[0].1, Ty::Unknown);
+            }
+            PatternKind::Record { module, type_name, fields } => {
+                let callee = self.type_named(module.as_ref(), type_name)?;
+                let info = self.info.type_info(&callee).cloned().expect("type_named records it");
+                self.info.patterns.insert(key(pattern.span), callee.clone());
+                for (field, inner) in fields {
+                    let Some(declared) = info.field(&field.text) else {
+                        return Err(self.no_such_field(&info, field));
+                    };
+                    let field_ty = self.kind_ty(declared.kind.as_deref());
+                    self.check_pattern(inner, field_ty)?;
+                }
+                match callee {
+                    Callee::Type(k) => Ty::Record(k, leak(&info.name)),
+                    _ => return Ok(()),
+                }
+            }
+            PatternKind::Either(options) => {
+                for option in options {
+                    self.check_pattern(option, subject)?;
+                }
+                return Ok(());
+            }
+            PatternKind::Anything | PatternKind::Bind(_) => return Ok(()),
+        };
+        if subject == Ty::Unknown || ty == subject {
+            return Ok(());
+        }
+        Err(error(
+            format!("this case can never fit: the value being matched is {}, but this is {}.", subject, ty),
+            pattern.span,
+        ))
+    }
+}

@@ -1,0 +1,258 @@
+//! Turning calls into C: built-ins with their settings, the program's own
+//! functions, actions on values, and C functions.
+
+use super::*;
+
+impl<'a> Gen<'a> {
+    pub(super) fn call(&mut self, call: &Expr, func: &Expr, args: &[Expr]) -> CExpr {
+        let callee = match &func.kind {
+            ExprKind::Name(_) | ExprKind::Field { .. } => self.checked.calls.get(&key(call.span)).cloned(),
+            _ => None,
+        };
+        // Where to point if it fails: the function's name.
+        let (name_span, shown) = match &func.kind {
+            ExprKind::Name(name) => {
+                (Span::new(func.span.line, func.span.col, name.chars().count()), name.clone())
+            }
+            ExprKind::Field { name, .. } => (name.span, name.text.clone()),
+            _ => (func.span, String::new()),
+        };
+        let w = self.rw(name_span);
+
+        match callee {
+            Some(callee @ (Callee::Type(_) | Callee::ModuleType { .. })) => {
+                let (c_type, info) = self.type_c_name(&callee);
+                let n = info.fields.len();
+                // Which field each value goes in.
+                let slots: Vec<usize> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| match &a.kind {
+                        ExprKind::Named { name, .. } => {
+                            info.fields.iter().position(|f| f.name == name.text).expect("checked")
+                        }
+                        _ => i,
+                    })
+                    .collect();
+                let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+                let make = c_type.replacen("T_", "make_", 1);
+                self.in_order(parts, |c| {
+                    let mut argv = vec!["rv_unset()".to_string(); n.max(1)];
+                    for (value, slot) in c.iter().zip(&slots) {
+                        argv[*slot] = value.clone();
+                    }
+                    format!("{make}((RV[]){{{}}}, {w})", argv.join(", "))
+                })
+            }
+            Some(Callee::Builtin(b)) => {
+                // A function from a built-in library, like math.sqrt or file.read,
+                // is `rv_<library>_<name>` in the runtime.
+                if let Some(m) = rove_library::catalog::module_of(b) {
+                    let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+                    let function = format!("rv_{}_{}", m.name, b.name);
+                    // Its settings, if it has any, come after the values: rv_files_list(path, deep, w).
+                    let chosen = self.resolved.call(key(call.span)).to_vec();
+                    let settings = self.settings_args(&chosen, b.settings, func.span);
+                    return self.in_order(parts, |c| {
+                        let mut values = c.to_vec();
+                        values.extend(settings.iter().cloned());
+                        values.push(w.clone());
+                        format!("{function}({})", values.join(", "))
+                    });
+                }
+                self.builtin_call(b.name, args, key(call.span), func.span, &w)
+            }
+            Some(Callee::C(k)) => {
+                let info = self.checked.c_functions[&k].clone();
+                let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+                let wheres: Vec<String> = args.iter().map(|a| self.rw(a.span)).collect();
+                let c_name = self.c_function_name(&info);
+                let call_w = w.clone();
+                self.in_order(parts, |c| {
+                    let converted: Vec<String> = c
+                        .iter()
+                        .zip(&info.params)
+                        .zip(&wheres)
+                        .map(|((value, (param, c_type)), w)| {
+                            let what = c::string(&format!("{param} in {}", info.rove_name));
+                            format!("rv_c_{c_type}({value}, {what}, {w})")
+                        })
+                        .collect();
+                    // What was printed so far is sent out before C runs, so
+                    // it isn't lost if the C code crashes.
+                    let call = format!("(fflush(stdout), {c_name}({}))", converted.join(", "));
+                    let value = match info.returns.as_deref() {
+                        None => format!("({call}, rv_nothing())"),
+                        Some("double" | "float") => format!("rv_from_c_double({call})"),
+                        Some("bool") => format!("rv_from_c_bool({call})"),
+                        Some("text") => format!("rv_from_c_text({call})"),
+                        Some("pointer") => format!("rv_from_c_pointer({call})"),
+                        Some(_) => format!("rv_from_c_whole((int64_t){call})"),
+                    };
+                    // C++ may have thrown, which the bridge noted.
+                    if info.cpp {
+                        format!("rv_cpp_checked({value}, {}, {call_w})", c::string(&info.rove_name))
+                    } else {
+                        value
+                    }
+                })
+            }
+            Some(callee @ (Callee::User(_) | Callee::Module { .. })) => {
+                let info = self.checked.function(&callee);
+                let settings = if info.settings.is_empty() {
+                    "NULL".to_string()
+                } else {
+                    let chosen = self.resolved.call(key(call.span)).to_vec();
+                    let values: Vec<String> = info
+                        .settings
+                        .iter()
+                        .zip(&chosen)
+                        .map(|(setting, c)| self.user_setting(setting, c, call.span))
+                        .collect();
+                    format!("(RV[]){{{}}}", values.join(", "))
+                };
+                // Functions at the top of a file are called straight away;
+                // others through the value that holds them.
+                let (direct, target) = match &callee {
+                    Callee::Module { unit, name } => {
+                        (Some(format!("fn_{}{}", self.tags[*unit], c::ident(name))), String::new())
+                    }
+                    _ => {
+                        let decl = self.lookup(&shown).expect("the checker found this function");
+                        let direct = match &self.bindings[&decl].storage {
+                            Storage::TopFn { code, .. } => Some(code.clone()),
+                            _ => None,
+                        };
+                        (direct, self.read_name(&shown, func.span).code)
+                    }
+                };
+                let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+                let n = parts.len();
+                let into_library = matches!(callee, Callee::Module { .. });
+                self.in_order(parts, |c| {
+                    let argv =
+                        if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", c.join(", ")) };
+                    match &direct {
+                        // A call into a library remembers where it was made,
+                        // so a report from inside the library can say.
+                        Some(code) if into_library => format!(
+                            "({{ rv_library_call({w}); RV _r = {code}(NULL, {n}, {argv}, {settings}); rv_library_return(); _r; }})"
+                        ),
+                        Some(code) => format!("{code}(NULL, {n}, {argv}, {settings})"),
+                        None => format!("rv_call_with({target}, {n}, {argv}, {settings}, {w})"),
+                    }
+                })
+            }
+            None => {
+                if let ExprKind::Field { target, name } = &func.kind {
+                    return self.method(target, name, args);
+                }
+                let mut parts = vec![self.expr(func)];
+                parts.extend(args.iter().map(|a| self.expr(a)));
+                let n = args.len();
+                self.in_order(parts, |c| {
+                    let argv =
+                        if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", c[1..].join(", ")) };
+                    format!("rv_call({}, {n}, {argv}, {w})", c[0])
+                })
+            }
+        }
+    }
+
+    pub(super) fn method(&mut self, target: &Expr, name: &Name, args: &[Expr]) -> CExpr {
+        let mut parts = vec![self.expr(target)];
+        parts.extend(args.iter().map(|a| self.expr(a)));
+        let w = self.rw(name.span);
+        let method = name.text.clone();
+        let known = LIST_METHODS.iter().chain(TEXT_METHODS).chain(DICT_METHODS).any(|m| m.name == method);
+        self.in_order(parts, |c| match method.as_str() {
+            // `xs.add(5)` is `rv_m_add(xs, 5, where)` in the runtime.
+            _ if known => {
+                let mut values = c.to_vec();
+                values.push(w.clone());
+                format!("rv_m_{method}({})", values.join(", "))
+            }
+            // A function kept in a field, like button.on_click(3)
+            field => {
+                let argv = if c.len() == 1 {
+                    "NULL".to_string()
+                } else {
+                    format!("(RV[]){{{}}}", c[1..].join(", "))
+                };
+                format!(
+                    "rv_call(rv_get_field({}, {}, {w}), {}, {argv}, {w})",
+                    c[0],
+                    c::string(field),
+                    c.len() - 1
+                )
+            }
+        })
+    }
+
+    pub(super) fn builtin_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        call: Key,
+        span: Span,
+        w: &str,
+    ) -> CExpr {
+        let b = rove_library::builtin(name).unwrap();
+        let chosen = self.resolved.call(call).to_vec();
+        let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+        let n = parts.len();
+        // Settings are worked out after the values, as written.
+        let settings = self.settings_args(&chosen, b.settings, span);
+        let s = settings;
+        self.in_order(parts, |a| match name {
+            "print" => {
+                let argv = if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", a.join(", ")) };
+                format!("rv_print({n}, {argv}, {}, {})", s[0], s[1])
+            }
+            "sort" => format!("rv_sort({}, {}, {}, {}, {}, {w})", a[0], s[0], s[1], s[2], s[3]),
+            "average" => format!("rv_average({}, {w})", a[0]),
+            "sum" => format!("rv_sum({}, {w})", a[0]),
+            "min" => format!("rv_min({}, {w})", a[0]),
+            "max" => format!("rv_max({}, {w})", a[0]),
+            "round" => format!("rv_round({}, {}, {w})", a[0], s[0]),
+            "filter" => format!("rv_filter({}, {}, {w})", a[0], a[1]),
+            "map" => format!("rv_map({}, {}, {w})", a[0], a[1]),
+            "take" => format!("rv_take({}, {}, {}, {w})", a[0], a[1], s[0]),
+            "join" => format!("rv_join({}, {}, {w})", a[0], s[0]),
+            "text" => format!("rv_to_text({})", a[0]),
+            "kind" => format!("rv_kind({})", a[0]),
+            "number" => format!("rv_to_number({}, {w})", a[0]),
+            "character" => format!("rv_character({}, {w})", a[0]),
+            "ok" => format!("rv_ok({})", a[0]),
+            "err" => format!("rv_err({})", a[0]),
+            "attempt" => format!("rv_attempt({}, {w})", a[0]),
+            "stop" => format!("rv_stop_with({}, {w})", a[0]),
+            "input" => {
+                let prompt = a.first().cloned().unwrap_or_else(|| "rv_nothing()".into());
+                format!("rv_input({n}, {prompt})")
+            }
+            other => unreachable!("no translation for the built-in {other}"),
+        })
+    }
+
+    // ---- Calling C ----
+
+    pub(super) fn has_c_header(&self) -> bool {
+        self.checked.c_uses.iter().any(|u| u.header.is_some() && !u.cpp)
+    }
+
+    /// The name C code calls a `c fn` by. With a header, that's its own
+    /// name. Without one, Rove declares it from the `c fn` line under a name
+    /// of its own, linked to the real one, so the declaration can't clash
+    /// with one in the C headers Rove itself uses (like strlen's).
+    pub(super) fn c_function_name(&self, info: &rove_checker::CFnInfo) -> String {
+        let name = &info.name;
+        if info.cpp {
+            cpp::bridge_name(&self.tag, &info.rove_name)
+        } else if self.has_c_header() {
+            name.to_string()
+        } else {
+            format!("rv_c_fn_{name}")
+        }
+    }
+}

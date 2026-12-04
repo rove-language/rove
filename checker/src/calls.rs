@@ -1,0 +1,339 @@
+//! Checking calls: built-ins, the program's own functions, actions on
+//! lists, text and dictionaries, and the values and settings each gets.
+
+use super::*;
+
+impl Checker {
+    /// A call, with the settings tag after it if there is one.
+    pub(super) fn call(
+        &mut self,
+        call: &Expr,
+        func: &Expr,
+        args: &[Expr],
+        tag: Option<(&[Setting], Span)>,
+    ) -> CheckResult<Ty> {
+        let mut arg_types = Vec::with_capacity(args.len());
+        for arg in args {
+            arg_types.push(match &arg.kind {
+                ExprKind::Named { value, .. } => self.expr(value)?,
+                _ => self.expr(arg)?,
+            });
+        }
+
+        // Making a value of a type, like Player(name: "Zed") or geo.Point(1, 2)
+        let type_call = match &func.kind {
+            ExprKind::Name(name) => match self.scopes.find(name) {
+                Some(Entry { type_key: Some(k), .. }) => Some(Callee::Type(k)),
+                _ => None,
+            },
+            ExprKind::Field { target, name } => match &target.kind {
+                ExprKind::Name(module)
+                    if self.is_module(module)
+                        && matches!(&self.imports[module], Import::Rove(i) if i.types.contains_key(&name.text)) =>
+                {
+                    Some(self.type_named(Some(&Name { text: module.clone(), span: target.span }), name)?)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(callee) = type_call {
+            let name_span = match &func.kind {
+                ExprKind::Field { name, .. } => name.span,
+                _ => func.span,
+            };
+            return self.construct(call, callee, name_span, args, &arg_types, tag);
+        }
+        if let Some(named) = args.iter().find_map(|a| match &a.kind {
+            ExprKind::Named { name, .. } => Some(name),
+            _ => None,
+        }) {
+            return Err(error(
+                format!("only a type's fields can be given by name, but this isn't making a type, so {} can't be named.", named.text),
+                named.span,
+            )
+            .with_fix("give the values in order, without names."));
+        }
+
+        // A function from a library, like math.sqrt(2) or robot_sim.follow(path)
+        if let ExprKind::Field { target, name } = &func.kind {
+            if let ExprKind::Name(module) = &target.kind {
+                if self.is_module(module) {
+                    let callee = self.module_function(module, name)?;
+                    let display = format!("{module}.{}", name.text);
+                    let name_span = Span::new(name.span.line, name.span.col, name.text.chars().count());
+                    return self.finish_call(call, callee, &display, name_span, args, &arg_types, tag);
+                }
+            }
+        }
+
+        // A method, like scores.add(5) or name.upper()
+        if let ExprKind::Field { target, name } = &func.kind {
+            let target_ty = self.expr(target)?;
+            if CHANGING_METHODS.contains(&name.text.as_str())
+                && matches!(target_ty, Ty::List | Ty::Dict | Ty::Unknown)
+            {
+                if let Some(locked) = self.locked(target) {
+                    let what =
+                        if name.text == "add" { "nothing can be added to it" } else { "it can't change" };
+                    return Err(error(format!("\"{locked}\" was made with let, so {what}."), target.span)
+                        .with_fix(format!(
+                            "if it needs to change, make it with var instead of let:\n    var {locked} = ..."
+                        )));
+                }
+            }
+            if let Some((_, tag_span)) = tag {
+                return Err(error(format!(".{}() doesn't have any settings.", name.text), tag_span)
+                    .with_fix("remove this tag."));
+            }
+            // A function kept in a field, like button.on_click(3)
+            if let Ty::Record(k, _) = target_ty {
+                let info = self.info.types[&k].clone();
+                return match info.field(&name.text) {
+                    Some(_) => Ok(Ty::Unknown),
+                    None => Err(self.no_such_field(&info, name)),
+                };
+            }
+            let is_method =
+                LIST_METHODS.iter().chain(TEXT_METHODS).chain(DICT_METHODS).any(|m| m.name == name.text);
+            if target_ty == Ty::Unknown && !is_method && self.any_type_has_field(&name.text) {
+                return Ok(Ty::Unknown);
+            }
+            return self.method(target_ty, name, args.len());
+        }
+
+        let ExprKind::Name(name) = &func.kind else {
+            if let Some((_, tag_span)) = tag {
+                return Err(error(
+                    "I can only check a settings tag on a function called by its name.",
+                    tag_span,
+                )
+                .with_fix("give the function a name with fn, then call it by that name."));
+            }
+            let ty = self.expr(func)?;
+            if ty.is_known() && ty != Ty::Function {
+                return Err(error(
+                    format!("this is {ty}, not a function, so it can't be called."),
+                    func.span,
+                ));
+            }
+            return Ok(Ty::Unknown);
+        };
+
+        let callee = match self.scopes.find(name) {
+            Some(Entry { made_with: MadeWith::CFn, function: Some(k), .. }) => Callee::C(k),
+            Some(Entry { function: Some(k), .. }) => Callee::User(k),
+            Some(entry) => {
+                if entry.ty.is_known() && entry.ty != Ty::Function {
+                    return Err(error(
+                        format!("\"{name}\" is {}, not a function, so it can't be called.", entry.ty),
+                        func.span,
+                    ));
+                }
+                if let Some((required, total)) = entry.arity {
+                    if args.len() < required || args.len() > total {
+                        return Err(wrong_count(name, required, total, args.len(), func.span));
+                    }
+                }
+                if let Some((_, tag_span)) = tag {
+                    return Err(error(
+                        format!("I can't tell which function \"{name}\" holds before the program runs, so I can't check this tag."),
+                        tag_span,
+                    )
+                    .with_fix("call the function by the name it was made with."));
+                }
+                return Ok(Ty::Unknown);
+            }
+            None => match builtin(name) {
+                Some(b) => Callee::Builtin(b),
+                None => return Err(self.unknown_name(name, func.span, true)),
+            },
+        };
+        let name_span = Span::new(func.span.line, func.span.col, name.chars().count());
+        self.finish_call(call, callee, name, name_span, args, &arg_types, tag)
+    }
+
+    /// The checks every call to a known function gets: the number of
+    /// values, sure type mistakes, and its settings tag.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_call(
+        &mut self,
+        call: &Expr,
+        callee: Callee,
+        name: &str,
+        name_span: Span,
+        args: &[Expr],
+        arg_types: &[Ty],
+        tag: Option<(&[Setting], Span)>,
+    ) -> CheckResult<Ty> {
+        self.info.calls.insert(key(call.span), callee.clone());
+        let returns = match &callee {
+            Callee::Type(_) | Callee::ModuleType { .. } => unreachable!("types are made in construct"),
+            Callee::Builtin(b) => {
+                let max = b.max_args().unwrap_or(usize::MAX);
+                if args.len() < b.required_args() || args.len() > max {
+                    return Err(error(
+                        format!(
+                            "{name} needs {} ({}), but got {}.",
+                            values(&b.required_args().to_string(), b.required_args()),
+                            b.param_names(),
+                            args.len()
+                        ),
+                        name_span,
+                    )
+                    .with_fix(format!("see what it takes with: rove settings {name}")));
+                }
+                match module_of(b) {
+                    Some(m) => module_arg_types(m.name, b.name, arg_types, args)?,
+                    None => self.builtin_arg_types(b.name, arg_types, args, name_span)?,
+                }
+                match b.returns {
+                    Returns::Nothing => Ty::Nothing,
+                    Returns::Number => Ty::Number,
+                    Returns::Text => Ty::Text,
+                    Returns::Bool => Ty::Bool,
+                    Returns::List | Returns::SameList => Ty::List,
+                    Returns::Dict => Ty::Dict,
+                    Returns::ItemOfFirst | Returns::Unknown => Ty::Unknown,
+                }
+            }
+            Callee::C(k) => {
+                if let Some((_, tag_span)) = tag {
+                    return Err(error(
+                        format!("{name} is a C function, so it doesn't have settings."),
+                        tag_span,
+                    )
+                    .with_fix("remove this tag."));
+                }
+                let info = self.info.c_functions[k].clone();
+                self.c_call_types(&info, name_span, args, arg_types)?
+            }
+            Callee::User(_) | Callee::Module { .. } => {
+                let function = self.info.function(&callee);
+                let total = function.params.len();
+                if args.len() < function.required || args.len() > total {
+                    let wanted = if function.required == total {
+                        total.to_string()
+                    } else {
+                        format!("{} to {total}", function.required)
+                    };
+                    return Err(error(
+                        format!(
+                            "{name} needs {} ({}), but got {}.",
+                            values(&wanted, total),
+                            function.params.join(", "),
+                            args.len()
+                        ),
+                        name_span,
+                    ));
+                }
+                Ty::Unknown
+            }
+        };
+
+        if let Some((settings, _)) = tag {
+            let declared = self.info.settings_of(&callee);
+            self.check_tag(name, &declared, settings)?;
+        }
+        Ok(returns)
+    }
+
+    /// Catch the argument mistakes we can be sure of, like sum("hello").
+    pub(super) fn builtin_arg_types(
+        &mut self,
+        name: &str,
+        types: &[Ty],
+        args: &[Expr],
+        name_span: Span,
+    ) -> CheckResult<()> {
+        if let Some(arg) = args.first() {
+            if matches!(name, "sort" | "min" | "max") && self.is_mixed_list(arg) {
+                let message = if name == "sort" {
+                    "I can't sort this list, because it mixes kinds of values (like text and numbers)."
+                        .to_string()
+                } else {
+                    format!("{name} can't compare the items in this list, because they are different kinds of values.")
+                };
+                return Err(error(message, Span::new(name_span.line, name_span.col, name.len())));
+            }
+        }
+        let needs_list = ["sort", "average", "sum", "min", "max", "filter", "map", "take", "join"];
+        if let (Some(&first), Some(arg)) = (types.first(), args.first()) {
+            if needs_list.contains(&name) && first.is_known() && first != Ty::List {
+                return Err(error(format!("{name} needs a list, but got {first}."), arg.span));
+            }
+            if name == "round" && first.is_known() && first != Ty::Number {
+                return Err(error(format!("round needs a number, but got {first}."), arg.span));
+            }
+        }
+        if let (Some(&second), Some(arg)) = (types.get(1), args.get(1)) {
+            if matches!(name, "filter" | "map") {
+                self.takes_one_item(arg, &format!("{name} gives the function one item at a time"))?;
+            }
+            if matches!(name, "filter" | "map") && second.is_known() && second != Ty::Function {
+                return Err(error(
+                    format!("{name} needs a function to run on each item, but got {second}."),
+                    arg.span,
+                )
+                .with_fix(format!("like: {name}(items, fn(x) = x * 2)")));
+            }
+            if name == "take" && second.is_known() && second != Ty::Number {
+                return Err(error(
+                    format!("take needs a count that is 0 or more, but got {second}."),
+                    arg.span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn method(&self, target: Ty, name: &Name, args: usize) -> CheckResult<Ty> {
+        let methods: Vec<Method> = match target {
+            Ty::List => LIST_METHODS.to_vec(),
+            Ty::Text => TEXT_METHODS.to_vec(),
+            Ty::Dict => DICT_METHODS.to_vec(),
+            Ty::Unknown => LIST_METHODS.iter().chain(TEXT_METHODS).chain(DICT_METHODS).copied().collect(),
+            _ => Vec::new(),
+        };
+        let Some(method) = methods.iter().find(|m| m.name == name.text) else {
+            let mut err =
+                error(format!("{target} doesn't have an action called \".{}()\".", name.text), name.span);
+            if name.text == "length" {
+                return Err(err.with_fix("length is a value, not an action: write .length, without ()"));
+            }
+            let rove_name = method_from_other_languages(&name.text)
+                .filter(|known| methods.iter().any(|m| m.name == *known))
+                .map(str::to_string);
+            if let Some(guess) =
+                rove_name.or_else(|| did_you_mean(&name.text, methods.iter().map(|m| m.name)))
+            {
+                err = err.with_pointer(format!("did you mean \".{guess}()\"?"));
+            }
+            return Err(err);
+        };
+        if args != method.args {
+            return Err(error(
+                format!(
+                    ".{}() needs {}, but got {args}.",
+                    name.text,
+                    values(&method.args.to_string(), method.args)
+                ),
+                name.span,
+            ));
+        }
+        // On an unknown value, `.slice()` could be a list's or text's: the
+        // result is only known when both would give back the same kind.
+        let agree = methods.iter().filter(|m| m.name == name.text).all(|m| m.returns == method.returns);
+        if !agree {
+            return Ok(Ty::Unknown);
+        }
+        Ok(match method.returns {
+            Returns::Nothing => Ty::Nothing,
+            Returns::Text => Ty::Text,
+            Returns::Bool => Ty::Bool,
+            Returns::List => Ty::List,
+            Returns::Dict => Ty::Dict,
+            _ => Ty::Unknown,
+        })
+    }
+}

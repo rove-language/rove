@@ -1,0 +1,852 @@
+//! Reading statements: let, var, if, for, while, fn, type, match, use,
+//! test and the rest, and the indented blocks under them.
+
+use super::*;
+
+impl Parser {
+    pub(super) fn statement(&mut self) -> ParseResult<Stmt> {
+        let start = self.peek().clone();
+        match &start.kind {
+            TokenKind::Indent => {
+                let next = self.peek_ahead(1).span;
+                return Err(RoveError::new(
+                    "this line is indented more than the line above it, but nothing opened a block there.",
+                    next,
+                )
+                .with_fix("remove the extra spaces, or end the line above with : to start a block."));
+            }
+            TokenKind::Keyword(word) => match *word {
+                "let" | "var" => return self.let_statement(),
+                "fn" if self.peek_ahead(1).is_name() => return self.function(),
+                "if" => return self.if_statement(),
+                "for" => return self.for_statement(),
+                "while" => return self.while_statement(),
+                "match" => return self.match_statement(),
+                "type" => return self.type_statement(),
+                "using" => return self.using_statement(),
+                "use" if self.at_use_c() => {
+                    self.advance();
+                    let cpp = self.advance().kind == TokenKind::Name("cpp".into()); // c or cpp
+                    let header = match &self.peek().kind {
+                        TokenKind::Text(h) => {
+                            let h = h.clone();
+                            self.advance();
+                            Some(h)
+                        }
+                        _ => None,
+                    };
+                    let settings =
+                        if self.looks_like_tag_start() { self.settings_tag()? } else { Vec::new() };
+                    self.end_of_statement()?;
+                    return Ok(Stmt { kind: StmtKind::UseC { header, settings, cpp }, span: start.span });
+                }
+                "use" => {
+                    self.advance();
+                    let module = self.expect_name("after use, like: use math")?;
+                    self.end_of_statement()?;
+                    return Ok(Stmt { kind: StmtKind::Use { module }, span: start.span });
+                }
+                "return" => {
+                    self.advance();
+                    let value = if self.peek().ends_statement() { None } else { Some(self.expression()?) };
+                    self.end_of_statement()?;
+                    return Ok(Stmt { kind: StmtKind::Return { value }, span: start.span });
+                }
+                "break" | "continue" => {
+                    self.advance();
+                    self.end_of_statement()?;
+                    let kind = if *word == "break" { StmtKind::Break } else { StmtKind::Continue };
+                    return Ok(Stmt { kind, span: start.span });
+                }
+                "else" => {
+                    return Err(
+                        self.error_here("this else doesn't have an if above it at the same indentation.")
+                    )
+                }
+                _ => {}
+            },
+            TokenKind::Name(word)
+                if (word == "c" || word == "cpp") && self.peek_ahead(1).is_keyword("fn") =>
+            {
+                return self.c_function();
+            }
+            // `test` and `expect` are only special at the start of a line,
+            // so they can still be used as names.
+            TokenKind::Name(word)
+                if word == "test" && matches!(self.peek_ahead(1).kind, TokenKind::Text(_)) =>
+            {
+                self.advance();
+                let name_token = self.advance();
+                let TokenKind::Text(name) = name_token.kind else { unreachable!() };
+                if name.trim().is_empty() {
+                    return Err(RoveError::new("a test needs a name.", name_token.span)
+                        .with_fix("say what it checks, like test \"adding works\":"));
+                }
+                if name.contains('{') {
+                    return Err(RoveError::new(
+                        "a test's name is plain text, without {slots}.",
+                        name_token.span,
+                    )
+                    .with_fix("rove test finds tests by their names, so each name is written out in full."));
+                }
+                let body = self.block("test")?;
+                return Ok(Stmt { kind: StmtKind::Test { name, body }, span: start.span });
+            }
+            TokenKind::Name(word) if word == "expect" && self.starts_expect() => {
+                self.advance();
+                let condition = self.expression()?;
+                self.end_of_statement()?;
+                return Ok(Stmt { kind: StmtKind::Expect { condition }, span: start.span });
+            }
+            TokenKind::Name(word) => self.words_from_other_languages(word)?,
+            _ => {}
+        }
+
+        // `<setup>:` names the code under it; `<setup>` on its own runs it.
+        if self.is_sym("<") && self.peek_ahead(1).is_name() && self.peek_ahead(2).is_name() {
+            return Err(RoveError::new(
+                "a section's name is one word, like <load_settings>.",
+                self.peek_ahead(2).span,
+            )
+            .with_fix("join the words with _, like <my_section>."));
+        }
+        if let Some(name) = self.section_name()? {
+            if self.is_sym(":") {
+                let body = self.block("section")?;
+                return Ok(Stmt { kind: StmtKind::Section { name, body }, span: start.span });
+            }
+            self.end_of_statement()?;
+            let call = section_call(name, Vec::new());
+            return Ok(Stmt { span: call.span, kind: StmtKind::Expr(call) });
+        }
+
+        let expr = self.expression()?;
+
+        let assign = match &self.peek().kind {
+            TokenKind::Symbol(s) => AssignOp::from_symbol(s),
+            _ => None,
+        };
+        if let Some(op) = assign {
+            let op_token = self.advance();
+            if !matches!(expr.kind, ExprKind::Name(_) | ExprKind::Index { .. } | ExprKind::Field { .. }) {
+                return Err(RoveError::new(
+                    "I can only store a value in a variable, a list item or a field.",
+                    op_token.span,
+                ));
+            }
+            let value = self.expression()?;
+            self.end_of_statement()?;
+            return Ok(Stmt { kind: StmtKind::Assign { target: expr, op, value }, span: op_token.span });
+        }
+
+        // `retrun x` reads as the name "retrun" followed by stray tokens.
+        // If the name looks like a keyword, say so instead of "I didn't expect x".
+        if let ExprKind::Name(word) = &expr.kind {
+            if !self.peek().ends_statement() {
+                if let Some(keyword) = did_you_mean(word, KEYWORDS) {
+                    return Err(RoveError::new(
+                        format!("I don't know what \"{word}\" means at the start of this line."),
+                        expr.span,
+                    )
+                    .with_pointer(format!("did you mean \"{keyword}\"?")));
+                }
+            }
+        }
+
+        self.end_of_statement()?;
+        Ok(Stmt { kind: StmtKind::Expr(expr), span: start.span })
+    }
+
+    /// Catch a few words people bring along from Python or JavaScript.
+    pub(super) fn words_from_other_languages(&self, word: &str) -> ParseResult<()> {
+        let next = self.peek_ahead(1);
+        let (message, example) = match word {
+            "elif" if !next.is_symbol("=") => {
+                ("Rove writes elif as two words: else if.", "else if age > 12:")
+            }
+            "def" | "function" | "func" if next.is_name() => {
+                ("Rove makes functions with fn.", "fn area(width, height):")
+            }
+            "const" if next.is_name() => ("Rove uses let for a value that never changes.", "let total = 10"),
+            "import" | "require" | "include" if next.is_name() => {
+                ("Rove brings in a library with use.", "use math")
+            }
+            _ => return Ok(()),
+        };
+        Err(self.error_here(message).with_fix(format!("like this: {example}")))
+    }
+
+    pub(super) fn end_of_statement(&mut self) -> ParseResult<()> {
+        match self.peek().kind {
+            TokenKind::Newline => {
+                self.advance();
+                Ok(())
+            }
+            TokenKind::Dedent | TokenKind::End => Ok(()),
+            _ => Err(self
+                .error_here(format!("I didn't expect {} here.", self.peek().describe()))
+                .with_fix("each statement goes on its own line.")),
+        }
+    }
+
+    /// The `:` and the indented lines under an `if`, `for`, `fn` and so on.
+    pub(super) fn block(&mut self, what: &str) -> ParseResult<Vec<Stmt>> {
+        if self.is_sym("=") {
+            return Err(self.error_here("a single = stores a value. To compare two values, use ==."));
+        }
+        self.expect_sym(":", &format!("at the end of the {what} line"))?;
+        if !matches!(self.peek().kind, TokenKind::Newline) {
+            return Err(self.error_here(format!(
+                "the code inside this {what} should start on the next line, indented."
+            )));
+        }
+        self.advance();
+        if !matches!(self.peek().kind, TokenKind::Indent) {
+            return Err(self
+                .error_here(format!("I expected indented lines after this {what}."))
+                .with_fix("indent the lines that belong to it by 4 spaces."));
+        }
+        self.advance();
+
+        let mut body = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::End) {
+            body.push(self.statement()?);
+        }
+        if matches!(self.peek().kind, TokenKind::Dedent) {
+            self.advance();
+        }
+        Ok(body)
+    }
+
+    pub(super) fn let_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let can_change = keyword.is_keyword("var");
+        let word = if can_change { "var" } else { "let" };
+        let name = self.expect_name(&format!("after {word}"))?;
+        self.expect_sym("=", &format!("after the name, like: {word} {} = 5", name.text))?;
+        let value = self.expression()?;
+        self.end_of_statement()?;
+        Ok(Stmt { kind: StmtKind::Let { name, value, can_change }, span: keyword.span })
+    }
+
+    pub(super) fn if_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let condition = self.expression()?;
+        let body = self.block("if")?;
+        let else_body = if self.is_kw("else") {
+            self.advance();
+            if self.is_kw("if") {
+                Some(vec![self.if_statement()?])
+            } else {
+                Some(self.block("else")?)
+            }
+        } else {
+            None
+        };
+        Ok(Stmt { kind: StmtKind::If { condition, body, else_body }, span: keyword.span })
+    }
+
+    pub(super) fn for_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let name = self.expect_name("after for")?;
+        if !self.is_kw("in") {
+            return Err(self.error_here(format!(
+                "I expected \"in\" after the loop name, like: for {} in items:",
+                name.text
+            )));
+        }
+        self.advance();
+        let items = self.expression()?;
+        let body = self.block("for")?;
+        Ok(Stmt { kind: StmtKind::For { name, items, body }, span: keyword.span })
+    }
+
+    pub(super) fn while_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let condition = self.expression()?;
+        let body = self.block("while")?;
+        Ok(Stmt { kind: StmtKind::While { condition, body }, span: keyword.span })
+    }
+
+    /// `type Player:` then one field per line: `name`, `name: kind`,
+    /// `name = default` or `name: kind = default`.
+    pub(super) fn type_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let name = self.expect_name("after type, like: type Player:")?;
+        if !name.text.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Err(RoveError::new(
+                format!("a type's name starts with a capital letter, like {}.", capitalized(&name.text)),
+                name.span,
+            ));
+        }
+        self.expect_sym(":", "at the end of the type line")?;
+        if !matches!(self.peek().kind, TokenKind::Newline) {
+            return Err(self.error_here("a type's fields go on the lines under it, indented."));
+        }
+        self.advance();
+        if !matches!(self.peek().kind, TokenKind::Indent) {
+            return Err(self
+                .error_here("I expected fields under this type, like:  name: text")
+                .with_fix("indent each field by 4 spaces."));
+        }
+        self.advance();
+        let mut fields: Vec<FieldDecl> = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::End) {
+            let field = self.expect_name("for a field, like:  name: text")?;
+            if fields.iter().any(|f| f.name.text == field.text) {
+                return Err(RoveError::new(
+                    format!("the field \"{}\" is listed twice.", field.text),
+                    field.span,
+                ));
+            }
+            let kind = if self.take_sym(":").is_some() {
+                Some(self.expect_name("for the kind of value, like: number")?)
+            } else {
+                None
+            };
+            let default = if self.take_sym("=").is_some() { Some(self.expression()?) } else { None };
+            self.end_of_statement()?;
+            fields.push(FieldDecl { name: field, kind, default });
+        }
+        if matches!(self.peek().kind, TokenKind::Dedent) {
+            self.advance();
+        }
+        Ok(Stmt { kind: StmtKind::Type(TypeDecl { name, fields }), span: keyword.span })
+    }
+
+    /// `match value:` then one case per line: `pattern => what to do`, or
+    /// `pattern =>` with the code indented under it.
+    pub(super) fn match_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let subject = self.expression()?;
+        self.expect_sym(":", "at the end of the match line")?;
+        if !matches!(self.peek().kind, TokenKind::Newline) {
+            return Err(self.error_here("the cases of a match go on the lines under it, indented."));
+        }
+        self.advance();
+        if !matches!(self.peek().kind, TokenKind::Indent) {
+            return Err(self
+                .error_here("I expected cases under this match, like:  \"sun\" => print(\"Go outside\")")
+                .with_fix("indent each case by 4 spaces."));
+        }
+        self.advance();
+        let mut arms = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::End) {
+            arms.push(self.match_arm()?);
+        }
+        if matches!(self.peek().kind, TokenKind::Dedent) {
+            self.advance();
+        }
+        Ok(Stmt { kind: StmtKind::Match { subject, arms }, span: keyword.span })
+    }
+
+    pub(super) fn match_arm(&mut self) -> ParseResult<MatchArm> {
+        let pattern = self.pattern()?;
+        let guard = if self.is_kw("if") {
+            self.advance();
+            Some(self.expression()?)
+        } else {
+            None
+        };
+        if self.is_sym(":") {
+            return Err(self
+                .error_here("a case in a match uses =>, not :.")
+                .with_fix("like this:  \"sun\" => print(\"Go outside\")"));
+        }
+        self.expect_sym("=>", "after the case, like:  \"sun\" => print(\"Go outside\")")?;
+        let body = if matches!(self.peek().kind, TokenKind::Newline) {
+            self.advance();
+            if !matches!(self.peek().kind, TokenKind::Indent) {
+                return Err(self
+                    .error_here("I expected what to do for this case, after => or indented under it.")
+                    .with_fix("like this:  \"sun\" => print(\"Go outside\")"));
+            }
+            self.advance();
+            let mut body = Vec::new();
+            while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::End) {
+                body.push(self.statement()?);
+            }
+            if matches!(self.peek().kind, TokenKind::Dedent) {
+                self.advance();
+            }
+            body
+        } else {
+            vec![self.statement()?]
+        };
+        Ok(MatchArm { pattern, guard, body })
+    }
+
+    /// A pattern, with `|` between choices.
+    pub(super) fn pattern(&mut self) -> ParseResult<Pattern> {
+        let first = self.one_pattern()?;
+        if !self.is_sym("|") {
+            return Ok(first);
+        }
+        let span = first.span;
+        let mut options = vec![first];
+        while self.take_sym("|").is_some() {
+            options.push(self.one_pattern()?);
+        }
+        if let Some(name) = options.iter().flat_map(Pattern::names).next() {
+            return Err(RoveError::new(
+                format!("a name like {} can't be one of several choices joined with |.", name.text),
+                name.span,
+            )
+            .with_fix("give the name its own case, or use _ for \"anything\"."));
+        }
+        Ok(Pattern { kind: PatternKind::Either(options), span })
+    }
+
+    pub(super) fn one_pattern(&mut self) -> ParseResult<Pattern> {
+        let start = self.peek().clone();
+        let span = start.span;
+        match &start.kind {
+            TokenKind::Name(n) if n == "_" => {
+                self.advance();
+                Ok(Pattern { kind: PatternKind::Anything, span })
+            }
+            TokenKind::Name(_)
+                if self.peek_ahead(1).is_symbol("(")
+                    || (self.peek_ahead(1).is_symbol(".") && self.peek_ahead(3).is_symbol("(")) =>
+            {
+                let first = self.expect_name("")?;
+                let (module, type_name) = if self.take_sym(".").is_some() {
+                    (Some(first), self.expect_name("")?)
+                } else {
+                    (None, first)
+                };
+                self.advance(); // (
+                let mut fields: Vec<(Name, Pattern)> = Vec::new();
+                // ok(...) and err(...) hold one value, which can be any
+                // pattern: ok([a, b]), err(ok(x)), ok(1...5).
+                let result = module.is_none() && matches!(type_name.text.as_str(), "ok" | "err");
+                let field_like = self.peek().is_name()
+                    && (self.peek_ahead(1).is_symbol(":")
+                        || self.peek_ahead(1).is_symbol(",")
+                        || self.peek_ahead(1).is_symbol(")"));
+                if result && !field_like {
+                    let inner = self.pattern()?;
+                    self.expect_sym(")", "to close the ( )")?;
+                    let value = Name { text: "value".into(), span: inner.span };
+                    return Ok(Pattern {
+                        kind: PatternKind::Record { module, type_name, fields: vec![(value, inner)] },
+                        span,
+                    });
+                }
+                while !self.is_sym(")") {
+                    let field = self.expect_name("for a field, like: Player(name: n)")?;
+                    let pattern = if self.take_sym(":").is_some() {
+                        self.pattern()?
+                    } else {
+                        // `Player(name)` is short for `Player(name: name)`.
+                        Pattern { kind: PatternKind::Bind(field.clone()), span: field.span }
+                    };
+                    if fields.iter().any(|(f, _)| f.text == field.text) {
+                        return Err(RoveError::new(format!("{} is listed twice.", field.text), field.span));
+                    }
+                    fields.push((field, pattern));
+                    if self.take_sym(",").is_none() {
+                        break;
+                    }
+                }
+                self.expect_sym(")", "to close the type's fields")?;
+                Ok(Pattern { kind: PatternKind::Record { module, type_name, fields }, span })
+            }
+            TokenKind::Name(_) if !self.peek_ahead(1).is_symbol(".") => {
+                let name = self.expect_name("")?;
+                Ok(Pattern { kind: PatternKind::Bind(name), span })
+            }
+            TokenKind::Symbol("[") => {
+                self.advance();
+                let mut items = Vec::new();
+                let mut rest = None;
+                while !self.is_sym("]") {
+                    if self.take_sym("...").is_some() {
+                        rest = Some(if self.peek().is_name() { Some(self.expect_name("")?) } else { None });
+                        if !self.is_sym("]") {
+                            return Err(self
+                                .error_here("... (the rest of the list) has to come last, just before ]."));
+                        }
+                        break;
+                    }
+                    items.push(self.pattern()?);
+                    if self.take_sym(",").is_none() {
+                        break;
+                    }
+                }
+                self.expect_sym("]", "to close the list pattern")?;
+                Ok(Pattern { kind: PatternKind::List { items, rest }, span })
+            }
+            _ => {
+                let value = self.expression()?;
+                let literal = |e: &Expr| {
+                    matches!(
+                        &e.kind,
+                        ExprKind::Whole(_)
+                            | ExprKind::Decimal(_)
+                            | ExprKind::Text(_)
+                            | ExprKind::Bool(_)
+                            | ExprKind::Nothing
+                    ) || matches!(&e.kind, ExprKind::Unary { op: UnaryOp::Negative, operand }
+                        if matches!(operand.kind, ExprKind::Whole(_) | ExprKind::Decimal(_)))
+                };
+                match value.kind {
+                    ExprKind::Range { start, end } if literal(&start) && literal(&end) => {
+                        Ok(Pattern { kind: PatternKind::Range(*start, *end), span })
+                    }
+                    _ if literal(&value) => Ok(Pattern { kind: PatternKind::Value(value), span }),
+                    _ => Err(RoveError::new(
+                        "a case can be a value written out (like 3, \"sun\" or true), a range like 1...5, a list like [a, b], a name, or _.",
+                        value.span,
+                    )
+                    .with_fix("to compare with something worked out, use a name and if:  n if n == limit => ...")),
+                }
+            }
+        }
+    }
+
+    /// `using sort <method: quick>` for the rest of the file, or with a
+    /// trailing `:` and a block for just those lines.
+    pub(super) fn using_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let example = format!("using sort {TAG_OPEN}method: quick{TAG_CLOSE}");
+        let feature = self.expect_name(&format!("after using, like: {example}"))?;
+        if self.peek().is_symbol(".") {
+            let member = match &self.peek_ahead(1).kind {
+                TokenKind::Name(n) => format!("{}.{n}", feature.text),
+                _ => feature.text.clone(),
+            };
+            return Err(self
+                .error_here(format!("using doesn't work on functions from a library, like {member}, yet."))
+                .with_fix("put the settings tag on each call instead, like: robot_sim.follow(bot, route) <tuning: fast>"));
+        }
+        if !self.looks_like_tag_start() {
+            return Err(self.error_here(format!(
+                "I expected a settings tag after using {}, like: {example}",
+                feature.text
+            )));
+        }
+        let settings = self.settings_tag()?;
+        if self.is_kw("in") {
+            self.advance();
+            let Some(section) = self.section_name()? else {
+                return Err(self.error_here("after in, I expected a section's name, like <reports>."));
+            };
+            self.end_of_statement()?;
+            return Ok(Stmt {
+                kind: StmtKind::Using { feature, settings, body: None, section: Some(section) },
+                span: keyword.span,
+            });
+        }
+        let body = if self.is_sym(":") {
+            Some(self.block("using")?)
+        } else {
+            self.end_of_statement()?;
+            None
+        };
+        Ok(Stmt { kind: StmtKind::Using { feature, settings, body, section: None }, span: keyword.span })
+    }
+
+    /// `use c "header.h"`, `use c <link: m>` or both: C, not a Rove library.
+    /// `use cpp "header.hpp"` is the same for C++.
+    pub(super) fn at_use_c(&self) -> bool {
+        let after = self.peek_ahead(2);
+        matches!(&self.peek_ahead(1).kind, TokenKind::Name(n) if n == "c" || n == "cpp")
+            && (matches!(after.kind, TokenKind::Text(_)) || after.is_symbol(TAG_OPEN))
+    }
+
+    /// `c fn name(value: type, ...) -> type`, or `cpp fn` for C++.
+    pub(super) fn c_function(&mut self) -> ParseResult<Stmt> {
+        let start = self.advance(); // c or cpp
+        let cpp = start.kind == TokenKind::Name("cpp".into());
+        self.advance(); // fn
+        let name = if cpp { self.cpp_name()? } else { self.expect_name("after c fn")? };
+        self.expect_sym("(", "after the C function's name")?;
+        let mut params: Vec<(Name, Name)> = Vec::new();
+        while !self.is_sym(")") {
+            let param = self.expect_name("for a value the C function takes")?;
+            if !self.is_sym(":") {
+                return Err(self
+                    .error_here(format!(
+                        "a C function's values need their C types, like {}: int.",
+                        param.text
+                    ))
+                    .with_fix(format!("the C types Rove knows: {}", C_TYPES[..10].join(", "))));
+            }
+            self.advance();
+            let ty = self.c_type()?;
+            if ty.text == "void" {
+                return Err(RoveError::new(
+                    "void only goes after ->, for a function that gives nothing back.",
+                    ty.span,
+                ));
+            }
+            params.push((param, ty));
+            if self.take_sym(",").is_none() {
+                break;
+            }
+        }
+        self.expect_sym(")", "to close the C function's values")?;
+        let returns = if self.take_sym("->").is_some() {
+            let ty = self.c_type()?;
+            (ty.text != "void").then_some(ty)
+        } else {
+            None
+        };
+        let rove_name = if matches!(&self.peek().kind, TokenKind::Name(n) if n == "as") {
+            self.advance();
+            Some(self.expect_name("after as, for the name to call it by in Rove")?)
+        } else {
+            None
+        };
+        self.end_of_statement()?;
+        Ok(Stmt {
+            kind: StmtKind::CFunction(CFunction { name, rove_name, params, returns, cpp }),
+            span: start.span,
+        })
+    }
+
+    /// A C++ name after `cpp fn`: `area`, `geo::area` (in a namespace),
+    /// `Motor.spin` (a method), or `Motor.new` and `Motor.delete`.
+    pub(super) fn cpp_name(&mut self) -> ParseResult<Name> {
+        let first = self.expect_name("after cpp fn")?;
+        let mut text = first.text.clone();
+        let mut method = false;
+        loop {
+            if !method && self.is_sym(":") && self.peek_ahead(1).is_symbol(":") {
+                self.advance();
+                self.advance();
+                text.push_str("::");
+                text.push_str(&self.expect_name("after ::, for the next part of the C++ name")?.text);
+            } else if !method && self.is_sym(".") {
+                self.advance();
+                // `delete` and `new` are C++ words, and names in Rove.
+                text.push('.');
+                text.push_str(&self.expect_name("after the class name and ., for a method")?.text);
+                method = true;
+            } else {
+                break;
+            }
+        }
+        let len = text.chars().count();
+        Ok(Name { text, span: Span::new(first.span.line, first.span.col, len) })
+    }
+
+    pub(super) fn c_type(&mut self) -> ParseResult<Name> {
+        let ty = self.expect_name("for a C type, like int")?;
+        if !C_TYPES.contains(&ty.text.as_str()) {
+            let mut err = RoveError::new(format!("Rove doesn't know the C type \"{}\".", ty.text), ty.span)
+                .with_fix(format!("the C types Rove knows: {}", C_TYPES.join(", ")));
+            if let Some(guess) = did_you_mean(&ty.text, C_TYPES) {
+                err = err.with_pointer(format!("did you mean \"{guess}\"?"));
+            }
+            return Err(err);
+        }
+        Ok(ty)
+    }
+
+    /// After `expect`: does a value follow (so it's `expect x == 1`), or
+    /// is `expect` an ordinary name here (like `expect = 3`)?
+    pub(super) fn starts_expect(&self) -> bool {
+        let next = self.peek_ahead(1);
+        match &next.kind {
+            TokenKind::Newline | TokenKind::End | TokenKind::Dedent | TokenKind::Indent => false,
+            TokenKind::Symbol(s) if *s == "-" || *s == "(" || *s == "{" => true,
+            // `expect [1, 2] == xs` checks a list; `expect[0]` reads an item
+            // of a list called expect. The space tells them apart.
+            TokenKind::Symbol(s) if *s == "[" => {
+                let word = self.peek().span;
+                next.span.line != word.line || next.span.col > word.col + word.len
+            }
+            TokenKind::Symbol(_) => false,
+            _ => true,
+        }
+    }
+
+    /// `<name>`, a section's name, if that comes next. The name is kept
+    /// with its brackets, like "<keep_passing>", which no ordinary name can be.
+    pub(super) fn section_name(&mut self) -> ParseResult<Option<Name>> {
+        if !(self.is_sym("<") && self.peek_ahead(1).is_name() && self.peek_ahead(2).is_symbol(">")) {
+            return Ok(None);
+        }
+        let open = self.advance();
+        let inner = self.expect_name("")?;
+        self.advance(); // >
+        let text = format!("<{}>", inner.text);
+        Ok(Some(Name { span: Span::new(open.span.line, open.span.col, text.chars().count()), text }))
+    }
+
+    /// `fn name(params) <settings>:` with a block, or `fn name(params) = expression`.
+    pub(super) fn function(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let name = self.expect_name("after fn")?;
+        let params = self.parameters()?;
+        if self.is_sym("->") {
+            return Err(self
+                .error_here("Rove works out what a function gives back, so it doesn't need a return type.")
+                .with_fix(format!("leave it out, like: fn {}(...):", name.text)));
+        }
+        let settings = if self.is_sym(TAG_OPEN) { self.setting_decls()? } else { Vec::new() };
+
+        let (body, one_line) = if let Some(equals) = self.take_sym("=") {
+            let value = self.expression()?;
+            self.end_of_statement()?;
+            (vec![Stmt { kind: StmtKind::Return { value: Some(value) }, span: equals.span }], true)
+        } else {
+            (self.block("fn")?, false)
+        };
+
+        let function = Function { name, params, settings, body, one_line };
+        Ok(Stmt { kind: StmtKind::Function(function), span: keyword.span })
+    }
+
+    pub(super) fn parameters(&mut self) -> ParseResult<Vec<Param>> {
+        self.expect_sym("(", "after the function name")?;
+        self.outside_tag(|p| {
+            let mut params: Vec<Param> = Vec::new();
+            while !p.is_sym(")") {
+                let name = p.expect_name("for a parameter")?;
+                if p.is_sym(":") {
+                    return Err(p
+                        .error_here("Rove works out what kind of value each parameter holds, so it doesn't need a type here.")
+                        .with_fix("leave the type out, like: fn area(width, height):"));
+                }
+                if params.iter().any(|existing| existing.name.text == name.text) {
+                    return Err(RoveError::new(
+                        format!("the parameter \"{}\" is listed twice.", name.text),
+                        name.span,
+                    ));
+                }
+                let default = if p.take_sym("=").is_some() { Some(p.expression()?) } else { None };
+                if default.is_none() {
+                    if let Some(before) = params.iter().find(|existing| existing.default.is_some()) {
+                        return Err(RoveError::new(
+                            format!(
+                                "\"{}\" needs a default too, because \"{}\" before it has one.",
+                                name.text, before.name.text
+                            ),
+                            name.span,
+                        )
+                        .with_fix("put the parameters without defaults first, like fn f(a, b = 1)"));
+                    }
+                }
+                params.push(Param { name, default });
+                if p.take_sym(",").is_none() {
+                    break;
+                }
+            }
+            p.expect_sym(")", "to close the list of parameters")?;
+            Ok(params)
+        })
+    }
+
+    /// The settings a function offers, like `<style: friendly | formal = friendly>`,
+    /// `<port: number = 8000>` or `<host: text = "localhost">`.
+    pub(super) fn setting_decls(&mut self) -> ParseResult<Vec<SettingDecl>> {
+        self.advance(); // the opening bracket
+        let mut declared: Vec<SettingDecl> = Vec::new();
+        loop {
+            let name =
+                self.expect_name(&format!("for a setting name, like {TAG_OPEN}style: ...{TAG_CLOSE}"))?;
+            if declared.iter().any(|d| d.name.text == name.text) {
+                return Err(RoveError::new(
+                    format!("the setting \"{}\" is listed twice.", name.text),
+                    name.span,
+                ));
+            }
+            self.expect_sym(":", &format!("after the setting name {}", name.text))?;
+            // `number` or `text` on its own is a kind of value; followed by
+            // `|` it's the first of some choice words.
+            let kind_word = self.peek().is_name_of("number") || self.peek().is_name_of("text");
+            let kind = if kind_word && !self.peek_ahead(1).is_symbol("|") {
+                self.value_setting(&name)?
+            } else {
+                self.choice_setting()?
+            };
+            declared.push(SettingDecl { name, kind });
+            if self.take_sym(",").is_none() {
+                break;
+            }
+        }
+        self.expect_sym(TAG_CLOSE, "to close the settings tag")?;
+        Ok(declared)
+    }
+
+    /// `number = 8000` or `text = "localhost"`, after a setting's name.
+    pub(super) fn value_setting(&mut self, name: &Name) -> ParseResult<DeclaredKind> {
+        let number = self.peek().is_name_of("number");
+        self.advance();
+        if self.take_sym("=").is_none() {
+            let example = if number { "30" } else { "\"hello\"" };
+            let kind = if number { "number" } else { "text" };
+            return Err(self
+                .error_here(format!("the setting {} needs a default, so it always has a value.", name.text))
+                .with_fix(format!("like {TAG_OPEN}{}: {kind} = {example}{TAG_CLOSE}", name.text)));
+        }
+        let default = self.unary()?;
+        let is_number = |e: &Expr| matches!(e.kind, ExprKind::Whole(_) | ExprKind::Decimal(_));
+        match default.kind {
+            ExprKind::Text(text) if !number => Ok(DeclaredKind::Text { default: text }),
+            _ if !number => Err(RoveError::new(
+                format!("the default for {} needs to be text in quotes.", name.text),
+                default.span,
+            )
+            .with_fix(format!("like {TAG_OPEN}{}: text = \"hello\"{TAG_CLOSE}", name.text))),
+            ExprKind::Unary { op: UnaryOp::Negative, ref operand } if is_number(operand) => {
+                Ok(DeclaredKind::Number { default })
+            }
+            _ if is_number(&default) => Ok(DeclaredKind::Number { default }),
+            _ => Err(RoveError::new(
+                format!("the default for {} needs to be a number written out, like 30.", name.text),
+                default.span,
+            )),
+        }
+    }
+
+    /// `friendly | formal = friendly`, after a setting's name.
+    pub(super) fn choice_setting(&mut self) -> ParseResult<DeclaredKind> {
+        let mut choices = vec![self.choice_word()?];
+        while self.take_sym("|").is_some() {
+            let choice = self.choice_word()?;
+            if choices.iter().any(|c| c.text == choice.text) {
+                return Err(RoveError::new(
+                    format!("the choice \"{}\" is listed twice.", choice.text),
+                    choice.span,
+                ));
+            }
+            choices.push(choice);
+        }
+        let default = if self.take_sym("=").is_some() {
+            let default = self.choice_word()?;
+            if !choices.iter().any(|c| c.text == default.text) {
+                let names: Vec<&str> = choices.iter().map(|c| c.text.as_str()).collect();
+                let mut err = RoveError::new(
+                    format!(
+                        "the default \"{}\" isn't one of the choices ({}).",
+                        default.text,
+                        names.join(", ")
+                    ),
+                    default.span,
+                );
+                if let Some(guess) = did_you_mean(&default.text, names) {
+                    err = err.with_pointer(format!("did you mean \"{guess}\"?"));
+                }
+                return Err(err);
+            }
+            default
+        } else {
+            choices[0].clone()
+        };
+        Ok(DeclaredKind::Choice { choices, default })
+    }
+
+    pub(super) fn choice_word(&mut self) -> ParseResult<Name> {
+        if self.peek().is_name() {
+            return self.expect_name("");
+        }
+        Err(self.error_here(format!(
+            "I expected a choice word here, like friendly, but found {}.",
+            self.peek().describe()
+        )))
+    }
+}
