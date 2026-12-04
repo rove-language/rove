@@ -146,6 +146,24 @@ fn show_difference(where_: &str, problems: &str, expected: &str, got: &str) {
     }
 }
 
+/// For a page inside a package's own folder (a folder holding a .rv file
+/// named like the folder, as `web/web.rv`), $ROVE_PATH with the folder
+/// around the package added, so the page's examples can `use` the package
+/// they describe. The examples run in a folder of their own, where the
+/// package couldn't be found otherwise.
+fn own_package_path(page: &Path) -> Option<std::ffi::OsString> {
+    let page = page.canonicalize().ok()?;
+    let package = page.ancestors().skip(1).find(|dir| {
+        dir.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            ["rv", "rove"].iter().any(|ext| dir.join(format!("{name}.{ext}")).is_file())
+        })
+    })?;
+    let mut paths = vec![package.parent()?.to_path_buf()];
+    paths.extend(std::env::var_os("ROVE_PATH").iter().flat_map(std::env::split_paths));
+    std::env::join_paths(paths).ok()
+}
+
 /// Check every example on one page. How many passed, failed and weren't run.
 pub fn check_page(page: &Path, fix: bool) -> (usize, usize, usize) {
     let Ok(text) = fs::read_to_string(page) else {
@@ -158,6 +176,7 @@ pub fn check_page(page: &Path, fix: bool) -> (usize, usize, usize) {
         println!("FAILED  {}: couldn't make a folder to run it in", page.display());
         return (0, 1, 0);
     }
+    let package_path = own_package_path(page);
     let all = blocks(&text);
     let (mut passed, mut failed, mut skipped) = (0, 0, 0);
     let mut fixes: Vec<(usize, usize, String)> = Vec::new();
@@ -198,6 +217,9 @@ pub fn check_page(page: &Path, fix: bool) -> (usize, usize, usize) {
         let name = o.get("name").cloned().unwrap_or_else(|| "main.rv".to_string());
         let _ = fs::write(work.join(&name), format!("{}\n", block.code));
         let mut command = rove_command(&work);
+        if let Some(path) = &package_path {
+            command.env("ROVE_PATH", path);
+        }
         if o.contains_key("error") || o.contains_key("check") {
             command.args(["check", &name]);
         } else if o.contains_key("test") {
