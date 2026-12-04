@@ -1778,8 +1778,11 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
         out.push_str(&format!("    start_{tag}();\n"));
     }
     out.push_str("}\n\n");
+    // On a board the Arduino sketch has main, and starts the program from
+    // its setup().
     out.push_str(&format!(
-        "int main(int argc, char **argv) {{\n    rv_setup(rv_all_files, {}, argc, argv);\n    return rv_run(rove_main);\n}}\n",
+        "#ifndef RV_BOARD\nint main(int argc, char **argv) {{\n    rv_setup(rv_all_files, {}, argc, argv);\n    return rv_run(rove_main);\n}}\n#else\nvoid rove_board_start(void) {{\n    rv_setup(rv_all_files, {}, 0, NULL);\n    rv_run(rove_main);\n}}\n#endif\n",
+        units.len(),
         units.len()
     ));
     // Built for a web browser, the page starts the program instead.

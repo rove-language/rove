@@ -533,6 +533,49 @@ pub static TIME: &[Builtin] = &[
     tool("seconds", &[], Returns::Number, "seconds since 1 January 1970, the usual clock time"),
 ];
 
+/// The `board` module: the pins of a microcontroller board, for programs
+/// built with `rove build --board`. On a computer it pretends, so the same
+/// program runs (and its tests pass) before it goes onto the board.
+pub static BOARD: &[Builtin] = &[
+    tool("output", &["pin"], Returns::Nothing, "use a pin as an output, to turn something on and off"),
+    Builtin {
+        name: "input",
+        params: &["pin"],
+        about: "use a pin as an input, to read a button or a sensor",
+        settings: &[setting(
+            "pull",
+            SettingKind::Choice(&["none", "up", "down"]),
+            "none",
+            "up or down: hold the pin high or low when nothing drives it, as for a button to ground",
+        )],
+        returns: Returns::Nothing,
+        tip: None,
+    },
+    tool("write", &["pin", "on"], Returns::Nothing, "turn an output pin on (true) or off (false)"),
+    tool("read", &["pin"], Returns::Bool, "true if an input pin is high (on), false if it's low"),
+    tool(
+        "analog_read",
+        &["pin"],
+        Returns::Number,
+        "the voltage on an analog pin, as a whole number (0 to 1023 on most boards, 0 to 4095 on an ESP32)",
+    ),
+    tool(
+        "analog_write",
+        &["pin", "level"],
+        Returns::Nothing,
+        "a level from 0 (off) to 255 (fully on) on a pin, by switching it fast (PWM): dims a light, slows a motor",
+    ),
+    tool("led", &[], Returns::Number, "the pin of the board's own little light"),
+    tool("on_board", &[], Returns::Bool, "true when the program is running on a board, false on a computer"),
+    tool(
+        "pretend",
+        &["pin", "value"],
+        Returns::Nothing,
+        "on a computer, what board.read or board.analog_read give back for this pin, for trying and testing; \
+         on a board it does nothing",
+    ),
+];
+
 /// The `random` module: random numbers and choices.
 pub static RANDOM: &[Builtin] = &[
     tool("number", &["low", "high"], Returns::Number, "a decimal from low up to (not including) high"),
@@ -712,6 +755,12 @@ pub static MODULES: &[BuiltinModule] = &[
     },
     BuiltinModule { name: "time", about: "clocks and waiting", functions: TIME, constants: &[] },
     BuiltinModule { name: "random", about: "random numbers and choices", functions: RANDOM, constants: &[] },
+    BuiltinModule {
+        name: "board",
+        about: "the pins of a microcontroller board, like an ESP32 or a Raspberry Pi Pico",
+        functions: BOARD,
+        constants: &[],
+    },
     BuiltinModule {
         name: "system",
         about: "running other programs, arguments and the environment",

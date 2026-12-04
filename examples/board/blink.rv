@@ -1,0 +1,37 @@
+# Pins on a microcontroller board, with `use board`.
+#
+# rove build blink.rv --board esp32 (or pico, ...) makes an Arduino sketch
+# that runs this on the board: prints go out of the serial port. On a
+# computer the same program pretends, so it can be tried and tested first.
+
+use board
+use time
+
+let led = board.led()          # the board's own little light
+let button = 4                 # a button between pin 4 and ground
+
+board.output(led)
+board.input(button) <pull: up> # held high, so pressing it reads false
+
+fn blink(times):
+    for _ in 1...times:
+        board.write(led, true)
+        time.sleep(0.05)
+        board.write(led, false)
+        time.sleep(0.05)
+
+blink(3)
+print("pressed:", not board.read(button))
+
+# On a computer, board.pretend says what a pin reads.
+board.pretend(button, false)
+print("pressed:", not board.read(button))
+board.pretend(34, 2048)
+print("light sensor:", board.analog_read(34))
+print("on a board:", board.on_board())
+
+test "a pin reads what board.pretend says":
+    board.pretend(button, false)
+    expect board.read(button) == false
+    board.write(led, true)
+    expect board.read(led)

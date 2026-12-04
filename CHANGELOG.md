@@ -23,6 +23,18 @@ change the language.
   compiler.
 - Web builds: `input()` asks the page for a line when the page gives a
   way (the playground's answers box).
+- `use cpp` and `cpp fn` call C++ libraries directly: functions in
+  namespaces, overloads, classes and their methods, `std::string`, and
+  exceptions, which become Rove stops. No C wrapper needed.
+- `rove build FILE.rv --board esp32` (or `pico`, `teensy41`, ...) makes an
+  Arduino sketch that runs the program on a microcontroller board, and
+  builds and uploads it with `arduino-cli` when it's there (`--upload
+  PORT`). `rove build --board list` shows the boards.
+- `board`, for a board's pins: `board.output`, `board.write`,
+  `board.read`, `board.analog_read`, `board.analog_write` and more. On a
+  computer it pretends, so programs can be tried and tested first.
+- `tests/board/run.sh` runs programs as they would run on a board, in
+  QEMU.
 
 ### Changed
 - Web builds are JavaScript, so they need nothing beyond `rove`;

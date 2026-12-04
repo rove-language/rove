@@ -31,7 +31,8 @@ written, and every example in them is run on each change.
 - Tasks that run at the same time: `spawn`, `await`, channels
 - `<parallel: yes>` on loops
 - More settings on lists, numbers and loops (`size`, `overflow`, `simd`, ...)
-- Easier builds for small boards such as the Raspberry Pi
+- Easier builds for small boards such as the Raspberry Pi (microcontroller
+  boards like the ESP32 and Pi Pico: done, with `rove build --board`)
 - More `robot` features: sensors, motors, simple path planning
 
 ## Later: toward 1.0
@@ -39,7 +40,8 @@ written, and every example in them is run on each change.
 - Windows support
 - A package registry: publish packages and add them by name
 - `memory` setting: `owned` and `manual` memory alongside garbage collection
-- `import c` to read C headers directly, and `import python`
+- `import c` to read C headers directly, and `import python` (calling C++
+  with `cpp fn` lines: done)
 - **1.0**: a stability promise. Code that works on 1.0 keeps working on
   every 1.x release.
 

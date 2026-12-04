@@ -2404,6 +2404,60 @@ function rv_time_sleep(seconds, w) {
     return null;
 }
 
+// ------------------------------------------------------------ board
+
+// The pins of a microcontroller board. JavaScript never runs on a board,
+// so, as in C on a computer, it pretends: what's written is kept, and what's
+// read is what board.pretend said.
+const rv_pretend_pins = new Map();
+
+function rv_board_pin(pin, fn, w) {
+    let p = typeof pin === "number" && pin === Math.floor(pin) ? BigInt(pin) : pin;
+    if (typeof p !== "bigint" || p < 0n || p > 255n)
+        rv_stop(w, "pins are numbered from 0; the board's pinout picture shows which is which.",
+            `board.${fn} needs a pin number from 0 to 255, but got ${rv_brief(pin)}.`);
+    return Number(p);
+}
+const rv_pretend = (p) => rv_pretend_pins.get(p) ?? 0;
+
+function rv_board_output(pin, w) { rv_board_pin(pin, "output", w); return null; }
+function rv_board_input(pin, pull, w) {
+    const p = rv_board_pin(pin, "input", w);
+    if (pull === 1 && rv_pretend(p) === 0) rv_pretend_pins.set(p, 1);
+    return null;
+}
+function rv_board_write(pin, on, w) {
+    const p = rv_board_pin(pin, "write", w);
+    let level;
+    if (typeof on === "boolean") level = on ? 1 : 0;
+    else if (on === 0n || on === 1n) level = Number(on);
+    else rv_stop(w, null, `board.write needs true (on) or false (off), but got ${rv_brief(on)}.`);
+    rv_pretend_pins.set(p, level);
+    return null;
+}
+function rv_board_read(pin, w) { return rv_pretend(rv_board_pin(pin, "read", w)) !== 0; }
+function rv_board_analog_read(pin, w) {
+    const v = rv_pretend(rv_board_pin(pin, "analog_read", w));
+    return v === Math.floor(v) ? BigInt(v) : v;
+}
+function rv_board_analog_write(pin, level, w) {
+    const p = rv_board_pin(pin, "analog_write", w);
+    const l = typeof level === "number" && level === Math.floor(level) ? BigInt(level) : level;
+    if (typeof l !== "bigint" || l < 0n || l > 255n)
+        rv_stop(w, "0 is off, 255 fully on, 128 about half.", `board.analog_write needs a level from 0 to 255, but got ${rv_brief(level)}.`);
+    rv_pretend_pins.set(p, Number(l));
+    return null;
+}
+const rv_board_led = (w) => 13n;
+const rv_board_on_board = (w) => false;
+function rv_board_pretend(pin, value, w) {
+    const p = rv_board_pin(pin, "pretend", w);
+    if (typeof value === "boolean") rv_pretend_pins.set(p, value ? 1 : 0);
+    else if (rv_is_number(value)) rv_pretend_pins.set(p, rv_as_double(value));
+    else rv_stop(w, null, `board.pretend needs true, false or a number, but got ${rv_brief(value)}.`);
+    return null;
+}
+
 // ------------------------------------------------------------ random
 
 // splitmix64, as in C, so random.seed gives the same numbers either way.

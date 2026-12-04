@@ -13,6 +13,7 @@
 //! ```
 
 mod add;
+mod board;
 mod compile;
 mod load;
 mod settings;
@@ -33,6 +34,8 @@ const USAGE: &str = "Rove
       --target KIND          for another kind of computer, like aarch64-linux-musl (needs zig)
       --web                  for web browsers: a folder with the page, to put on any web host
       --wasm                 the same, with the program as WebAssembly instead of JavaScript
+      --board NAME           for a microcontroller board, like esp32 or pico: an Arduino sketch
+                             (--board list shows them; --upload PORT also puts it on the board)
   rove web FILE.rv             try a program in the browser: serves it, and reloads it when you save
   rove test [FOLDER or FILE]   run every test block, and every .rv/.rove with a .out next to it
   rove test FILE.rv NAME       only the tests with NAME in their name, or in a section like '<setup>'
@@ -217,6 +220,8 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
     let mut how = compile::BuildFor::default();
     let mut for_web = false;
     let mut wasm = false;
+    let mut board: Option<String> = None;
+    let mut upload: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -236,6 +241,29 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
                 for_web = true;
                 wasm = true;
                 i += 1;
+            }
+            "--board" => {
+                let Some(name) = args.get(i + 1) else {
+                    return Err(Failure::Other(
+                        "Error: --board needs the board's name, like: rove build robot.rv --board esp32".into(),
+                    ));
+                };
+                if name == "list" {
+                    print!("{}", board::list());
+                    return Ok(ExitCode::SUCCESS);
+                }
+                board = Some(name.clone());
+                i += 2;
+            }
+            "--upload" => {
+                let Some(port) = args.get(i + 1) else {
+                    return Err(Failure::Other(
+                        "Error: --upload needs the board's port, like: --upload /dev/ttyUSB0 (or COM3 on Windows)"
+                            .into(),
+                    ));
+                };
+                upload = Some(port.clone());
+                i += 2;
             }
             "--target" => {
                 let Some(target) = args.get(i + 1) else {
@@ -260,6 +288,12 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
     };
     if for_web {
         return web::build(&file, output, wasm);
+    }
+    if let Some(board) = board {
+        return board::build(&board::Request { file, board, output, upload });
+    }
+    if upload.is_some() {
+        return Err(Failure::Other("Error: --upload goes with --board, like: --board esp32 --upload /dev/ttyUSB0".into()));
     }
     let source = compile::load(&file)?;
     let c_code = compile::to_c(&source)?;

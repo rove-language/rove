@@ -33,7 +33,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* RV_BOARD: built for a microcontroller board, like an ESP32 or a Raspberry
+ * Pi Pico, as part of an Arduino sketch (rove build --board). There's no
+ * operating system there: no files, folders, other programs, terminal or
+ * network sockets. Printing goes to the board's serial port, the time comes
+ * from the board's clock, and memory is counted in kilobytes, not
+ * gigabytes. The sketch gives the runtime those few things, as the
+ * rv_hw_ functions below. */
+#ifdef RV_BOARD
+void rv_hw_write(const char *bytes, size_t n, int to); /* to: 1 output, 2 errors */
+int rv_hw_read(void);                                  /* a byte from the serial port, or -1 */
+uint32_t rv_hw_millis(void);
+uint32_t rv_hw_micros(void);
+void rv_hw_delay(uint32_t ms);
+void rv_hw_stopped(void) __attribute__((noreturn));
+size_t rv_hw_random(unsigned char *bytes, size_t n); /* from the board's hardware, or 0 */
+#else
 #include <dirent.h>
+#endif
 /* RV_WEB: built for a web browser, as WebAssembly (rove build --web). There
  * are no other programs, terminals or network sockets there; the `js`
  * library reaches the page instead. */
@@ -41,6 +58,8 @@
 #define RV_WEB 1
 #include <fcntl.h>
 #include <unistd.h>
+#elif defined(RV_BOARD)
+/* only the C library */
 #elif !defined(_WIN32)
 #include <fcntl.h>
 #include <poll.h>
@@ -63,11 +82,66 @@
 #else
 #define RV_LONG_TOP
 #endif
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(RV_BOARD)
 #include <locale.h>
 #include <regex.h>
 #endif
-#if !defined(_WIN32) && !defined(RV_WEB)
+
+#ifdef RV_BOARD
+/* On a board, everything printed goes out of the serial port, through the
+ * sketch. These stand in for the C library's printing, which on a board
+ * may go nowhere. Every system header is already in, so they can't change
+ * what one declares. */
+static int rv_hw_vprintf(int to, const char *format, va_list args) {
+    char small[160];
+    va_list again;
+    va_copy(again, args);
+    int n = vsnprintf(small, sizeof small, format, args);
+    if (n >= 0 && (size_t)n < sizeof small) {
+        rv_hw_write(small, (size_t)n, to);
+    } else if (n > 0) {
+        char *big = malloc((size_t)n + 1);
+        if (big) {
+            vsnprintf(big, (size_t)n + 1, format, again);
+            rv_hw_write(big, (size_t)n, to);
+            free(big);
+        }
+    }
+    va_end(again);
+    return n;
+}
+static int rv_hw_printf(int to, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    int n = rv_hw_vprintf(to, format, args);
+    va_end(args);
+    return n;
+}
+static int rv_hw_putc(int c, int to) {
+    char ch = (char)c;
+    rv_hw_write(&ch, 1, to);
+    return c;
+}
+#define RV_BOARD_TO(f) ((f) == stderr ? 2 : 1)
+#define printf(...) rv_hw_printf(1, __VA_ARGS__)
+#define fprintf(f, ...) rv_hw_printf(RV_BOARD_TO(f), __VA_ARGS__)
+#define vfprintf(f, format, args) rv_hw_vprintf(RV_BOARD_TO(f), (format), (args))
+#define fputs(s, f) (rv_hw_write((s), strlen(s), RV_BOARD_TO(f)), 0)
+#define fwrite(p, size, n, f) (rv_hw_write((const char *)(p), (size_t)(size) * (size_t)(n), RV_BOARD_TO(f)), (n))
+#define fputc(c, f) rv_hw_putc((c), RV_BOARD_TO(f))
+#define putc(c, f) rv_hw_putc((c), RV_BOARD_TO(f))
+#define fflush(f) 0
+#define exit(code) rv_hw_stopped()
+#define RV_MAX_DEPTH 200 /* a board's stack is a few kilobytes */
+/* Some boards' C libraries leave these out. */
+#ifndef PRId64
+#define PRId64 "lld"
+#endif
+#ifndef PRIu64
+#define PRIu64 "llu"
+#endif
+#endif
+#if !defined(_WIN32) && !defined(RV_WEB) && !defined(RV_BOARD)
 #include <pthread.h>
 #endif
 #ifdef RV_WEB
@@ -91,12 +165,16 @@ typedef int jmp_buf[1];
 #ifdef RV_WEB
 RV_WEB_IMPORT("stopped") void rv_web_stopped(void) __attribute__((noreturn));
 #define RV_STOPPED() (fflush(stdout), fflush(stderr), rv_web_stopped())
+#elif defined(RV_BOARD)
+#define RV_STOPPED() rv_hw_stopped() /* the sketch blinks the light, and waits */
 #else
 #define RV_STOPPED() exit(1)
 #endif
 /* For reports about the parts of Rove a computer doesn't have yet. */
 #ifdef RV_WEB
 #define RV_NOT_HERE "in a web browser"
+#elif defined(RV_BOARD)
+#define RV_NOT_HERE "on a board"
 #else
 #define RV_NOT_HERE "on Windows"
 #endif
@@ -263,11 +341,22 @@ static void *rv_malloc_realloc(void *old, size_t size) {
     return p;
 }
 
+#ifdef RV_BOARD
+/* A board has a few hundred kilobytes in all, so pages are small too. */
+#define RV_PAGE ((size_t)1 << 12)
+static const size_t rv_size_classes[] = {16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 1024, 2048};
+#define RV_FIRST_TRIGGER ((size_t)24 << 10)
+#define RV_FIRST_MAP 64
+#define RV_FIRST_MARKS 256
+#else
 #define RV_PAGE ((size_t)1 << 16)
-#define RV_PAGE_MASK (~(uintptr_t)(RV_PAGE - 1))
-
 static const size_t rv_size_classes[] = {16,  32,   48,   64,   96,   128,  192,   256,   384,  512,
                                          768, 1024, 1536, 2048, 3072, 4096, 8192, 16384, 32768};
+#define RV_FIRST_TRIGGER ((size_t)8 << 20)
+#define RV_FIRST_MAP 1024
+#define RV_FIRST_MARKS 4096
+#endif
+#define RV_PAGE_MASK (~(uintptr_t)(RV_PAGE - 1))
 #define RV_CLASSES (sizeof rv_size_classes / sizeof rv_size_classes[0])
 
 typedef struct RvPage {
@@ -299,7 +388,7 @@ static void rv_map_grow(void) {
     uintptr_t *keys = rv_map_keys;
     RvPage **vals = rv_map_vals;
     size_t cap = rv_map_cap;
-    rv_map_cap = cap ? cap * 2 : 1024;
+    rv_map_cap = cap ? cap * 2 : RV_FIRST_MAP;
     rv_map_keys = calloc(rv_map_cap, sizeof(uintptr_t));
     rv_map_vals = calloc(rv_map_cap, sizeof(RvPage *));
     if (!rv_map_keys || !rv_map_vals) rv_out_of_memory();
@@ -364,11 +453,16 @@ static void rv_add_root(void *start, size_t bytes) {
 
 static size_t rv_heap_live = 0;     /* bytes in use after the last collection */
 static size_t rv_heap_since = 0;    /* bytes handed out since then */
-static size_t rv_heap_trigger = (size_t)8 << 20;
+static size_t rv_heap_trigger = RV_FIRST_TRIGGER;
 
 static void *rv_page_memory(size_t bytes) {
     void *p = NULL;
+#ifdef RV_BOARD
+    p = aligned_alloc(RV_PAGE, bytes);
+    if (!p) rv_out_of_memory();
+#else
     if (posix_memalign(&p, RV_PAGE, bytes) != 0 || !p) rv_out_of_memory();
+#endif
     return p;
 }
 
@@ -494,7 +588,7 @@ static void rv_mark_word(uintptr_t p) {
     page->mark[index] = 1;
     if (page->atomic[index]) return;
     if (rv_mark_count == rv_mark_cap) {
-        rv_mark_cap = rv_mark_cap ? rv_mark_cap * 2 : 4096;
+        rv_mark_cap = rv_mark_cap ? rv_mark_cap * 2 : RV_FIRST_MARKS;
         rv_mark_stack = rv_malloc_realloc(rv_mark_stack, rv_mark_cap * sizeof(uintptr_t));
     }
     rv_mark_stack[rv_mark_count++] = (uintptr_t)obj;
@@ -549,11 +643,20 @@ static void rv_sweep(void) {
     }
     rv_heap_live = live;
     rv_heap_since = 0;
-    rv_heap_trigger = live > ((size_t)8 << 20) ? live : ((size_t)8 << 20);
+    rv_heap_trigger = live > RV_FIRST_TRIGGER ? live : RV_FIRST_TRIGGER;
 }
+
+#if defined(RV_BOARD) && defined(__XTENSA__)
+/* An ESP32's Xtensa CPU keeps callers' values in a ring of registers, not
+ * yet on the stack; this pushes them there, so the collector sees them. */
+extern void xthal_window_spill(void);
+#endif
 
 static void __attribute__((noinline)) rv_collect_here(void) {
 #ifndef RV_WEB
+#if defined(RV_BOARD) && defined(__XTENSA__)
+    xthal_window_spill();
+#endif
     jmp_buf registers; /* setjmp puts the CPU's registers where we can see them */
     setjmp(registers);
     volatile char here = 0;
@@ -609,7 +712,7 @@ static int rv_file_count = 0;
 static int rv_depth = 0;
 #ifdef RV_WEB
 #define RV_MAX_DEPTH 8000 /* a browser gives WebAssembly a smaller stack */
-#else
+#elif !defined(RV_MAX_DEPTH)
 #define RV_MAX_DEPTH 100000
 #endif
 
@@ -634,9 +737,19 @@ static RvSection **rv_section_stack = NULL;
 static size_t rv_section_depth = 0, rv_section_cap = 0;
 
 static double rv_now(void) {
+#ifdef RV_BOARD
+    /* The board's microsecond clock wraps around every 71 minutes, so
+     * count the wraps. */
+    static uint32_t last = 0, wraps = 0;
+    uint32_t now = rv_hw_micros();
+    if (now < last) wraps++;
+    last = now;
+    return ((double)wraps * 4294967296.0 + (double)now) * 1e-6;
+#else
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+#endif
 }
 
 static void *rv_malloc_realloc(void *old, size_t size);
@@ -913,7 +1026,12 @@ static void rv_stop(RvWhere w, const char *fix, const char *fmt, ...) {
 }
 
 static void rv_out_of_memory(void) {
+#ifdef RV_BOARD
+    rv_report("Stopped", RV_NOWHERE, "the board ran out of memory.", NULL,
+              "keep fewer things in lists and dictionaries at once, or use a board with more memory.");
+#else
     rv_report("Stopped", RV_NOWHERE, "the computer ran out of memory.", NULL, NULL);
+#endif
     RV_STOPPED();
 }
 
@@ -2459,7 +2577,7 @@ static RV rv_m_repeat(RV target, RV times, RvWhere w) {
     return rv_buf_done(&b);
 }
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(RV_BOARD)
 /* A pattern, compiled once and kept: a program usually checks the same few
  * patterns again and again. Patterns are POSIX extended regular
  * expressions, like "[0-9]+" or "(yes|no)". */
@@ -2583,12 +2701,12 @@ static RV rv_m_find_all(RV target, RV pattern, RvWhere w) {
 #else
 static RV rv_m_matches(RV target, RV pattern, RvWhere w) {
     (void)target; (void)pattern;
-    rv_stop(w, NULL, ".matches() doesn't work on Windows yet.");
+    rv_stop(w, NULL, ".matches() doesn't work " RV_NOT_HERE " yet.");
     return rv_nothing();
 }
 static RV rv_m_find_all(RV target, RV pattern, RvWhere w) {
     (void)target; (void)pattern;
-    rv_stop(w, NULL, ".find_all() doesn't work on Windows yet.");
+    rv_stop(w, NULL, ".find_all() doesn't work " RV_NOT_HERE " yet.");
     return rv_nothing();
 }
 #endif
@@ -3110,6 +3228,14 @@ static RV rv_to_number(RV v, RvWhere w) {
     return rv_nothing();
 }
 
+#ifdef RV_BOARD
+static int rv_hw_getc(void) {
+    int c;
+    while ((c = rv_hw_read()) < 0) rv_hw_delay(1);
+    return c;
+}
+#endif
+
 static RV rv_input(int argc, RV prompt) {
     if (argc > 0) {
         RV shown = rv_show(prompt, false);
@@ -3119,6 +3245,10 @@ static RV rv_input(int argc, RV prompt) {
     RvBuf b;
     rv_buf_init(&b);
     int c;
+#ifdef RV_BOARD
+    /* A line typed into the serial monitor: wait for each byte. */
+#define fgetc(f) rv_hw_getc()
+#endif
     while ((c = fgetc(stdin)) != EOF && c != '\n') {
         char ch = (char)c;
         rv_buf_add(&b, &ch, 1);
@@ -3352,6 +3482,8 @@ RV_MATH1(radians) RV_MATH1(degrees) RV_MATH2(atan2) RV_MATH2(hypot)
 static RV rvb_math_clamp(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_math_clamp(argv[0], argv[1], argv[2], RV_NOWHERE); }
 
 /* ------------------------------------------------------------- file */
+
+#ifndef RV_BOARD
 
 static const char *rv_path(RV path, const char *fn, RvWhere w) {
     if (path.kind != RV_TEXT) rv_stop(w, NULL, "files.%s needs a path as text, but got %s.", fn, rv_type_name(path));
@@ -3745,6 +3877,32 @@ static RV rv_files_wait_for_change(RV paths, RV seconds, RvWhere w) {
     }
 }
 
+#else /* a board has no files or folders */
+
+static RV rv_files_missing(const char *name, RvWhere w) {
+    rv_stop(w, "keep what the program needs in the program itself, or in a list or dictionary.",
+            "%s doesn't work " RV_NOT_HERE ": a board has no files or folders.", name);
+    return rv_nothing();
+}
+static RV rv_files_read(RV path, RvWhere w) { (void)path; return rv_files_missing("files.read", w); }
+static RV rv_files_lines(RV path, RvWhere w) { (void)path; return rv_files_missing("files.lines", w); }
+static RV rv_files_write(RV path, RV text, RvWhere w) { (void)path; (void)text; return rv_files_missing("files.write", w); }
+static RV rv_files_append(RV path, RV text, RvWhere w) { (void)path; (void)text; return rv_files_missing("files.append", w); }
+static RV rv_files_exists(RV path, RvWhere w) { (void)path; return rv_files_missing("files.exists", w); }
+static RV rv_files_delete(RV path, RvWhere w) { (void)path; return rv_files_missing("files.delete", w); }
+static RV rv_files_is_folder(RV path, RvWhere w) { (void)path; return rv_files_missing("files.is_folder", w); }
+static RV rv_files_list(RV path, int deep, RvWhere w) { (void)path; (void)deep; return rv_files_missing("files.list", w); }
+static RV rv_files_make_folder(RV path, RvWhere w) { (void)path; return rv_files_missing("files.make_folder", w); }
+static RV rv_files_copy(RV from, RV to, RvWhere w) { (void)from; (void)to; return rv_files_missing("files.copy", w); }
+static RV rv_files_move(RV from, RV to, RvWhere w) { (void)from; (void)to; return rv_files_missing("files.move", w); }
+static RV rv_files_modified(RV path, RvWhere w) { (void)path; return rv_files_missing("files.modified", w); }
+static RV rv_files_size(RV path, RvWhere w) { (void)path; return rv_files_missing("files.size", w); }
+static RV rv_files_temp_folder(RvWhere w) { return rv_files_missing("files.temp_folder", w); }
+static RV rv_files_delete_folder(RV path, RvWhere w) { (void)path; return rv_files_missing("files.delete_folder", w); }
+static RV rv_files_wait_for_change(RV paths, RV seconds, RvWhere w) { (void)paths; (void)seconds; return rv_files_missing("files.wait_for_change", w); }
+
+#endif
+
 /* ------------------------------------------------------------- time */
 
 static double rv_started_at;
@@ -3756,9 +3914,13 @@ static RV rv_time_now(RvWhere w) {
 
 static RV rv_time_seconds(RvWhere w) {
     (void)w;
+#ifdef RV_BOARD
+    return rv_decimal(rv_now()); /* a board has no calendar clock: seconds since it started */
+#else
     struct timespec t;
     clock_gettime(CLOCK_REALTIME, &t);
     return rv_decimal((double)t.tv_sec + (double)t.tv_nsec / 1e9);
+#endif
 }
 
 static RV rv_time_sleep(RV seconds, RvWhere w) {
@@ -3766,10 +3928,149 @@ static RV rv_time_sleep(RV seconds, RvWhere w) {
     double d = rv_as_double(seconds);
     if (d < 0) rv_stop(w, NULL, "time.sleep can't wait a negative time (%s seconds).", rv_brief(seconds));
     fflush(stdout); /* show what was printed before waiting */
+#ifdef RV_BOARD
+    double until = rv_now() + d;
+    while (d >= 0.001) { /* the board waits in milliseconds, then the rest */
+        rv_hw_delay((uint32_t)(d * 1000));
+        d = until - rv_now();
+    }
+    while (rv_now() < until) {}
+#else
     struct timespec t;
     t.tv_sec = (time_t)d;
     t.tv_nsec = (long)((d - (double)t.tv_sec) * 1e9);
     while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+#endif
+    return rv_nothing();
+}
+
+/* ------------------------------------------------------------- board */
+
+/* The pins of a microcontroller board (`use board`). On a board, the sketch
+ * reaches the real pins with Arduino's functions. On a computer there are
+ * no pins, so the program pretends: what it writes is kept, and what it
+ * reads is what board.pretend said, so robot code can be tried and tested
+ * before it goes onto the board. */
+#ifdef RV_BOARD
+void rv_hw_pin_mode(int pin, int mode); /* 0 input, 1 output, 2 input pulled up, 3 pulled down */
+void rv_hw_digital_write(int pin, int on);
+int rv_hw_digital_read(int pin);
+int rv_hw_analog_read(int pin);
+void rv_hw_analog_write(int pin, int level);
+int rv_hw_led_pin(void);
+#else
+#define RV_PRETEND_PINS 256
+static double rv_pretend_pins[RV_PRETEND_PINS];
+#endif
+
+static int rv_board_pin(RV pin, const char *fn, RvWhere w) {
+    if (pin.kind == RV_DECIMAL && pin.as.d == (double)(int64_t)pin.as.d) pin = rv_whole((int64_t)pin.as.d);
+    if (pin.kind != RV_WHOLE || pin.as.i < 0 || pin.as.i > 255)
+        rv_stop(w, "pins are numbered from 0; the board's pinout picture shows which is which.",
+                "board.%s needs a pin number from 0 to 255, but got %s.", fn, rv_brief(pin));
+    return (int)pin.as.i;
+}
+
+static RV rv_board_output(RV pin, RvWhere w) {
+    int p = rv_board_pin(pin, "output", w);
+#ifdef RV_BOARD
+    rv_hw_pin_mode(p, 1);
+#else
+    (void)p;
+#endif
+    return rv_nothing();
+}
+
+static RV rv_board_input(RV pin, int pull, RvWhere w) {
+    int p = rv_board_pin(pin, "input", w);
+#ifdef RV_BOARD
+    rv_hw_pin_mode(p, pull == 1 ? 2 : pull == 2 ? 3 : 0);
+#else
+    if (pull == 1 && rv_pretend_pins[p] == 0) rv_pretend_pins[p] = 1; /* pulled up: high until pressed */
+#endif
+    return rv_nothing();
+}
+
+static RV rv_board_write(RV pin, RV on, RvWhere w) {
+    int p = rv_board_pin(pin, "write", w);
+    int level;
+    if (on.kind == RV_BOOL) level = on.as.b;
+    else if (on.kind == RV_WHOLE && (on.as.i == 0 || on.as.i == 1)) level = (int)on.as.i;
+    else
+        rv_stop(w, NULL, "board.write needs true (on) or false (off), but got %s.", rv_brief(on));
+#ifdef RV_BOARD
+    rv_hw_digital_write(p, level);
+#else
+    rv_pretend_pins[p] = level;
+#endif
+    return rv_nothing();
+}
+
+static RV rv_board_read(RV pin, RvWhere w) {
+    int p = rv_board_pin(pin, "read", w);
+#ifdef RV_BOARD
+    return rv_bool(rv_hw_digital_read(p) != 0);
+#else
+    return rv_bool(rv_pretend_pins[p] != 0);
+#endif
+}
+
+static RV rv_board_analog_read(RV pin, RvWhere w) {
+    int p = rv_board_pin(pin, "analog_read", w);
+#ifdef RV_BOARD
+    return rv_whole(rv_hw_analog_read(p));
+#else
+    double v = rv_pretend_pins[p];
+    return v == (double)(int64_t)v ? rv_whole((int64_t)v) : rv_decimal(v);
+#endif
+}
+
+static RV rv_board_analog_write(RV pin, RV level, RvWhere w) {
+    int p = rv_board_pin(pin, "analog_write", w);
+    if (level.kind == RV_DECIMAL && level.as.d == (double)(int64_t)level.as.d) level = rv_whole((int64_t)level.as.d);
+    if (level.kind != RV_WHOLE || level.as.i < 0 || level.as.i > 255)
+        rv_stop(w, "0 is off, 255 fully on, 128 about half.", "board.analog_write needs a level from 0 to 255, but got %s.",
+                rv_brief(level));
+#ifdef RV_BOARD
+    rv_hw_analog_write(p, (int)level.as.i);
+#else
+    rv_pretend_pins[p] = (double)level.as.i;
+#endif
+    return rv_nothing();
+}
+
+static RV rv_board_led(RvWhere w) {
+#ifdef RV_BOARD
+    int pin = rv_hw_led_pin();
+    if (pin < 0) rv_stop(w, NULL, "this board has no light of its own that Rove knows about.");
+    return rv_whole(pin);
+#else
+    (void)w;
+    return rv_whole(13); /* where most Arduino boards have it */
+#endif
+}
+
+static RV rv_board_on_board(RvWhere w) {
+    (void)w;
+#ifdef RV_BOARD
+    return rv_bool(true);
+#else
+    return rv_bool(false);
+#endif
+}
+
+static RV rv_board_pretend(RV pin, RV value, RvWhere w) {
+    int p = rv_board_pin(pin, "pretend", w);
+    double v;
+    if (value.kind == RV_BOOL) v = value.as.b;
+    else if (rv_is_number(value)) v = rv_as_double(value);
+    else
+        rv_stop(w, NULL, "board.pretend needs true, false or a number, but got %s.", rv_brief(value));
+#ifdef RV_BOARD
+    (void)p; (void)v;
+#else
+    rv_pretend_pins[p] = v;
+#endif
     return rv_nothing();
 }
 
@@ -3811,6 +4112,8 @@ static RV rv_random_token(RV bytes, RvWhere w) {
 #if defined(RV_WEB)
     for (size_t at = 0; at < n; at += 256) getentropy(raw + at, n - at > 256 ? 256 : n - at);
     got = n;
+#elif defined(RV_BOARD)
+    got = rv_hw_random(raw, n);
 #elif !defined(_WIN32)
     int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     while (fd >= 0 && got < n) {
@@ -3890,7 +4193,11 @@ static RV rv_system_args(RvWhere w) {
 
 static RV rv_system_env(RV name, RvWhere w) {
     if (name.kind != RV_TEXT) rv_stop(w, NULL, "system.env needs a name as text, but got %s.", rv_type_name(name));
+#ifdef RV_BOARD
+    const char *value = NULL; /* a board has no environment variables */
+#else
     const char *value = getenv(name.as.t->data);
+#endif
     return value ? rv_text(value) : rv_nothing();
 }
 
@@ -3904,14 +4211,14 @@ static RV rv_system_exit(RV code, RvWhere w) {
 
 static RV rv_system_is_terminal(RvWhere w) {
     (void)w;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(RV_BOARD)
     return rv_bool(false);
 #else
     return rv_bool(isatty(1));
 #endif
 }
 
-#if !defined(_WIN32) && !defined(RV_WEB)
+#if !defined(_WIN32) && !defined(RV_WEB) && !defined(RV_BOARD)
 /* What to run, as the argument list exec wants: text goes to the shell,
  * a list is the program and its arguments. */
 /* Is this shell command one program with its arguments, like
@@ -4913,7 +5220,7 @@ static RV rv_json_pretty(RV v, RvWhere w) {
  *
  * Text here is bytes: it can hold anything, pictures included. */
 
-#if !defined(_WIN32) && !defined(RV_WEB)
+#if !defined(_WIN32) && !defined(RV_WEB) && !defined(RV_BOARD)
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -5221,7 +5528,7 @@ static RV rv_net_peer(RV conn, RvWhere w) {
     return rv_text(name);
 }
 
-#else /* Windows and web browsers: not yet */
+#else /* Windows, web browsers and boards: not yet */
 
 static RV rv_net_missing(RvWhere w) {
     rv_stop(w, NULL, "the net library doesn't work " RV_NOT_HERE " yet.");
@@ -5539,12 +5846,17 @@ RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(ran
 static void rv_setup(const RvFile *files, int count, int argc, char **argv) {
     /* Text is UTF-8, so the C library should know characters (for case
      * and patterns). Only LC_CTYPE: numbers still print with a dot. */
+#ifndef RV_BOARD
     if (!setlocale(LC_CTYPE, "C.UTF-8")) setlocale(LC_CTYPE, "en_US.UTF-8");
+#endif
     rv_argc = argc;
     rv_argv = argv;
     rv_files = files;
     rv_file_count = count;
     rv_started_at = rv_now();
+#ifdef RV_BOARD
+    return; /* printing goes straight out of the serial port, and there are no settings */
+#endif
     static char out_buffer[1 << 16];
     setvbuf(stdout, out_buffer, _IOFBF, sizeof out_buffer);
     if (getenv("ROVE_TIME")) atexit(rv_print_times);
@@ -5578,7 +5890,7 @@ static void *rv_thread_main(void *program) {
 /* Run the program on a thread with a big stack, so deep recursion stops
  * with a clear message instead of crashing. */
 static int rv_run(void (*program)(void)) {
-#if !defined(_WIN32) && !defined(RV_WEB)
+#if !defined(_WIN32) && !defined(RV_WEB) && !defined(RV_BOARD)
     pthread_attr_t attr;
     pthread_t thread;
     pthread_attr_init(&attr);

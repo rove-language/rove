@@ -24,3 +24,18 @@ compiles must build as C, parse as JavaScript, and print the same both
 ways. A problem is saved in `tests/fuzz-found/` with the command that
 shows it again (`--seed N`); `node tests/fuzz.js show N` prints the
 program `make` wrote for seed N.
+
+## On a board, without a board
+
+    tests/board/run.sh examples/board/blink.rv
+    tests/board/run.sh --check
+
+builds programs with `rove build --board` and runs them in QEMU, on an
+emulated ARM Cortex-M3 (the kind of chip in a Raspberry Pi Pico), with a
+pretend Arduino core (`Arduino.h`, `fake.cpp`) that prints what the pins
+do and gives the program 200 KB of memory (`FAKE_RAM_KB` changes it).
+`--check` runs every example that doesn't need files or other programs,
+and checks it prints exactly what it prints on a computer. It needs
+`arm-none-eabi-gcc` with newlib and `qemu-system-arm` (on Debian or
+Ubuntu: `apt install gcc-arm-none-eabi libnewlib-arm-none-eabi
+libstdc++-arm-none-eabi-newlib qemu-system-arm`).
