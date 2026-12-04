@@ -70,7 +70,7 @@ fn options(info: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
     let mut rest = info.trim();
     while !rest.is_empty() {
-        let end = rest.find(|c: char| c == ' ' || c == '=').unwrap_or(rest.len());
+        let end = rest.find([' ', '=']).unwrap_or(rest.len());
         let key = rest[..end].to_string();
         rest = &rest[end..];
         if let Some(after) = rest.strip_prefix('=') {
@@ -275,7 +275,7 @@ pub fn check_page(page: &Path, fix: bool) -> (usize, usize, usize) {
     }
     if !fixes.is_empty() {
         let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
-        fixes.sort_by(|a, b| b.0.cmp(&a.0));
+        fixes.sort_by_key(|f| std::cmp::Reverse(f.0));
         for (start, count, new) in &fixes {
             lines.splice(*start..*start + *count, new.split('\n').map(String::from));
         }

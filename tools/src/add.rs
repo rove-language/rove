@@ -60,11 +60,11 @@ fn add_from(what: &str, name: &str, from: &Path, update: bool) -> Result<ExitCod
     let partial = Path::new("rove_packages").join(format!(".partial-{name}-{}", std::process::id()));
     let copied = fs::create_dir_all(&partial).and_then(|_| {
         if from.is_dir() {
-            copy_folder(&from, &partial)
+            copy_folder(from, &partial)
         } else {
             // A single file keeps its own ending, .rv or .rove.
             let file = from.file_name().map(|f| f.to_os_string()).unwrap_or_default();
-            fs::copy(&from, partial.join(file)).map(|_| ())
+            fs::copy(from, partial.join(file)).map(|_| ())
         }
     });
     if let Err(e) = copied {
