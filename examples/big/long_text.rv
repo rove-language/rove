@@ -1,0 +1,10 @@
+# Building a 300,000-letter text one letter at a time. With += filling
+# spare room in place this takes a few milliseconds; when every += copied
+# the whole text, it took over 20 seconds.
+#
+# It needs more memory than a small board has, so it lives in this folder,
+# which tests/board/run.sh doesn't run.
+var line = ""
+for i in 1...300000:
+    line += "x"
+print(line.length)

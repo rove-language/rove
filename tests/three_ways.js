@@ -134,6 +134,7 @@ async function wasmRun(dir, main) {
 function expectedReason(p, kind, got) {
   const code = p.code;
   if (kind !== "c" && (/^\s*use c\b/m.test(code) || /^\s*c fn\b/m.test(code))) return "C code runs only natively";
+  if (kind !== "c" && (/^\s*use cpp\b/m.test(code) || /^\s*cpp fn\b/m.test(code))) return "C++ code runs only natively";
   if (kind !== "c" && /\buse net\b/.test(code)) return "the network needs rove run";
   if (/\buse js\b/.test(code)) return "the js library talks to a web page, and each way has a different one (or none)";
   if (kind === "wasm" && /\buse (files|system|process)\b/.test(code)) return "a browser has no files or other programs";

@@ -1,7 +1,7 @@
 # Building a long text a piece at a time with += is fast:
 # the text keeps spare room at its end and fills it in place.
 var line = ""
-for i in 1...300000:
+for i in 1...8000:
     line += "x"
 print(line.length)
 
