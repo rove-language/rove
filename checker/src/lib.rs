@@ -1309,10 +1309,11 @@ impl Checker {
         if builtin(name).is_some() {
             return Ok(Ty::Function);
         }
-        Err(self.unknown_name(name, span))
+        Err(self.unknown_name(name, span, false))
     }
 
-    fn unknown_name(&self, name: &str, span: Span) -> RoveError {
+    /// `called`: the name is used like a function, as in `name(...)`.
+    fn unknown_name(&self, name: &str, span: Span, called: bool) -> RoveError {
         let names = self.scopes.all_names();
         if name.starts_with('<') {
             let sections = names.iter().filter(|n| n.starts_with('<')).map(String::as_str);
@@ -1324,10 +1325,14 @@ impl Checker {
                 )),
             };
         }
-        let options = names.iter().map(String::as_str).chain(rove_library::BUILTINS.iter().map(|b| b.name));
         let err = error(format!("I don't know anything called \"{name}\"."), span);
+        if let Some(fix) = word_from_other_languages(name, called) {
+            return err.with_fix(fix);
+        }
+        let options = names.iter().map(String::as_str).chain(rove_library::BUILTINS.iter().map(|b| b.name));
         match did_you_mean(name, options) {
             Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+            None if called => err.with_fix(format!("make the function first, like:\n    fn {name}(...):")),
             None => err.with_fix(format!("create it first, like: let {name} = ...")),
         }
     }
@@ -1384,6 +1389,8 @@ impl Checker {
         let mut err = error(format!("{ty} doesn't have anything called \".{}\".", name.text), name.span);
         if ["len", "size", "count"].contains(&name.text.as_str()) {
             err = err.with_fix("lists, text and dictionaries have .length");
+        } else if ty == Ty::Dict {
+            err = err.with_fix(format!("to get the value stored under a key, use [ ], like: d[\"{}\"]", name.text));
         } else if let Some(guess) = did_you_mean(&name.text, ["length"]) {
             err = err.with_pointer(format!("did you mean \".{guess}\"?"));
         }
@@ -1619,7 +1626,7 @@ impl Checker {
             }
             None => match builtin(name) {
                 Some(b) => Callee::Builtin(b),
-                None => return Err(self.unknown_name(name, func.span)),
+                None => return Err(self.unknown_name(name, func.span, true)),
             },
         };
         let name_span = Span::new(func.span.line, func.span.col, name.chars().count());
@@ -1647,8 +1654,8 @@ impl Checker {
                 if args.len() < b.required_args() || args.len() > max {
                     return Err(error(
                         format!(
-                            "{name} needs {} value(s) ({}), but got {}.",
-                            b.required_args(),
+                            "{name} needs {} ({}), but got {}.",
+                            values(&b.required_args().to_string(), b.required_args()),
                             b.param_names(),
                             args.len()
                         ),
@@ -1692,7 +1699,8 @@ impl Checker {
                     };
                     return Err(error(
                         format!(
-                            "{name} needs {wanted} value(s) ({}), but got {}.",
+                            "{name} needs {} ({}), but got {}.",
+                            values(&wanted, total),
                             function.params.join(", "),
                             args.len()
                         ),
@@ -1773,14 +1781,17 @@ impl Checker {
             if name.text == "length" {
                 return Err(err.with_fix("length is a value, not an action: write .length, without ()"));
             }
-            if let Some(guess) = did_you_mean(&name.text, methods.iter().map(|m| m.name)) {
+            let rove_name = method_from_other_languages(&name.text)
+                .filter(|known| methods.iter().any(|m| m.name == *known))
+                .map(str::to_string);
+            if let Some(guess) = rove_name.or_else(|| did_you_mean(&name.text, methods.iter().map(|m| m.name))) {
                 err = err.with_pointer(format!("did you mean \".{guess}()\"?"));
             }
             return Err(err);
         };
         if args != method.args {
             return Err(error(
-                format!(".{}() needs {} value(s), but got {args}.", name.text, method.args),
+                format!(".{}() needs {}, but got {args}.", name.text, values(&method.args.to_string(), method.args)),
                 name.span,
             ));
         }
@@ -2106,7 +2117,7 @@ impl Checker {
 fn wrong_count(name: &str, required: usize, total: usize, got: usize, span: Span) -> RoveError {
     let wanted = if required == total { total.to_string() } else { format!("{required} to {total}") };
     error(
-        format!("{name} needs {wanted} value(s), but got {got}."),
+        format!("{name} needs {}, but got {got}.", values(&wanted, total)),
         Span::new(span.line, span.col, name.chars().count()),
     )
 }
@@ -2156,3 +2167,55 @@ fn op_of(op: AssignOp) -> Option<BinaryOp> {
 
 #[cfg(test)]
 mod tests;
+
+/// Names people bring along from Python, JavaScript or C, with what Rove
+/// writes instead. `called`: the name is used like a function.
+fn word_from_other_languages(name: &str, called: bool) -> Option<String> {
+    let fix = match name {
+        "len" | "length" | "size" | "count" | "lenght" | "lengh" if called => {
+            "Rove asks a list, text or dictionary for its length, like: items.length"
+        }
+        "range" if called => "Rove makes a range with three dots, and it includes both ends: for i in 0...2 counts 0, 1 and 2.",
+        "None" | "null" | "nil" | "undefined" | "NULL" | "Nil" => "Rove calls the empty value nothing, like: let found = nothing",
+        "True" | "TRUE" => "Rove writes true in small letters.",
+        "False" | "FALSE" => "Rove writes false in small letters.",
+        "str" | "String" | "string" | "toString" if called => "text(value) turns any value into text.",
+        "int" | "float" | "parseInt" | "parseFloat" | "Number" | "atoi" if called => {
+            "number(\"42\") turns text into a number."
+        }
+        "println" | "printf" | "puts" | "echo" | "console" | "printLn" => "Rove shows values with print(...), like: print(\"hi\")",
+        "raw_input" | "readline" | "readLine" | "scanf" | "prompt" if called => {
+            "Rove asks for a line with input(...), like: let name = input(\"Name? \")"
+        }
+        _ => return None,
+    };
+    Some(fix.to_string())
+}
+
+/// "1 value", "2 values" or "1 to 3 values". `last` is the biggest number
+/// in `wanted`, which decides between value and values.
+fn values(wanted: &str, last: usize) -> String {
+    if last == 1 {
+        format!("{wanted} value")
+    } else {
+        format!("{wanted} values")
+    }
+}
+
+/// What other languages call some of Rove's actions on lists, text and
+/// dictionaries.
+fn method_from_other_languages(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "push" | "append" | "push_back" => "add",
+        "indexOf" | "index" | "index_of" => "find",
+        "includes" | "has" | "has_key" | "containsKey" => "contains",
+        "strip" | "trimmed" => "trim",
+        "toUpperCase" | "to_upper" | "toUpper" => "upper",
+        "toLowerCase" | "to_lower" | "toLower" => "lower",
+        "startsWith" => "starts_with",
+        "endsWith" => "ends_with",
+        "substring" | "substr" => "slice",
+        "replaceAll" | "replace_all" => "replace",
+        _ => return None,
+    })
+}

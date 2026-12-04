@@ -427,3 +427,15 @@ fn slots_can_hold_text_and_dictionaries() {
 fn rove_reader_ok(source: &str) -> bool {
     crate::read(source).is_ok()
 }
+
+#[test]
+fn habits_from_other_languages() {
+    assert!(error("for i in 0..3:\n    x()").message.starts_with("Rove makes a range with three dots"));
+    assert!(error("print(s[1:3])").message.contains(".slice(from, to)"));
+    assert!(error("fn f(n: int):\n    return n").message.contains("doesn't need a type"));
+    assert!(error("fn f(n) -> int:\n    return n").message.contains("doesn't need a return type"));
+    assert_eq!(error("i++").message, "Rove doesn't have ++. To add 1 to a variable, use += 1.");
+    assert_eq!(error("i--").message, "Rove doesn't have --. To take 1 from a variable, use -= 1.");
+    // A minus sign in front of a number still works.
+    shown("print(3 - -2)\nprint(3 --2)");
+}

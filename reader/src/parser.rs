@@ -816,6 +816,11 @@ impl Parser {
         let keyword = self.advance();
         let name = self.expect_name("after fn")?;
         let params = self.parameters()?;
+        if self.is_sym("->") {
+            return Err(self
+                .error_here("Rove works out what a function gives back, so it doesn't need a return type.")
+                .with_fix(format!("leave it out, like: fn {}(...):", name.text)));
+        }
         let settings = if self.is_sym(TAG_OPEN) { self.setting_decls()? } else { Vec::new() };
 
         let (body, one_line) = if let Some(equals) = self.take_sym("=") {
@@ -836,6 +841,11 @@ impl Parser {
             let mut params: Vec<Param> = Vec::new();
             while !p.is_sym(")") {
                 let name = p.expect_name("for a parameter")?;
+                if p.is_sym(":") {
+                    return Err(p
+                        .error_here("Rove works out what kind of value each parameter holds, so it doesn't need a type here.")
+                        .with_fix("leave the type out, like: fn area(width, height):"));
+                }
                 if params.iter().any(|existing| existing.name.text == name.text) {
                     return Err(RoveError::new(
                         format!("the parameter \"{}\" is listed twice.", name.text),
@@ -1163,12 +1173,22 @@ impl Parser {
                 node = Expr { kind: ExprKind::Call { func: Box::new(node), args }, span };
             } else if let Some(bracket) = self.take_sym("[") {
                 let index = self.outside_tag(|p| p.expression())?;
+                if self.is_sym(":") {
+                    return Err(self
+                        .error_here("Rove takes part of a list or text with .slice(from, to), not with [ : ].")
+                        .with_fix("like: name.slice(1, 3) gives the items at positions 1 and 2."));
+                }
                 self.expect_sym("]", "to close the [")?;
                 node = Expr {
                     kind: ExprKind::Index { target: Box::new(node), index: Box::new(index) },
                     span: bracket.span,
                 };
             } else if self.take_sym(".").is_some() {
+                if self.is_sym(".") {
+                    return Err(self
+                        .error_here("Rove makes a range with three dots, and it includes both ends.")
+                        .with_fix("like: for i in 0...2 counts 0, 1 and 2."));
+                }
                 let name = self.expect_name("after the dot")?;
                 let span = name.span;
                 node = Expr { kind: ExprKind::Field { target: Box::new(node), name }, span };
@@ -1384,6 +1404,29 @@ impl Parser {
             }
             TokenKind::Symbol("{") => return self.dict(span),
             _ => {
+                // `count++` reads as `count +` and a stray `+`; `count--` reads
+                // as `count - -` and nothing after it.
+                let at = |i: usize| self.pos.checked_sub(i).map(|i| &self.tokens[i]);
+                let pairs = [(at(1), Some(&token), self.peek_ahead(1)), (at(2), at(1), &token)];
+                for (first, second, after) in pairs {
+                    if let (Some(first), Some(second)) = (first, second) {
+                        for sign in ["+", "-"] {
+                            if first.is_symbol(sign)
+                                && second.is_symbol(sign)
+                                && first.span.line == second.span.line
+                                && first.span.col + 1 == second.span.col
+                                && after.ends_statement()
+                            {
+                                let word = if sign == "+" { "add 1 to" } else { "take 1 from" };
+                                return Err(RoveError::new(
+                                    format!("Rove doesn't have {sign}{sign}. To {word} a variable, use {sign}= 1."),
+                                    Span::new(first.span.line, first.span.col, 2),
+                                )
+                                .with_fix(format!("like: count {sign}= 1")));
+                            }
+                        }
+                    }
+                }
                 return Err(
                     self.error_here(format!("I expected a value here, but found {}.", token.describe()))
                 )

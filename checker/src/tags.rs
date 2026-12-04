@@ -87,7 +87,7 @@ impl Checker {
                         Some(entry) if entry.made_with == MadeWith::Settings => Ty::Unknown,
                         Some(entry) => entry.ty,
                         None if rove_library::builtin(word).is_some() => Ty::Function,
-                        None => return Err(self.unknown_name(word, value.span)),
+                        None => return Err(self.unknown_name(word, value.span, false)),
                     };
                     if ty.is_known() && ty != Ty::Function {
                         return Err(RoveError::new(needs(), value.span));

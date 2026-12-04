@@ -91,9 +91,9 @@ fn unsure_types_are_left_for_running() {
 
 #[test]
 fn wrong_number_of_values() {
-    assert!(report("fn f(a) = a\nf(1, 2)").contains("f needs 1 value(s) (a), but got 2."));
-    assert!(report("fn f(a, b = 1) = a\nf()").contains("f needs 1 to 2 value(s) (a, b), but got 0."));
-    assert!(report("take([1])").contains("take needs 2 value(s) (list, count), but got 1."));
+    assert!(report("fn f(a) = a\nf(1, 2)").contains("f needs 1 value (a), but got 2."));
+    assert!(report("fn f(a, b = 1) = a\nf()").contains("f needs 1 to 2 values (a, b), but got 0."));
+    assert!(report("take([1])").contains("take needs 2 values (list, count), but got 1."));
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn using_a_function_that_doesnt_exist() {
 #[test]
 fn counts_values_for_functions_held_by_let() {
     assert!(
-        report("let double = fn(x) = x * 2\ndouble(1, 2)").contains("double needs 1 value(s), but got 2.")
+        report("let double = fn(x) = x * 2\ndouble(1, 2)").contains("double needs 1 value, but got 2.")
     );
     assert!(
         report("print(filter([1], fn(a, b) = a))").contains("filter gives the function one item at a time")
@@ -236,7 +236,7 @@ fn standard_library() {
     assert!(report("use files\nfiles.read(5)").contains("files.read needs text here, but this is a number."));
     assert!(report("use files\nfiles.write(\"a\", 5)").contains("text(...)"));
     assert!(report("let xs = [1]\nxs.pop()").contains("so it can't change"));
-    assert!(report("\"a\".split()").contains(".split() needs 1 value(s)"));
+    assert!(report("\"a\".split()").contains(".split() needs 1 value"));
     assert!(report("use random\nrandom.pick(3)").contains("random.pick needs a list"));
 }
 
@@ -267,4 +267,21 @@ fn errors_as_values() {
     ok("print(attempt(fn() = stop(\"no\")))");
     assert!(report("fn f():\n    let v = 5?\n    return v").contains("does nothing here"));
     assert!(report("match ok(1):\n    ok(a, b) => print(a)").contains("holds one value"));
+}
+
+#[test]
+fn names_from_other_languages() {
+    assert!(report("print(len([1]))").contains("like: items.length"));
+    assert!(report("for i in range(3):\n    print(i)").contains("three dots"));
+    assert!(report("let x = None").contains("Rove calls the empty value nothing"));
+    assert!(report("let x = True").contains("Rove writes true in small letters."));
+    assert!(report("print(str(3))").contains("text(value) turns any value into text."));
+    assert!(report("console.log(1)").contains("Rove shows values with print"));
+    // A name that's only used, never called, isn't mistaken for a function.
+    ok("let len = 3\nprint(len)");
+    // An unknown function gets a fix that makes a function.
+    assert!(report("frobnicate(2)").contains("fn frobnicate(...):"));
+    assert!(report("let l = [1]\nl.push(2)").contains("did you mean \".add()\"?"));
+    assert!(report("let s = \"a\"\nprint(s.toUpperCase())").contains("did you mean \".upper()\"?"));
+    assert!(report("let d = {\"a\": 1}\nprint(d.a)").contains("like: d[\"a\"]"));
 }
