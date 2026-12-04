@@ -468,7 +468,7 @@ static void *rv_page_memory(size_t bytes) {
     return p;
 }
 
-/* Big objects (more than 32 KB) get memory of their own. When one is no
+/* Big objects (bigger than the biggest size class) get memory of their own. When one is no
  * longer used, its memory waits here for the next big object of the same
  * size instead of going back to the system: a program that builds one
  * long text a piece at a time makes thousands of these, and asking the
@@ -492,6 +492,12 @@ static char *rv_big_memory(size_t bytes) {
 }
 
 static void rv_big_memory_done(char *start, size_t bytes) {
+#ifdef RV_BOARD
+    /* A board has too little memory to keep any waiting. */
+    (void)bytes;
+    free(start);
+    return;
+#endif
     if (rv_spare_count == RV_SPARE_MAX) {
         /* Full: let the oldest one go. */
         free(rv_spare[0].start);
@@ -1884,7 +1890,12 @@ static void rv_add_to(RV *place, RV b, RvWhere w) {
         return;
     }
     if (la + lb > INT64_MAX / 2) rv_out_of_memory();
-    int64_t len = la + lb, cap = len < 32 ? 64 : len * 2;
+    int64_t len = la + lb;
+#ifdef RV_BOARD
+    int64_t cap = len + len / 4 + 16; /* less spare room: memory is tight */
+#else
+    int64_t cap = len < 32 ? 64 : len * 2;
+#endif
     RvText *n = rv_gc_alloc_zero(sizeof(RvText) + (size_t)cap + 1, true, false);
     memcpy(n->data, t->data, (size_t)la);
     memcpy(n->data + la, b.as.t->data, (size_t)lb);
