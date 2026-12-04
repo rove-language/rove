@@ -231,7 +231,7 @@ fn show_list(items: &[Expr]) -> String {
 pub fn show_expr(expr: &Expr) -> String {
     match &expr.kind {
         ExprKind::Whole(n) => n.to_string(),
-        ExprKind::Decimal(n) => format!("{n:?}"),
+        ExprKind::Decimal(n) => decimal(*n),
         ExprKind::Text(text) => format!("\"{}\"", escape(text)),
         ExprKind::TextWithSlots(parts) => {
             let mut out = String::from("\"");
@@ -297,4 +297,11 @@ fn escape(text: &str) -> String {
         }
     }
     out
+}
+
+/// A decimal as Rove reads it: digits and a point, never an exponent
+/// (Rove has no 1e20), like 100000000000000000000.0 or 0.0000001.
+fn decimal(n: f64) -> String {
+    let text = format!("{n}");
+    if n.is_finite() && !text.contains('.') { format!("{text}.0") } else { text }
 }
