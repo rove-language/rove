@@ -10,12 +10,14 @@
 //! rove add robot           add a package to this project
 //! rove web app.rv          try a program in the browser, reloading on save
 //! rove time hello.rv        run, then show how long each named section took
+//! rove lsp                  help for code editors (started by the editor)
 //! ```
 
 mod add;
 mod board;
 mod compile;
 mod load;
+mod lsp;
 mod settings;
 mod examples;
 mod test;
@@ -49,6 +51,7 @@ const USAGE: &str = "Rove
   rove run --js FILE.rv        run a program as JavaScript, with node
   rove time FILE.rv            run, then show how long each named section like <setup> took
   rove add NAME or FOLDER      add a package to this project (--update to replace it; rove add on its own lists them)
+  rove lsp                     help for code editors, like VS Code: mistakes as you type, hover, completion
 
   rove FILE.rv                 the same as rove run FILE.rv
 ";
@@ -116,6 +119,7 @@ fn rove() -> ExitCode {
         "c" => need_file(rest, "c").and_then(|file| show_c(&file)),
         "js" => need_file(rest, "js").and_then(|file| show_js(&file)),
         "add" => add::add(rest),
+        "lsp" => lsp::serve(rest),
         "settings" => Ok(settings::show(rest.first().map(String::as_str))),
         file if file.ends_with(".rv") => run(Path::new(file), rest),
         other => Err(Failure::Other(format!("Error: I don't know the command \"{other}\".\n\n{USAGE}"))),

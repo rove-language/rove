@@ -1,0 +1,163 @@
+//! `rove lsp` talks to an editor: start it, send it what an editor would,
+//! and check its answers.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdout, Command, Stdio};
+
+struct Editor {
+    server: Child,
+    output: BufReader<ChildStdout>,
+    next_id: usize,
+}
+
+impl Editor {
+    fn start() -> Editor {
+        let mut server = Command::new(env!("CARGO_BIN_EXE_rove"))
+            .arg("lsp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("rove lsp starts");
+        let output = BufReader::new(server.stdout.take().unwrap());
+        Editor { server, output, next_id: 0 }
+    }
+
+    fn send(&mut self, body: &str) {
+        let input = self.server.stdin.as_mut().unwrap();
+        write!(input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        input.flush().unwrap();
+    }
+
+    fn receive(&mut self) -> String {
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            assert!(self.output.read_line(&mut header).unwrap() > 0, "rove lsp stopped");
+            let header = header.trim();
+            if header.is_empty() {
+                break;
+            }
+            if let Some(n) = header.strip_prefix("Content-Length: ") {
+                length = n.parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        self.output.read_exact(&mut body).unwrap();
+        String::from_utf8(body).unwrap()
+    }
+
+    /// Ask something, and give back the answer (skipping other messages).
+    fn ask(&mut self, method: &str, params: &str) -> String {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#));
+        loop {
+            let message = self.receive();
+            if message.contains(&format!(r#""id":{id},"#)) {
+                return message;
+            }
+        }
+    }
+
+    fn tell(&mut self, method: &str, params: &str) {
+        self.send(&format!(r#"{{"jsonrpc":"2.0","method":"{method}","params":{params}}}"#));
+    }
+
+    /// The next list of mistakes the server sends.
+    fn mistakes(&mut self) -> String {
+        loop {
+            let message = self.receive();
+            if message.contains("textDocument/publishDiagnostics") {
+                return message;
+            }
+        }
+    }
+}
+
+fn at(uri: &str, line: usize, character: usize) -> String {
+    format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{character}}}}}"#)
+}
+
+fn quoted(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+}
+
+#[test]
+fn answers_an_editor() {
+    let folder = std::env::temp_dir().join(format!("rove-lsp-test-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("scores.rv");
+    let program = "\
+# Says hello, nicely or not.
+fn greet(name) <style: friendly | formal = friendly>:
+    return \"Hi {name}\"
+
+var scores = [88, 42, 97]
+sort(scores) <order: high_first>
+print(greet(\"Ava\") <style: formal>)
+";
+    std::fs::write(&file, program).unwrap();
+    let uri = format!("file://{}", file.display());
+
+    let mut editor = Editor::start();
+    let hello = editor.ask("initialize", r#"{"capabilities":{}}"#);
+    assert!(hello.contains(r#""hoverProvider":true"#), "{hello}");
+    editor.tell("initialized", "{}");
+
+    // A file without mistakes gets an empty list.
+    let open = format!(
+        r#"{{"textDocument":{{"uri":"{uri}","languageId":"rove","version":1,"text":"{}"}}}}"#,
+        quoted(program)
+    );
+    editor.tell("textDocument/didOpen", &open);
+    let none = editor.mistakes();
+    assert!(none.contains(r#""diagnostics":[]"#), "{none}");
+
+    // Hover: a built-in, its setting, and a function with its comment.
+    let sort = editor.ask("textDocument/hover", &at(&uri, 5, 1));
+    assert!(sort.contains("Put a list in order") && sort.contains("low_first"), "{sort}");
+    let order = editor.ask("textDocument/hover", &at(&uri, 5, 16));
+    assert!(order.contains("A setting of `sort`"), "{order}");
+    let greet = editor.ask("textDocument/hover", &at(&uri, 6, 7));
+    assert!(greet.contains("fn greet(name) <style: friendly | formal = friendly>"), "{greet}");
+    assert!(greet.contains("Says hello, nicely or not."), "{greet}");
+
+    // Go to definition: from the call to where greet is written.
+    let found = editor.ask("textDocument/definition", &at(&uri, 6, 7));
+    assert!(found.contains(r#""start":{"line":1,"character":3}"#), "{found}");
+
+    // A mistake as it's typed: underlined where `rove check` points.
+    let wrong = program.replace("high_first", "biggest");
+    let change = format!(
+        r#"{{"textDocument":{{"uri":"{uri}","version":2}},"contentChanges":[{{"text":"{}"}}]}}"#,
+        quoted(&wrong)
+    );
+    editor.tell("textDocument/didChange", &change);
+    let mistake = editor.mistakes();
+    assert!(mistake.contains("biggest"), "{mistake}");
+    assert!(mistake.contains(r#""start":{"line":5,"character":21}"#), "{mistake}");
+
+    // Completion inside a tag: the setting's choices.
+    let typing = format!("{program}sort(scores) <order: ");
+    let change = format!(
+        r#"{{"textDocument":{{"uri":"{uri}","version":3}},"contentChanges":[{{"text":"{}"}}]}}"#,
+        quoted(&typing)
+    );
+    editor.tell("textDocument/didChange", &change);
+    let choices = editor.ask("textDocument/completion", &at(&uri, 7, 21));
+    assert!(
+        choices.contains(r#""label":"high_first""#) && choices.contains(r#""label":"low_first""#),
+        "{choices}"
+    );
+    assert!(!choices.contains(r#""label":"print""#), "{choices}");
+
+    // Signature help inside a call.
+    let help = editor.ask("textDocument/signatureHelp", &at(&uri, 6, 12));
+    assert!(help.contains("greet(name)"), "{help}");
+
+    let bye = editor.ask("shutdown", "null");
+    assert!(bye.contains(r#""result":null"#), "{bye}");
+    editor.tell("exit", "null");
+    assert!(editor.server.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&folder);
+}

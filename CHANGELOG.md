@@ -35,6 +35,10 @@ change the language.
   computer it pretends, so programs can be tried and tested first.
 - `tests/board/run.sh` runs programs as they would run on a board, in
   QEMU.
+- `rove lsp`: help for code editors (the Language Server Protocol).
+  Mistakes are underlined as you type, hover explains built-ins, settings
+  and your own functions, completion knows each function's settings and
+  their choices inside `< >`, and go-to-definition reaches into libraries.
 
 ### Changed
 - Web builds are JavaScript, so they need nothing beyond `rove`;
@@ -42,10 +46,20 @@ change the language.
 - The packages moved out of this repository, each into its own at
   github.com/rove-language/NAME: harbor, cellar, robot and robot_sim,
   joined by page, wire, kit, shape, markdown and chart for web apps.
+- Building text with `name += ...` is fast in native programs: the text
+  keeps spare room at its end and fills it in place (200,000 additions
+  went from about 11 seconds to a few milliseconds).
+- Clearer errors for habits from other languages: `0..3`, `range()`,
+  `len()`, `None`, `True`, `i++`, `s[1:3]`, types on parameters, `1e20`,
+  `.push()` and `d.key` each say what Rove writes instead.
+- `rove test` on a Markdown page inside a package lets its examples `use`
+  that package.
 
 ### Fixed
 - A `#` inside a quoted text inside `{ }`, like `"{join(["#1"])}"`, is
   now just a character; it used to be refused as a comment.
+- `ok`, `err` and `attempt` can be handed around as values, like
+  `map(xs, ok)`, in native programs; the C compiler used to refuse them.
 
 ## [0.1.0], first public release
 
