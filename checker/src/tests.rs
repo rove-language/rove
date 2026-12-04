@@ -283,3 +283,11 @@ fn names_from_other_languages() {
     assert!(report("let s = \"a\"\nprint(s.toUpperCase())").contains("did you mean \".upper()\"?"));
     assert!(report("let d = {\"a\": 1}\nprint(d.a)").contains("like: d[\"a\"]"));
 }
+
+#[test]
+fn a_library_called_like_a_function() {
+    // These used to get past the checker and crash the translators.
+    assert!(report("use system\nsystem(1)").contains("system is a library"));
+    assert!(report("use math\nprint(math(2))").contains("math is a library"));
+    assert!(report("fn f() <mode: a | b = a>:\n    settings(1)\nf()").contains("settings holds this function's settings"));
+}

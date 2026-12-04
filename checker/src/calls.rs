@@ -120,6 +120,10 @@ impl Checker {
             return Ok(Ty::Unknown);
         };
 
+        // A library's or settings' own name, like system(...): say what it is.
+        if matches!(self.scopes.find(name), Some(Entry { made_with: MadeWith::Module | MadeWith::Settings, .. })) {
+            return self.name(name, func.span);
+        }
         let callee = match self.scopes.find(name) {
             Some(Entry { made_with: MadeWith::CFn, function: Some(k), .. }) => Callee::C(k),
             Some(Entry { function: Some(k), .. }) => Callee::User(k),
