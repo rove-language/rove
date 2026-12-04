@@ -332,10 +332,16 @@ impl<'a> Gen<'a> {
             Storage::TopFn { .. } => false,
             _ => binding.depth < self.depth(),
         };
-        if may_be_unset {
-            CExpr::simple(format!("rv_read({place}, {}, {})", c::string(name), self.rw(span)))
+        let read = if may_be_unset {
+            format!("rv_read({place}, {}, {})", c::string(name), self.rw(span))
         } else {
-            CExpr::simple(place)
+            place
+        };
+        if self.captures.appended.contains(&decl) {
+            // Text that grows in place must not grow under anyone else.
+            CExpr::simple(format!("rv_shared({read})"))
+        } else {
+            CExpr::simple(read)
         }
     }
 
@@ -664,6 +670,11 @@ impl<'a> Gen<'a> {
                 let place = self.place(decl);
                 if op == AssignOp::Set {
                     out.line(format!("{place} = {};", value.code));
+                } else if op == AssignOp::Add {
+                    out.open("{");
+                    out.line(format!("RV _v = {};", value.code));
+                    out.line(format!("rv_add_to(&{place}, _v, {w});"));
+                    out.close("}");
                 } else {
                     out.open("{");
                     out.line(format!("RV _v = {};", value.code));

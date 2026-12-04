@@ -1,0 +1,42 @@
+# Building a long text a piece at a time with += is fast:
+# the text keeps spare room at its end and fills it in place.
+var line = ""
+for i in 1...300000:
+    line += "x"
+print(line.length)
+
+# Anything that already holds the text keeps exactly what it saw.
+var s = "ab"
+s += "c"
+let earlier = s
+s += "d"
+print(earlier, s)
+
+var steps = []
+var built = ""
+for n in 1...4:
+    built += "{n}"
+    steps.add(built)
+print(steps)
+
+# Adding a text to itself, and inside a function
+var twice = "ho"
+twice += twice
+print(twice)
+
+fn shout(word):
+    var loud = word
+    loud += "!"
+    loud += "!"
+    return loud
+
+let calm = "hey"
+print(shout(calm), calm)
+
+# A function that sees the variable sees it as it is now
+var count = "a"
+let current = fn() = count
+count += "b"
+let then = current()
+count += "c"
+print(then, current(), count)

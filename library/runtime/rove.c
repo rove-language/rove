@@ -221,7 +221,9 @@ typedef struct {
 } RV;
 
 struct RvText {
-    int64_t len; /* in bytes; text is UTF-8 */
+    int64_t len;  /* in bytes; text is UTF-8 */
+    int64_t room; /* spare bytes after the end that `name += ...` may fill in
+                     place; 0 once anything else could see this text */
     char data[];
 };
 
@@ -466,6 +468,41 @@ static void *rv_page_memory(size_t bytes) {
     return p;
 }
 
+/* Big objects (more than 32 KB) get memory of their own. When one is no
+ * longer used, its memory waits here for the next big object of the same
+ * size instead of going back to the system: a program that builds one
+ * long text a piece at a time makes thousands of these, and asking the
+ * system each time was most of its run time. */
+#define RV_SPARE_MAX 8
+static struct {
+    char *start;
+    size_t bytes;
+} rv_spare[RV_SPARE_MAX];
+static int rv_spare_count = 0;
+
+static char *rv_big_memory(size_t bytes) {
+    for (int i = 0; i < rv_spare_count; i++) {
+        if (rv_spare[i].bytes == bytes) {
+            char *p = rv_spare[i].start;
+            rv_spare[i] = rv_spare[--rv_spare_count];
+            return p;
+        }
+    }
+    return rv_page_memory(bytes);
+}
+
+static void rv_big_memory_done(char *start, size_t bytes) {
+    if (rv_spare_count == RV_SPARE_MAX) {
+        /* Full: let the oldest one go. */
+        free(rv_spare[0].start);
+        memmove(rv_spare, rv_spare + 1, sizeof rv_spare[0] * (RV_SPARE_MAX - 1));
+        rv_spare_count--;
+    }
+    rv_spare[rv_spare_count].start = start;
+    rv_spare[rv_spare_count].bytes = bytes;
+    rv_spare_count++;
+}
+
 static RvPage *rv_new_page(int cls) {
     RvPage *page = rv_malloc(sizeof(RvPage));
     page->start = rv_page_memory(RV_PAGE);
@@ -507,13 +544,16 @@ static char *rv_object_of(uintptr_t p, RvPage **page_out, int *index_out) {
 
 static void rv_collect(void);
 
-static void *rv_gc_alloc(size_t size, bool atomic) {
+/* zero: whether to fill the object with zeros. Every object that can hold
+ * pointers is zeroed, so the collector never follows old bytes; text fills
+ * all its bytes itself, so it skips this. */
+static void *rv_gc_alloc_zero(size_t size, bool atomic, bool zero) {
     size += 1; /* so a pointer just past the end still counts as inside */
     if (rv_heap_since > rv_heap_trigger) rv_collect();
     if (size > rv_size_classes[RV_CLASSES - 1]) {
         size_t bytes = (size + RV_PAGE - 1) & ~(RV_PAGE - 1);
         RvPage *page = rv_malloc(sizeof(RvPage));
-        page->start = rv_page_memory(bytes);
+        page->start = rv_big_memory(bytes);
         page->obj_size = bytes;
         page->nobj = 0;
         page->cls = -1;
@@ -527,7 +567,7 @@ static void *rv_gc_alloc(size_t size, bool atomic) {
         rv_pages = page;
         for (size_t off = 0; off < bytes; off += RV_PAGE) rv_map_put((uintptr_t)page->start + off, page);
         rv_heap_since += bytes;
-        memset(page->start, 0, bytes);
+        if (zero || !atomic) memset(page->start, 0, bytes);
         return page->start;
     }
     int cls = 0;
@@ -544,6 +584,7 @@ static void *rv_gc_alloc(size_t size, bool atomic) {
     return f;
 }
 
+static void *rv_gc_alloc(size_t size, bool atomic) { return rv_gc_alloc_zero(size, atomic, true); }
 static void *rv_alloc(size_t size) { return rv_gc_alloc(size, false); }
 static void *rv_alloc_atomic(size_t size) { return rv_gc_alloc(size, true); }
 
@@ -619,7 +660,7 @@ static void rv_sweep(void) {
                 for (size_t off = 0; off < page->obj_size; off += RV_PAGE)
                     rv_map_remove((uintptr_t)page->start + off);
                 *link = page->next;
-                free(page->start);
+                rv_big_memory_done(page->start, page->obj_size);
                 free(page->used);
                 free(page);
                 continue;
@@ -1081,15 +1122,26 @@ static inline void rv_leave(void) { rv_depth--; }
 
 /* ------------------------------------------------------------------ text */
 
-static RV rv_text_n(const char *data, int64_t len) {
-    RvText *t = rv_alloc_atomic(sizeof(RvText) + (size_t)len + 1);
+/* New text with room for len bytes, which the caller fills in. */
+static RvText *rv_text_space(int64_t len) {
+    RvText *t = rv_gc_alloc_zero(sizeof(RvText) + (size_t)len + 1, true, false);
     t->len = len;
-    memcpy(t->data, data, (size_t)len);
+    t->room = 0;
     t->data[len] = 0;
+    return t;
+}
+
+static RV rv_text_of(RvText *t) {
     RV v;
     v.kind = RV_TEXT;
     v.as.t = t;
     return v;
+}
+
+static RV rv_text_n(const char *data, int64_t len) {
+    RvText *t = rv_text_space(len);
+    memcpy(t->data, data, (size_t)len);
+    return rv_text_of(t);
 }
 
 static RV rv_text(const char *s) { return rv_text_n(s, (int64_t)strlen(s)); }
@@ -1775,11 +1827,14 @@ static void rv_cant_do(const char *op, RV a, RV b, RvWhere w) {
 static RV rv_add_slow(RV a, RV b, RvWhere w) {
     if (rv_is_number(a) && rv_is_number(b)) return rv_decimal(rv_as_double(a) + rv_as_double(b));
     if (a.kind == RV_TEXT && b.kind == RV_TEXT) {
-        RvBuf buf;
-        rv_buf_init(&buf);
-        rv_buf_add(&buf, a.as.t->data, a.as.t->len);
-        rv_buf_add(&buf, b.as.t->data, b.as.t->len);
-        return rv_buf_done(&buf);
+        /* Copied once, straight into the new text. */
+        int64_t la = a.as.t->len, lb = b.as.t->len;
+        if (lb == 0) return a;
+        if (la == 0) return b;
+        RvText *t = rv_text_space(la + lb);
+        memcpy(t->data, a.as.t->data, (size_t)la);
+        memcpy(t->data + la, b.as.t->data, (size_t)lb);
+        return rv_text_of(t);
     }
     if (a.kind == RV_LIST && b.kind == RV_LIST) {
         RvList *l = rv_list_new(a.as.l->len + b.as.l->len);
@@ -1801,6 +1856,47 @@ static inline RV rv_add(RV a, RV b, RvWhere w) {
         return rv_whole(r);
     }
     return rv_add_slow(a, b, w);
+}
+
+/* `name += value`. Adding text to the end of text normally makes a whole
+ * new copy, so a loop that builds a long text a piece at a time would copy
+ * it again on every turn. Instead, text made here keeps spare room after
+ * its end, and the next `name += ...` fills that room in place.
+ *
+ * That's only safe while nothing but this variable holds the text. So the
+ * compiler wraps every other read of a variable that is added to like this
+ * in rv_shared, which takes the room away: anyone else who got the text
+ * keeps exactly what they saw, and the next += makes a fresh copy. */
+static void rv_add_to(RV *place, RV b, RvWhere w) {
+    RV a = *place;
+    if (a.kind != RV_TEXT || b.kind != RV_TEXT) {
+        *place = rv_add(a, b, w);
+        return;
+    }
+    RvText *t = a.as.t;
+    int64_t la = t->len, lb = b.as.t->len;
+    if (lb == 0) return;
+    if (t->room >= lb) {
+        memcpy(t->data + la, b.as.t->data, (size_t)lb);
+        t->len = la + lb;
+        t->room -= lb;
+        t->data[t->len] = 0;
+        return;
+    }
+    if (la + lb > INT64_MAX / 2) rv_out_of_memory();
+    int64_t len = la + lb, cap = len < 32 ? 64 : len * 2;
+    RvText *n = rv_gc_alloc_zero(sizeof(RvText) + (size_t)cap + 1, true, false);
+    memcpy(n->data, t->data, (size_t)la);
+    memcpy(n->data + la, b.as.t->data, (size_t)lb);
+    n->len = len;
+    n->room = cap - len;
+    n->data[len] = 0;
+    *place = rv_text_of(n);
+}
+
+static inline RV rv_shared(RV v) {
+    if (v.kind == RV_TEXT && v.as.t->room) v.as.t->room = 0;
+    return v;
 }
 
 static inline RV rv_sub(RV a, RV b, RvWhere w) {

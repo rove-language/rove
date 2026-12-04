@@ -40,6 +40,10 @@ pub struct Captures {
     pub captured: HashSet<DeclId>,
     /// For each function, the cells it takes along, in order.
     pub by_function: HashMap<FnId, Vec<DeclId>>,
+    /// Variables that something is added to with `name += ...`. Text in
+    /// them can grow in place (see `rv_add_to` in rove.c), so every other
+    /// read of them tells the text it's shared.
+    pub appended: HashSet<DeclId>,
 }
 
 impl Captures {
@@ -151,7 +155,12 @@ impl Walker<'_> {
                 self.expr(value);
                 self.declare(&name.text, key(name.span));
             }
-            StmtKind::Assign { target, value, .. } => {
+            StmtKind::Assign { target, op, value } => {
+                if let (AssignOp::Add, ExprKind::Name(name)) = (op, &target.kind) {
+                    if let Some(decl) = self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
+                        self.out.appended.insert(*decl);
+                    }
+                }
                 self.expr(value);
                 self.expr(target);
             }
