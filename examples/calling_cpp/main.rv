@@ -1,0 +1,49 @@
+# Calling C++ from Rove.
+#
+# `use cpp` names a C++ header, and each `cpp fn` line describes one C++
+# function, with the same types as `c fn` lines. Rove writes the small C++
+# bridge that C++ libraries usually need by hand, so namespaces, classes,
+# methods, overloads, std::string and exceptions all just work.
+
+use cpp "motor.hpp"
+
+# Functions in a namespace: called by their last name, here circle_area.
+cpp fn geo::circle_area(r: double) -> double
+cpp fn geo::twice(x: int) -> int
+cpp fn geo::twice(x: double) -> double as twice_decimal
+
+# A class: .new makes an object, .delete frees it, and each method is
+# called with the object first. Their Rove names start with the class:
+# motor_new, motor_spin, motor_speed...
+cpp fn Motor.new(pin: int)
+cpp fn Motor.spin(speed: double)
+cpp fn Motor.speed() -> double
+cpp fn Motor.name() -> text
+cpp fn Motor.wheel() -> pointer
+cpp fn Motor.delete()
+cpp fn Motor::made() -> int
+cpp fn point_x(p: pointer) -> double
+cpp fn point_y(p: pointer) -> double
+
+print("{circle_area(2) <digits: 2>}")
+print(twice(21), twice_decimal(1.25))
+
+let left = motor_new(4)
+motor_spin(left, 0.5)
+print(motor_name(left), "at", motor_speed(left), "of", made())
+
+# A C++ object given back by value arrives as a pointer too.
+let wheel = motor_wheel(left)
+print(point_x(wheel), point_y(wheel))
+
+# An exception in C++ is a stop in Rove, so attempt turns it into an err.
+print(attempt(fn() = motor_spin(left, 3)))
+motor_delete(left)
+
+test "C++ gives back Rove values":
+    expect twice(4) == 8
+    expect circle_area(1) > 3.14
+    let m = motor_new(2)
+    expect motor_name(m) == "motor on pin 2"
+    expect attempt(fn() = motor_spin(m, -2)) == err("the C++ code in motor_spin failed: speed must be from -1 to 1")
+    motor_delete(m)

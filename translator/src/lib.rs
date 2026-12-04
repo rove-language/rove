@@ -22,6 +22,7 @@
 
 mod c;
 mod captures;
+pub mod cpp;
 mod js;
 
 pub use js::{js_string, translate_all_js, Problem as JsProblem};
@@ -150,6 +151,9 @@ struct Part {
     /// Its top-level code, cut into pieces: C compilers slow right down on
     /// one very long function.
     chunks: Vec<String>,
+    /// `use cpp` headers, and the C++ bridge function for each `cpp fn`.
+    cpp_headers: Vec<String>,
+    cpp_bridges: String,
 }
 
 /// About how many lines of C go in each piece of top-level code.
@@ -1452,7 +1456,8 @@ impl<'a> Gen<'a> {
                 let info = self.checked.c_functions[&k].clone();
                 let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
                 let wheres: Vec<String> = args.iter().map(|a| self.rw(a.span)).collect();
-                let c_name = self.c_function_name(&info.name);
+                let c_name = self.c_function_name(&info);
+                let call_w = w.clone();
                 self.in_order(parts, |c| {
                     let converted: Vec<String> = c
                         .iter()
@@ -1466,13 +1471,19 @@ impl<'a> Gen<'a> {
                     // What was printed so far is sent out before C runs, so
                     // it isn't lost if the C code crashes.
                     let call = format!("(fflush(stdout), {c_name}({}))", converted.join(", "));
-                    match info.returns.as_deref() {
+                    let value = match info.returns.as_deref() {
                         None => format!("({call}, rv_nothing())"),
                         Some("double" | "float") => format!("rv_from_c_double({call})"),
                         Some("bool") => format!("rv_from_c_bool({call})"),
                         Some("text") => format!("rv_from_c_text({call})"),
                         Some("pointer") => format!("rv_from_c_pointer({call})"),
                         Some(_) => format!("rv_from_c_whole((int64_t){call})"),
+                    };
+                    // C++ may have thrown, which the bridge noted.
+                    if info.cpp {
+                        format!("rv_cpp_checked({value}, {}, {call_w})", c::string(&info.rove_name))
+                    } else {
+                        value
                     }
                 })
             }
@@ -1610,15 +1621,18 @@ impl<'a> Gen<'a> {
     // ---- Calling C ----
 
     fn has_c_header(&self) -> bool {
-        self.checked.c_uses.iter().any(|u| u.header.is_some())
+        self.checked.c_uses.iter().any(|u| u.header.is_some() && !u.cpp)
     }
 
     /// The name C code calls a `c fn` by. With a header, that's its own
     /// name. Without one, Rove declares it from the `c fn` line under a name
     /// of its own, linked to the real one, so the declaration can't clash
     /// with one in the C headers Rove itself uses (like strlen's).
-    fn c_function_name(&self, name: &str) -> String {
-        if self.has_c_header() {
+    fn c_function_name(&self, info: &rove_checker::CFnInfo) -> String {
+        let name = &info.name;
+        if info.cpp {
+            cpp::bridge_name(&self.tag, &info.rove_name)
+        } else if self.has_c_header() {
             name.to_string()
         } else {
             format!("rv_c_fn_{name}")
@@ -1645,9 +1659,12 @@ impl<'a> Gen<'a> {
         // `use c` and `c fn` lines. Without a header, each C function gets a
         // declaration made from its `c fn` line.
         let mut c_lines = String::new();
+        let mut cpp_headers = Vec::new();
         for c_use in &self.checked.c_uses {
-            if let Some(header) = &c_use.header {
-                c_lines.push_str(&format!("#include \"{header}\"\n"));
+            match &c_use.header {
+                Some(header) if c_use.cpp => cpp_headers.push(header.clone()),
+                Some(header) => c_lines.push_str(&format!("#include \"{header}\"\n")),
+                None => {}
             }
             for library in &c_use.links {
                 c_lines.push_str(&format!("/* rove-link: {library} */\n"));
@@ -1659,14 +1676,25 @@ impl<'a> Gen<'a> {
         for ((line, _), f) in lines {
             c_lines.push_str(&format!("/* rove-cfn: {} {line} {} */\n", f.name, self.filename));
         }
+        // A cpp fn is called through its bridge, declared here for C.
+        let mut cpp_bridges = String::new();
+        let mut functions: Vec<_> = self.checked.c_functions.iter().filter(|(_, f)| f.cpp).collect();
+        functions.sort_by_key(|(k, _)| **k);
+        for (_, f) in functions {
+            let name = cpp::bridge_name(&self.tag, &f.rove_name);
+            let returns = c_type(f.returns.as_deref().unwrap_or("void"));
+            c_lines.push_str(&format!("extern {returns} {name}({});\n", cpp::params(f)));
+            cpp_bridges.push_str(&cpp::bridge(f, &name));
+            cpp_bridges.push('\n');
+        }
         if !self.has_c_header() {
-            let mut functions: Vec<_> = self.checked.c_functions.iter().collect();
+            let mut functions: Vec<_> = self.checked.c_functions.iter().filter(|(_, f)| !f.cpp).collect();
             functions.sort_by_key(|(k, _)| **k);
             for (_, f) in functions {
                 let params: Vec<&str> = f.params.iter().map(|(_, t)| c_type(t)).collect();
                 let params = if params.is_empty() { "void".to_string() } else { params.join(", ") };
                 let returns = c_type(f.returns.as_deref().unwrap_or("void"));
-                let c_name = self.c_function_name(&f.name);
+                let c_name = self.c_function_name(f);
                 c_lines.push_str(&format!("extern {returns} {c_name}({params}) RV_C_SYMBOL({});\n", f.name));
             }
         }
@@ -1695,6 +1723,8 @@ impl<'a> Gen<'a> {
             functions: self.functions.join("\n"),
             start,
             chunks,
+            cpp_headers,
+            cpp_bridges,
         }
     }
 }
@@ -1757,6 +1787,21 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
         "#ifdef RV_WEB\nRV_WEB_EXPORT(\"rove_start\") void rove_start(void) {{ rv_web_start(rv_all_files, {}, rove_main); }}\n#endif\n",
         units.len()
     ));
+    // The C++ bridge for `cpp fn` lines, after its mark: the rove command
+    // cuts it off and compiles it as C++.
+    if parts.iter().any(|p| !p.cpp_bridges.is_empty() || !p.cpp_headers.is_empty()) {
+        let mut headers: Vec<String> = Vec::new();
+        for header in parts.iter().flat_map(|p| &p.cpp_headers) {
+            if !headers.contains(header) {
+                headers.push(header.clone());
+            }
+        }
+        out.push_str(&format!("\n{}\n", cpp::MARK));
+        out.push_str(&cpp::prelude(&headers));
+        for part in &parts {
+            out.push_str(&part.cpp_bridges);
+        }
+    }
     out
 }
 

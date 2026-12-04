@@ -244,9 +244,12 @@ impl Checker {
                     ));
                 }
                 c_function_name(f)?;
-                let rove_name = f.rove_name.as_ref().unwrap_or(&f.name);
+                if f.cpp {
+                    cpp_function(f, statements)?;
+                }
+                let rove_name = f.rove_name();
                 let k = key(rove_name.span);
-                self.define(rove_name, Entry::c_function(k))?;
+                self.define(&rove_name, Entry::c_function(k))?;
                 self.info.c_functions.insert(k, CFnInfo::new(f));
             }
         }
@@ -422,7 +425,7 @@ impl Checker {
             }
             StmtKind::Type(decl) => self.type_statement(decl),
             StmtKind::CFunction(_) => Ok(()), // defined at the start of its block
-            StmtKind::UseC { header, settings } => self.use_c(stmt.span, header, settings),
+            StmtKind::UseC { header, settings, cpp } => self.use_c(stmt.span, header, settings, *cpp),
             StmtKind::Function(_) => Ok(()), // checked at the end of its block
             StmtKind::Return { value } => {
                 if self.in_test {
@@ -1927,7 +1930,7 @@ fn c_function_name(f: &CFunction) -> CheckResult<()> {
         )
         .with_fix("use the name of the C function you want, as its header spells it."));
     }
-    let rove_name = f.rove_name.as_ref().unwrap_or(name);
+    let rove_name = &f.rove_name();
     if builtin(&rove_name.text).is_some() {
         let mut err =
             error(format!("{} is already one of Rove's own functions.", rove_name.text), rove_name.span);
@@ -1938,6 +1941,44 @@ fn c_function_name(f: &CFunction) -> CheckResult<()> {
             ));
         }
         return Err(err);
+    }
+    Ok(())
+}
+
+/// A `cpp fn` line: its file says which C++ header it's in, and making
+/// and freeing objects have fixed shapes.
+fn cpp_function(f: &CFunction, statements: &[Stmt]) -> CheckResult<()> {
+    let has_header =
+        statements.iter().any(|s| matches!(&s.kind, StmtKind::UseC { header: Some(_), cpp: true, .. }));
+    if !has_header {
+        return Err(error("a cpp fn line needs the C++ header it's declared in.", f.name.span)
+            .with_fix("name the header at the top of the file, like:\n    use cpp \"motor.hpp\""));
+    }
+    for part in f.name.text.split(['.', ':']).filter(|p| !p.is_empty()) {
+        if C_KEYWORDS.contains(&part) && part != "delete" {
+            return Err(error(format!("\"{part}\" can't be part of a C++ name to call."), f.name.span));
+        }
+    }
+    match f.cpp_method() {
+        Some((_, "new")) => {
+            if f.returns.as_ref().is_some_and(|r| r.text != "pointer") {
+                return Err(error(
+                    "making a C++ object gives back a pointer to it.",
+                    f.returns.as_ref().unwrap().span,
+                )
+                .with_fix("leave out the -> part, or write -> pointer"));
+            }
+        }
+        Some((_, "delete")) => {
+            if !f.params.is_empty() || f.returns.is_some() {
+                return Err(error(
+                    "freeing a C++ object takes only the object, and gives back nothing.",
+                    f.name.span,
+                )
+                .with_fix(format!("write it as: cpp fn {}()", f.name.text)));
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -1955,7 +1996,13 @@ fn c_type_wants(c_type: &str) -> Ty {
 impl Checker {
     /// `use c "header.h" <link: name>`: only at the top of a file, and
     /// `link` is its only setting.
-    fn use_c(&mut self, span: Span, header: &Option<String>, settings: &[Setting]) -> CheckResult<()> {
+    fn use_c(
+        &mut self,
+        span: Span,
+        header: &Option<String>,
+        settings: &[Setting],
+        cpp: bool,
+    ) -> CheckResult<()> {
         if self.in_function || self.scopes.depth() > 1 {
             return Err(error("use c goes at the top level of the file.", span));
         }
@@ -1994,7 +2041,7 @@ impl Checker {
             return Err(error("use c needs a header, a library to link, or both.", span)
                 .with_fix("like this:\n    use c \"math.h\" <link: m>"));
         }
-        self.info.c_uses.push(CUse { header: header.clone(), links });
+        self.info.c_uses.push(CUse { header: header.clone(), links, cpp });
         Ok(())
     }
 

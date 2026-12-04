@@ -199,9 +199,39 @@ fn cross_compiler(target: &str) -> Result<Vec<String>, Failure> {
     )))
 }
 
+/// The C++ compiler, for programs with `cpp fn` lines: $ROVE_CXX, or the
+/// first of c++, clang++ and g++.
+fn cpp_compiler() -> Result<String, Failure> {
+    if let Ok(cxx) = env::var("ROVE_CXX") {
+        return Ok(cxx);
+    }
+    for candidate in ["c++", "clang++", "g++"] {
+        if Command::new(candidate).arg("--version").output().is_ok_and(|o| o.status.success()) {
+            return Ok(candidate.to_string());
+        }
+    }
+    Err(Failure::Other(
+        "Error: this program calls C++ (with cpp fn lines), so it needs a C++ compiler, and I couldn't find one.\n\n  \
+         Fix: install clang++ or g++ (on macOS: xcode-select --install), or set ROVE_CXX to its name."
+            .into(),
+    ))
+}
+
+/// The C and the C++ bridge of a translated program: the C++ comes after
+/// its mark, when the program has `cpp fn` lines.
+pub fn split_cpp(code: &str) -> (&str, Option<&str>) {
+    match code.find(rove_translator::cpp::MARK) {
+        Some(at) => (&code[..at], Some(&code[at + rove_translator::cpp::MARK.len()..])),
+        None => (code, None),
+    }
+}
+
 /// Compile C into a program at `output`, maybe as a single file or for
-/// another computer.
-pub fn compile_c_for(c_code: &str, output: &Path, speed: Speed, how: &BuildFor) -> Result<(), Failure> {
+/// another computer. A C++ bridge, for `cpp fn` lines, is compiled as C++
+/// next to it, and the two are joined by the C++ compiler, which brings
+/// the C++ library along.
+pub fn compile_c_for(code: &str, output: &Path, speed: Speed, how: &BuildFor) -> Result<(), Failure> {
+    let (c_code, bridge) = split_cpp(code);
     let mut words = match &how.target {
         Some(target) => cross_compiler(target)?,
         None => vec![c_compiler()?],
@@ -219,36 +249,106 @@ pub fn compile_c_for(c_code: &str, output: &Path, speed: Speed, how: &BuildFor) 
     if how.single_file {
         extra.push("-static");
     }
+    let Some(bridge) = bridge else {
+        let result = Command::new(&cc)
+            .args(&words)
+            .args([opt, "-w", "-std=gnu11", "-ffp-contract=off"])
+            .args(&extra)
+            .args(&folders)
+            .arg("-o")
+            .arg(output)
+            .arg(&c_path)
+            .args(&links)
+            .args(["-lm", "-lpthread"])
+            .output()
+            .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
+        return compiled(&result, c_code, &c_path);
+    };
+
+    // With C++: the C and the bridge each to an object file, then joined.
+    let (mut cxx_words, cxx) = match &how.target {
+        Some(target) if env::var("ROVE_CXX").is_err() && words.first().is_some_and(|w| w == "cc") => {
+            (vec!["c++".to_string(), "-target".into(), target.clone()], cc.clone())
+            // zig c++
+        }
+        _ => (Vec::new(), cpp_compiler()?),
+    };
+    if how.target.is_some() && cxx_words.is_empty() && env::var("ROVE_CXX").is_err() {
+        return Err(Failure::Other(
+            "Error: to build a program that calls C++ for another computer, set ROVE_CXX to a C++ cross\n  \
+             compiler too, like ROVE_CXX=aarch64-linux-gnu-g++."
+                .into(),
+        ));
+    }
+    let c_object = output.with_extension("c.o");
+    let cpp_path = output.with_extension("bridge.cpp");
+    let cpp_object = output.with_extension("bridge.o");
+    fs::write(&cpp_path, bridge)
+        .map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", cpp_path.display())))?;
     let result = Command::new(&cc)
         .args(&words)
-        .args([opt, "-w", "-std=gnu11", "-ffp-contract=off"])
-        .args(&extra)
+        .args([opt, "-w", "-std=gnu11", "-ffp-contract=off", "-c"])
         .args(&folders)
         .arg("-o")
-        .arg(output)
+        .arg(&c_object)
         .arg(&c_path)
+        .output()
+        .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
+    compiled(&result, c_code, &c_path)?;
+    let result = Command::new(&cxx)
+        .args(&cxx_words)
+        .args([opt, "-w", "-std=c++17", "-c"])
+        .args(&folders)
+        .arg("-o")
+        .arg(&cpp_object)
+        .arg(&cpp_path)
+        .output()
+        .map_err(|e| Failure::Other(format!("Error: couldn't start the C++ compiler ({cxx}): {e}")))?;
+    compiled(&result, code, &cpp_path)?;
+    cxx_words.retain(|w| w != "-c");
+    let result = Command::new(&cxx)
+        .args(&cxx_words)
+        .args(&extra)
+        .arg("-o")
+        .arg(output)
+        .arg(&c_object)
+        .arg(&cpp_object)
         .args(&links)
         .args(["-lm", "-lpthread"])
         .output()
-        .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
-    if !result.status.success() && calls_c(c_code) {
-        let said = String::from_utf8_lossy(&result.stderr);
-        return Err(Failure::Other(format!(
-            "Error: the C compiler couldn't build this program. It calls C with use c and c fn, so check\n\
-             that the header and library names are right and installed, and that each c fn line\n\
-             matches the C function.{}\n\nThe C compiler said:\n\n{said}",
-            c_lines_named(c_code, &said)
-        )));
-    }
-    if !result.status.success() {
-        return Err(Failure::Other(format!(
-            "Error: the C compiler couldn't build this program. That's a bug in Rove, not in your code.\n\
-             Please report it, with the program. The C code is in {}.\n\n{}",
-            c_path.display(),
-            String::from_utf8_lossy(&result.stderr)
-        )));
+        .map_err(|e| Failure::Other(format!("Error: couldn't start the C++ compiler ({cxx}): {e}")))?;
+    compiled(&result, code, &c_path)?;
+    for leftover in [&c_object, &cpp_object, &cpp_path] {
+        let _ = fs::remove_file(leftover);
     }
     Ok(())
+}
+
+/// Did the compiler manage? If not, say why, and whose mistake it most
+/// likely is.
+fn compiled(result: &std::process::Output, code: &str, path: &Path) -> Result<(), Failure> {
+    if result.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&result.stderr);
+    if calls_c(code) {
+        let (language, lines) = if split_cpp(code).1.is_some() {
+            ("C or C++", "use c, use cpp, c fn and cpp fn")
+        } else {
+            ("C", "use c and c fn")
+        };
+        return Err(Failure::Other(format!(
+            "Error: the {language} compiler couldn't build this program. It calls {language} with {lines},\n\
+             so check that the header and library names are right and installed, and that each line\n\
+             matches the function it describes.{}\n\nThe compiler said:\n\n{said}",
+            c_lines_named(code, &said)
+        )));
+    }
+    Err(Failure::Other(format!(
+        "Error: the C compiler couldn't build this program. That's a bug in Rove, not in your code.\n\
+         Please report it, with the program. The C code is in {}.\n\n{said}",
+        path.display()
+    )))
 }
 
 /// The `c fn` lines whose functions the C compiler's complaint names.

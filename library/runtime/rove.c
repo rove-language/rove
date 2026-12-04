@@ -1596,6 +1596,33 @@ static inline RV rv_from_c_pointer(void *p) {
     return v;
 }
 
+/* C++. A `cpp fn` line is called through a small bridge function that Rove
+ * writes in C++ (the part after the rove-cpp-bridge mark), because C can't
+ * call C++ names, methods or overloads itself. When the C++ code throws an
+ * exception, or a method is called on nothing, the bridge can't stop the
+ * program from inside C++, so it leaves a note here, and the Rove code
+ * that called it stops with a report pointing at the call. */
+static int rv_cpp_trouble = 0; /* 1: it threw, 2: a method was called on nothing */
+static char rv_cpp_said[400];
+
+void rv_cpp_trouble_note(int trouble, const char *said) {
+    rv_cpp_trouble = trouble;
+    rv_cpp_said[0] = 0;
+    if (said) snprintf(rv_cpp_said, sizeof rv_cpp_said, "%s", said);
+}
+
+static RV rv_cpp_checked(RV v, const char *name, RvWhere w) {
+    if (!rv_cpp_trouble) return v;
+    int trouble = rv_cpp_trouble;
+    rv_cpp_trouble = 0;
+    if (trouble == 2)
+        rv_stop(w, "make the object first, with its .new function, and check it isn't nothing.",
+                "%s was called on nothing, not a C++ object.", name);
+    if (rv_cpp_said[0]) rv_stop(w, NULL, "the C++ code in %s failed: %s", name, rv_cpp_said);
+    rv_stop(w, NULL, "the C++ code in %s failed, without saying why (it threw something that isn't a std::exception).", name);
+    return v;
+}
+
 /* ------------------------------------------------------------ arithmetic */
 
 static inline bool rv_truthy(RV v) {

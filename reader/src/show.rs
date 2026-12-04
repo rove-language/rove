@@ -53,8 +53,8 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
         StmtKind::Return { value: None } => line(depth, "return", out),
         StmtKind::Break => line(depth, "break", out),
         StmtKind::Continue => line(depth, "continue", out),
-        StmtKind::UseC { header, settings } => {
-            let mut text = "use c".to_string();
+        StmtKind::UseC { header, settings, cpp } => {
+            let mut text = if *cpp { "use cpp" } else { "use c" }.to_string();
             if let Some(header) = header {
                 text.push_str(&format!(" \"{}\"", escape(header)));
             }
@@ -68,7 +68,8 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
                 f.params.iter().map(|(n, t)| format!("{}: {}", n.text, t.text)).collect();
             let returns = f.returns.as_ref().map(|r| format!(" -> {}", r.text)).unwrap_or_default();
             let alias = f.rove_name.as_ref().map(|n| format!(" as {}", n.text)).unwrap_or_default();
-            line(depth, &format!("c fn {}({}){returns}{alias}", f.name.text, params.join(", ")), out);
+            let word = if f.cpp { "cpp" } else { "c" };
+            line(depth, &format!("{word} fn {}({}){returns}{alias}", f.name.text, params.join(", ")), out);
         }
         StmtKind::Test { name, body } => {
             line(depth, &format!("test \"{}\":", escape(name)), out);

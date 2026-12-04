@@ -1,0 +1,5 @@
+12.57
+42 2.5
+motor on pin 4 at 0.5 of 2
+2 0.5
+err("the C++ code in motor_spin failed: speed must be from -1 to 1")

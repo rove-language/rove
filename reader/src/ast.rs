@@ -93,6 +93,9 @@ pub enum StmtKind {
     UseC {
         header: Option<String>,
         settings: Vec<Setting>,
+        /// `use cpp "robot.hpp"`: the header is C++, so Rove reaches it
+        /// through small C++ bridge functions it writes itself.
+        cpp: bool,
     },
     /// `c fn gpioWrite(pin: int, level: int) -> int`: a C function Rove can call.
     CFunction(CFunction),
@@ -156,6 +159,9 @@ pub struct Setting {
 /// A C function, with the C type of each value and of what it gives back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CFunction {
+    /// The C name. For a `cpp fn` line, a C++ name: `geo::area` for a
+    /// function in a namespace, `Motor.spin` for a method of a class, and
+    /// `Motor.new` and `Motor.delete` for making and freeing an object.
     pub name: Name,
     /// `c fn round(x: double) -> double as c_round`: the name Rove code
     /// calls it by, when that's not the C name.
@@ -163,6 +169,38 @@ pub struct CFunction {
     pub params: Vec<(Name, Name)>,
     /// None for `void`, when nothing comes back.
     pub returns: Option<Name>,
+    /// A `cpp fn` line, for a C++ function.
+    pub cpp: bool,
+}
+
+impl CFunction {
+    /// The name Rove code calls it by. `as` gives one; otherwise it's the C
+    /// name, and for C++ the last part of it: `geo::area` is `area`, and a
+    /// method like `Motor.spin` is `motor_spin`, so methods of different
+    /// classes don't clash.
+    pub fn rove_name(&self) -> Name {
+        if let Some(name) = &self.rove_name {
+            return name.clone();
+        }
+        if !self.cpp {
+            return self.name.clone();
+        }
+        let last = self.name.text.rsplit("::").next().unwrap_or(&self.name.text);
+        let text = match last.split_once('.') {
+            Some((class, method)) => format!("{}_{method}", class.to_lowercase()),
+            None => last.to_string(),
+        };
+        Name { text, span: self.name.span }
+    }
+
+    /// For a method, `Motor.spin`: the class and the method's name.
+    pub fn cpp_method(&self) -> Option<(&str, &str)> {
+        if self.cpp {
+            self.name.text.rsplit_once('.')
+        } else {
+            None
+        }
+    }
 }
 
 /// The C types a `c fn` line can use.

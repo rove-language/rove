@@ -50,16 +50,26 @@ pub struct CFnInfo {
     pub rove_name: String,
     pub params: Vec<(String, String)>,
     pub returns: Option<String>,
+    /// A `cpp fn`: a C++ function, reached through a bridge Rove writes.
+    pub cpp: bool,
 }
 
 impl CFnInfo {
     pub fn new(f: &rove_reader::ast::CFunction) -> CFnInfo {
-        CFnInfo {
-            name: f.name.text.clone(),
-            rove_name: f.rove_name.as_ref().unwrap_or(&f.name).text.clone(),
-            params: f.params.iter().map(|(n, t)| (n.text.clone(), t.text.clone())).collect(),
-            returns: f.returns.as_ref().map(|r| r.text.clone()),
+        let mut params: Vec<(String, String)> =
+            f.params.iter().map(|(n, t)| (n.text.clone(), t.text.clone())).collect();
+        let mut returns = f.returns.as_ref().map(|r| r.text.clone());
+        match f.cpp_method() {
+            // Making an object gives back a pointer to it.
+            Some((_, "new")) => returns = Some("pointer".into()),
+            // A method is called on an object, which comes first.
+            Some((class, _)) => {
+                let class = class.rsplit("::").next().unwrap_or(class).to_lowercase();
+                params.insert(0, (class, "pointer".into()));
+            }
+            None => {}
         }
+        CFnInfo { name: f.name.text.clone(), rove_name: f.rove_name().text, params, returns, cpp: f.cpp }
     }
 }
 
@@ -68,6 +78,8 @@ impl CFnInfo {
 pub struct CUse {
     pub header: Option<String>,
     pub links: Vec<String>,
+    /// `use cpp`: the header is C++.
+    pub cpp: bool,
 }
 
 /// A `type`: its name and fields, in order.

@@ -161,7 +161,7 @@ impl Parser {
                 "using" => return self.using_statement(),
                 "use" if self.at_use_c() => {
                     self.advance();
-                    self.advance(); // c
+                    let cpp = self.advance().kind == TokenKind::Name("cpp".into()); // c or cpp
                     let header = match &self.peek().kind {
                         TokenKind::Text(h) => {
                             let h = h.clone();
@@ -173,7 +173,7 @@ impl Parser {
                     let settings =
                         if self.looks_like_tag_start() { self.settings_tag()? } else { Vec::new() };
                     self.end_of_statement()?;
-                    return Ok(Stmt { kind: StmtKind::UseC { header, settings }, span: start.span });
+                    return Ok(Stmt { kind: StmtKind::UseC { header, settings, cpp }, span: start.span });
                 }
                 "use" => {
                     self.advance();
@@ -200,7 +200,9 @@ impl Parser {
                 }
                 _ => {}
             },
-            TokenKind::Name(word) if word == "c" && self.peek_ahead(1).is_keyword("fn") => {
+            TokenKind::Name(word)
+                if (word == "c" || word == "cpp") && self.peek_ahead(1).is_keyword("fn") =>
+            {
                 return self.c_function();
             }
             // `test` and `expect` are only special at the start of a line,
@@ -681,17 +683,19 @@ impl Parser {
     }
 
     /// `use c "header.h"`, `use c <link: m>` or both: C, not a Rove library.
+    /// `use cpp "header.hpp"` is the same for C++.
     fn at_use_c(&self) -> bool {
         let after = self.peek_ahead(2);
-        matches!(&self.peek_ahead(1).kind, TokenKind::Name(n) if n == "c")
+        matches!(&self.peek_ahead(1).kind, TokenKind::Name(n) if n == "c" || n == "cpp")
             && (matches!(after.kind, TokenKind::Text(_)) || after.is_symbol(TAG_OPEN))
     }
 
-    /// `c fn name(value: type, ...) -> type`
+    /// `c fn name(value: type, ...) -> type`, or `cpp fn` for C++.
     fn c_function(&mut self) -> ParseResult<Stmt> {
-        let start = self.advance(); // c
+        let start = self.advance(); // c or cpp
+        let cpp = start.kind == TokenKind::Name("cpp".into());
         self.advance(); // fn
-        let name = self.expect_name("after c fn")?;
+        let name = if cpp { self.cpp_name()? } else { self.expect_name("after c fn")? };
         self.expect_sym("(", "after the C function's name")?;
         let mut params: Vec<(Name, Name)> = Vec::new();
         while !self.is_sym(")") {
@@ -732,9 +736,35 @@ impl Parser {
         };
         self.end_of_statement()?;
         Ok(Stmt {
-            kind: StmtKind::CFunction(CFunction { name, rove_name, params, returns }),
+            kind: StmtKind::CFunction(CFunction { name, rove_name, params, returns, cpp }),
             span: start.span,
         })
+    }
+
+    /// A C++ name after `cpp fn`: `area`, `geo::area` (in a namespace),
+    /// `Motor.spin` (a method), or `Motor.new` and `Motor.delete`.
+    fn cpp_name(&mut self) -> ParseResult<Name> {
+        let first = self.expect_name("after cpp fn")?;
+        let mut text = first.text.clone();
+        let mut method = false;
+        loop {
+            if !method && self.is_sym(":") && self.peek_ahead(1).is_symbol(":") {
+                self.advance();
+                self.advance();
+                text.push_str("::");
+                text.push_str(&self.expect_name("after ::, for the next part of the C++ name")?.text);
+            } else if !method && self.is_sym(".") {
+                self.advance();
+                // `delete` and `new` are C++ words, and names in Rove.
+                text.push('.');
+                text.push_str(&self.expect_name("after the class name and ., for a method")?.text);
+                method = true;
+            } else {
+                break;
+            }
+        }
+        let len = text.chars().count();
+        Ok(Name { text, span: Span::new(first.span.line, first.span.col, len) })
     }
 
     fn c_type(&mut self) -> ParseResult<Name> {

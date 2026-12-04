@@ -473,7 +473,7 @@ impl<'a> Gen<'a> {
             StmtKind::Use { .. } => {}
             StmtKind::UseC { .. } => self.not_here(
                 stmt.span,
-                "a program built as JavaScript can't use C code.",
+                "a program built as JavaScript can't use C or C++ code.",
                 "build it without --js (or --web as WebAssembly), or use the js library to reach JavaScript.",
             ),
             StmtKind::CFunction(_) => {}
