@@ -13,8 +13,8 @@
 # 4. each folder in $ROVE_PATH, as robot.rv or robot/robot.rv.
 #
 # `math` and the other built-in libraries need no file. The standard
-# library written in Rove (process, cli, compare, http) is read from
-# library/std, found through $ROVE_STD or from the folder this runs in.
+# library written in Rove (process, cli, compare, http) is inside the
+# compiler, in embedded.rv.
 
 use files
 use system
@@ -23,6 +23,7 @@ use parser
 use lower
 use checker
 use catalog
+use embedded
 
 let ROVE_EXTENSIONS = ["rv", "rove"]
 let STANDARD_LIBRARY = ["process", "cli", "compare", "http"]
@@ -266,23 +267,18 @@ fn load(source, module):
     return unit
 
 # Where the standard library written in Rove is.
-fn std_folder():
-    let given = system.env("ROVE_STD")
-    if given != nothing:
-        return given
-    for folder in ["library/std", "../library/std", "../../library/std"]:
-        if files.is_folder(folder):
-            return folder
-    return "library/std"
-
 # A standard library written in Rove. Its mistakes name it like
-# "cli.rv (standard library)".
+# "cli.rv (standard library)". It comes from inside the compiler
+# (embedded.rv), or from the folder $ROVE_STD when that is set.
 fn load_standard(name):
     let path = "<standard library>/{name}.rv"
     if by_path.contains(path):
         return by_path[path]
-    let file = join_path(std_folder(), "{name}.rv")
-    let source = Source(path, "{name}.rv (standard library)", files.read(file))
+    let folder = system.env("ROVE_STD")
+    var text = embedded.standard(name)
+    if folder != nothing:
+        text = files.read(join_path(folder, "{name}.rv"))
+    let source = Source(path, "{name}.rv (standard library)", text)
     return load(source, name)
 
 # The place in the list of the library `name`, loading it if needed.

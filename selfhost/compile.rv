@@ -1,13 +1,15 @@
-# compile: turn a Rove program into C.
+# compile: turn a Rove program into C, or into a program you can run.
 #
-#     rove run compile.rv program.rv
+#     compile program.rv                     print the C, like `rove c`
+#     compile build program.rv [-o name]     build it, like `rove build`
 #
-# The Rove twin of `rove c`: it reads the program and every library it
-# uses, checks them, works out the settings of every call, and prints
-# the C for all of it, runtime included.
+# It reads the program and every library it uses, checks them, works
+# out the settings of every call, and writes the C for all of it,
+# runtime included. To build, the computer's C compiler turns that C
+# into the program.
 #
-# The runtime is read from library/runtime/rove.c, found through
-# $ROVE_RUNTIME or from the folder this runs in.
+# The runtime's C and the standard library written in Rove are inside
+# it (see embed.rv), so it needs no other files.
 
 use files
 use system
@@ -15,15 +17,16 @@ use checker
 use load
 use settings
 use translate
+use cbuild
+use embedded
 
-fn runtime_file():
+# The runtime's C: from inside the compiler (embedded.rv), or from the
+# file $ROVE_RUNTIME when that is set.
+fn runtime():
     let given = system.env("ROVE_RUNTIME")
     if given != nothing:
-        return given
-    for path in ["library/runtime/rove.c", "../library/runtime/rove.c", "../../library/runtime/rove.c"]:
-        if files.exists(path):
-            return path
-    return "library/runtime/rove.c"
+        return files.read(given)
+    return embedded.runtime()
 
 # The C for a program and every library it uses. A `use c "helper.h"`
 # header is looked for next to the file that uses it, so each such
@@ -38,20 +41,53 @@ fn to_c(path):
         if l.checked.c_uses.length > 0:
             let folder = load.full_path(load.folder_of(l.source.path))
             folders += "/* rove-include: {folder} */\n"
-    return folders + translate.translate_all(units, files.read(runtime_file()))
+    return folders + translate.translate_all(units, runtime())
+
+fn fail_with(why):
+    if load.failure != nothing:
+        print(load.failure) <to: errors>
+    else:
+        print(why) <to: errors>
+    system.exit(1)
 
 fn main():
-    let args = system.args()
-    if args.length == 0:
-        print("Error: tell me which file, like: rove c hello.rv") <to: errors>
+    var args = system.args()
+    var building = false
+    if args.length > 0 and args[0] == "build":
+        building = true
+        args = args.slice(1, args.length)
+    var output = nothing
+    var file = nothing
+    var i = 0
+    while i < args.length:
+        if args[i] == "-o" and i + 1 < args.length:
+            output = args[i + 1]
+            i += 1
+        else if file == nothing:
+            file = args[i]
+        i += 1
+    if file == nothing:
+        var command = "c"
+        if building:
+            command = "build"
+        print("Error: tell me which file, like: rove {command} hello.rv") <to: errors>
         system.exit(1)
-    let tried = attempt(fn() = to_c(args[0]))
+    let tried = attempt(fn() = to_c(file))
     match tried:
-        ok(c) => print(c) <end: nothing>
-        err(why) =>
-            if load.failure == nothing:
-                stop(why)
-            print(load.failure) <to: errors>
-            system.exit(1)
+        ok(c) =>
+            if not building:
+                print(c) <end: nothing>
+                return
+            if output == nothing:
+                output = load.join_path(load.folder_of(file), load.stem(file))
+                if not file.contains("/"):
+                    output = load.stem(file)
+            let built = attempt(fn() = cbuild.compile_c(c, output))
+            match built:
+                ok(_) =>
+                    attempt(fn() = files.delete(output + ".c"))
+                    print("Built {output}")
+                err(why) => fail_with(why)
+        err(why) => fail_with(why)
 
 main()

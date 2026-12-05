@@ -1,0 +1,79 @@
+# embed: write embedded.rv, which holds the runtime's C and the standard
+# library written in Rove, so the compiler carries them inside itself
+# and needs no other files to build a program.
+#
+#     rove run selfhost/embed.rv > selfhost/embedded.rv
+#
+# Run it from the top of the repository after library/runtime/rove.c or
+# a file in library/std changes. The Rust compiler does the same job
+# with include_str!.
+
+use files
+
+# `t` as Rove text in quotes, with every character that needs it escaped.
+fn quoted(t):
+    var out = "\""
+    for ch in t:
+        let n = ch.code()
+        if ch == "\\":
+            out += "\\\\"
+        else if ch == "\"":
+            out += "\\\""
+        else if ch == "\{":
+            out += "\\\{"
+        else if ch == "\}":
+            out += "\\\}"
+        else if ch == "\t":
+            out += "\\t"
+        else if n < 32 or n == 127:
+            out += "\\u\{" + hex(n) + "\}"
+        else:
+            out += ch
+    return out + "\""
+
+let HEX = "0123456789abcdef"
+
+fn hex(n):
+    if n < 16:
+        return HEX[n]
+    return hex((n - n % 16) / 16) + HEX[n % 16]
+
+# A file as a list of quoted lines, one to a line of Rove.
+fn lines_of(path, indent):
+    let lines = files.read(path).split("\n")
+    return join(map(lines, fn(l) = indent + quoted(l))) <with: ",\n">
+
+fn main():
+    print("# The runtime's C and the standard library written in Rove, inside the")
+    print("# compiler. Made by embed.rv from library/runtime/rove.c and")
+    print("# library/std/; don't change it by hand. To make it again, from the top")
+    print("# of the repository:")
+    print("#")
+    print("#     rove run selfhost/embed.rv > selfhost/embedded.rv")
+    print("")
+    print("# The runtime, line by line.")
+    print("let RUNTIME_LINES = [")
+    print(lines_of("library/runtime/rove.c", "    "))
+    print("]")
+    print("")
+    print("# Each standard library file, by name, line by line.")
+    print("let STANDARD = \{")
+    var entries = []
+    for name in files.list("library/std"):
+        if name.ends_with(".rv"):
+            let stem = name.slice(0, name.length - 3)
+            entries.add("    {quoted(stem)}: [\n{lines_of("library/std/" + name, "        ")}\n    ]")
+    let all = join(entries) <with: ",\n">
+    print(all)
+    print("\}")
+    print("")
+    print("# The runtime's C.")
+    print("fn runtime() = join(RUNTIME_LINES) <with: \"\\n\">")
+    print("")
+    print("# The text of the standard library `name`, or nothing.")
+    print("fn standard(name):")
+    print("    if not STANDARD.contains(name):")
+    print("        return nothing")
+    print("    return join(STANDARD[name]) <with: \"\\n\">")
+
+main()

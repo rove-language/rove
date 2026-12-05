@@ -1,0 +1,138 @@
+# Turning the C for a program into a program you can run, with the
+# computer's C compiler. The Rove version of the building part of
+# tools/src/compile.rs.
+#
+# The C can end with a C++ part (for `cpp fn` lines), after a marking
+# line. Then the C and the C++ are each compiled on their own and
+# joined by the C++ compiler, which brings the C++ library along.
+
+use files
+use system
+use translate
+
+# The C compiler to use: $ROVE_CC, or the first of cc, clang and gcc.
+fn c_compiler():
+    return compiler("ROVE_CC", ["cc", "clang", "gcc"], "Error: Rove needs a C compiler to turn programs into machine code, and I couldn't find one.\n\n  Fix: install clang or gcc (on macOS: xcode-select --install), or set ROVE_CC to its name.")
+
+# The C++ compiler, for programs with `cpp fn` lines: $ROVE_CXX, or the
+# first of c++, clang++ and g++.
+fn cpp_compiler():
+    return compiler("ROVE_CXX", ["c++", "clang++", "g++"], "Error: this program calls C++ (with cpp fn lines), so it needs a C++ compiler, and I couldn't find one.\n\n  Fix: install clang++ or g++ (on macOS: xcode-select --install), or set ROVE_CXX to its name.")
+
+fn compiler(variable, candidates, missing):
+    let given = system.env(variable)
+    if given != nothing:
+        return given
+    for candidate in candidates:
+        let tried = attempt(fn() = system.run([candidate, "--version"], {}))
+        match tried:
+            ok(result) =>
+                if result["code"] == 0:
+                    return candidate
+            err(_) => nothing
+    stop(missing)
+
+# The C and the C++ bridge of the C for a program: [c, bridge], where
+# bridge is nothing when there are no `cpp fn` lines. The mark only
+# counts on a line of its own.
+fn split_cpp(code):
+    let mark = "\n" + translate.CPP_MARK + "\n"
+    let at = code.find(mark)
+    if at == nothing:
+        return [code, nothing]
+    return [code.slice(0, at + 1), code.slice(at + mark.length - 1, code.length)]
+
+# What `use c` lines asked for, from the marks the translator leaves in
+# the C: [folders to look for headers in, libraries to link].
+fn c_marks(code):
+    var folders = []
+    var links = []
+    for line in code.split("\n"):
+        if line.starts_with("/* rove-include: ") and line.ends_with(" */"):
+            folders.add("-I" + line.slice(17, line.length - 3))
+        else if line.starts_with("/* rove-link: ") and line.ends_with(" */"):
+            let flag = "-l" + line.slice(14, line.length - 3)
+            if not links.contains(flag):
+                links.add(flag)
+    return [folders, links]
+
+fn calls_c(code) = code.contains("\n/* rove-calls-c */\n")
+
+# Run a compiler, or stop with the report for when it fails.
+fn run_compiler(command, code, c_path):
+    let result = system.run(command, {})
+    if result["code"] == 0:
+        return
+    let said = result["errors"]
+    if calls_c(code):
+        var language = "C"
+        var lines = "use c and c fn"
+        if split_cpp(code)[1] != nothing:
+            language = "C or C++"
+            lines = "use c, use cpp, c fn and cpp fn"
+        stop("Error: the {language} compiler couldn't build this program. It calls {language} with {lines},\nso check that the header and library names are right and installed, and that each line\nmatches the function it describes.{c_lines_named(code, said)}\n\nThe compiler said:\n\n{said}")
+    stop("Error: the C compiler couldn't build this program. That's a bug in Rove, not in your code.\nPlease report it, with the program. The C code is in {c_path}.\n\n{said}")
+
+# The `c fn` lines whose functions the C compiler's complaint names.
+fn c_lines_named(code, said):
+    var out = ""
+    for line in code.split("\n"):
+        if not line.starts_with("/* rove-cfn: ") or not line.ends_with(" */"):
+            continue
+        let parts = line.slice(13, line.length - 3).split(" ")
+        if parts.length < 3:
+            continue
+        let name = parts[0]
+        let at = parts[1]
+        let file = join(parts.slice(2, parts.length)) <with: " ">
+        var named = said.contains("rv_c_fn_{name}")
+        for q in ["'", "`", "\u{2018}", "\u{201c}", "\""]:
+            if said.contains(q + name):
+                named = true
+        if named:
+            out += "\n\n  It's about the c fn line for {name}: {file}, line {at}."
+    return out
+
+# The path with its ending changed: app.c for app.
+fn with_ending(path, ending) = path + ending
+
+# Compile the C for a program into a program at `output`, the way
+# `rove build` does: optimized, with the C's own -I and -l marks.
+fn compile_c(code, output):
+    let split = split_cpp(code)
+    let c_code = split[0]
+    let bridge = split[1]
+    let cc = c_compiler()
+    let c_path = with_ending(output, ".c")
+    files.write(c_path, c_code)
+    let marks = c_marks(c_code)
+    let folders = marks[0]
+    let links = marks[1]
+    let flags = ["-O2", "-w", "-std=gnu11", "-ffp-contract=off"]
+    if bridge == nothing:
+        run_compiler([cc] + flags + folders + ["-o", output, c_path] + links + ["-lm", "-lpthread"], c_code, c_path)
+        return
+    # With C++: the C and the bridge each to an object file, then joined.
+    let cxx = cpp_compiler()
+    let c_object = with_ending(output, ".c.o")
+    let cpp_path = with_ending(output, ".bridge.cpp")
+    let cpp_object = with_ending(output, ".bridge.o")
+    files.write(cpp_path, bridge)
+    run_compiler([cc] + flags + ["-c"] + folders + ["-o", c_object, c_path], c_code, c_path)
+    run_compiler([cxx, "-O2", "-w", "-std=c++17", "-c"] + folders + ["-o", cpp_object, cpp_path], code, cpp_path)
+    run_compiler([cxx, "-o", output, c_object, cpp_object] + links + ["-lm", "-lpthread"], code, c_path)
+    for leftover in [c_object, cpp_object, cpp_path]:
+        attempt(fn() = files.delete(leftover))
+
+test "the C++ part starts only at a mark on its own line":
+    let mark = translate.CPP_MARK
+    let code = "int a;\n    \"say {mark}\",\nint b;\n{mark}\nextern \"C\" void f(void) \{\}\n"
+    let split = split_cpp(code)
+    expect split[0] == "int a;\n    \"say {mark}\",\nint b;\n"
+    expect split[1] == "\nextern \"C\" void f(void) \{\}\n"
+    expect split_cpp("int a;\n")[1] == nothing
+
+test "use c marks become compiler flags":
+    let marks = c_marks("/* rove-include: /home/me/app */\n/* rove-link: m */\n/* rove-link: m */\nint x;\n")
+    expect marks[0] == ["-I/home/me/app"]
+    expect marks[1] == ["-lm"]
