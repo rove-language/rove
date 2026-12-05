@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["reader"]
+members = ["reader", "library", "checker"]
 
 [workspace.package]
 edition = "2021"

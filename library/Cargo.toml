@@ -1,0 +1,9 @@
+[package]
+name = "rove-library"
+version = "0.1.0"
+description = "Rove's built-in functions: what they take, their settings, and the C code behind them"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rove_library"

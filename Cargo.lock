@@ -3,5 +3,17 @@
 version = 4
 
 [[package]]
+name = "rove-checker"
+version = "0.1.0"
+dependencies = [
+ "rove-library",
+ "rove-reader",
+]
+
+[[package]]
+name = "rove-library"
+version = "0.1.0"
+
+[[package]]
 name = "rove-reader"
 version = "0.1.0"
