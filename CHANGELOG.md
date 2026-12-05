@@ -60,6 +60,8 @@ change the language.
   that package.
 
 ### Fixed
+- When two names are equally close to a misspelled `use`, the same one
+  is suggested on every computer (folders are read in name order).
 - Sections inside a `test` block work; the compiler used to crash on
   them.
 - A `#` inside a quoted text inside `{ }`, like `"{join(["#1"])}"`, is

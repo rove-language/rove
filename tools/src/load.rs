@@ -221,9 +221,16 @@ pub fn find(name: &str, user: &Path) -> Option<PathBuf> {
 /// "did you mean".
 fn nearby_names(user: &Path) -> Vec<String> {
     let mut names: Vec<String> = rove_library::MODULES.iter().map(|m| m.name.to_string()).collect();
+    // Entries are taken in name order, not the order the disk lists them,
+    // so that when two names are equally close the same one is suggested
+    // on every computer.
+    let entries = |dir: &Path| {
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        paths.sort();
+        paths
+    };
     let stems = |dir: &Path, names: &mut Vec<String>| {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
+        for path in entries(dir) {
             if is_rove_file(&path) && !same_file(&path, user) {
                 names.push(crate::compile::stem(&path));
             }
@@ -232,8 +239,8 @@ fn nearby_names(user: &Path) -> Vec<String> {
     let folder = full_path(&folder_of(user));
     stems(&folder, &mut names);
     for dir in folder.ancestors() {
-        for entry in std::fs::read_dir(dir.join("rove_packages")).into_iter().flatten().flatten() {
-            names.push(entry.file_name().to_string_lossy().into_owned());
+        for path in entries(&dir.join("rove_packages")) {
+            names.extend(path.file_name().map(|n| n.to_string_lossy().into_owned()));
         }
     }
     for dir in env::var_os("ROVE_PATH").iter().flat_map(env::split_paths) {
