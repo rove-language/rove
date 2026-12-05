@@ -17,7 +17,7 @@ agree.
 | 1c. sections | named sections become functions | `reader/src/lower.rs` | `rove-read --lowered` prints the same tree | done |
 | 2. checker | finds mistakes before running | `checker/`, `tools/src/load.rs` | `rove check` gives the same messages | done |
 | 3. C output | tree to C, with the same runtime | `settings/`, `translator/` | `rove c` gives the same C, byte for byte | done |
-| 4. bootstrapping | the compiler compiles itself | | building it twice gives the same C | next |
+| 4. bootstrapping | the compiler compiles itself | | stages 1, 2 and 3 write the same C as the Rust compiler | done |
 
 ## The files
 
@@ -37,7 +37,11 @@ agree.
 | `translate.rv` | turns checked programs into one C file, runtime included |
 | `read.rv` | the `read` program, the Rove twin of `rove-read` |
 | `check.rv` | the `check` program, the Rove twin of `rove check` |
-| `compile.rv` | the `compile` program, the Rove twin of `rove c`: prints a program's C |
+| `compile.rv` | the `compile` program, the Rove twin of `rove c` and `rove build`: prints a program's C, or builds it |
+| `cbuild.rv` | hands the C to the computer's C compiler, with the same flags as `rove build` |
+| `embedded.rv` | the runtime's C and the standard library written in Rove, inside the compiler; made by `embed.rv`, never by hand |
+| `embed.rv` | makes `embedded.rv` from `library/runtime/rove.c` and `library/std/` |
+| `bootstrap.rv` | the compiler builds itself, three times over, and checks every stage writes the same C |
 | `compare.rv` | runs both readers on many files and lists any that differ |
 | `samples/` | small programs, most with a mistake in them, to compare the error reports: `tokens/` for the tokenizer, `parser/` for the parser, `lower/` for sections, `checker/` for the checker (taken from the Rust parser's and checker's tests, plus one for every other message) |
 
@@ -57,6 +61,8 @@ target/release/rove run selfhost/compare.rv --check examples selfhost
 target/release/rove build selfhost/compile.rv -o target/selfhost-c
 target/selfhost-c examples/hello.rv > hello.c
 target/release/rove run selfhost/compare.rv --c examples selfhost
+target/selfhost-c build examples/hello.rv -o hello
+target/release/rove run selfhost/bootstrap.rv
 target/release/rove test selfhost/show.rv
 ```
 
@@ -108,3 +114,23 @@ the fix is clear.
   part, because the C holds every line of the program for its reports.
   `translate.rv` has that line in it. **Fixed** in the Rust compiler: the
   mark only counts on a line of its own.
+- **Putting a file inside a program.** The Rust compiler carries the
+  runtime with `include_str!`. Rove has no way to put a file's text into
+  a program when it's built, so `embed.rv` writes the runtime and the
+  standard library out as Rove code, in `embedded.rv`. It must be made
+  again when they change; `compare.rv --c` notices if it wasn't, since
+  the C would differ. (Noted.)
+- **Building big programs takes a while.** The compiler's own C is 3.4
+  MB, and the C compiler takes about half a minute on it at `-O2`.
+  (Noted.)
+
+## Bootstrapping
+
+`bootstrap.rv` does it in three stages. The Rust compiler builds
+`compile.rv` (stage 1). Stage 1 builds `compile.rv` again (stage 2), a
+Rove compiler made by a Rove compiler. Stage 2 builds it once more
+(stage 3). Each stage then writes the C for `compile.rv`, and all three
+are the same, byte for byte, as the Rust compiler's. Building the
+compiler with itself changes nothing, so from here on Rove can be built
+without Rust: keep a stage 1 (or just its C file) and it builds the
+rest.

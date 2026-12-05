@@ -1,0 +1,61 @@
+# bootstrap: the Rove compiler written in Rove builds itself.
+#
+#     rove run selfhost/bootstrap.rv
+#
+# Run it from the top of the repository. The steps:
+#
+# 1. The Rust compiler builds compile.rv: that is stage 1.
+# 2. Stage 1 builds compile.rv again: that is stage 2, a Rove compiler
+#    made by a Rove compiler.
+# 3. Stage 2 builds compile.rv once more: stage 3.
+# 4. Each of the three writes the C for compile.rv. All three must be
+#    exactly the same, and the same as the Rust compiler's.
+#
+# If stage 2 and stage 3 write the same C as each other, the compiler
+# has reached a fixed point: building it with itself changes nothing.
+# Then the Rust compiler is no longer needed to build Rove.
+
+use files
+use system
+
+let SOURCE = "selfhost/compile.rv"
+
+fn run(command):
+    print("  $ " + join(command) <with: " ">)
+    let result = system.run(command, {})
+    if result["code"] != 0:
+        print(result["output"])
+        print(result["errors"]) <to: errors>
+        print("Stopped: that step failed.") <to: errors>
+        system.exit(1)
+    return result["output"]
+
+fn main():
+    let rove = system.env("ROVE")
+    var rust = "target/release/rove"
+    if rove != nothing:
+        rust = rove
+    print("1. The Rust compiler builds stage 1")
+    run([rust, "build", SOURCE, "-o", "target/stage1"])
+    print("2. Stage 1 builds stage 2")
+    run(["target/stage1", "build", SOURCE, "-o", "target/stage2"])
+    print("3. Stage 2 builds stage 3")
+    run(["target/stage2", "build", SOURCE, "-o", "target/stage3"])
+    print("4. Each writes the C for {SOURCE}")
+    let from_rust = run([rust, "c", SOURCE])
+    var all_same = true
+    for stage in ["target/stage1", "target/stage2", "target/stage3"]:
+        let c = run([stage, SOURCE])
+        if c == from_rust:
+            print("     the same as the Rust compiler's ({c.length} characters)")
+        else:
+            print("     DIFFERENT from the Rust compiler's")
+            all_same = false
+    if not all_same:
+        print("Stopped: the stages don't agree.") <to: errors>
+        system.exit(1)
+    print("")
+    print("All three stages write the same C as the Rust compiler: the Rove")
+    print("compiler builds itself.")
+
+main()

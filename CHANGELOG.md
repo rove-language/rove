@@ -10,7 +10,9 @@ change the language.
 - `selfhost/`: the start of a Rove compiler written in Rove. Its tokenizer
   and parser read every Rove file exactly like the Rust ones, and its
   checker finds the same mistakes as `rove check`, word for word, and
-  it writes the same C as `rove c`, byte for byte.
+  it writes the same C as `rove c`, byte for byte. It builds itself:
+  `selfhost/bootstrap.rv` builds it with itself twice, and every stage
+  writes the same C.
 - `files.full_path(path)`: the full path of a file or folder, with links
   followed, or `nothing` if it isn't there.
 - Programs for web browsers: `rove build app.rv --web` makes a folder for
