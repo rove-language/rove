@@ -1,0 +1,2 @@
+for import in [1, 2]:
+    print(import)

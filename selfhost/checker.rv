@@ -890,7 +890,21 @@ fn block_in_scope(statements):
     for f in later:
         function_body(f)
 
+# Words kept for parts of Rove that are planned but not built, so that
+# adding them later can't break a program that used one as a name.
+fn saved_for_later(name):
+    match name:
+        "spawn" | "await" => return "tasks that run at the same time"
+        "import" => return "reading C headers and Python libraries directly"
+        _ => return nothing
+
+fn not_saved_for_later(name):
+    let saved = saved_for_later(name.text)
+    if saved != nothing:
+        fail_with_fix("\"{name.text}\" is saved for a part of Rove that's still to come ({saved}), so it can't be a name.", name.span, "pick a different name, like my_{name.text}")
+
 fn define(name, entry):
+    not_saved_for_later(name)
     if depth() == 1 and use_lines.contains(name.text):
         let line = use_lines[name.text]
         if entry.made_with == "module":
@@ -937,6 +951,7 @@ fn statement(stmt):
             if reassigned.contains(stmt.name.text):
                 item_ty = "unknown"
             loop_depth += 1
+            not_saved_for_later(stmt.name)
             block(stmt.body, [[stmt.name.text, value_entry("var", item_ty)]])
             loop_depth -= 1
         "While" =>

@@ -1,0 +1,5 @@
+# spawn and await are kept for tasks that run at the same time, which
+# aren't built yet, so a program can't use them as names today and
+# won't break when they arrive.
+let await = 3
+print(await)

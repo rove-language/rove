@@ -84,6 +84,7 @@ impl Checker {
     }
 
     pub(super) fn define(&mut self, name: &Name, entry: Entry) -> CheckResult<()> {
+        not_saved_for_later(name)?;
         if let Some(line) = self.use_lines.get(&name.text).filter(|_| self.scopes.depth() == 1) {
             let message = if matches!(entry.made_with, MadeWith::Module) {
                 format!("{} is already used, on line {line}.", name.text)
@@ -167,6 +168,7 @@ impl Checker {
                     _ => Ty::Unknown,
                 };
                 let item_ty = if self.reassigned.contains(&name.text) { Ty::Unknown } else { item_ty };
+                not_saved_for_later(name)?;
                 self.loop_depth += 1;
                 let name_text = name.text.clone();
                 let result = self.block(
@@ -600,5 +602,29 @@ impl Checker {
             format!("this case can never fit: the value being matched is {}, but this is {}.", subject, ty),
             pattern.span,
         ))
+    }
+}
+
+fn not_saved_for_later(name: &Name) -> CheckResult<()> {
+    match saved_for_later(&name.text) {
+        Some(what) => Err(error(
+            format!(
+                "\"{}\" is saved for a part of Rove that's still to come ({what}), so it can't be a name.",
+                name.text
+            ),
+            name.span,
+        )
+        .with_fix(format!("pick a different name, like my_{}", name.text))),
+        None => Ok(()),
+    }
+}
+
+/// Words kept for parts of Rove that are planned but not built, so that
+/// adding them later can't break a program that used one as a name.
+fn saved_for_later(name: &str) -> Option<&'static str> {
+    match name {
+        "spawn" | "await" => Some("tasks that run at the same time"),
+        "import" => Some("reading C headers and Python libraries directly"),
+        _ => None,
     }
 }

@@ -11,8 +11,14 @@ use std::path::{Path, PathBuf};
 use rove_checker::{check_with, Import, Imports};
 use rove_reader::read;
 
-const CHECKER_ERRORS: [&str; 5] =
-    ["let_cannot_change.rv", "name_typo.rv", "setting_typo.rv", "text_plus_number.rv", "unknown_setting.rv"];
+const CHECKER_ERRORS: [&str; 6] = [
+    "let_cannot_change.rv",
+    "name_typo.rv",
+    "saved_name.rv",
+    "setting_typo.rv",
+    "text_plus_number.rv",
+    "unknown_setting.rv",
+];
 const READER_ERRORS: [&str; 1] = ["missing_colon.rv"];
 /// Programs that use libraries written in Rove, which need the whole
 /// loader: `rove test examples` checks them.

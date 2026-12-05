@@ -1,0 +1,7 @@
+Error: "await" is saved for a part of Rove that's still to come (tasks that run at the same time), so it can't be a name.
+  --> saved_name.rv, line 4
+   |
+ 4 | let await = 3
+   |     ^^^^^
+
+  Fix: pick a different name, like my_await
