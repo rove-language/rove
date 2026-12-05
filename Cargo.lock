@@ -17,3 +17,12 @@ version = "0.1.0"
 [[package]]
 name = "rove-reader"
 version = "0.1.0"
+
+[[package]]
+name = "rove-settings"
+version = "0.1.0"
+dependencies = [
+ "rove-checker",
+ "rove-library",
+ "rove-reader",
+]
