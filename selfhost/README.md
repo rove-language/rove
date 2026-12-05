@@ -16,8 +16,8 @@ agree.
 | 1b. parser | tokens to a syntax tree | `reader/src/parser/`, `show.rs` | `rove-read` prints the same tree | done |
 | 1c. sections | named sections become functions | `reader/src/lower.rs` | `rove-read --lowered` prints the same tree | done |
 | 2. checker | finds mistakes before running | `checker/`, `tools/src/load.rs` | `rove check` gives the same messages | done |
-| 3. C output | tree to C, with the same runtime | `translator/` | every example prints its `.out` | next |
-| 4. bootstrapping | the compiler compiles itself | | building it twice gives the same C | |
+| 3. C output | tree to C, with the same runtime | `settings/`, `translator/` | `rove c` gives the same C, byte for byte | done |
+| 4. bootstrapping | the compiler compiles itself | | building it twice gives the same C | next |
 
 ## The files
 
@@ -31,8 +31,13 @@ agree.
 | `catalog.rv` | every built-in, its settings and the methods on values; made from `library/src/catalog.rs` by `library/examples/catalog_rv.rs`, never by hand |
 | `checker.rv` | finds mistakes in a tree before it runs: unknown names, wrong settings, `let` values changed, calls with the wrong arguments, and the rest of what `rove check` reports |
 | `load.rv` | reads a file and every module it uses, in order, and checks each one; finds libraries the way `rove` does |
+| `settings.rv` | works out the settings of every call: from its tag, a `using` line, or the default |
+| `captures.rv` | finds the variables a function written inside another one uses, which then live in heap cells |
+| `ccode.rv` | small helpers for writing C: quoted text, safe names, indented lines |
+| `translate.rv` | turns checked programs into one C file, runtime included |
 | `read.rv` | the `read` program, the Rove twin of `rove-read` |
 | `check.rv` | the `check` program, the Rove twin of `rove check` |
+| `compile.rv` | the `compile` program, the Rove twin of `rove c`: prints a program's C |
 | `compare.rv` | runs both readers on many files and lists any that differ |
 | `samples/` | small programs, most with a mistake in them, to compare the error reports: `tokens/` for the tokenizer, `parser/` for the parser, `lower/` for sections, `checker/` for the checker (taken from the Rust parser's and checker's tests, plus one for every other message) |
 
@@ -49,6 +54,9 @@ target/release/rove run selfhost/compare.rv examples selfhost
 target/release/rove run selfhost/compare.rv --tokens examples selfhost
 target/release/rove build selfhost/check.rv -o target/selfhost-check
 target/release/rove run selfhost/compare.rv --check examples selfhost
+target/release/rove build selfhost/compile.rv -o target/selfhost-c
+target/selfhost-c examples/hello.rv > hello.c
+target/release/rove run selfhost/compare.rv --c examples selfhost
 target/release/rove test selfhost/show.rv
 ```
 
@@ -82,3 +90,21 @@ the fix is clear.
 - **Sections inside tests.** The Rust compiler crashed on a named
   section written inside a `test` block. **Fixed** in both, found while
   comparing the checkers.
+- **Showing a decimal with all its digits.** `text(3.141592653589793)`
+  gives `3.1415926536`, so Rove can't write a decimal exactly the way
+  the C needs it. The catalog now carries each library constant written
+  out as well (`math.pi` as `"3.141592653589793"`), and decimals in a
+  program keep the digits they were written with. (Noted.)
+- **A tag inside \{ \} in text.** In `"\{join(xs) <with: ", ">\}"` the
+  tag belongs to the slot, as a format setting, not to `join`. The
+  checker says so, but it's easy to write. Such values are worked out
+  on a line of their own first. (Noted.)
+- **Names that are taken.** A function can't be called `take` or
+  `expect` (one is a built-in, the other a keyword), so the C helpers
+  use `take_text` and `expect_statement`. The checker's messages made
+  that quick to fix. (Noted, nothing to change.)
+- **The C++ mark in a program's own code.** `rove build` cut the C in
+  two where the program's code mentioned the line that starts the C++
+  part, because the C holds every line of the program for its reports.
+  `translate.rv` has that line in it. **Fixed** in the Rust compiler: the
+  mark only counts on a line of its own.

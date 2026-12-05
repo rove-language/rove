@@ -1,0 +1,1668 @@
+# The translator: turns a checked Rove program into one C file.
+#
+# The Rove version of translator/src/ (lib.rs, blocks.rs, expressions.rs,
+# calls.rs, functions.rs and cpp.rs). It writes exactly the same C.
+#
+# The C file is the runtime (library/runtime/rove.c) followed by the
+# program. Every Rove value is an `RV`, every Rove function becomes a C
+# function, and every built-in call becomes a direct call into the
+# runtime with its settings already worked out. A tag like
+# <order: high_first> turns into a plain `1` argument: it costs nothing
+# while the program runs.
+#
+# How names become C:
+#
+# - A `let`/`var` at the top of the file is a C global, g_name.
+# - A function at the top of the file is a C function, fn_name, plus a
+#   global g_name holding it as a value. Calls to it by name go straight
+#   to the C function.
+# - Anything else is a C local, v_name_N, unless a function written
+#   inside captures it; then it lives in a heap cell, c_name_N, and the
+#   inner function gets a pointer to it (see captures.rv).
+#
+# The translator expects a program that passed the checker; it doesn't
+# report mistakes itself.
+
+use problems
+use parser
+use show
+use checker
+use catalog
+use settings
+use captures
+use ccode
+
+# One .rv file to translate: the program itself, or a library it uses.
+# `module` is the library's name, or "" for the program itself; `uses`
+# maps each library written in Rove it uses to its place in the list.
+type Unit:
+    program: list
+    checked
+    resolved
+    filename: text
+    source: text
+    module: text
+    uses: dict
+
+# One file's share of the C program.
+type Part:
+    # `#include` lines and declarations for the C functions it calls.
+    c_lines: text
+    declarations: text
+    prototypes: text
+    functions: text
+    # Sets up its text and globals.
+    start: text
+    # Its top-level code, cut into pieces: C compilers slow right down on
+    # one very long function.
+    chunks: list
+    # `use cpp` headers, and the C++ bridge function for each `cpp fn`.
+    cpp_headers: list
+    cpp_bridges: text
+
+# About how many lines of C go in each piece of top-level code.
+let CHUNK_LINES = 400
+
+# Where a name's value lives in C. `kind` is:
+#   "global"    a C global (top-level let/var): `code`
+#   "local"     a C local: `code`
+#   "cell"      a heap cell, pointed to by the C local `code`
+#   "topfn"     a top-level function: the C function `code`, and the
+#               global `value` holding it
+#   "settings"  a function's settings: the function `owner`, and `code`,
+#               a cell holding them as a list if an inner function
+#               captures them (or nothing)
+type Storage:
+    kind: text
+    code = nothing
+    value = nothing
+    owner = nothing
+
+type Binding:
+    name: text
+    # How many functions deep it was declared (0 is the top of the file).
+    depth: number
+    storage
+
+# The function being written: the cells it was handed, in the order
+# self->cells holds them, and for a named section the C name of its
+# timing record.
+type Context:
+    captures: list
+    section
+
+# A C expression, and how careful we must be about when it's worked out.
+# `constant` can be worked out at any time; `simple` reads a variable or
+# is a constant, and does nothing else.
+type CExpr:
+    code: text
+    constant: bool
+    simple: bool
+
+fn constant(c) = CExpr(c, true, true)
+fn simple(c) = CExpr(c, false, true)
+fn complex(c) = CExpr(c, false, false)
+
+fn key(at) = checker.key(at)
+
+# ---- The file being written ----
+
+var checked = nothing
+var resolved = nothing
+var caps = nothing
+# Put in front of this file's C names: "" for the program, "robot__"
+# for the robot library.
+var tag = ""
+# Every file's tag, by its place in the list.
+var tags = []
+var file_id = 0
+var filename = ""
+var uses = {}
+# Libraries that come with Rove, like math, that this file uses.
+var builtin_uses = []
+# Text literals, made once when the program starts.
+var literals = []
+var literal_index = {}
+var globals = []
+# Built-ins used as values, like map(xs, text): [C name, how it's made].
+var builtin_values = []
+var prototypes = []
+var functions = []
+# The C for each `type`: forward declarations, then definitions.
+var type_forward = []
+var type_defs = []
+var scopes = []
+var bindings = {}
+var contexts = []
+var counter = 0
+
+# Translate a program and its libraries into one C file. `units` are in
+# the order their top-level code runs: every library before the files
+# that use it, and the program itself last. `runtime` is the runtime's C.
+fn translate_all(units, runtime):
+    # Each file's C names start with its own tag, so they never clash.
+    # Two libraries in different folders can share a name, so a number is
+    # added when a tag is taken.
+    var all_tags = []
+    for u in units:
+        if u.module == "":
+            all_tags.add("")
+        else:
+            let base = ccode.ident(u.module)
+            var t = "{base}__"
+            var n = 2
+            while all_tags.contains(t):
+                t = "{base}{n}__"
+                n += 1
+            all_tags.add(t)
+    var parts = []
+    var i = 0
+    while i < units.length:
+        let unit = units[i]
+        checked = unit.checked
+        resolved = unit.resolved
+        caps = captures.find(unit.program, unit.resolved)
+        tag = all_tags[i]
+        tags = all_tags
+        file_id = i
+        filename = unit.filename
+        uses = unit.uses
+        builtin_uses = []
+        for stmt in unit.program:
+            if kind(stmt) == "Use" and not unit.uses.contains(stmt.module.text):
+                builtin_uses.add(stmt.module.text)
+        literals = []
+        literal_index = {}
+        globals = []
+        builtin_values = []
+        prototypes = []
+        functions = []
+        type_forward = []
+        type_defs = []
+        scopes = []
+        bindings = {}
+        contexts = [Context([], nothing)]
+        counter = 0
+        let chunks = top_block(unit.program)
+        parts.add(finish(chunks))
+        i += 1
+    return assemble(units, all_tags, parts, runtime)
+
+# RW(file, line, col, len): where an error should point.
+fn rw(at) = rw_len(at, at.len)
+
+fn rw_len(at, len) = "RW({file_id}, {at.line}, {at.col}, {len})"
+
+fn depth() = contexts.length - 1
+
+fn fresh(stem):
+    counter += 1
+    return "{stem}{tag}{counter}"
+
+fn literal(t):
+    var index = literal_index.get(t, nothing)
+    if index == nothing:
+        literals.add(t)
+        index = literals.length - 1
+        literal_index[t] = index
+    return "L{tag}[{index}]"
+
+# ---- Names ----
+
+fn bind(name, decl, storage):
+    bindings[decl] = Binding(name, depth(), storage)
+    scopes[-1][name] = decl
+
+fn lookup(name):
+    var i = scopes.length - 1
+    while i >= 0:
+        if scopes[i].contains(name):
+            return scopes[i][name]
+        i -= 1
+    return nothing
+
+# The C lvalue for a declaration, as seen from the current function.
+fn place(decl):
+    let b = bindings[decl]
+    let s = b.storage
+    if s.kind == "global":
+        return s.code
+    if s.kind == "topfn":
+        return s.value
+    if b.depth < depth():
+        return "(*self->cells[{capture_index(decl)}])"
+    if s.kind == "local":
+        return s.code
+    if s.kind == "cell":
+        return "(*{s.code})"
+    stop("translator bug: settings are read with a field, like settings.style")
+
+fn capture_index(decl):
+    let list = contexts[-1].captures
+    var i = 0
+    while i < list.length:
+        if list[i] == decl:
+            return i
+        i += 1
+    stop("translator bug: {bindings[decl].name} is used here but wasn't captured")
+
+# Reading a name. Values that may not have been made yet (a global read
+# from inside a function, or a captured variable) are checked.
+fn read_name(name, at):
+    let decl = lookup(name)
+    if decl == nothing:
+        return constant(builtin_value(name))
+    let p = place(decl)
+    let b = bindings[decl]
+    var may_be_unset = b.depth < depth()
+    if b.storage.kind == "global":
+        may_be_unset = depth() > 0
+    else if b.storage.kind == "topfn":
+        may_be_unset = false
+    var read = p
+    if may_be_unset:
+        read = "rv_read({p}, {ccode.string(name)}, {rw(at)})"
+    if caps.appended.contains(decl):
+        # Text that grows in place must not grow under anyone else.
+        return simple("rv_shared({read})")
+    return simple(read)
+
+fn has_builtin_value(v):
+    for pair in builtin_values:
+        if pair[0] == v:
+            return true
+    return false
+
+fn builtin_value(name):
+    let b = catalog.builtin(name)
+    if b == nothing:
+        stop("translator bug: \"{name}\" isn't a name or a built-in")
+    let v = "B_{tag}{b.name}"
+    if not has_builtin_value(v):
+        var most = catalog.max_args(b)
+        if most == nothing:
+            most = -1
+        let init = "rv_builtin(rvb_{b.name}, {ccode.string(b.name)}, {ccode.string(catalog.param_names(b))}, {most}, {catalog.required_args(b)})"
+        builtin_values.add([v, init])
+    return v
+
+# The pointer to a captured variable's cell, as seen from here, to hand
+# to a function being made here.
+fn cell_pointer(decl):
+    let b = bindings[decl]
+    if b.depth < depth():
+        return "self->cells[{capture_index(decl)}]"
+    if b.storage.kind == "cell":
+        return b.storage.code
+    if b.storage.kind == "settings" and b.storage.code != nothing:
+        return b.storage.code
+    stop("translator bug: {b.name} is captured but not stored in a cell")
+
+# ---- This file's part ----
+
+# Keys "LINE:COL" in the order of the places they name.
+fn sorted_keys(d):
+    var pairs = []
+    for k in d:
+        let bits = k.split(":")
+        pairs.add([number(bits[0]), number(bits[1]), k])
+    sort(pairs) <by: fn(p) = p[0] * 1000000 + p[1]>
+    return map(pairs, fn(p) = p[2])
+
+fn finish(chunks):
+    var declarations = "static RV L{tag}[{max([literals.length, 1])}];\n"
+    for l in type_forward + type_defs:
+        declarations += l + "\n"
+    for pair in builtin_values:
+        declarations += "static RV {pair[0]};\n"
+    for g in globals:
+        declarations += g + "\n"
+
+    # `use c` and `c fn` lines. Without a header, each C function gets a
+    # declaration made from its `c fn` line.
+    var c_lines = ""
+    var cpp_headers = []
+    for c_use in checked.c_uses:
+        if c_use.header != nothing:
+            if c_use.cpp:
+                cpp_headers.add(c_use.header)
+            else:
+                c_lines += "#include \"{c_use.header}\"\n"
+        for library in c_use.links:
+            c_lines += "/* rove-link: {library} */\n"
+    # Where each c fn line is, for reports when the C compiler objects.
+    let order = sorted_keys(checked.c_functions)
+    for k in order:
+        let f = checked.c_functions[k]
+        c_lines += "/* rove-cfn: {f.name} {k.split(":")[0]} {filename} */\n"
+    # A cpp fn is called through its bridge, declared here for C.
+    var cpp_bridges = ""
+    for k in order:
+        let f = checked.c_functions[k]
+        if f.cpp:
+            let name = bridge_name(tag, f.rove_name)
+            let returns = c_type(returns_of(f))
+            c_lines += "extern {returns} {name}({cpp_params(f)});\n"
+            cpp_bridges += bridge(f, name) + "\n"
+    if not has_c_header():
+        for k in order:
+            let f = checked.c_functions[k]
+            if not f.cpp:
+                var params = join(map(f.params, fn(p) = c_type(p[1]))) <with: ", ">
+                if params == "":
+                    params = "void"
+                let returns = c_type(returns_of(f))
+                c_lines += "extern {returns} {c_function_name(f)}({params}) RV_C_SYMBOL({f.name});\n"
+
+    var start = ""
+    # The garbage collector looks through these for values in use.
+    start += "    rv_add_root(L{tag}, sizeof L{tag});\n"
+    for pair in builtin_values:
+        start += "    rv_add_root(&{pair[0]}, sizeof(RV));\n"
+    for g in globals:
+        let name = g.slice(10, g.length - 1)
+        start += "    rv_add_root(&{name}, sizeof(RV));\n"
+    var i = 0
+    while i < literals.length:
+        let t = literals[i]
+        start += "    L{tag}[{i}] = rv_text_n({ccode.string(t)}, {ccode.byte_length(t)});\n"
+        i += 1
+    for pair in builtin_values:
+        start += "    {pair[0]} = {pair[1]};\n"
+
+    let protos = join(map(prototypes, fn(p) = p + "\n")) <with: "">
+    return Part(c_lines, declarations, protos, join(functions) <with: "\n">, start, chunks, cpp_headers, cpp_bridges)
+
+fn returns_of(f):
+    if f.returns == nothing:
+        return "void"
+    return f.returns
+
+fn assemble(units, all_tags, parts, runtime):
+    var out = [runtime, "\n/* ================================================== the program */\n\n"]
+    var files = []
+    var i = 0
+    while i < units.length:
+        let unit = units[i]
+        let lines = map(unit.source.split("\n"), ccode.string)
+        let joined = join(lines) <with: ",\n    ">
+        out.add("static const char *const rv_lines{i}[] = \{\n    {joined},\n\};\n")
+        files.add("\{{ccode.string(unit.filename)}, rv_lines{i}, {lines.length}\}")
+        i += 1
+    let all_files = join(files) <with: ", ">
+    out.add("static const RvFile rv_all_files[] = \{{all_files}\};\n\n")
+
+    # The rove command reads this mark to word its reports.
+    var calls_c = false
+    for part in parts:
+        if part.c_lines != "":
+            calls_c = true
+    if calls_c:
+        out.add("/* rove-calls-c */\n")
+    for part in parts:
+        out.add(part.c_lines)
+    for part in parts:
+        out.add(part.declarations)
+    out.add("\n")
+    for part in parts:
+        out.add(part.prototypes)
+    out.add("\n")
+    for part in parts:
+        out.add(part.functions)
+        out.add("\n")
+    i = 0
+    while i < parts.length:
+        let part = parts[i]
+        let t = all_tags[i]
+        var start = part.start
+        var long = ""
+        if part.chunks.length > 1:
+            long = "RV_LONG_TOP "
+        var j = 0
+        while j < part.chunks.length:
+            out.add("{long}static void start_{t}part{j}(void) \{\n{part.chunks[j]}\}\n\n")
+            start += "    start_{t}part{j}();\n"
+            j += 1
+        out.add("static void start_{t}(void) \{\n{start}\}\n\n")
+        i += 1
+    out.add("static void rove_main(void) \{\n")
+    for t in all_tags:
+        out.add("    start_{t}();\n")
+    out.add("\}\n\n")
+    # On a board the Arduino sketch has main, and starts the program from
+    # its setup().
+    let n = units.length
+    out.add("#ifndef RV_BOARD\nint main(int argc, char **argv) \{\n    rv_setup(rv_all_files, {n}, argc, argv);\n    return rv_run(rove_main);\n\}\n#else\nvoid rove_board_start(void) \{\n    rv_setup(rv_all_files, {n}, 0, NULL);\n    rv_run(rove_main);\n\}\n#endif\n")
+    # Built for a web browser, the page starts the program instead.
+    out.add("#ifdef RV_WEB\nRV_WEB_EXPORT(\"rove_start\") void rove_start(void) \{ rv_web_start(rv_all_files, {n}, rove_main); \}\n#endif\n")
+    # The C++ bridge for `cpp fn` lines, after its mark: the rove command
+    # cuts it off and compiles it as C++.
+    var any_cpp = false
+    for part in parts:
+        if part.cpp_bridges != "" or part.cpp_headers.length > 0:
+            any_cpp = true
+    if any_cpp:
+        var headers = []
+        for part in parts:
+            for h in part.cpp_headers:
+                if not headers.contains(h):
+                    headers.add(h)
+        out.add("\n{CPP_MARK}\n")
+        out.add(prelude(headers))
+        for part in parts:
+            out.add(part.cpp_bridges)
+    return join(out) <with: "">
+
+# The C spelling of a type from a `c fn` line.
+fn c_type(t):
+    match t:
+        "int" => return "int"
+        "long" => return "long"
+        "int64" => return "int64_t"
+        "uint" => return "unsigned"
+        "uint8" => return "uint8_t"
+        "double" => return "double"
+        "float" => return "float"
+        "bool" => return "bool"
+        "text" => return "const char *"
+        "pointer" => return "void *"
+        _ => return "void"
+
+# Values made right where they're written, so no one else holds them.
+# (A list or dictionary written out is new too, but its parts may not be.)
+fn certainly_new(e):
+    match kind(e):
+        "Whole" | "Decimal" | "Text" | "TextWithSlots" | "Bool" | "NothingValue" | "Binary" | "Unary" | "Lambda" => return true
+        _ => return false
+
+# ---- Blocks and statements (blocks.rs) ----
+
+# The file's top-level code, as pieces that run one after another.
+# Top-level names are C globals and each statement keeps its own C
+# locals inside braces, so the code can be cut between statements.
+fn top_block(statements):
+    var chunks = []
+    var out = ccode.code(1)
+    scopes.add({})
+    var fns = []
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            let id = ccode.ident(stmt.name.text)
+            globals.add("static RV g_{tag}{id};")
+            bind(stmt.name.text, key(stmt.name.span), Storage("topfn", "fn_{tag}{id}", "g_{tag}{id}"))
+            fns.add(stmt)
+    for f in fns:
+        let id = ccode.ident(f.name.text)
+        let make = make_function_value(f, "fn_{tag}{id}", key(f.name.span))
+        ccode.line(out, "g_{tag}{id} = {make};")
+    for stmt in statements:
+        statement(stmt, out, {})
+        if out.newlines >= CHUNK_LINES:
+            chunks.add(ccode.take_text(out))
+    if out.lines.length > 0:
+        chunks.add(ccode.take_text(out))
+    for f in fns:
+        function(f, "fn_{tag}{ccode.ident(f.name.text)}")
+    for stmt in statements:
+        if kind(stmt) == "TypeDecl":
+            type_decl(stmt)
+    scopes.pop()
+    return chunks
+
+fn field_kind_c(label):
+    var k = "any"
+    if label != nothing:
+        k = label.text
+    match k:
+        "number" => return "\{RVK_NUMBER, NULL\}"
+        "text" => return "\{RVK_TEXT, NULL\}"
+        "bool" => return "\{RVK_BOOL, NULL\}"
+        "list" => return "\{RVK_LIST, NULL\}"
+        "dict" => return "\{RVK_DICT, NULL\}"
+        "function" => return "\{RVK_FUNCTION, NULL\}"
+        "any" => return "\{RVK_ANY, NULL\}"
+        _ => return "\{RVK_TYPE, &T_{tag}{ccode.ident(k)}\}"
+
+# A `type`: its description for the runtime, and the function that
+# fills in defaults for fields that weren't given.
+fn type_decl(decl):
+    let id = "{tag}{ccode.ident(decl.name.text)}"
+    let n = decl.fields.length
+    type_forward.add("static RvType T_{id};")
+    var names = "NULL"
+    var kinds = "\{RVK_ANY, NULL\}"
+    if n > 0:
+        names = join(map(decl.fields, fn(f) = ccode.string(f.name.text))) <with: ", ">
+        kinds = join(map(decl.fields, fn(f) = field_kind_c(f.kind))) <with: ", ">
+    let described = checker.described(decl.name.text)
+    type_defs.add("static const char *const TF_{id}[] = \{{names}\};\nstatic const RvFieldKind TK_{id}[] = \{{kinds}\};\nstatic RvType T_{id} = \{{ccode.string(decl.name.text)}, {ccode.string(described)}, {n}, TF_{id}, TK_{id}\};")
+    var body = ccode.code(1)
+    ccode.line(body, "RV f[{max([n, 1])}];")
+    # A default can use the fields above it.
+    scopes.add({})
+    var i = 0
+    while i < n:
+        let field = decl.fields[i]
+        var default = "rv_nothing()"
+        if field.default != nothing:
+            default = expr(field.default).code
+        ccode.line(body, "f[{i}] = argv[{i}].kind == RV_UNSET ? {default} : argv[{i}];")
+        let decl_id = key(field.name.span)
+        if caps.captured.contains(decl_id):
+            let cell = fresh("c_field_")
+            ccode.line(body, "RV *{cell} = rv_cell(f[{i}]);")
+            bind(field.name.text, decl_id, Storage("cell", cell))
+        else:
+            bind(field.name.text, decl_id, Storage("local", "f[{i}]"))
+        i += 1
+    scopes.pop()
+    ccode.line(body, "return rv_record_new(&T_{id}, f, w);")
+    let signature = "static RV make_{id}(RV *argv, RvWhere w)"
+    prototypes.add("{signature};")
+    functions.add("/* type {decl.name.text} */\n{signature} \{\n{ccode.text_of(body)}\}\n")
+
+# A block in a new scope.
+fn block(statements, out):
+    scopes.add({})
+    block_in_scope(statements, out)
+    scopes.pop()
+
+fn block_in_scope(statements, out):
+    # Captured variables get their cells first, so functions made in this
+    # block can hold on to them even if they're given values later.
+    var early = {}
+    for stmt in statements:
+        if kind(stmt) == "Let":
+            let decl = key(stmt.name.span)
+            if caps.captured.contains(decl):
+                let cell = fresh("c_{ccode.ident(stmt.name.text)}_")
+                ccode.line(out, "RV *{cell} = rv_cell(rv_unset());")
+                bindings[decl] = Binding(stmt.name.text, depth(), Storage("cell", cell))
+                early[decl] = cell
+
+    # Functions can be called above where they're written.
+    var fns = []
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            let decl = key(stmt.name.span)
+            let id = ccode.ident(stmt.name.text)
+            var storage = nothing
+            if caps.captured.contains(decl):
+                let cell = fresh("c_{id}_")
+                ccode.line(out, "RV *{cell} = rv_cell(rv_unset());")
+                storage = Storage("cell", cell)
+            else:
+                let local = fresh("v_{id}_")
+                ccode.line(out, "RV {local};")
+                storage = Storage("local", local)
+            bind(stmt.name.text, decl, storage)
+            fns.add([stmt, fresh("fn_{id}_")])
+    for pair in fns:
+        let f = pair[0]
+        let make = make_function_value(f, pair[1], key(f.name.span))
+        ccode.line(out, "{place(key(f.name.span))} = {make};")
+
+    for stmt in statements:
+        statement(stmt, out, early)
+    for pair in fns:
+        function(pair[0], pair[1])
+
+fn statement(stmt, out, early):
+    match kind(stmt):
+        "Let" => let_statement(stmt, out, early)
+        "Assign" => assign(stmt.target, stmt.op, stmt.value, out)
+        "If" =>
+            let condition = expr(stmt.condition)
+            ccode.open(out, "if (rv_truthy({condition.code})) \{")
+            block(stmt.body, out)
+            if stmt.else_body != nothing:
+                out.indent -= 1
+                ccode.open(out, "\} else \{")
+                block(stmt.else_body, out)
+            ccode.close(out, "\}")
+        "While" =>
+            # The condition is worked out inside the loop, so it can use
+            # statement expressions freely.
+            ccode.open(out, "for (;;) \{")
+            let condition = expr(stmt.condition)
+            ccode.line(out, "if (!rv_truthy({condition.code})) break;")
+            block(stmt.body, out)
+            ccode.close(out, "\}")
+        "For" => for_loop(stmt.name, stmt.items, stmt.body, out)
+        "Match" => match_statement(stmt.subject, stmt.arms, stmt.span, out)
+        "Test" =>
+            # Only under `rove test`; a failed expect jumps back here.
+            ccode.open(out, "if (rv_testing && rv_test_begin({ccode.string(stmt.name)})) \{")
+            ccode.open(out, "if (setjmp(rv_test_jump) == 0) \{")
+            block(stmt.body, out)
+            ccode.line(out, "rv_test_pass();")
+            ccode.close(out, "\}")
+            ccode.close(out, "\}")
+        "Expect" => expect_statement(stmt.condition, stmt.span, out)
+        "Return" =>
+            var value = "rv_nothing()"
+            if stmt.value != nothing:
+                value = expr(stmt.value).code
+            ccode.line(out, "\{ RV _r = {value}; {leave()} return _r; \}")
+        "Break" => ccode.line(out, "break;")
+        "Continue" => ccode.line(out, "continue;")
+        "Using" =>
+            # The resolver already applied it to every call it covers.
+            if stmt.body != nothing:
+                ccode.open(out, "\{")
+                block(stmt.body, out)
+                ccode.close(out, "\}")
+        "ExprStmt" =>
+            let e = expr(stmt.expr)
+            ccode.line(out, "(void)({e.code});")
+        # A type is described once, at the top of the file; a function is
+        # made at the top of its block; libraries start before the file
+        # that uses them; C lines go at the top of the C file.
+        _ => nothing
+
+fn let_statement(stmt, out, early):
+    let name = stmt.name
+    # A value that might also be held somewhere else: read from a name,
+    # or given back by a call (sort(xs) gives back xs). Only values made
+    # right here are certainly new.
+    let shared = not certainly_new(stmt.value)
+    # A list or dictionary written out here is new, but what's inside it
+    # may be held elsewhere.
+    let vk = kind(stmt.value)
+    let is_literal = vk == "ListValue" or vk == "DictValue"
+    var value = ""
+    if is_literal:
+        value = container(stmt.value, not stmt.can_change).code
+    else:
+        value = expr(stmt.value).code
+    if stmt.can_change and is_literal:
+        # var of [a_let_list]: the let parts become copies that can change.
+        value = "rv_unlock_parts({value})"
+    else if not stmt.can_change and is_literal:
+        # Its parts are already copies where needed.
+        value = "rv_lock({value})"
+    else if not stmt.can_change:
+        # A list that may be held elsewhere, or holds lists that are, is
+        # copied, so the other holder can still change it; a new value is
+        # locked as it is.
+        if shared:
+            value = "rv_snapshot({value})"
+        else:
+            value = "rv_lock({value})"
+    else if shared:
+        # var of a let list: a copy that can change.
+        value = "rv_unlocked({value})"
+    let decl = key(name.span)
+    if scopes.length == 1 and depth() == 0:
+        let g = "g_{tag}{ccode.ident(name.text)}"
+        globals.add("static RV {g};")
+        ccode.line(out, "{g} = {value};")
+        bind(name.text, decl, Storage("global", g))
+    else if early.contains(decl):
+        let cell = early[decl]
+        ccode.line(out, "*{cell} = {value};")
+        bind(name.text, decl, Storage("cell", cell))
+    else:
+        let local = fresh("v_{ccode.ident(name.text)}_")
+        ccode.line(out, "RV {local} = {value};")
+        bind(name.text, decl, Storage("local", local))
+
+fn combine(op, current, value, w):
+    match op:
+        "+=" => return "rv_add({current}, {value}, {w})"
+        "-=" => return "rv_sub({current}, {value}, {w})"
+        "*=" => return "rv_mul({current}, {value}, {w})"
+        "/=" => return "rv_div({current}, {value}, {w})"
+        _ => return value
+
+fn assign(target, op, value_expr, out):
+    let value = expr(value_expr)
+    let w = rw(target.span)
+    match kind(target):
+        "Var" =>
+            let p = place(lookup(target.name))
+            if op == "=":
+                ccode.line(out, "{p} = {value.code};")
+            else if op == "+=":
+                ccode.open(out, "\{")
+                ccode.line(out, "RV _v = {value.code};")
+                ccode.line(out, "rv_add_to(&{p}, _v, {w});")
+                ccode.close(out, "\}")
+            else:
+                ccode.open(out, "\{")
+                ccode.line(out, "RV _v = {value.code};")
+                ccode.line(out, "{p} = {combine(op, p, "_v", w)};")
+                ccode.close(out, "\}")
+        "Index" =>
+            ccode.open(out, "\{")
+            ccode.line(out, "RV _v = {value.code};")
+            let items = expr(target.target)
+            ccode.line(out, "RV _items = {items.code};")
+            let index = expr(target.index)
+            ccode.line(out, "RV _at = {index.code};")
+            let current = "rv_index(_items, _at, {rw(target.span)})"
+            ccode.line(out, "rv_set_index(_items, _at, {combine(op, current, "_v", w)}, {rw(target.span)});")
+            ccode.close(out, "\}")
+        _ =>
+            ccode.open(out, "\{")
+            ccode.line(out, "RV _v = {value.code};")
+            let record = expr(target.target)
+            ccode.line(out, "RV _rec = {record.code};")
+            let field = ccode.string(target.name.text)
+            let wf = rw(target.name.span)
+            let current = "rv_get_field(_rec, {field}, {wf})"
+            ccode.line(out, "rv_set_field(_rec, {field}, {combine(op, current, "_v", w)}, {wf});")
+            ccode.close(out, "\}")
+
+# Each case is tried in turn; the first that fits (and whose `if` holds)
+# runs, then the match is over.
+fn match_statement(subject, arms, at, out):
+    let value = expr(subject)
+    let subj = fresh("_m")
+    let done = fresh("match_done")
+    ccode.open(out, "\{")
+    ccode.line(out, "RV {subj} = {value.code};")
+    for arm in arms:
+        var binds = []
+        let test = pattern_test(arm.pattern, subj, binds)
+        ccode.open(out, "if ({test}) \{")
+        scopes.add({})
+        for pair in binds:
+            bind_new(pair[0], pair[1], out)
+        var guard = nothing
+        if arm.guard != nothing:
+            guard = expr(arm.guard).code
+            ccode.open(out, "if (rv_truthy({guard})) \{")
+        block_in_scope(arm.body, out)
+        ccode.line(out, "goto {done};")
+        if guard != nothing:
+            ccode.close(out, "\}")
+        scopes.pop()
+        ccode.close(out, "\}")
+    ccode.line(out, "rv_no_match({subj}, {rw_len(at, 5)});")
+    ccode.close(out, "\}")
+    ccode.line(out, "{done}:;")
+
+# A name made here and given the value `value`: in a cell if a function
+# inside captures it, else in a C local.
+fn bind_new(name, value, out):
+    let decl = key(name.span)
+    let id = ccode.ident(name.text)
+    if caps.captured.contains(decl):
+        let cell = fresh("c_{id}_")
+        ccode.line(out, "RV *{cell} = rv_cell({value});")
+        bind(name.text, decl, Storage("cell", cell))
+    else:
+        let local = fresh("v_{id}_")
+        ccode.line(out, "RV {local} = {value};")
+        bind(name.text, decl, Storage("local", local))
+
+# The C test for whether pattern `p` fits the value in `at`. The names
+# it holds values in are added to `binds`, each as [name, its C].
+fn pattern_test(p, at, binds):
+    match kind(p):
+        "PAnything" => return "1"
+        "PBind" =>
+            binds.add([p.name, at])
+            return "1"
+        "PValue" => return "rv_equal({at}, {expr(p.value).code})"
+        "PRange" =>
+            let low = expr(p.start).code
+            let high = expr(p.end).code
+            return "rv_in_range({at}, {low}, {high})"
+        "PList" =>
+            let n = p.items.length
+            var size = "== {n}"
+            if p.has_rest:
+                size = ">= {n}"
+            var tests = ["{at}.kind == RV_LIST", "{at}.as.l->len {size}"]
+            var i = 0
+            while i < n:
+                tests.add(pattern_test(p.items[i], "{at}.as.l->items[{i}]", binds))
+                i += 1
+            if p.rest != nothing:
+                binds.add([p.rest, "rv_list_rest({at}, {n})"])
+            let all = join(tests) <with: " && ">
+            return "({all})"
+        "PRecord" =>
+            let k = key(p.span)
+            if not checked.patterns.contains(k):
+                # ok(v) or err(e): a result, and the pattern for what it holds.
+                var ok_flag = 0
+                if p.type_name.text == "ok":
+                    ok_flag = 1
+                let inner = pattern_test(p.fields[0][1], "{at}.as.res->value", binds)
+                return "(rv_is_result({at}, {ok_flag}) && {inner})"
+            let named = type_c_name(checked.patterns[k])
+            let info = named[1]
+            var tests = ["rv_is_type({at}, &{named[0]})"]
+            for pair in p.fields:
+                let i = field_index(info, pair[0].text)
+                tests.add(pattern_test(pair[1], "{at}.as.r->fields[{i}]", binds))
+            let all = join(tests) <with: " && ">
+            return "({all})"
+        _ =>
+            var tests = []
+            for option in p.options:
+                tests.add(pattern_test(option, at, binds))
+            let all = join(tests) <with: " || ">
+            return "({all})"
+
+fn field_index(info, name):
+    var i = 0
+    while i < info.fields.length:
+        if info.fields[i].name == name:
+            return i
+        i += 1
+    stop("translator bug: no field {name}")
+
+# The C name of a type's description, and what the checker knows of it.
+fn type_c_name(callee):
+    let info = settings.type_of(checked, callee)
+    if callee.kind == "type":
+        return ["T_{tag}{ccode.ident(info.name)}", info]
+    return ["T_{tags[callee.unit]}{ccode.ident(callee.name)}", info]
+
+fn for_loop(name, items, body, out):
+    ccode.open(out, "\{")
+    if kind(items) == "Range":
+        # Count without making a list.
+        let start = expr(items.start)
+        ccode.line(out, "RV _start = {start.code};")
+        let end = expr(items.end)
+        ccode.line(out, "int64_t _k, _step;")
+        ccode.line(out, "uint64_t _n = rv_range_count(_start, {end.code}, {rw_len(items.span, 3)}, &_k, &_step);")
+        ccode.open(out, "for (; _n > 0; _n--, _k = (int64_t)((uint64_t)_k + (uint64_t)_step)) \{")
+        scopes.add({})
+        bind_new(name, "rv_whole(_k)", out)
+        block_in_scope(body, out)
+        scopes.pop()
+    else:
+        let items_code = expr(items)
+        let list = fresh("_list")
+        let i = fresh("_i")
+        ccode.line(out, "RvList *{list} = rv_iterate({items_code.code}, {rw(items.span)});")
+        ccode.open(out, "for (int64_t {i} = 0; {i} < {list}->len; {i}++) \{")
+        scopes.add({})
+        bind_new(name, "{list}->items[{i}]", out)
+        block_in_scope(body, out)
+        scopes.pop()
+    ccode.close(out, "\}")
+    ccode.close(out, "\}")
+
+# ---- Functions (functions.rs) ----
+
+# The C expression that makes a function value: the code, plus the cells
+# it captures.
+fn make_function_value(f, code, id):
+    let names = map(f.params, fn(p) = p.name.text)
+    var required = 0
+    for p in f.params:
+        if p.default == nothing:
+            required += 1
+    return closure(code, f.name.text, names, required, id)
+
+fn closure(code, name, params, required, id):
+    let cells = map(captures.of(caps, id), cell_pointer)
+    var cells_code = "NULL"
+    if cells.length > 0:
+        let all = join(cells) <with: ", ">
+        cells_code = "(RV *[])\{{all}\}"
+    let names = join(params) <with: ", ">
+    return "rv_closure({code}, {ccode.string(name)}, {ccode.string(names)}, {params.length}, {required}, {cells.length}, {cells_code})"
+
+fn function(f, code):
+    let id = key(f.name.span)
+    var section = nothing
+    if f.name.text.starts_with("<"):
+        section = fresh("SEC_")
+        type_defs.add("static RvSection {section} = \{{ccode.string(f.name.text)}, {file_id}, {f.name.span.line}, 0, 0, 0, 0, false, NULL\};")
+    contexts.add(Context(captures.of(caps, id), section))
+    scopes.add({})
+    var body = ccode.code(1)
+    ccode.line(body, "(void)self; (void)argc; (void)argv; (void)settings;")
+    ccode.line(body, "rv_enter({rw(f.name.span)}, {ccode.string(f.name.text)});")
+    if section != nothing:
+        ccode.line(body, "rv_section_enter(&{section});")
+    params(f.params, body)
+
+    if f.settings.length > 0:
+        var defaults = []
+        for s in f.settings:
+            match s.of:
+                "choice" => defaults.add(literal(s.default.text))
+                "number" => defaults.add(expr(s.default).code)
+                _ => defaults.add(literal(s.default))
+        let all = join(defaults) <with: ", ">
+        ccode.line(body, "const RV *S = settings ? settings : (RV[])\{{all}\};")
+        let decl = captures.settings_decl(f)
+        var cell = nothing
+        if caps.captured.contains(decl):
+            cell = fresh("c_settings_")
+            ccode.line(body, "RV *{cell} = rv_cell(rv_list_of({f.settings.length}, S));")
+        bind("settings", decl, Storage("settings", cell, nothing, id))
+
+    block_in_scope(f.body, body)
+    ccode.line(body, leave())
+    ccode.line(body, "return rv_nothing();")
+    scopes.pop()
+    contexts.pop()
+    emit_function(code, f.name.text, body)
+
+fn params(list, out):
+    var i = 0
+    while i < list.length:
+        let p = list[i]
+        var value = "argv[{i}]"
+        if p.default != nothing:
+            let default = expr(p.default)
+            value = "argc > {i} ? argv[{i}] : {default.code}"
+        bind_new(p.name, value, out)
+        i += 1
+
+fn is_comparison(op) = ["==", "!=", "<", "<=", ">", ">="].contains(op)
+
+fn compare_function(op):
+    match op:
+        "==" => return "rv_eq"
+        "!=" => return "rv_not_eq"
+        "<" => return "rv_less"
+        "<=" => return "rv_less_eq"
+        ">" => return "rv_greater"
+        _ => return "rv_greater_eq"
+
+# How one side of a failed comparison is shown: a value written out
+# explains itself (NULL); anything else is shown as written.
+fn side(e):
+    let k = kind(e)
+    var plain = ["Whole", "Decimal", "Text", "Bool", "NothingValue"].contains(k)
+    if k == "Unary" and e.op == "-":
+        let ok = kind(e.operand)
+        plain = ok == "Whole" or ok == "Decimal"
+    if plain:
+        return "NULL"
+    return ccode.string(show.show_expr(e))
+
+# `expect condition`. For a comparison, a failure shows both sides.
+fn expect_statement(condition, at, out):
+    var shown = show.show_expr(condition)
+    if shown.starts_with("(") and shown.ends_with(")") and shown.length >= 2:
+        shown = shown.slice(1, shown.length - 1)
+    let w = rw_len(at, 6)
+    let comparison = kind(condition) == "Binary" and is_comparison(condition.op)
+    ccode.open(out, "\{")
+    if comparison:
+        let op = condition.op
+        let f = compare_function(op)
+        var compare = "{f}(_l, _r, {rw(condition.span)})"
+        if op == "==" or op == "!=":
+            compare = "{f}(_l, _r)"
+        let left_code = expr(condition.left)
+        ccode.line(out, "RV _l = {left_code.code};")
+        let right_code = expr(condition.right)
+        ccode.line(out, "RV _r = {right_code.code};")
+        ccode.line(out, "if (!rv_truthy({compare})) rv_expect_compare_failed({ccode.string(shown)}, {side(condition.left)}, _l, {side(condition.right)}, _r, {w});")
+    else:
+        let value = expr(condition)
+        ccode.line(out, "RV _v = {value.code};")
+        ccode.line(out, "rv_expect_check({ccode.string(shown)}, _v, {w});")
+    ccode.close(out, "\}")
+
+# The C that ends a function: a section also stops its clock.
+fn leave():
+    let section = contexts[-1].section
+    if section != nothing:
+        return "rv_section_leave(&{section}); rv_leave();"
+    return "rv_leave();"
+
+fn emit_function(code, rove_name, body):
+    let signature = "static RV {code}(RvFunc *self, int argc, RV *argv, const RV *settings)"
+    prototypes.add("{signature};")
+    functions.add("/* fn {rove_name} */\n{signature} \{\n{ccode.text_of(body)}\}\n")
+
+fn lambda(list, body, at):
+    let id = key(at)
+    let code = fresh("lambda_")
+    contexts.add(Context(captures.of(caps, id), nothing))
+    scopes.add({})
+    var out = ccode.code(1)
+    ccode.line(out, "(void)self; (void)argc; (void)argv; (void)settings;")
+    ccode.line(out, "rv_enter({rw_len(at, 2)}, \"fn\");")
+    params(list, out)
+    let value = expr(body)
+    ccode.line(out, "RV _r = {value.code};")
+    ccode.line(out, "rv_leave();")
+    ccode.line(out, "return _r;")
+    scopes.pop()
+    contexts.pop()
+    emit_function(code, "fn", out)
+    let names = map(list, fn(p) = p.name.text)
+    var required = 0
+    for p in list:
+        if p.default == nothing:
+            required += 1
+    return complex(closure(code, "fn", names, required, id))
+
+# ---- Expressions (expressions.rs) ----
+
+# Work out several expressions left to right, then use them. Simple ones
+# are used directly; the rest go through temporaries so C can't reorder
+# them. Gives back [the C for each, the setup to put first]; done() puts
+# the finished C together with the setup.
+fn in_order(parts):
+    # C may work out a call's arguments in any order. That only matters
+    # when something with side effects sits next to anything that isn't
+    # a constant.
+    var complex_count = 0
+    var others = 0
+    for p in parts:
+        if not p.simple:
+            complex_count += 1
+        if not p.constant:
+            others += 1
+    if complex_count == 0 or others <= 1:
+        return [map(parts, fn(p) = p.code), nothing]
+    var setup = ""
+    var names = []
+    for p in parts:
+        if p.constant:
+            names.add(p.code)
+        else:
+            let t = fresh("_t")
+            setup += "RV {t} = {p.code}; "
+            names.add(t)
+    return [names, setup]
+
+fn done(ordered, code):
+    if ordered[1] == nothing:
+        return complex(code)
+    return complex("(\{ {ordered[1]}{code}; \})")
+
+fn joined(list) = join(list) <with: ", ">
+
+# A list or dictionary written out. For a `let`, each part that may be
+# held elsewhere is copied; the parts written out right here are new, so
+# they're kept as they are.
+fn container(e, for_let):
+    if kind(e) == "ListValue":
+        if e.items.length == 0:
+            return complex("rv_list_of(0, NULL)")
+        var parts = []
+        for item in e.items:
+            parts.add(part(item, for_let))
+        let o = in_order(parts)
+        return done(o, "rv_list_of({parts.length}, (RV[])\{{joined(o[0])}\})")
+    let w = rw(e.span)
+    if e.entries.length == 0:
+        return complex("rv_dict_of(0, NULL, {w})")
+    # Keys and values side by side: key, value, key, value...
+    var parts = []
+    for pair in e.entries:
+        parts.add(expr(pair[0]))
+        parts.add(part(pair[1], for_let))
+    let o = in_order(parts)
+    return done(o, "rv_dict_of({e.entries.length}, (RV[])\{{joined(o[0])}\}, {w})")
+
+fn part(item, for_let):
+    if not for_let:
+        return expr(item)
+    let k = kind(item)
+    if k == "ListValue" or k == "DictValue":
+        return container(item, true)
+    let value = expr(item)
+    if certainly_new(item):
+        return value
+    return complex("rv_snapshot({value.code})")
+
+fn expr(e):
+    match kind(e):
+        "Whole" => return constant("rv_whole({e.value}LL)")
+        "Decimal" => return constant("rv_decimal({ccode.double(e.written)})")
+        "Text" => return constant(literal(e.value))
+        "Bool" =>
+            if e.value:
+                return constant("rv_bool(1)")
+            return constant("rv_bool(0)")
+        "NothingValue" => return constant("rv_nothing()")
+        "Var" => return read_name(e.name, e.span)
+        "Word" => return read_name(e.word, e.span)
+        "TextWithSlots" => return text_with_slots(e.parts)
+        "ListValue" | "DictValue" => return container(e, false)
+        "Try" =>
+            let value = expr(e.inner).code
+            let w = rw(e.span)
+            if contexts.length == 1:
+                # Outside any function, an err(...) stops the program.
+                return complex("rv_try_top({value}, {w})")
+            let t = fresh("try_")
+            return complex("(\{ RV {t} = {value}; if (rv_passes_up({t})) \{ {leave()} return {t}; \} rv_try_value({t}, {w}); \})")
+        "Unary" =>
+            let operand = expr(e.operand)
+            if e.op == "-":
+                return complex("rv_neg({operand.code}, {rw(e.span)})")
+            return complex("rv_bool(!rv_truthy({operand.code}))")
+        "Binary" => return binary(e.op, e.left, e.right, e.span)
+        "Range" =>
+            let o = in_order([expr(e.start), expr(e.end)])
+            let w = rw_len(e.span, 3)
+            return done(o, "rv_range({o[0][0]}, {o[0][1]}, {w})")
+        "Call" => return call(e, e.func, e.args)
+        "Tagged" =>
+            # The resolver already folded the tag into the call's settings.
+            if kind(e.expr) == "Call":
+                return call(e.expr, e.expr.func, e.expr.args)
+            return expr(e.expr)
+        "Index" =>
+            let o = in_order([expr(e.target), expr(e.index)])
+            return done(o, "rv_index({o[0][0]}, {o[0][1]}, {rw(e.span)})")
+        "Field" => return field(e.target, e.name)
+        "NamedArg" => return expr(e.value)
+        "Lambda" => return lambda(e.params, e.body, e.span)
+        _ => stop("translator bug: no C for a {kind(e)}")
+
+fn binary_function(op):
+    match op:
+        "+" => return "rv_add"
+        "-" => return "rv_sub"
+        "*" => return "rv_mul"
+        "/" => return "rv_div"
+        "%" => return "rv_rem"
+        _ => return compare_function(op)
+
+fn binary(op, left, right, at):
+    let w = rw_len(at, op.length)
+    if op == "and" or op == "or":
+        let l = expr(left)
+        let r = expr(right)
+        let t = fresh("_t")
+        var pick = "rv_truthy({t}) ? {t} : {r.code}"
+        if op == "and":
+            pick = "rv_truthy({t}) ? {r.code} : {t}"
+        return complex("(\{ RV {t} = {l.code}; {pick}; \})")
+    let f = binary_function(op)
+    let o = in_order([expr(left), expr(right)])
+    if op == "==" or op == "!=":
+        return done(o, "{f}({o[0][0]}, {o[0][1]})")
+    return done(o, "{f}({o[0][0]}, {o[0][1]}, {w})")
+
+# The library a name refers to, if it is one (and isn't hidden by a
+# variable with the same name): ["rove", its place in the list], or
+# ["builtin", its catalog entry], or nothing.
+fn module_named(name):
+    if lookup(name) != nothing:
+        return nothing
+    if uses.contains(name):
+        return ["rove", uses[name]]
+    if builtin_uses.contains(name):
+        let m = catalog.builtin_module(name)
+        if m != nothing:
+            return ["builtin", m]
+    return nothing
+
+fn module_member(module, module_name, name):
+    if module[0] == "builtin":
+        let m = module[1]
+        for c in m.constants:
+            if c[0] == name.text:
+                return constant("rv_decimal({ccode.with_point(c[3])})")
+        let f = catalog.module_function(m, name.text)
+        let v = "B_{tag}{m.name}_{f.name}"
+        if not has_builtin_value(v):
+            let init = "rv_builtin(rvb_{m.name}_{f.name}, {ccode.string("{m.name}.{f.name}")}, {ccode.string(catalog.param_names(f))}, {f.params.length}, {catalog.required_args(f)})"
+            builtin_values.add([v, init])
+        return constant(v)
+    let g = "g_{tags[module[1]]}{ccode.ident(name.text)}"
+    let shown = "{module_name}.{name.text}"
+    return simple("rv_read({g}, {ccode.string(shown)}, {rw(name.span)})")
+
+fn field(target, name):
+    if kind(target) == "Var":
+        let module = module_named(target.name)
+        if module != nothing:
+            return module_member(module, target.name, name)
+        let decl = lookup(target.name)
+        if decl != nothing and bindings[decl].storage.kind == "settings":
+            let owner = bindings[decl].storage.owner
+            let declared = checked.functions[owner].settings
+            var index = 0
+            while declared[index].name != name.text:
+                index += 1
+            if bindings[decl].depth < depth():
+                return simple("rv_list_at((*self->cells[{capture_index(decl)}]), {index})")
+            return simple("S[{index}]")
+    let t = expr(target)
+    if name.text == "length":
+        return complex("rv_length({t.code}, {rw(name.span)})")
+    return complex("rv_get_field({t.code}, {ccode.string(name.text)}, {rw(name.span)})")
+
+fn text_with_slots(parts):
+    let b = fresh("_b")
+    var code = "(\{ RvBuf {b}; rv_buf_init(&{b}); "
+    for p in parts:
+        if kind(p) != "Slot":
+            code += "rv_buf_add(&{b}, {ccode.string(p)}, {ccode.byte_length(p)}); "
+        else:
+            let value = expr(p.expr)
+            let chosen = settings.slot_settings(resolved, key(p.expr.span))
+            var defaults = true
+            for c in chosen:
+                if c.value.kind != "default":
+                    defaults = false
+            if defaults:
+                code += "rv_show_into(&{b}, {value.code}, false); "
+            else:
+                let s = settings_args(chosen, catalog.FORMAT_SETTINGS, p.expr.span)
+                code += "rv_buf_slot(&{b}, {value.code}, {s[0]}, {s[1]}, {s[2]}, {rw(p.expr.span)}); "
+    code += "rv_buf_done(&{b}); \})"
+    return complex(code)
+
+fn chosen_named(chosen, name):
+    for c in chosen:
+        if c.name == name:
+            return c
+    return nothing
+
+fn index_of(list, item):
+    var i = 0
+    while i < list.length:
+        if list[i] == item:
+            return i
+        i += 1
+    stop("translator bug: {item} isn't one of the choices")
+
+# The C arguments for a list of settings: a number for each choice (its
+# place in the list of choices), an RV for anything else.
+fn settings_args(chosen, specs, at):
+    var out = []
+    for spec in specs:
+        let c = chosen_named(chosen, spec.name)
+        if spec.kind == "choice":
+            var w = nothing
+            if c != nothing:
+                w = settings.word(c)
+            if w == nothing:
+                w = spec.default
+            out.add("{index_of(spec.choices, w)}")
+        else if c != nothing and c.value.kind == "word":
+            out.add(read_name(c.value.word, at).code)
+        else if c != nothing and c.value.kind == "expr":
+            out.add(expr(c.value.expr).code)
+        else if (c == nothing or c.value.default != nothing) and spec.default != nothing:
+            out.add(default_value(spec, default_or(c, spec)))
+        else:
+            out.add("rv_nothing()")
+    return out
+
+fn default_or(c, spec):
+    if c != nothing and c.value.kind == "default" and c.value.default != nothing:
+        return c.value.default
+    if spec.default == nothing:
+        return ""
+    return spec.default
+
+fn trim_quotes(t):
+    var start = 0
+    var stop_at = t.length
+    while start < stop_at and t[start] == "\"":
+        start += 1
+    while stop_at > start and t[stop_at - 1] == "\"":
+        stop_at -= 1
+    return t.slice(start, stop_at)
+
+fn default_value(spec, default):
+    match spec.kind:
+        "number" => return "rv_whole({default}LL)"
+        "text" => return literal(trim_quotes(default))
+        _ => return "rv_nothing()"
+
+# Whether `t` is a whole number as Rust's i64 parse takes it.
+fn is_whole_text(t):
+    var digits = t
+    if t.starts_with("-") or t.starts_with("+"):
+        digits = t.slice(1, t.length)
+    if digits == "" or digits.length > 18:
+        return false
+    for ch in digits:
+        if ch < "0" or ch > "9":
+            return false
+    return true
+
+# The value for one setting of a function written in Rove.
+fn user_setting(setting, c, at):
+    if setting.kind == "choice":
+        return literal(settings.word(c))
+    let v = c.value
+    if v.kind == "word":
+        return read_name(v.word, at).code
+    if v.kind == "expr":
+        return expr(v.expr).code
+    if v.default == nothing:
+        return "rv_nothing()"
+    # Defaults are written out, like 8000, -1.5 or "localhost".
+    if setting.kind == "text":
+        var t = v.default
+        if t.length >= 2 and t.starts_with("\"") and t.ends_with("\""):
+            t = t.slice(1, t.length - 1)
+        return literal(t)
+    if is_whole_text(v.default):
+        let n = number(v.default)
+        if n == 0:
+            return "rv_whole(0LL)"
+        return "rv_whole({n}LL)"
+    return "rv_decimal({ccode.with_point(v.default)})"
+
+# ---- Calls (calls.rs) ----
+
+fn call(c, func, args):
+    var callee = nothing
+    let fk = kind(func)
+    if fk == "Var" or fk == "Field":
+        callee = checked.calls.get(key(c.span), nothing)
+    # Where to point if it fails: the function's name.
+    var w = rw(func.span)
+    var shown = ""
+    if fk == "Var":
+        w = "RW({file_id}, {func.span.line}, {func.span.col}, {func.name.length})"
+        shown = func.name
+    else if fk == "Field":
+        w = rw(func.name.span)
+        shown = func.name.text
+    if callee == nothing:
+        if fk == "Field":
+            return method(func.target, func.name, args)
+        var parts = [expr(func)]
+        for a in args:
+            parts.add(expr(a))
+        let n = args.length
+        let o = in_order(parts)
+        var argv = "NULL"
+        if n > 0:
+            argv = "(RV[])\{{joined(o[0].slice(1, o[0].length))}\}"
+        return done(o, "rv_call({o[0][0]}, {n}, {argv}, {w})")
+    match callee.kind:
+        "type" | "module_type" => return construct(callee, args, w)
+        "builtin" =>
+            let b = callee.builtin
+            # A function from a built-in library, like math.sqrt or
+            # files.read, is rv_<library>_<name> in the runtime.
+            if b.module != nothing:
+                var parts = []
+                for a in args:
+                    parts.add(expr(a))
+                let f = "rv_{b.module}_{b.name}"
+                # Its settings, if it has any, come after the values:
+                # rv_files_list(path, deep, w).
+                let chosen = settings.call_settings(resolved, key(c.span))
+                let s = settings_args(chosen, b.settings, func.span)
+                let o = in_order(parts)
+                let values = o[0] + s + [w]
+                return done(o, "{f}({joined(values)})")
+            return builtin_call(b, args, key(c.span), func.span, w)
+        "c" => return c_call(callee, args, w)
+        _ => return user_call(c, callee, func, args, shown, w)
+
+# Making a value of a type: Player(name, 3) or Player(score: 3).
+fn construct(callee, args, w):
+    let named = type_c_name(callee)
+    let info = named[1]
+    let n = info.fields.length
+    # Which field each value goes in.
+    var slots = []
+    var i = 0
+    while i < args.length:
+        let a = args[i]
+        if kind(a) == "NamedArg":
+            slots.add(field_index(info, a.name.text))
+        else:
+            slots.add(i)
+        i += 1
+    var parts = []
+    for a in args:
+        parts.add(expr(a))
+    let make = "make_" + named[0].slice(2, named[0].length)
+    let o = in_order(parts)
+    var argv = []
+    var k = 0
+    while k < max([n, 1]):
+        argv.add("rv_unset()")
+        k += 1
+    i = 0
+    while i < o[0].length:
+        argv[slots[i]] = o[0][i]
+        i += 1
+    return done(o, "{make}((RV[])\{{joined(argv)}\}, {w})")
+
+fn c_call(callee, args, w):
+    let info = checked.c_functions[callee.key]
+    var parts = []
+    for a in args:
+        parts.add(expr(a))
+    let wheres = map(args, fn(a) = rw(a.span))
+    let c_name = c_function_name(info)
+    let o = in_order(parts)
+    var converted = []
+    var i = 0
+    while i < o[0].length and i < info.params.length:
+        let param = info.params[i]
+        let what = ccode.string("{param[0]} in {info.rove_name}")
+        converted.add("rv_c_{param[1]}({o[0][i]}, {what}, {wheres[i]})")
+        i += 1
+    # What was printed so far is sent out before C runs, so it isn't lost
+    # if the C code crashes.
+    let the_call = "(fflush(stdout), {c_name}({joined(converted)}))"
+    var value = "rv_from_c_whole((int64_t){the_call})"
+    match info.returns:
+        nothing => value = "({the_call}, rv_nothing())"
+        "double" | "float" => value = "rv_from_c_double({the_call})"
+        "bool" => value = "rv_from_c_bool({the_call})"
+        "text" => value = "rv_from_c_text({the_call})"
+        "pointer" => value = "rv_from_c_pointer({the_call})"
+        _ => nothing
+    # C++ may have thrown, which the bridge noted.
+    if info.cpp:
+        value = "rv_cpp_checked({value}, {ccode.string(info.rove_name)}, {w})"
+    return done(o, value)
+
+fn user_call(c, callee, func, args, shown, w):
+    let info = settings.function_of(checked, callee)
+    var setting_values = "NULL"
+    if info.settings.length > 0:
+        let chosen = settings.call_settings(resolved, key(c.span))
+        var values = []
+        var i = 0
+        while i < info.settings.length and i < chosen.length:
+            values.add(user_setting(info.settings[i], chosen[i], c.span))
+            i += 1
+        setting_values = "(RV[])\{{joined(values)}\}"
+    # Functions at the top of a file are called straight away; others
+    # through the value that holds them.
+    var direct = nothing
+    var target = ""
+    if callee.kind == "module":
+        direct = "fn_{tags[callee.unit]}{ccode.ident(callee.name)}"
+    else:
+        let decl = lookup(shown)
+        if bindings[decl].storage.kind == "topfn":
+            direct = bindings[decl].storage.code
+        target = read_name(shown, func.span).code
+    var parts = []
+    for a in args:
+        parts.add(expr(a))
+    let n = parts.length
+    let o = in_order(parts)
+    var argv = "NULL"
+    if n > 0:
+        argv = "(RV[])\{{joined(o[0])}\}"
+    if direct != nothing and callee.kind == "module":
+        # A call into a library remembers where it was made, so a report
+        # from inside the library can say.
+        return done(o, "(\{ rv_library_call({w}); RV _r = {direct}(NULL, {n}, {argv}, {setting_values}); rv_library_return(); _r; \})")
+    if direct != nothing:
+        return done(o, "{direct}(NULL, {n}, {argv}, {setting_values})")
+    return done(o, "rv_call_with({target}, {n}, {argv}, {setting_values}, {w})")
+
+fn is_known_method(name):
+    for m in catalog.LIST_METHODS + catalog.TEXT_METHODS + catalog.DICT_METHODS:
+        if m.name == name:
+            return true
+    return false
+
+fn method(target, name, args):
+    var parts = [expr(target)]
+    for a in args:
+        parts.add(expr(a))
+    let w = rw(name.span)
+    let o = in_order(parts)
+    let c = o[0]
+    if is_known_method(name.text):
+        # xs.add(5) is rv_m_add(xs, 5, where) in the runtime.
+        return done(o, "rv_m_{name.text}({joined(c + [w])})")
+    # A function kept in a field, like button.on_click(3)
+    var argv = "NULL"
+    if c.length > 1:
+        argv = "(RV[])\{{joined(c.slice(1, c.length))}\}"
+    return done(o, "rv_call(rv_get_field({c[0]}, {ccode.string(name.text)}, {w}), {c.length - 1}, {argv}, {w})")
+
+fn builtin_call(b, args, call_key, at, w):
+    let chosen = settings.call_settings(resolved, call_key)
+    var parts = []
+    for a in args:
+        parts.add(expr(a))
+    let n = parts.length
+    # Settings are worked out after the values, as written.
+    let s = settings_args(chosen, b.settings, at)
+    let o = in_order(parts)
+    let a = o[0]
+    match b.name:
+        "print" =>
+            var argv = "NULL"
+            if n > 0:
+                argv = "(RV[])\{{joined(a)}\}"
+            return done(o, "rv_print({n}, {argv}, {s[0]}, {s[1]})")
+        "sort" => return done(o, "rv_sort({a[0]}, {s[0]}, {s[1]}, {s[2]}, {s[3]}, {w})")
+        "average" => return done(o, "rv_average({a[0]}, {w})")
+        "sum" => return done(o, "rv_sum({a[0]}, {w})")
+        "min" => return done(o, "rv_min({a[0]}, {w})")
+        "max" => return done(o, "rv_max({a[0]}, {w})")
+        "round" => return done(o, "rv_round({a[0]}, {s[0]}, {w})")
+        "filter" => return done(o, "rv_filter({a[0]}, {a[1]}, {w})")
+        "map" => return done(o, "rv_map({a[0]}, {a[1]}, {w})")
+        "take" => return done(o, "rv_take({a[0]}, {a[1]}, {s[0]}, {w})")
+        "join" => return done(o, "rv_join({a[0]}, {s[0]}, {w})")
+        "text" => return done(o, "rv_to_text({a[0]})")
+        "kind" => return done(o, "rv_kind({a[0]})")
+        "number" => return done(o, "rv_to_number({a[0]}, {w})")
+        "character" => return done(o, "rv_character({a[0]}, {w})")
+        "ok" => return done(o, "rv_ok({a[0]})")
+        "err" => return done(o, "rv_err({a[0]})")
+        "attempt" => return done(o, "rv_attempt({a[0]}, {w})")
+        "stop" => return done(o, "rv_stop_with({a[0]}, {w})")
+        "input" =>
+            var prompt = "rv_nothing()"
+            if a.length > 0:
+                prompt = a[0]
+            return done(o, "rv_input({n}, {prompt})")
+        _ => stop("translator bug: no translation for the built-in {b.name}")
+
+# ---- Calling C ----
+
+fn has_c_header():
+    for u in checked.c_uses:
+        if u.header != nothing and not u.cpp:
+            return true
+    return false
+
+# The name C code calls a `c fn` by. With a header, that's its own name.
+# Without one, Rove declares it from the `c fn` line under a name of its
+# own, linked to the real one, so the declaration can't clash with one
+# in the C headers Rove itself uses (like strlen's).
+fn c_function_name(info):
+    if info.cpp:
+        return bridge_name(tag, info.rove_name)
+    if has_c_header():
+        return info.name
+    return "rv_c_fn_{info.name}"
+
+# ---- Calling C++: the bridge functions for `cpp fn` lines (cpp.rs) ----
+#
+# C can't call C++ directly: C++ functions live in namespaces, classes
+# have methods, the same name can mean several functions (overloads),
+# and C++ can throw exceptions. So for each `cpp fn` line Rove writes one
+# small C++ function with a plain C name, extern "C", that makes the
+# real call. The program's C calls that. Those bridge functions go after
+# a mark at the end of the C, and the rove command compiles them on
+# their own, as C++.
+
+# The line that splits the C from the C++ that follows it.
+let CPP_MARK = "/* ======== rove-cpp-bridge: everything below is C++, compiled on its own ======== */"
+
+# The C name of the bridge function for a `cpp fn`, in the file with `t`.
+fn bridge_name(t, rove_name) = "rv_cpp_{t}{ccode.ident(rove_name)}"
+
+# The parameters of a bridge function, as C writes them.
+fn cpp_params(f):
+    if f.params.length == 0:
+        return "void"
+    var list = []
+    var i = 0
+    while i < f.params.length:
+        list.add("{c_type(f.params[i][1])} a{i}")
+        i += 1
+    return joined(list)
+
+# The bridge function for one `cpp fn` line.
+fn bridge(f, name):
+    let returns = c_type(returns_of(f))
+    var class = nothing
+    var method_name = nothing
+    let dot = checker.last_index(f.name, ".")
+    if dot != nothing:
+        class = f.name.slice(0, dot)
+        method_name = f.name.slice(dot + 1, f.name.length)
+    # With a method, the object is a0 and the method's own values follow.
+    var first = 0
+    if method_name != nothing and method_name != "new":
+        first = 1
+    # How each value is handed to C++: a pointer turns into whatever kind
+    # of pointer (or reference) the C++ function wants.
+    var arg_list = []
+    var i = first
+    while i < f.params.length:
+        if f.params[i][1] == "pointer":
+            arg_list.add("rove_bridge::Object\{a{i}\}")
+        else:
+            arg_list.add("a{i}")
+        i += 1
+    let args = joined(arg_list)
+    var the_call = "{f.name}({args})"
+    if method_name == "new":
+        the_call = "new {class}({args})"
+    else if method_name == "delete":
+        the_call = "delete static_cast<{class} *>(a0)"
+    else if method_name != nothing:
+        the_call = "static_cast<{class} *>(a0)->{method_name}({args})"
+    var body = ""
+    if first == 1:
+        var zero = " \{\}"
+        if returns == "void":
+            zero = ""
+        body += "    if (!a0) \{\n        rv_cpp_trouble_note(2, nullptr);\n        return{zero};\n    \}\n"
+    var statement = "return static_cast<{returns}>({the_call});"
+    match f.returns:
+        nothing => statement = "{the_call};"
+        "text" => statement = "return rove_bridge::text_out({the_call});"
+        "pointer" => statement = "return rove_bridge::object_out({the_call});"
+        _ => nothing
+    body += "    ROVE_TRY \{\n        {statement}\n    \}\n    ROVE_CATCH\n"
+    if returns != "void":
+        body += "    return \{\};\n"
+    return "/* cpp fn {f.name} */\nextern \"C\" {returns} {name}({cpp_params(f)}) \{\n{body}\}\n"
+
+# The start of the C++ part: the headers, and the helpers every bridge uses.
+fn prelude(headers):
+    var out = CPP_PRELUDE + "\n"
+    for h in headers:
+        out += "#include \"{h}\"\n"
+    return out + "\n"
+
+let CPP_PRELUDE = "#include <stdint.h>\n#include <string>\n#include <utility>\n#include <type_traits>\n#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)\n#include <exception>\n#define ROVE_TRY try\n#define ROVE_CATCH                                                  \\\n    catch (const std::exception &e) \{ rv_cpp_trouble_note(1, e.what()); \} \\\n    catch (...) \{ rv_cpp_trouble_note(1, nullptr); \}\n#else /* built without exceptions, as for most boards */\n#define ROVE_TRY\n#define ROVE_CATCH\n#endif\n\n/* In the Rove runtime: tells the Rove code that called that C++ failed. */\nextern \"C\" void rv_cpp_trouble_note(int trouble, const char *said);\n\nnamespace rove_bridge \{\n\n/* A C++ object Rove holds as a pointer value. It turns into whichever\n * pointer or reference the C++ function takes. */\nstruct Object \{\n    void *p;\n    template <class T> operator T *() const \{ return static_cast<T *>(p); \}\n    template <class T, class = typename std::enable_if<!std::is_pointer<T>::value>::type>\n    operator T &() const \{ return *static_cast<T *>(p); \}\n\};\n\n/* Text going back to Rove: Rove copies it straight away, so a string that\n * lives until the next call is enough. */\ninline const char *text_out(const char *s) \{ return s; \}\ninline const char *text_out(const std::string &s) \{\n    static std::string kept;\n    kept = s;\n    return kept.c_str();\n\}\n\n/* An object going back to Rove. A pointer stays as it is; an object given\n * back by value is moved to a new one Rove can hold, to free with .delete. */\ntemplate <class T> void *object_out(T *p) \{ return const_cast<void *>(static_cast<const void *>(p)); \}\ninline void *object_out(std::nullptr_t) \{ return nullptr; \}\ntemplate <class T, class = typename std::enable_if<!std::is_pointer<typename std::decay<T>::type>::value>::type>\nvoid *object_out(T &&value) \{\n    return new typename std::decay<T>::type(std::forward<T>(value));\n\}\n\n\} // namespace rove_bridge\n"

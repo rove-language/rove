@@ -1,0 +1,245 @@
+# Which variables are captured by a function written inside another.
+#
+# The Rove version of translator/src/captures.rs.
+#
+# In
+#
+#     fn counter():
+#         var count = 0
+#         let bump = fn() = count + 1
+#
+# the function with no name uses `count`, which belongs to `counter`. In
+# C such a variable can't live on the stack, because the inner function
+# may outlive the call. So every captured variable becomes a heap
+# "cell", and each inner function gets the list of cells it needs.
+#
+# This pass walks the program with the same scope rules as the checker
+# and records, before any C is written, which declarations need a cell
+# and which cells each function takes along.
+#
+# A declaration is known by where its name is written, as a key
+# "LINE:COL"; the `settings` of a function is "LINE:0", on the line of
+# the function's name. A function is known by where its name is written
+# (or, for a function with no name, where `fn` is).
+
+use parser
+use checker
+use settings
+
+fn settings_decl(f) = "{f.name.span.line}:0"
+
+# `captured` and `appended` are sets: keys mapped to true.
+#   captured     declarations that need a heap cell
+#   by_function  for each function, the cells it takes along, in order
+#   appended     variables that something is added to with `name += ...`.
+#                Text in them can grow in place (see rv_add_to in rove.c),
+#                so every other read of them tells the text it's shared.
+type Captures:
+    captured: dict
+    by_function: dict
+    appended: dict
+
+fn of(caps, function) = caps.by_function.get(function, [])
+
+var resolved = nothing
+var scopes = []
+var functions = []
+var depth_of = {}
+var globals = {}
+var captured = {}
+var by_function = {}
+var appended = {}
+
+fn find(statements, given_resolved):
+    resolved = given_resolved
+    scopes = []
+    functions = []
+    depth_of = {}
+    globals = {}
+    captured = {}
+    by_function = {}
+    appended = {}
+    scopes.add({})
+    block_in_scope(statements)
+    scopes.pop()
+    return Captures(captured, by_function, appended)
+
+fn declare(name, decl):
+    if scopes.length == 1:
+        globals[decl] = true
+    depth_of[decl] = functions.length
+    scopes[-1][name] = decl
+
+fn lookup(name):
+    var i = scopes.length - 1
+    while i >= 0:
+        if scopes[i].contains(name):
+            return scopes[i][name]
+        i -= 1
+    return nothing
+
+fn use_name(name):
+    let decl = lookup(name)
+    if decl == nothing:
+        # a built-in, or a choice word
+        return
+    let declared_at = depth_of[decl]
+    let here = functions.length
+    if declared_at >= here or globals.contains(decl):
+        return
+    captured[decl] = true
+    # Every function between the declaration and here carries the cell.
+    var i = declared_at
+    while i < here:
+        let f = functions[i]
+        if not by_function.contains(f):
+            by_function[f] = []
+        if not by_function[f].contains(decl):
+            by_function[f].add(decl)
+        i += 1
+
+fn block(statements):
+    scopes.add({})
+    block_in_scope(statements)
+    scopes.pop()
+
+fn block_in_scope(statements):
+    var fns = []
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            declare(stmt.name.text, checker.key(stmt.name.span))
+            fns.add(stmt)
+    for stmt in statements:
+        statement(stmt)
+    for f in fns:
+        function(f)
+
+fn function(f):
+    functions.add(checker.key(f.name.span))
+    scopes.add({})
+    params(f.params)
+    if f.settings.length > 0:
+        declare("settings", settings_decl(f))
+    block_in_scope(f.body)
+    scopes.pop()
+    functions.pop()
+
+fn params(list):
+    for p in list:
+        if p.default != nothing:
+            expr(p.default)
+        declare(p.name.text, checker.key(p.name.span))
+
+fn statement(stmt):
+    match kind(stmt):
+        "Let" =>
+            expr(stmt.value)
+            declare(stmt.name.text, checker.key(stmt.name.span))
+        "Assign" =>
+            if stmt.op == "+=" and kind(stmt.target) == "Var":
+                let decl = lookup(stmt.target.name)
+                if decl != nothing:
+                    appended[decl] = true
+            expr(stmt.value)
+            expr(stmt.target)
+        "If" =>
+            expr(stmt.condition)
+            block(stmt.body)
+            if stmt.else_body != nothing:
+                block(stmt.else_body)
+        "For" =>
+            expr(stmt.items)
+            scopes.add({})
+            declare(stmt.name.text, checker.key(stmt.name.span))
+            block_in_scope(stmt.body)
+            scopes.pop()
+        "While" =>
+            expr(stmt.condition)
+            block(stmt.body)
+        "Test" => block(stmt.body)
+        "Expect" => expr(stmt.condition)
+        "TypeDecl" =>
+            # A default can use the fields above it.
+            scopes.add({})
+            for field in stmt.fields:
+                if field.default != nothing:
+                    expr(field.default)
+                declare(field.name.text, checker.key(field.name.span))
+            scopes.pop()
+        "Match" =>
+            expr(stmt.subject)
+            for arm in stmt.arms:
+                scopes.add({})
+                for name in parser.pattern_names(arm.pattern):
+                    declare(name.text, checker.key(name.span))
+                if arm.guard != nothing:
+                    expr(arm.guard)
+                block_in_scope(arm.body)
+                scopes.pop()
+        "Return" =>
+            if stmt.value != nothing:
+                expr(stmt.value)
+        "Using" =>
+            for s in stmt.settings:
+                expr(s.value)
+            if stmt.body != nothing:
+                block(stmt.body)
+        "ExprStmt" => expr(stmt.expr)
+        _ => nothing
+
+fn expr(e):
+    match kind(e):
+        "Var" => use_name(e.name)
+        "Word" => use_name(e.word)
+        "TextWithSlots" =>
+            for part in e.parts:
+                if kind(part) == "Slot":
+                    expr(part.expr)
+                    for s in part.format:
+                        expr(s.value)
+                    resolved_values(settings.slot_settings(resolved, checker.key(part.expr.span)))
+        "ListValue" =>
+            for item in e.items:
+                expr(item)
+        "DictValue" =>
+            for pair in e.entries:
+                expr(pair[0])
+                expr(pair[1])
+        "Unary" => expr(e.operand)
+        "Binary" =>
+            expr(e.left)
+            expr(e.right)
+        "Range" =>
+            expr(e.start)
+            expr(e.end)
+        "Call" =>
+            expr(e.func)
+            for arg in e.args:
+                expr(arg)
+            # Settings from a `using` line are worked out where the call is.
+            resolved_values(settings.call_settings(resolved, checker.key(e.span)))
+        "Tagged" =>
+            expr(e.expr)
+            for s in e.settings:
+                expr(s.value)
+        "Index" =>
+            expr(e.target)
+            expr(e.index)
+        "Field" => expr(e.target)
+        "Try" => expr(e.inner)
+        "NamedArg" => expr(e.value)
+        "Lambda" =>
+            functions.add(checker.key(e.span))
+            scopes.add({})
+            params(e.params)
+            expr(e.body)
+            scopes.pop()
+            functions.pop()
+        _ => nothing
+
+fn resolved_values(chosen):
+    for c in chosen:
+        match c.value.kind:
+            "word" => use_name(c.value.word)
+            "expr" => expr(c.value.expr)
+            _ => nothing

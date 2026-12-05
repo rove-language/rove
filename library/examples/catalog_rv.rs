@@ -130,7 +130,9 @@ type Method:
     args: number
     returns: text
 
-# A library that comes with Rove. Each constant is [name, value, about].
+# A library that comes with Rove. Each constant is [name, value, about,
+# written], where `written` is the value as Rust's {:?} writes it, which
+# is how the C shows it.
 type BuiltinModule:
     name: text
     about: text
@@ -158,7 +160,7 @@ type BuiltinModule:
         .map(|m| {
             let functions: Vec<String> = m.functions.iter().map(|f| builtin(f, Some(m.name), "        ")).collect();
             let constants: Vec<String> =
-                m.constants.iter().map(|(n, v, a)| format!("[{}, {v:?}, {}]", quoted(n), quoted(a))).collect();
+                m.constants.iter().map(|(n, v, a)| format!("[{}, {v:?}, {}, {}]", quoted(n), quoted(a), quoted(&format!("{v:?}")))).collect();
             format!(
                 "    BuiltinModule({}, {}, [\n{}\n    ], {})",
                 quoted(m.name),

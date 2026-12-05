@@ -1,0 +1,141 @@
+# Small helpers for writing C. The Rove version of translator/src/c.rs.
+
+use tokens
+
+# A C string literal holding exactly the bytes of `t` (as UTF-8).
+# Anything that isn't plain printable ASCII is written as an octal
+# escape, which (unlike a hex escape) can't swallow the characters
+# after it.
+fn string(t):
+    var out = "\""
+    for ch in t:
+        let n = ch.code()
+        if n >= 32 and n <= 126:
+            if ch == "\"":
+                out += "\\\""
+            else if ch == "\\":
+                out += "\\\\"
+            else if ch == "?":
+                # no trigraphs
+                out += "\\?"
+            else:
+                out += ch
+        else:
+            for b in utf8(n):
+                out += "\\" + octal(b)
+    out += "\""
+    return out
+
+# How many bytes `t` takes in UTF-8.
+fn byte_length(t):
+    var count = 0
+    for ch in t:
+        let n = ch.code()
+        if n < 128:
+            count += 1
+        else if n < 2048:
+            count += 2
+        else if n < 65536:
+            count += 3
+        else:
+            count += 4
+    return count
+
+fn div(a, b) = (a - a % b) / b
+
+# The UTF-8 bytes of one character.
+fn utf8(n):
+    if n < 128:
+        return [n]
+    if n < 2048:
+        return [192 + div(n, 64), 128 + n % 64]
+    if n < 65536:
+        return [224 + div(n, 4096), 128 + div(n, 64) % 64, 128 + n % 64]
+    return [240 + div(n, 262144), 128 + div(n, 4096) % 64, 128 + div(n, 64) % 64, 128 + n % 64]
+
+# A byte as three octal digits.
+fn octal(b):
+    let digits = "01234567"
+    return digits[div(b, 64)] + digits[div(b, 8) % 8] + digits[b % 8]
+
+let HEX = "0123456789abcdef"
+
+fn hex(n):
+    if n < 16:
+        return HEX[n]
+    return hex(div(n, 16)) + HEX[n % 16]
+
+# A Rove name made safe to use as part of a C name.
+fn ident(name):
+    var out = ""
+    for ch in name:
+        let n = ch.code()
+        let plain = (n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 122) or ch == "_"
+        if plain:
+            out += ch
+        else:
+            out += "_u" + hex(n) + "_"
+    return out
+
+# A decimal, written as `written` in the program, as a C double literal
+# that reads back exactly: the way Rust's {:?} writes it, with .0 added
+# if it has no point or e.
+fn double(written):
+    let shown = tokens.rust_decimal(written)
+    return with_point(shown)
+
+fn with_point(shown):
+    if shown.contains(".") or shown.contains("e") or shown.contains("E"):
+        return shown
+    return shown + ".0"
+
+# ---- C code, indented as it's written ----
+
+# `lines` are the lines so far, each ending with a new line; `newlines`
+# counts the new lines in them.
+type Code:
+    lines: list
+    indent: number
+    newlines: number
+
+fn code(indent) = Code([], indent, 0)
+
+fn line(out, t):
+    let full = "    ".repeat(out.indent) + t + "\n"
+    out.lines.add(full)
+    if t.contains("\n"):
+        out.newlines += t.split("\n").length
+    else:
+        out.newlines += 1
+
+fn open(out, t):
+    line(out, t)
+    out.indent += 1
+
+fn close(out, t):
+    out.indent -= 1
+    line(out, t)
+
+fn text_of(out) = join(out.lines) <with: "">
+
+# Take the text so far, leaving the code empty.
+fn take_text(out):
+    let t = text_of(out)
+    out.lines = []
+    out.newlines = 0
+    return t
+
+test "strings are escaped":
+    expect string("a\"b\\c") == "\"a\\\"b\\\\c\""
+    expect string("é1") == "\"\\303\\2511\""
+    expect string("line\n") == "\"line\\012\""
+    expect string("??=") == "\"\\?\\?=\""
+
+test "names are made safe":
+    expect ident("x_1") == "x_1"
+    expect ident("<a>") == "_u3c_a_u3e_"
+
+test "doubles read back":
+    expect double("2.5") == "2.5"
+    expect double("52.0") == "52.0"
+    expect with_point("1e100") == "1e100"

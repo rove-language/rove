@@ -1,0 +1,57 @@
+# compile: turn a Rove program into C.
+#
+#     rove run compile.rv program.rv
+#
+# The Rove twin of `rove c`: it reads the program and every library it
+# uses, checks them, works out the settings of every call, and prints
+# the C for all of it, runtime included.
+#
+# The runtime is read from library/runtime/rove.c, found through
+# $ROVE_RUNTIME or from the folder this runs in.
+
+use files
+use system
+use checker
+use load
+use settings
+use translate
+
+fn runtime_file():
+    let given = system.env("ROVE_RUNTIME")
+    if given != nothing:
+        return given
+    for path in ["library/runtime/rove.c", "../library/runtime/rove.c", "../../library/runtime/rove.c"]:
+        if files.exists(path):
+            return path
+    return "library/runtime/rove.c"
+
+# The C for a program and every library it uses. A `use c "helper.h"`
+# header is looked for next to the file that uses it, so each such
+# folder is named first.
+fn to_c(path):
+    let loaded = load.load_all(load.load_source(path))
+    var units = []
+    var folders = ""
+    for l in loaded:
+        let resolved = settings.resolve(l.program, l.checked)
+        units.add(translate.Unit(l.program, l.checked, resolved, l.source.filename, l.source.text, l.module, l.uses))
+        if l.checked.c_uses.length > 0:
+            let folder = load.full_path(load.folder_of(l.source.path))
+            folders += "/* rove-include: {folder} */\n"
+    return folders + translate.translate_all(units, files.read(runtime_file()))
+
+fn main():
+    let args = system.args()
+    if args.length == 0:
+        print("Error: tell me which file, like: rove c hello.rv") <to: errors>
+        system.exit(1)
+    let tried = attempt(fn() = to_c(args[0]))
+    match tried:
+        ok(c) => print(c) <end: nothing>
+        err(why) =>
+            if load.failure == nothing:
+                stop(why)
+            print(load.failure) <to: errors>
+            system.exit(1)
+
+main()

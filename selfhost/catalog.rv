@@ -37,7 +37,9 @@ type Method:
     args: number
     returns: text
 
-# A library that comes with Rove. Each constant is [name, value, about].
+# A library that comes with Rove. Each constant is [name, value, about,
+# written], where `written` is the value as Rust's {:?} writes it, which
+# is how the C shows it.
 type BuiltinModule:
     name: text
     about: text
@@ -128,7 +130,7 @@ let MODULES = [
         Builtin("clamp", ["x", "low", "high"], "x, kept between low and high", [], "number", nothing, "math"),
         Builtin("radians", ["degrees"], "turn degrees into radians", [], "number", nothing, "math"),
         Builtin("degrees", ["radians"], "turn radians into degrees", [], "number", nothing, "math")
-    ], [["pi", 3.141592653589793, "half a turn in radians, 3.14159..."], ["tau", 6.283185307179586, "a whole turn in radians, 6.28318..."], ["e", 2.718281828459045, "2.71828..."]]),
+    ], [["pi", 3.141592653589793, "half a turn in radians, 3.14159...", "3.141592653589793"], ["tau", 6.283185307179586, "a whole turn in radians, 6.28318...", "6.283185307179586"], ["e", 2.718281828459045, "2.71828...", "2.718281828459045"]]),
     BuiltinModule("files", "reading and writing files and folders", [
         Builtin("read", ["path"], "all the text in a file", [], "text", nothing, "files"),
         Builtin("lines", ["path"], "the lines of a file, as a list of text", [], "list", nothing, "files"),
