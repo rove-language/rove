@@ -1,0 +1,1647 @@
+# The parser: tokens in, syntax tree out.
+#
+# The Rove version of reader/src/parser.rs, parser/statements.rs,
+# parser/expressions.rs and parser/text.rs. It makes the same tree, and
+# stops at the same first mistake with the same message.
+#
+# It's a plain recursive-descent parser. Each statement has its own
+# function, and expressions go through one function per level of
+# precedence, from loosest to tightest:
+#
+#     pipeline    a |> f()
+#     or          a or b
+#     and         a and b
+#     not         not a
+#     comparison  a == b, a < b, ...
+#     range       a...b
+#     additive    a + b, a - b
+#     term        a * b, a / b, a % b
+#     unary       -a
+#     postfix     f(x), a[i], a.name, value <tag: ...>
+#     primary     numbers, text, names, lists, (grouping), fn(x) = ...
+#
+# Each level reads the next tighter one for its parts, which is how
+# 1 + 2 * 3 ends up multiplying first.
+
+use problems
+use tokens
+
+# ---- The tree ----
+#
+# Every part of the tree is a record. Its type says what it is, and
+# kind(part) gives that type's name, like "Binary". Statements and
+# expressions all have a `span`: where they are in the file. For an
+# operator that is the operator itself, for a call the start of the
+# function's name, and for a tag its opening bracket.
+
+# A name as written in the program, with where it was written.
+type Label:
+    text: text
+    span
+
+# -- Statements --
+
+# `let x = 1` makes a value that stays the same; `var x = 1` one that can change.
+type Let:
+    name
+    value
+    can_change: bool
+    span
+
+# `x = 1`, `x += 1`, `items[0] = 1`. `op` is the symbol, like "+=".
+type Assign:
+    target
+    op: text
+    value
+    span
+
+# `else if` is kept as an If alone in `else_body`. No else: nothing.
+type If:
+    condition
+    body: list
+    else_body
+    span
+
+type For:
+    name
+    items
+    body: list
+    span
+
+type While:
+    condition
+    body: list
+    span
+
+# `fn name(params) <settings>:` and its body. A one-line function,
+# `fn double(x) = x * 2`, has a body of one Return.
+type Function:
+    name
+    params: list
+    settings: list
+    body: list
+    one_line: bool
+    span
+
+type Return:
+    value
+    span
+
+type Break:
+    span
+
+type Continue:
+    span
+
+# `using sort <method: quick>`: for the rest of the file, or only for
+# `body` with a `:` and a block, or only inside a `section`.
+type Using:
+    feature
+    settings: list
+    body
+    section
+    span
+
+# `<keep_passing>:` and the code under it.
+type Section:
+    name
+    body: list
+    span
+
+# `test "adding works":` and the code under it.
+type Test:
+    name: text
+    body: list
+    span
+
+type Expect:
+    condition
+    span
+
+# `use c "pigpio.h" <link: pigpio>`, or `use cpp` for C++.
+type UseC:
+    header
+    settings: list
+    cpp: bool
+    span
+
+# `c fn gpioWrite(pin: int, level: int) -> int`. `params` holds pairs
+# [name, C type]; `returns` is nothing for void.
+type CFunction:
+    name
+    rove_name
+    params: list
+    returns
+    cpp: bool
+    span
+
+# `type Player:` and its fields.
+type TypeDecl:
+    name
+    fields: list
+    span
+
+# `match value:` and its cases.
+type Match:
+    subject
+    arms: list
+    span
+
+# `use robot`
+type Use:
+    module
+    span
+
+# An expression used as a statement, usually a call like print(x).
+type ExprStmt:
+    expr
+    span
+
+# -- Parts of statements --
+
+# A parameter, like `height = width`. No default: nothing.
+type Param:
+    name
+    default
+
+# A setting a function offers. `choices` is a list of Labels for choice
+# words, or nothing for a number or text setting. `default` is a Label
+# for choices, an expression for a number, or text.
+type SettingDecl:
+    name
+    of: text
+    choices
+    default
+
+# One `name: value` pair inside a settings tag.
+type Setting:
+    name
+    value
+
+# `score: number = 0`; the kind and the default may be nothing.
+type FieldDecl:
+    name
+    kind
+    default
+
+type MatchArm:
+    pattern
+    guard
+    body: list
+
+# -- Patterns, the cases of a match --
+
+# `_` fits anything.
+type PAnything:
+    span
+
+# A name fits anything, and holds the value inside the case.
+type PBind:
+    name
+    span
+
+# A value written out: a number, text, true, false or nothing.
+type PValue:
+    value
+    span
+
+# `1...5`
+type PRange:
+    start
+    end
+    span
+
+# `[first, second]`, with `...rest` (has_rest, and rest is a Label) or
+# `...` (has_rest, and rest is nothing) at the end.
+type PList:
+    items: list
+    has_rest: bool
+    rest
+    span
+
+# `Player(name: n)`; `fields` holds pairs [Label, pattern].
+type PRecord:
+    module
+    type_name
+    fields: list
+    span
+
+# `"rain" | "snow"`
+type PEither:
+    options: list
+    span
+
+# -- Expressions --
+
+type Whole:
+    value
+    span
+
+# `written` keeps the digits as typed.
+type Decimal:
+    value
+    written: text
+    span
+
+# Text with no {slots}, escapes already turned into real characters.
+type Text:
+    value: text
+    span
+
+# Text with at least one {slot}. Each part is text or a Slot.
+type TextWithSlots:
+    parts: list
+    span
+
+# A {slot}, with the settings that change how its value is shown.
+type Slot:
+    expr
+    format: list
+
+type Bool:
+    value: bool
+    span
+
+type NothingValue:
+    span
+
+# A name used as a value.
+type Var:
+    name: text
+    span
+
+# A bare word in a settings tag, like high_first in <order: high_first>.
+type Word:
+    word: text
+    span
+
+type ListValue:
+    items: list
+    span
+
+# Each entry is a pair [key, value].
+type DictValue:
+    entries: list
+    span
+
+# `op` is "-" or "not".
+type Unary:
+    op: text
+    operand
+    span
+
+# `op` is the symbol, like "+" or "and".
+type Binary:
+    op: text
+    left
+    right
+    span
+
+type Range:
+    start
+    end
+    span
+
+# A pipeline a |> f(b) is read as the plain call f(a, b).
+type Call:
+    func
+    args: list
+    span
+
+type Index:
+    target
+    index
+    span
+
+type Field:
+    target
+    name
+    span
+
+# A value or call with a settings tag after it.
+type Tagged:
+    expr
+    settings: list
+    span
+
+# `name: "Zed"` inside the brackets of a call.
+type NamedArg:
+    name
+    value
+    span
+
+# `value?`
+type Try:
+    inner
+    span
+
+# `fn(s) = s > 50`
+type Lambda:
+    params: list
+    body
+    span
+
+# ---- The parser's state ----
+
+# The most expressions one can sit inside, like Python's limit.
+let MAX_DEPTH = 200
+# The most parts one chain like 1 + 2 + 3 can have.
+let MAX_CHAIN = 1000
+
+let ASSIGN_OPS = ["=", "+=", "-=", "*=", "/="]
+let COMPARISONS = ["==", "!=", "<=", ">=", "<", ">"]
+let C_TYPES = ["int", "long", "int64", "uint", "uint8", "double", "float", "bool", "text", "pointer", "void"]
+# Settings that change how a value looks in text rather than what a call does.
+let FORMAT_SETTINGS = ["digits", "width", "align"]
+
+var toks = []
+var pos = 0
+# How many settings tags we're inside. While above zero, the closing tag
+# bracket ends the tag instead of meaning "greater than".
+var in_tag = 0
+# True while reading a {slot} in text.
+var in_text_slot = false
+# How many expressions we're inside, like ((1)).
+var depth = 0
+
+# The whole program, as a list of statements.
+fn parse(list):
+    toks = list
+    pos = 0
+    in_tag = 0
+    in_text_slot = false
+    depth = 0
+    var statements = []
+    while peek().kind != "end":
+        statements.add(statement())
+    return statements
+
+# Read a whole program's text.
+fn read(source) = parse(tokens.tokenize(source))
+
+# ---- Looking at tokens ----
+
+fn peek():
+    if pos < toks.length:
+        return toks[pos]
+    return toks[-1]
+
+fn peek_ahead(n):
+    if pos + n < toks.length:
+        return toks[pos + n]
+    return toks[-1]
+
+fn advance():
+    let token = peek()
+    if pos < toks.length - 1:
+        pos += 1
+    return token
+
+fn is_sym(symbol) = tokens.is_symbol(peek(), symbol)
+
+fn is_kw(word) = tokens.is_keyword(peek(), word)
+
+fn take_sym(symbol):
+    if is_sym(symbol):
+        return advance()
+    return nothing
+
+fn error_here(message) = problems.problem(message, peek().span)
+
+fn fail(p):
+    problems.fail(p)
+
+fn fail_with_fix(message, at, fix):
+    problems.fail(problems.with_fix(problems.problem(message, at), fix))
+
+fn expect_sym(symbol, where_text):
+    let token = take_sym(symbol)
+    if token == nothing:
+        fail(error_here("I expected \"{symbol}\" {where_text}, but found {tokens.describe(peek())}."))
+    return token
+
+fn expect_name(where_text):
+    let token = peek()
+    if token.kind == "name":
+        advance()
+        return Label(token.value, token.span)
+    if token.kind == "keyword":
+        fail(problems.with_fix(error_here("\"{token.value}\" is a special word in Rove, so it can't be used as a name."), "pick a different name."))
+    fail(error_here("I expected a name {where_text}, but found {tokens.describe(token)}."))
+
+# Run `read` with tag mode switched off. Inside ( ) and [ ], a > can only
+# mean "greater than", even when the brackets sit inside a tag.
+fn outside_tag(read):
+    let saved = in_tag
+    in_tag = 0
+    let result = read()
+    in_tag = saved
+    return result
+
+fn binary(op, at, left, right) = Binary(op, left, right, at)
+
+# For pipelines: `target` with `value` as the first value of its call, or
+# nothing if `target` isn't a call.
+fn put_first_argument(target, value):
+    match kind(target):
+        "Call" => return Call(target.func, [value] + target.args, target.span)
+        "Tagged" =>
+            let inner = put_first_argument(target.expr, value)
+            if inner == nothing:
+                return nothing
+            return Tagged(inner, target.settings, target.span)
+        _ => return nothing
+
+fn capitalized(word):
+    if word == "":
+        return ""
+    return word.slice(0, 1).upper() + word.slice(1, word.length)
+
+# Running a section: a call to it, with the data for `it` if there is some.
+fn section_call(name, args) = Call(Var(name.text, name.span), args, name.span)
+
+fn is_literal(e):
+    let k = kind(e)
+    if k == "Whole" or k == "Decimal" or k == "Text" or k == "Bool" or k == "NothingValue":
+        return true
+    return k == "Unary" and e.op == "-" and (kind(e.operand) == "Whole" or kind(e.operand) == "Decimal")
+
+# ---- Statements ----
+
+fn statement():
+    let start = peek()
+    if start.kind == "indent":
+        let next = peek_ahead(1).span
+        fail_with_fix("this line is indented more than the line above it, but nothing opened a block there.", next, "remove the extra spaces, or end the line above with : to start a block.")
+    if start.kind == "keyword":
+        let word = start.value
+        if word == "let" or word == "var":
+            return let_statement()
+        if word == "fn" and tokens.is_name(peek_ahead(1)):
+            return fn_statement()
+        if word == "if":
+            return if_statement()
+        if word == "for":
+            return for_statement()
+        if word == "while":
+            return while_statement()
+        if word == "match":
+            return match_statement()
+        if word == "type":
+            return type_statement()
+        if word == "using":
+            return using_statement()
+        if word == "use" and at_use_c():
+            advance()
+            let cpp = tokens.is_name_of(advance(), "cpp")    # c or cpp
+            var header = nothing
+            if peek().kind == "text":
+                header = advance().value
+            var settings = []
+            if looks_like_tag_start():
+                settings = settings_tag()
+            end_of_statement()
+            return UseC(header, settings, cpp, start.span)
+        if word == "use":
+            advance()
+            let module = expect_name("after use, like: use math")
+            end_of_statement()
+            return Use(module, start.span)
+        if word == "return":
+            advance()
+            var value = nothing
+            if not tokens.ends_statement(peek()):
+                value = expression()
+            end_of_statement()
+            return Return(value, start.span)
+        if word == "break" or word == "continue":
+            advance()
+            end_of_statement()
+            if word == "break":
+                return Break(start.span)
+            return Continue(start.span)
+        if word == "else":
+            fail(error_here("this else doesn't have an if above it at the same indentation."))
+    if start.kind == "name":
+        let word = start.value
+        if (word == "c" or word == "cpp") and tokens.is_keyword(peek_ahead(1), "fn"):
+            return c_function()
+        # `test` and `expect` are only special at the start of a line, so
+        # they can still be used as names.
+        if word == "test" and peek_ahead(1).kind == "text":
+            advance()
+            let name_token = advance()
+            let name = name_token.value
+            if name.trim() == "":
+                fail_with_fix("a test needs a name.", name_token.span, "say what it checks, like test \"adding works\":")
+            if name.contains("\{"):
+                fail_with_fix("a test's name is plain text, without \{slots\}.", name_token.span, "rove test finds tests by their names, so each name is written out in full.")
+            let body = block("test")
+            return Test(name, body, start.span)
+        if word == "expect" and starts_expect():
+            advance()
+            let condition = expression()
+            end_of_statement()
+            return Expect(condition, start.span)
+        words_from_other_languages(word)
+
+    # `<setup>:` names the code under it; `<setup>` on its own runs it.
+    if is_sym("<") and tokens.is_name(peek_ahead(1)) and tokens.is_name(peek_ahead(2)):
+        fail_with_fix("a section's name is one word, like <load_settings>.", peek_ahead(2).span, "join the words with _, like <my_section>.")
+    let name = section_name()
+    if name != nothing:
+        if is_sym(":"):
+            let body = block("section")
+            return Section(name, body, start.span)
+        end_of_statement()
+        let call = section_call(name, [])
+        return ExprStmt(call, call.span)
+
+    let expr = expression()
+
+    let next = peek()
+    if next.kind == "symbol" and ASSIGN_OPS.contains(next.value):
+        let op_token = advance()
+        let k = kind(expr)
+        if k != "Var" and k != "Index" and k != "Field":
+            fail(problems.problem("I can only store a value in a variable, a list item or a field.", op_token.span))
+        let value = expression()
+        end_of_statement()
+        return Assign(expr, op_token.value, value, op_token.span)
+
+    # `retrun x` reads as the name "retrun" followed by stray tokens. If
+    # the name looks like a keyword, say so instead of "I didn't expect x".
+    if kind(expr) == "Var" and not tokens.ends_statement(peek()):
+        let keyword = problems.did_you_mean(expr.name, tokens.KEYWORDS)
+        if keyword != nothing:
+            fail(problems.with_pointer(problems.problem("I don't know what \"{expr.name}\" means at the start of this line.", expr.span), "did you mean \"{keyword}\"?"))
+
+    end_of_statement()
+    return ExprStmt(expr, start.span)
+
+# Catch a few words people bring along from Python or JavaScript.
+fn words_from_other_languages(word):
+    let next = peek_ahead(1)
+    var message = ""
+    var example = ""
+    if word == "elif" and not tokens.is_symbol(next, "="):
+        message = "Rove writes elif as two words: else if."
+        example = "else if age > 12:"
+    else if (word == "def" or word == "function" or word == "func") and tokens.is_name(next):
+        message = "Rove makes functions with fn."
+        example = "fn area(width, height):"
+    else if word == "const" and tokens.is_name(next):
+        message = "Rove uses let for a value that never changes."
+        example = "let total = 10"
+    else if (word == "import" or word == "require" or word == "include") and tokens.is_name(next):
+        message = "Rove brings in a library with use."
+        example = "use math"
+    else:
+        return
+    fail(problems.with_fix(error_here(message), "like this: {example}"))
+
+fn end_of_statement():
+    let k = peek().kind
+    if k == "newline":
+        advance()
+        return
+    if k == "dedent" or k == "end":
+        return
+    fail(problems.with_fix(error_here("I didn't expect {tokens.describe(peek())} here."), "each statement goes on its own line."))
+
+# The statements of a block, up to its dedent.
+fn block_lines():
+    var body = []
+    while peek().kind != "dedent" and peek().kind != "end":
+        body.add(statement())
+    if peek().kind == "dedent":
+        advance()
+    return body
+
+# The `:` and the indented lines under an if, for, fn and so on.
+fn block(what):
+    if is_sym("="):
+        fail(error_here("a single = stores a value. To compare two values, use ==."))
+    expect_sym(":", "at the end of the {what} line")
+    if peek().kind != "newline":
+        fail(error_here("the code inside this {what} should start on the next line, indented."))
+    advance()
+    if peek().kind != "indent":
+        fail(problems.with_fix(error_here("I expected indented lines after this {what}."), "indent the lines that belong to it by 4 spaces."))
+    advance()
+    return block_lines()
+
+fn let_statement():
+    let keyword = advance()
+    let can_change = tokens.is_keyword(keyword, "var")
+    var word = "let"
+    if can_change:
+        word = "var"
+    let name = expect_name("after {word}")
+    expect_sym("=", "after the name, like: {word} {name.text} = 5")
+    let value = expression()
+    end_of_statement()
+    return Let(name, value, can_change, keyword.span)
+
+fn if_statement():
+    let keyword = advance()
+    let condition = expression()
+    let body = block("if")
+    var else_body = nothing
+    if is_kw("else"):
+        advance()
+        if is_kw("if"):
+            else_body = [if_statement()]
+        else:
+            else_body = block("else")
+    return If(condition, body, else_body, keyword.span)
+
+fn for_statement():
+    let keyword = advance()
+    let name = expect_name("after for")
+    if not is_kw("in"):
+        fail(error_here("I expected \"in\" after the loop name, like: for {name.text} in items:"))
+    advance()
+    let items = expression()
+    let body = block("for")
+    return For(name, items, body, keyword.span)
+
+fn while_statement():
+    let keyword = advance()
+    let condition = expression()
+    let body = block("while")
+    return While(condition, body, keyword.span)
+
+# `type Player:` then one field per line: `name`, `name: kind`,
+# `name = default` or `name: kind = default`.
+fn type_statement():
+    let keyword = advance()
+    let name = expect_name("after type, like: type Player:")
+    let first = name.text.slice(0, 1)
+    if not (first >= "A" and first <= "Z" and first.length == 1):
+        fail(problems.problem("a type's name starts with a capital letter, like {capitalized(name.text)}.", name.span))
+    expect_sym(":", "at the end of the type line")
+    if peek().kind != "newline":
+        fail(error_here("a type's fields go on the lines under it, indented."))
+    advance()
+    if peek().kind != "indent":
+        fail(problems.with_fix(error_here("I expected fields under this type, like:  name: text"), "indent each field by 4 spaces."))
+    advance()
+    var fields = []
+    while peek().kind != "dedent" and peek().kind != "end":
+        let field = expect_name("for a field, like:  name: text")
+        for f in fields:
+            if f.name.text == field.text:
+                fail(problems.problem("the field \"{field.text}\" is listed twice.", field.span))
+        var field_kind = nothing
+        if take_sym(":") != nothing:
+            field_kind = expect_name("for the kind of value, like: number")
+        var default = nothing
+        if take_sym("=") != nothing:
+            default = expression()
+        end_of_statement()
+        fields.add(FieldDecl(field, field_kind, default))
+    if peek().kind == "dedent":
+        advance()
+    return TypeDecl(name, fields, keyword.span)
+
+# `match value:` then one case per line: `pattern => what to do`, or
+# `pattern =>` with the code indented under it.
+fn match_statement():
+    let keyword = advance()
+    let subject = expression()
+    expect_sym(":", "at the end of the match line")
+    if peek().kind != "newline":
+        fail(error_here("the cases of a match go on the lines under it, indented."))
+    advance()
+    if peek().kind != "indent":
+        fail(problems.with_fix(error_here("I expected cases under this match, like:  \"sun\" => print(\"Go outside\")"), "indent each case by 4 spaces."))
+    advance()
+    var arms = []
+    while peek().kind != "dedent" and peek().kind != "end":
+        arms.add(match_arm())
+    if peek().kind == "dedent":
+        advance()
+    return Match(subject, arms, keyword.span)
+
+fn match_arm():
+    let pattern = read_pattern()
+    var guard = nothing
+    if is_kw("if"):
+        advance()
+        guard = expression()
+    if is_sym(":"):
+        fail(problems.with_fix(error_here("a case in a match uses =>, not :."), "like this:  \"sun\" => print(\"Go outside\")"))
+    expect_sym("=>", "after the case, like:  \"sun\" => print(\"Go outside\")")
+    var body = []
+    if peek().kind == "newline":
+        advance()
+        if peek().kind != "indent":
+            fail(problems.with_fix(error_here("I expected what to do for this case, after => or indented under it."), "like this:  \"sun\" => print(\"Go outside\")"))
+        advance()
+        body = block_lines()
+    else:
+        body = [statement()]
+    return MatchArm(pattern, guard, body)
+
+# The names a pattern holds values in, in order.
+fn pattern_names(p):
+    match kind(p):
+        "PBind" => return [p.name]
+        "PList" =>
+            var out = []
+            for item in p.items:
+                out = out + pattern_names(item)
+            if p.rest != nothing:
+                out.add(p.rest)
+            return out
+        "PEither" =>
+            var out = []
+            for option in p.options:
+                out = out + pattern_names(option)
+            return out
+        "PRecord" =>
+            var out = []
+            for pair in p.fields:
+                out = out + pattern_names(pair[1])
+            return out
+        _ => return []
+
+# A pattern, with | between choices.
+fn read_pattern():
+    let first = one_pattern()
+    if not is_sym("|"):
+        return first
+    let at = first.span
+    var options = [first]
+    while take_sym("|") != nothing:
+        options.add(one_pattern())
+    for option in options:
+        let names = pattern_names(option)
+        if names.length > 0:
+            let name = names[0]
+            fail_with_fix("a name like {name.text} can't be one of several choices joined with |.", name.span, "give the name its own case, or use _ for \"anything\".")
+    return PEither(options, at)
+
+fn one_pattern():
+    let start = peek()
+    let at = start.span
+    if start.kind == "name" and start.value == "_":
+        advance()
+        return PAnything(at)
+    let call_like = tokens.is_symbol(peek_ahead(1), "(") or (tokens.is_symbol(peek_ahead(1), ".") and tokens.is_symbol(peek_ahead(3), "("))
+    if start.kind == "name" and call_like:
+        return record_pattern(at)
+    if start.kind == "name" and not tokens.is_symbol(peek_ahead(1), "."):
+        let name = expect_name("")
+        return PBind(name, at)
+    if tokens.is_symbol(start, "["):
+        advance()
+        var items = []
+        var has_rest = false
+        var rest = nothing
+        while not is_sym("]"):
+            if take_sym("...") != nothing:
+                has_rest = true
+                if tokens.is_name(peek()):
+                    rest = expect_name("")
+                if not is_sym("]"):
+                    fail(error_here("... (the rest of the list) has to come last, just before ]."))
+                break
+            items.add(read_pattern())
+            if take_sym(",") == nothing:
+                break
+        expect_sym("]", "to close the list pattern")
+        return PList(items, has_rest, rest, at)
+    let value = expression()
+    if kind(value) == "Range" and is_literal(value.start) and is_literal(value.end):
+        return PRange(value.start, value.end, at)
+    if is_literal(value):
+        return PValue(value, at)
+    fail_with_fix("a case can be a value written out (like 3, \"sun\" or true), a range like 1...5, a list like [a, b], a name, or _.", value.span, "to compare with something worked out, use a name and if:  n if n == limit => ...")
+
+# `Player(name: n, score: 0)`, `geo.Point(x: 0)`, `ok(value)` or `err(why)`.
+fn record_pattern(at):
+    let first = expect_name("")
+    var module = nothing
+    var type_name = first
+    if take_sym(".") != nothing:
+        module = first
+        type_name = expect_name("")
+    advance()    # (
+    var fields = []
+    # ok(...) and err(...) hold one value, which can be any pattern:
+    # ok([a, b]), err(ok(x)), ok(1...5).
+    let result = module == nothing and (type_name.text == "ok" or type_name.text == "err")
+    let after = peek_ahead(1)
+    let field_like = tokens.is_name(peek()) and (tokens.is_symbol(after, ":") or tokens.is_symbol(after, ",") or tokens.is_symbol(after, ")"))
+    if result and not field_like:
+        let inner = read_pattern()
+        expect_sym(")", "to close the ( )")
+        return PRecord(module, type_name, [[Label("value", inner.span), inner]], at)
+    while not is_sym(")"):
+        let field = expect_name("for a field, like: Player(name: n)")
+        var pattern = nothing
+        if take_sym(":") != nothing:
+            pattern = read_pattern()
+        else:
+            # `Player(name)` is short for `Player(name: name)`.
+            pattern = PBind(field, field.span)
+        for pair in fields:
+            if pair[0].text == field.text:
+                fail(problems.problem("{field.text} is listed twice.", field.span))
+        fields.add([field, pattern])
+        if take_sym(",") == nothing:
+            break
+    expect_sym(")", "to close the type's fields")
+    return PRecord(module, type_name, fields, at)
+
+# `using sort <method: quick>` for the rest of the file, or with a
+# trailing `:` and a block for just those lines.
+fn using_statement():
+    let keyword = advance()
+    let example = "using sort <method: quick>"
+    let feature = expect_name("after using, like: {example}")
+    if tokens.is_symbol(peek(), "."):
+        var member = feature.text
+        if peek_ahead(1).kind == "name":
+            member = "{feature.text}.{peek_ahead(1).value}"
+        fail(problems.with_fix(error_here("using doesn't work on functions from a library, like {member}, yet."), "put the settings tag on each call instead, like: robot_sim.follow(bot, route) <tuning: fast>"))
+    if not looks_like_tag_start():
+        fail(error_here("I expected a settings tag after using {feature.text}, like: {example}"))
+    let settings = settings_tag()
+    if is_kw("in"):
+        advance()
+        let section = section_name()
+        if section == nothing:
+            fail(error_here("after in, I expected a section's name, like <reports>."))
+        end_of_statement()
+        return Using(feature, settings, nothing, section, keyword.span)
+    var body = nothing
+    if is_sym(":"):
+        body = block("using")
+    else:
+        end_of_statement()
+    return Using(feature, settings, body, nothing, keyword.span)
+
+# `use c "header.h"`, `use c <link: m>` or both: C, not a Rove library.
+# `use cpp "header.hpp"` is the same for C++.
+fn at_use_c():
+    let after = peek_ahead(2)
+    let one = peek_ahead(1)
+    let c_word = one.kind == "name" and (one.value == "c" or one.value == "cpp")
+    return c_word and (after.kind == "text" or tokens.is_symbol(after, "<"))
+
+# `c fn name(value: type, ...) -> type`, or `cpp fn` for C++.
+fn c_function():
+    let start = advance()    # c or cpp
+    let cpp = tokens.is_name_of(start, "cpp")
+    advance()    # fn
+    var name = nothing
+    if cpp:
+        name = cpp_name()
+    else:
+        name = expect_name("after c fn")
+    expect_sym("(", "after the C function's name")
+    var params = []
+    while not is_sym(")"):
+        let param = expect_name("for a value the C function takes")
+        if not is_sym(":"):
+            fail(problems.with_fix(error_here("a C function's values need their C types, like {param.text}: int."), "the C types Rove knows: {join(C_TYPES.slice(0, 10)) <with: ", ">}"))
+        advance()
+        let ty = c_type()
+        if ty.text == "void":
+            fail(problems.problem("void only goes after ->, for a function that gives nothing back.", ty.span))
+        params.add([param, ty])
+        if take_sym(",") == nothing:
+            break
+    expect_sym(")", "to close the C function's values")
+    var returns = nothing
+    if take_sym("->") != nothing:
+        let ty = c_type()
+        if ty.text != "void":
+            returns = ty
+    var rove_name = nothing
+    if tokens.is_name_of(peek(), "as"):
+        advance()
+        rove_name = expect_name("after as, for the name to call it by in Rove")
+    end_of_statement()
+    return CFunction(name, rove_name, params, returns, cpp, start.span)
+
+# A C++ name after `cpp fn`: `area`, `geo::area` (in a namespace),
+# `Motor.spin` (a method), or `Motor.new` and `Motor.delete`.
+fn cpp_name():
+    let first = expect_name("after cpp fn")
+    var name_text = first.text
+    var method = false
+    while true:
+        if not method and is_sym(":") and tokens.is_symbol(peek_ahead(1), ":"):
+            advance()
+            advance()
+            name_text += "::" + expect_name("after ::, for the next part of the C++ name").text
+        else if not method and is_sym("."):
+            advance()
+            # `delete` and `new` are C++ words, and names in Rove.
+            name_text += "." + expect_name("after the class name and ., for a method").text
+            method = true
+        else:
+            break
+    return Label(name_text, problems.span(first.span.line, first.span.col, name_text.length))
+
+fn c_type():
+    let ty = expect_name("for a C type, like int")
+    if not C_TYPES.contains(ty.text):
+        var p = problems.with_fix(problems.problem("Rove doesn't know the C type \"{ty.text}\".", ty.span), "the C types Rove knows: {join(C_TYPES) <with: ", ">}")
+        let guess = problems.did_you_mean(ty.text, C_TYPES)
+        if guess != nothing:
+            p = problems.with_pointer(p, "did you mean \"{guess}\"?")
+        fail(p)
+    return ty
+
+# After `expect`: does a value follow (so it's `expect x == 1`), or is
+# `expect` an ordinary name here (like `expect = 3`)?
+fn starts_expect():
+    let next = peek_ahead(1)
+    let k = next.kind
+    if k == "newline" or k == "end" or k == "dedent" or k == "indent":
+        return false
+    if k == "symbol":
+        let s = next.value
+        if s == "-" or s == "(" or s == "\{":
+            return true
+        # `expect [1, 2] == xs` checks a list; `expect[0]` reads an item of
+        # a list called expect. The space tells them apart.
+        if s == "[":
+            let word = peek().span
+            return next.span.line != word.line or next.span.col > word.col + word.len
+        return false
+    return true
+
+# `<name>`, a section's name, if that comes next. The name is kept with
+# its brackets, like "<keep_passing>", which no ordinary name can be.
+fn section_name():
+    if not (is_sym("<") and tokens.is_name(peek_ahead(1)) and tokens.is_symbol(peek_ahead(2), ">")):
+        return nothing
+    let open = advance()
+    let inner = expect_name("")
+    advance()    # >
+    let name_text = "<{inner.text}>"
+    return Label(name_text, problems.span(open.span.line, open.span.col, name_text.length))
+
+# `fn name(params) <settings>:` with a block, or `fn name(params) = expression`.
+fn fn_statement():
+    let keyword = advance()
+    let name = expect_name("after fn")
+    let params = parameters()
+    if is_sym("->"):
+        fail(problems.with_fix(error_here("Rove works out what a function gives back, so it doesn't need a return type."), "leave it out, like: fn {name.text}(...):"))
+    var settings = []
+    if is_sym("<"):
+        settings = setting_decls()
+    let equals = take_sym("=")
+    if equals != nothing:
+        let value = expression()
+        end_of_statement()
+        return Function(name, params, settings, [Return(value, equals.span)], true, keyword.span)
+    let body = block("fn")
+    return Function(name, params, settings, body, false, keyword.span)
+
+fn parameters():
+    expect_sym("(", "after the function name")
+    return outside_tag(fn() = parameter_list())
+
+fn parameter_list():
+    var params = []
+    while not is_sym(")"):
+        let name = expect_name("for a parameter")
+        if is_sym(":"):
+            fail(problems.with_fix(error_here("Rove works out what kind of value each parameter holds, so it doesn't need a type here."), "leave the type out, like: fn area(width, height):"))
+        for existing in params:
+            if existing.name.text == name.text:
+                fail(problems.problem("the parameter \"{name.text}\" is listed twice.", name.span))
+        var default = nothing
+        if take_sym("=") != nothing:
+            default = expression()
+        if default == nothing:
+            for before in params:
+                if before.default != nothing:
+                    fail_with_fix("\"{name.text}\" needs a default too, because \"{before.name.text}\" before it has one.", name.span, "put the parameters without defaults first, like fn f(a, b = 1)")
+        params.add(Param(name, default))
+        if take_sym(",") == nothing:
+            break
+    expect_sym(")", "to close the list of parameters")
+    return params
+
+# The settings a function offers, like `<style: friendly | formal = friendly>`,
+# `<port: number = 8000>` or `<host: text = "localhost">`.
+fn setting_decls():
+    advance()    # the opening bracket
+    var declared = []
+    while true:
+        let name = expect_name("for a setting name, like <style: ...>")
+        for d in declared:
+            if d.name.text == name.text:
+                fail(problems.problem("the setting \"{name.text}\" is listed twice.", name.span))
+        expect_sym(":", "after the setting name {name.text}")
+        # `number` or `text` on its own is a kind of value; followed by |
+        # it's the first of some choice words.
+        let kind_word = tokens.is_name_of(peek(), "number") or tokens.is_name_of(peek(), "text")
+        if kind_word and not tokens.is_symbol(peek_ahead(1), "|"):
+            declared.add(value_setting(name))
+        else:
+            declared.add(choice_setting(name))
+        if take_sym(",") == nothing:
+            break
+    expect_sym(">", "to close the settings tag")
+    return declared
+
+# `number = 8000` or `text = "localhost"`, after a setting's name.
+fn value_setting(name):
+    let is_number_kind = tokens.is_name_of(peek(), "number")
+    advance()
+    if take_sym("=") == nothing:
+        var example = "\"hello\""
+        var kind_text = "text"
+        if is_number_kind:
+            example = "30"
+            kind_text = "number"
+        fail(problems.with_fix(error_here("the setting {name.text} needs a default, so it always has a value."), "like <{name.text}: {kind_text} = {example}>"))
+    let default = unary()
+    let k = kind(default)
+    if not is_number_kind:
+        if k == "Text":
+            return SettingDecl(name, "text", nothing, default.value)
+        fail_with_fix("the default for {name.text} needs to be text in quotes.", default.span, "like <{name.text}: text = \"hello\">")
+    let negative_number = k == "Unary" and default.op == "-" and (kind(default.operand) == "Whole" or kind(default.operand) == "Decimal")
+    if negative_number or k == "Whole" or k == "Decimal":
+        return SettingDecl(name, "number", nothing, default)
+    fail(problems.problem("the default for {name.text} needs to be a number written out, like 30.", default.span))
+
+# `friendly | formal = friendly`, after a setting's name.
+fn choice_setting(name):
+    var choices = [choice_word()]
+    while take_sym("|") != nothing:
+        let choice = choice_word()
+        for c in choices:
+            if c.text == choice.text:
+                fail(problems.problem("the choice \"{choice.text}\" is listed twice.", choice.span))
+        choices.add(choice)
+    var default = choices[0]
+    if take_sym("=") != nothing:
+        default = choice_word()
+        let names = map(choices, fn(c) = c.text)
+        if not names.contains(default.text):
+            var p = problems.problem("the default \"{default.text}\" isn't one of the choices ({join(names) <with: ", ">}).", default.span)
+            let guess = problems.did_you_mean(default.text, names)
+            if guess != nothing:
+                p = problems.with_pointer(p, "did you mean \"{guess}\"?")
+            fail(p)
+    return SettingDecl(name, "choice", choices, default)
+
+fn choice_word():
+    if tokens.is_name(peek()):
+        return expect_name("")
+    fail(error_here("I expected a choice word here, like friendly, but found {tokens.describe(peek())}."))
+
+# ---- Expressions ----
+
+fn expression() = deeper(fn() = compared_pipelines())
+
+# Read something nested one level deeper, unless that's too deep.
+fn deeper(read):
+    if depth >= MAX_DEPTH:
+        fail(problems.with_fix(error_here("this is nested too deeply (more than {MAX_DEPTH} levels)."), "give the inner parts names with let, one per line"))
+    depth += 1
+    let result = read()
+    depth -= 1
+    return result
+
+# Count one more part of a chain like 1 + 2 + 3, and give back the count.
+fn chain_part(parts):
+    if parts + 1 > MAX_CHAIN:
+        fail(problems.with_fix(error_here("this has more than {MAX_CHAIN} parts in one chain."), "add it up in steps, or keep the values in a list and use sum()"))
+    return parts + 1
+
+# If the next token is one of `symbols`, that symbol.
+fn binary_op(symbols):
+    let t = peek()
+    if t.kind == "symbol" and symbols.contains(t.value):
+        return t.value
+    return nothing
+
+# `xs |> sort() == [1, 2]` compares the pipeline's result, the way it
+# reads. Without a pipeline the comparison was already read further down.
+fn compared_pipelines():
+    var left = pipeline()
+    while in_tag == 0 and not at_settings_tag():
+        let op = binary_op(COMPARISONS)
+        if op == nothing:
+            break
+        let op_token = advance()
+        let right = pipeline()
+        left = binary(op, op_token.span, left, right)
+    return left
+
+# `a |> f(b)` means `f(a, b)`.
+fn pipeline():
+    var left = or_expr()
+    while is_sym("|>"):
+        let arrow = advance()
+        let name = section_name()
+        if name != nothing:
+            # `data |> <keep_passing>`: the section gets the data as `it`.
+            left = section_call(name, [left])
+            continue
+        let right = postfix()
+        let joined = put_first_argument(right, left)
+        if joined == nothing:
+            fail(problems.problem("after |> I expected a function call, like sort() or take(3).", arrow.span))
+        left = joined
+    return left
+
+fn or_expr():
+    var left = and_expr()
+    var parts = 1
+    while is_kw("or"):
+        parts = chain_part(parts)
+        let op = advance()
+        let right = and_expr()
+        left = binary("or", op.span, left, right)
+    return left
+
+fn and_expr():
+    var left = not_expr()
+    var parts = 1
+    while is_kw("and"):
+        parts = chain_part(parts)
+        let op = advance()
+        let right = not_expr()
+        left = binary("and", op.span, left, right)
+    return left
+
+fn not_expr():
+    if is_kw("not"):
+        let op = advance()
+        let operand = deeper(fn() = not_expr())
+        return Unary("not", operand, op.span)
+    return comparison()
+
+fn comparison():
+    var left = range_expr()
+    while true:
+        let op = binary_op(COMPARISONS)
+        if op == nothing:
+            break
+        # Inside a tag, the closing bracket ends the tag.
+        if in_tag > 0 and (is_sym(">") or is_sym("<")):
+            break
+        # `x <digits: 1>` is a tag, not "x is less than ...".
+        if at_settings_tag():
+            break
+        let op_token = advance()
+        let right = range_expr()
+        left = binary(op, op_token.span, left, right)
+    return left
+
+fn range_expr():
+    let start = additive()
+    let dots = take_sym("...")
+    if dots != nothing:
+        let end = additive()
+        return Range(start, end, dots.span)
+    return start
+
+fn additive():
+    var left = term()
+    var parts = 1
+    while true:
+        let op = binary_op(["+", "-"])
+        if op == nothing:
+            break
+        parts = chain_part(parts)
+        let op_token = advance()
+        let right = term()
+        left = binary(op, op_token.span, left, right)
+    return left
+
+fn term():
+    var left = unary()
+    var parts = 1
+    while true:
+        let op = binary_op(["*", "/", "%"])
+        if op == nothing:
+            break
+        parts = chain_part(parts)
+        let op_token = advance()
+        let right = unary()
+        left = binary(op, op_token.span, left, right)
+    return left
+
+fn unary():
+    let minus = take_sym("-")
+    if minus != nothing:
+        let operand = deeper(fn() = unary())
+        return Unary("-", operand, minus.span)
+    return postfix()
+
+# Whatever follows a value: calls, indexing, `.name` and settings tags.
+fn postfix():
+    var node = primary()
+    while true:
+        let at = node.span
+        let is_call = kind(node) == "Call"
+        # After a call, `<name: value` can only be a tag, so a missing >
+        # gets a message about the tag.
+        if (is_call and looks_like_tag_start()) or (not in_text_slot and at_settings_tag()):
+            let tag_span = peek().span
+            let settings = settings_tag()
+            node = Tagged(node, settings, tag_span)
+        else if is_sym("("):
+            let args = call_args()
+            node = Call(node, args, at)
+        else if is_sym("["):
+            let bracket = advance()
+            let index = outside_tag(fn() = expression())
+            if is_sym(":"):
+                fail(problems.with_fix(error_here("Rove takes part of a list or text with .slice(from, to), not with [ : ]."), "like: name.slice(1, 3) gives the items at positions 1 and 2."))
+            expect_sym("]", "to close the [")
+            node = Index(node, index, bracket.span)
+        else if is_sym("."):
+            advance()
+            if is_sym("."):
+                fail(problems.with_fix(error_here("Rove makes a range with three dots, and it includes both ends."), "like: for i in 0...2 counts 0, 1 and 2."))
+            let name = expect_name("after the dot")
+            node = Field(node, name, name.span)
+        else if is_sym("?"):
+            let mark = advance()
+            node = Try(node, mark.span)
+        else:
+            return node
+
+# The values in a call's brackets. Each can be given a name, like
+# `Player(name: "Zed")`.
+fn call_args():
+    advance()    # (
+    return outside_tag(fn() = call_arg_list())
+
+fn call_arg_list():
+    var items = []
+    var named = false
+    while not is_sym(")"):
+        if tokens.is_name(peek()) and tokens.is_symbol(peek_ahead(1), ":"):
+            let name = expect_name("")
+            advance()    # :
+            for e in items:
+                if kind(e) == "NamedArg" and e.name.text == name.text:
+                    fail(problems.problem("{name.text} is given twice.", name.span))
+            let value = expression()
+            items.add(NamedArg(name, value, name.span))
+            named = true
+        else:
+            let value = expression()
+            if named:
+                fail_with_fix("a value without a name can't come after one with a name.", value.span, "put the values without names first, or give this one its name too.")
+            items.add(value)
+        if take_sym(",") == nothing:
+            break
+    expect_sym(")", "to close the call")
+    return items
+
+# Items between brackets, separated by commas. A trailing comma is fine.
+fn comma_list(close, where_text):
+    advance()    # the opening bracket
+    return outside_tag(fn() = comma_items(close, where_text))
+
+fn comma_items(close, where_text):
+    var items = []
+    while not is_sym(close):
+        items.add(expression())
+        if take_sym(",") == nothing:
+            break
+    expect_sym(close, where_text)
+    return items
+
+# `{key: value, ...}`, a dictionary.
+fn read_dict(at):
+    advance()    # {
+    return outside_tag(fn() = dict_entries(at))
+
+fn dict_entries(at):
+    var entries = []
+    while not is_sym("\}"):
+        let key = expression()
+        if not is_sym(":"):
+            fail(problems.with_fix(error_here("in a dictionary, each key needs a : and then its value."), "like this: \{\"Mia\": 91, \"Zed\": 78\}"))
+        advance()
+        let value = expression()
+        entries.add([key, value])
+        if take_sym(",") == nothing:
+            break
+    expect_sym("\}", "to close the dictionary")
+    return DictValue(entries, at)
+
+# Is the next thing a settings tag like <order: high_first>?
+#
+# < also means "less than", so we look a few tokens ahead: a tag is the
+# opening bracket, a name, a colon, then the start of a value. In
+# `if a < b:` the colon is followed by the end of the line instead. A tag
+# also has to close on the same line.
+fn at_settings_tag() = looks_like_tag_start() and tag_closes_on_this_line()
+
+# The start of a tag: the opening bracket, `name:`, and a value.
+fn looks_like_tag_start():
+    if not is_sym("<") or not tokens.is_name(peek_ahead(1)) or not tokens.is_symbol(peek_ahead(2), ":"):
+        return false
+    let t = peek_ahead(3)
+    let k = t.kind
+    if k == "name" or k == "whole" or k == "decimal" or k == "text":
+        return true
+    if k == "keyword":
+        return ["true", "false", "nothing", "fn", "not"].contains(t.value)
+    if k == "symbol":
+        return t.value == "-" or t.value == "(" or t.value == "["
+    return false
+
+# A tag always closes on the line it opens on. In `if x < y: print(x)`
+# nothing closes the <, so it must mean "less than".
+fn tag_closes_on_this_line():
+    var level = 0
+    var i = pos + 1
+    while i < toks.length:
+        let t = toks[i]
+        let k = t.kind
+        if k == "newline" or k == "end" or k == "indent" or k == "dedent":
+            return false
+        if k == "symbol":
+            let s = t.value
+            if s == "(" or s == "[":
+                level += 1
+            else if s == ")" or s == "]":
+                if level > 0:
+                    level -= 1
+            else if level == 0 and s == ">":
+                return true
+        i += 1
+    return false
+
+# `<name: value, name: value>`
+fn settings_tag():
+    advance()    # the opening bracket
+    in_tag += 1
+    var settings = []
+    while true:
+        let name = expect_name("for a setting name")
+        for s in settings:
+            if s.name.text == name.text:
+                fail_with_fix("the setting \"{name.text}\" is given twice in this tag.", name.span, "keep just one of them.")
+        expect_sym(":", "after the setting name {name.text}")
+
+        # A lone word like `high_first` is a choice, not a variable.
+        let token = peek()
+        var word = nothing
+        if token.kind == "name":
+            word = token.value
+        else if tokens.is_keyword(token, "nothing"):
+            word = "nothing"
+        let next = peek_ahead(1)
+        var value = nothing
+        if word != nothing and (tokens.is_symbol(next, ",") or tokens.is_symbol(next, ">")):
+            advance()
+            value = Word(word, token.span)
+        else:
+            value = or_expr()
+
+        settings.add(Setting(name, value))
+        if take_sym(",") == nothing:
+            break
+    in_tag -= 1
+    expect_sym(">", "to close the settings tag")
+    return settings
+
+fn primary():
+    let token = peek()
+    let at = token.span
+    if is_sym("<") and tokens.is_name(peek_ahead(1)) and tokens.is_symbol(peek_ahead(2), ">"):
+        fail(problems.with_fix(error_here("a section isn't a value, so it can't go here."), "run it on its own line, like <setup>, or hand it data: items |> <step>"))
+    let k = token.kind
+    if k == "whole":
+        advance()
+        return Whole(token.value, at)
+    if k == "decimal":
+        advance()
+        return Decimal(token.value, token.written, at)
+    if k == "text":
+        advance()
+        return read_text(token.value, at)
+    if k == "keyword":
+        let word = token.value
+        if word == "true" or word == "false":
+            advance()
+            return Bool(word == "true", at)
+        if word == "nothing":
+            advance()
+            return NothingValue(at)
+        if word == "fn":
+            advance()
+            let params = parameters()
+            expect_sym("=", "after the parameters, like fn(x) = x * 2")
+            let body = expression()
+            return Lambda(params, body, at)
+    if k == "name":
+        advance()
+        return Var(token.value, at)
+    if tokens.is_symbol(token, "("):
+        advance()
+        let inner = outside_tag(fn() = expression())
+        expect_sym(")", "to close the (")
+        return inner
+    if tokens.is_symbol(token, "["):
+        let items = comma_list("]", "to close the list")
+        return ListValue(items, at)
+    if tokens.is_symbol(token, "\{"):
+        return read_dict(at)
+    doubled_sign(token)
+    fail(error_here("I expected a value here, but found {tokens.describe(token)}."))
+
+# `count++` reads as `count +` and a stray +; `count--` reads as
+# `count - -` and nothing after it. Either way, say what Rove uses.
+fn doubled_sign(token):
+    var pairs = []
+    if pos >= 1:
+        pairs.add([toks[pos - 1], token, peek_ahead(1)])
+    if pos >= 2:
+        pairs.add([toks[pos - 2], toks[pos - 1], token])
+    for trio in pairs:
+        let first = trio[0]
+        let second = trio[1]
+        for sign in ["+", "-"]:
+            let same_spot = first.span.line == second.span.line and first.span.col + 1 == second.span.col
+            if tokens.is_symbol(first, sign) and tokens.is_symbol(second, sign) and same_spot and tokens.ends_statement(trio[2]):
+                var word = "take 1 from"
+                if sign == "+":
+                    word = "add 1 to"
+                fail_with_fix("Rove doesn't have {sign}{sign}. To {word} a variable, use {sign}= 1.", problems.span(first.span.line, first.span.col, 2), "like: count {sign}= 1")
+
+# ---- Text in quotes: escapes, and {slots} that drop a value in ----
+
+# `raw` is the text between the quotes, and `at` covers the quotes too.
+fn read_text(raw, at):
+    let chars = tokens.characters(raw)
+    var parts = []
+    var plain = ""
+    var i = 0
+    while i < chars.length:
+        # +1 to step past the opening quote.
+        let col = at.col + 1 + i
+        let c = chars[i]
+        if c == "\\" and i + 1 < chars.length and chars[i + 1] == "u":
+            # `\u{2713}` is the character with that hex number.
+            var close = i + 2
+            while close < chars.length and chars[close] != "\}":
+                close += 1
+            var found = nothing
+            if close < chars.length and i + 2 < chars.length and chars[i + 2] == "\{":
+                found = character_from_hex(tokens.joined(chars, i + 3, close))
+            if found == nothing:
+                fail(problems.problem("\\u needs a character's hex number in \{ \}, like \\u\{2713\}.", problems.span(at.line, col, 2)))
+            plain += found
+            i = close + 1
+        else if c == "\\":
+            let next = tokens.char_at(chars, i + 1)
+            var escaped = nothing
+            match next:
+                "n" => escaped = "\n"
+                "t" => escaped = "\t"
+                "r" => escaped = "\r"
+                "\"" => escaped = "\""
+                "\\" => escaped = "\\"
+                "\{" => escaped = "\{"
+                "\}" => escaped = "\}"
+                _ => escaped = nothing
+            if escaped == nothing:
+                fail_with_fix("\"\\{next}\" isn't a special character I know.", problems.span(at.line, col, 2), "use \\n for a new line, \\t for a tab, \\\" for a quote, \\\{ for a curly brace, \\u\{2713\} for a character by its number.")
+            plain += escaped
+            i += 2
+        else if c == "\{":
+            let close = tokens.slot_end(chars, i + 1)
+            if close == nothing:
+                fail_with_fix("this \{ doesn't have a closing \}.", problems.span(at.line, col, 1), "to show a real curly brace in text, write \\\{")
+            let inner = tokens.joined(chars, i + 1, close)
+            if inner.trim() == "":
+                fail_with_fix("there's nothing inside these \{ \}.", problems.span(at.line, col, close - i + 1), "put a value inside, like \{name\}")
+            let hash = comment_in(inner)
+            if hash != nothing:
+                fail_with_fix("# starts a comment, so it can't go inside \{ \}.", problems.span(at.line, col + 1 + hash, 1), "to show a # in text, put it outside the \{ \}.")
+            if plain != "":
+                parts.add(plain)
+                plain = ""
+            parts.add(slot(inner, at.line, col + 1))
+            i = close + 1
+        else if c == "\}":
+            fail_with_fix("this \} doesn't have an opening \{.", problems.span(at.line, col, 1), "to show a real curly brace in text, write \\\}")
+        else:
+            plain += c
+            i += 1
+
+    if parts.length == 0:
+        return Text(plain, at)
+    if plain != "":
+        parts.add(plain)
+    return TextWithSlots(parts, at)
+
+# The character with this hex number, like "2713", or nothing if it
+# isn't one.
+fn character_from_hex(digits):
+    if digits == "" or digits.length > 8:
+        return nothing
+    var n = 0
+    for c in digits.lower():
+        let at = "0123456789abcdef".find(c)
+        if at == nothing:
+            return nothing
+        n = n * 16 + at
+    if n > 1114111 or (n >= 55296 and n <= 57343):
+        return nothing
+    return character(n)
+
+fn is_space(c) = c == " " or c == "\t" or c == "\n" or c == "\r"
+
+# The code inside one { }, which starts at `col` on `line`.
+fn slot(inner, line, col):
+    var leading = 0
+    while leading < inner.length and is_space(inner[leading]):
+        leading += 1
+    let offset = col - 1 + leading
+
+    let tried = attempt(fn() = tokens.tokenize(inner.trim()))
+    var slot_tokens = []
+    match tried:
+        err(why) =>
+            let p = problems.latest
+            if p == nothing:
+                stop(why)
+            var moved = p.span
+            if moved != nothing:
+                moved = problems.span(line, moved.col + offset, moved.len)
+            fail(problems.Problem(p.message, moved, p.pointer, p.fix, p.label))
+        ok(list) =>
+            for t in list:
+                let s = problems.span(line, t.span.col + offset, t.span.len)
+                slot_tokens.add(tokens.Token(t.kind, t.value, s, t.written))
+
+    # Read the slot's tokens as a little program of their own.
+    let saved = [toks, pos, in_tag, in_text_slot, depth]
+    toks = slot_tokens
+    pos = 0
+    in_tag = 0
+    in_text_slot = true
+    depth = 0
+    var expr = expression()
+    if at_settings_tag():
+        let tag_span = peek().span
+        let settings = settings_tag()
+        expr = Tagged(expr, settings, tag_span)
+    if peek().kind != "newline" and peek().kind != "end":
+        fail(error_here("I didn't expect {tokens.describe(peek())} inside the \{ \}."))
+    toks = saved[0]
+    pos = saved[1]
+    in_tag = saved[2]
+    in_text_slot = saved[3]
+    depth = saved[4]
+
+    # A tag on a plain value is all formatting. A tag on a call can mix
+    # both: `{take(xs, 2) <from: end, width: 8>}` sends `from` to take and
+    # uses `width` to lay out the result.
+    if kind(expr) != "Tagged":
+        return Slot(expr, [])
+    if kind(expr.expr) != "Call":
+        return Slot(expr.expr, expr.settings)
+    var format = []
+    var rest = []
+    for s in expr.settings:
+        if FORMAT_SETTINGS.contains(s.name.text):
+            format.add(s)
+        else:
+            rest.add(s)
+    if rest.length == 0:
+        return Slot(expr.expr, format)
+    return Slot(Tagged(expr.expr, rest, expr.span), format)
+
+# Where a # that would start a comment is, in the code inside { }
+# (counted in characters): one inside a quoted text, like {"#{n}"}, is
+# only a character of that text.
+fn comment_in(code):
+    var in_quotes = false
+    var escaped = false
+    var at = 0
+    for c in code:
+        if escaped:
+            escaped = false
+        else if in_quotes and c == "\\":
+            escaped = true
+        else if c == "\"":
+            in_quotes = not in_quotes
+        else if c == "#" and not in_quotes:
+            return at
+        at += 1
+    return nothing

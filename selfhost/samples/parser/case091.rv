@@ -1,0 +1,4 @@
+<setup>:
+    print(1)
+<setup>
+using print <end: space> in <setup>

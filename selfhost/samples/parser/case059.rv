@@ -1,0 +1,2 @@
+fn f(x) <port: number = -3, host: text = "h", style: a | b = b>:
+    return x

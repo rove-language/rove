@@ -1,0 +1,10 @@
+if a:
+    b()
+else if c:
+    d()
+else:
+    e()
+while x:
+    break
+for i in xs:
+    continue

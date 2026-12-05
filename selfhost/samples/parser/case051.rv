@@ -1,0 +1,3 @@
+cpp fn geo::area(w: double) -> double
+cpp fn Motor.spin(m: pointer, speed: int)
+print(area(2))

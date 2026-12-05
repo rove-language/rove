@@ -1,0 +1,2 @@
+test "a {b}":
+    expect 1 == 1

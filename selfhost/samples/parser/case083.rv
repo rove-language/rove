@@ -1,0 +1,2 @@
+match v:
+    Pet(name: a, name: b) => print(1)

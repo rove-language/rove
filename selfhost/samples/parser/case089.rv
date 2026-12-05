@@ -1,0 +1,5 @@
+xs
+    |> filter(fn(s) = s > 50)
+    |> sort() <order: high_first>
+    |> take(3)
+    |> <step>

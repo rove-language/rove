@@ -1,0 +1,2 @@
+match x:
+    [...rest, a] => print(1)

@@ -1,0 +1,1 @@
+print("{  name  }", "\{literal\}", "tab\tq\"", "{"#{n}"}")

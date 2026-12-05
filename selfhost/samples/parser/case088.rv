@@ -1,0 +1,3 @@
+let f = fn(x, y = 2) = x * y
+let g = fn() = nothing
+print(f(1)?, a.b.c[1][2], not not x, -(-x), 1...n, a < b <= c)

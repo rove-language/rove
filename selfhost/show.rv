@@ -1,0 +1,250 @@
+# Print a syntax tree back out as Rove code.
+#
+# The Rove version of reader/src/show.rs. Every operator gets brackets, so
+# you can see exactly how the parser grouped things: 1 + 2 * 3 comes back
+# as (1 + (2 * 3)). Pipelines come back as the plain calls they stand
+# for. The output is itself Rove, and reading it again gives the same
+# tree.
+
+use tokens
+use parser
+
+fn show_program(statements):
+    var out = []
+    show_block(statements, 0, out)
+    return join(out) <with: "">
+
+fn show_block(statements, depth, out):
+    for stmt in statements:
+        show_stmt(stmt, depth, out)
+
+fn line(depth, code, out):
+    out.add("    ".repeat(depth) + code + "\n")
+
+fn show_stmt(stmt, depth, out):
+    match kind(stmt):
+        "Let" =>
+            var word = "let"
+            if stmt.can_change:
+                word = "var"
+            line(depth, "{word} {stmt.name.text} = {show_expr(stmt.value)}", out)
+        "Assign" => line(depth, "{show_expr(stmt.target)} {stmt.op} {show_expr(stmt.value)}", out)
+        "If" => show_if("if", stmt, depth, out)
+        "For" =>
+            line(depth, "for {stmt.name.text} in {show_expr(stmt.items)}:", out)
+            show_block(stmt.body, depth + 1, out)
+        "While" =>
+            line(depth, "while {show_expr(stmt.condition)}:", out)
+            show_block(stmt.body, depth + 1, out)
+        "Function" => show_function(stmt, depth, out)
+        "Return" =>
+            if stmt.value == nothing:
+                line(depth, "return", out)
+            else:
+                line(depth, "return {show_expr(stmt.value)}", out)
+        "Break" => line(depth, "break", out)
+        "Continue" => line(depth, "continue", out)
+        "UseC" =>
+            var code = "use c"
+            if stmt.cpp:
+                code = "use cpp"
+            if stmt.header != nothing:
+                code += " \"{escape(stmt.header)}\""
+            if stmt.settings.length > 0:
+                code += " " + show_tag(stmt.settings)
+            line(depth, code, out)
+        "CFunction" =>
+            let params = map(stmt.params, fn(pair) = "{pair[0].text}: {pair[1].text}")
+            var returns = ""
+            if stmt.returns != nothing:
+                returns = " -> {stmt.returns.text}"
+            var alias = ""
+            if stmt.rove_name != nothing:
+                alias = " as {stmt.rove_name.text}"
+            var word = "c"
+            if stmt.cpp:
+                word = "cpp"
+            line(depth, "{word} fn {stmt.name.text}({join(params) <with: ", ">}){returns}{alias}", out)
+        "Test" =>
+            line(depth, "test \"{escape(stmt.name)}\":", out)
+            show_block(stmt.body, depth + 1, out)
+        "Expect" =>
+            var shown = show_expr(stmt.condition)
+            if kind(stmt.condition) == "Binary":
+                shown = shown.slice(1, shown.length - 1)
+            line(depth, "expect {shown}", out)
+        "Section" =>
+            line(depth, "{stmt.name.text}:", out)
+            show_block(stmt.body, depth + 1, out)
+        "Using" =>
+            var head = "using {stmt.feature.text} {show_tag(stmt.settings)}"
+            if stmt.section != nothing:
+                head += " in {stmt.section.text}"
+            if stmt.body != nothing:
+                line(depth, "{head}:", out)
+                show_block(stmt.body, depth + 1, out)
+            else:
+                line(depth, head, out)
+        "TypeDecl" =>
+            line(depth, "type {stmt.name.text}:", out)
+            for field in stmt.fields:
+                var code = field.name.text
+                if field.kind != nothing:
+                    code += ": {field.kind.text}"
+                if field.default != nothing:
+                    code += " = {show_expr(field.default)}"
+                line(depth + 1, code, out)
+        "Match" =>
+            line(depth, "match {show_expr(stmt.subject)}:", out)
+            for arm in stmt.arms:
+                var guard = ""
+                if arm.guard != nothing:
+                    guard = " if {show_expr(arm.guard)}"
+                line(depth + 1, "{show_pattern(arm.pattern)}{guard} =>", out)
+                show_block(arm.body, depth + 2, out)
+        "Use" => line(depth, "use {stmt.module.text}", out)
+        "ExprStmt" => line(depth, show_expr(stmt.expr), out)
+
+fn show_pattern(p):
+    match kind(p):
+        "PAnything" => return "_"
+        "PBind" => return p.name.text
+        "PValue" => return show_expr(p.value)
+        "PRange" => return "{show_expr(p.start)}...{show_expr(p.end)}"
+        "PList" =>
+            var parts = map(p.items, show_pattern)
+            if p.has_rest:
+                if p.rest != nothing:
+                    parts.add("...{p.rest.text}")
+                else:
+                    parts.add("...")
+            return "[{join(parts) <with: ", ">}]"
+        "PRecord" =>
+            let fields = map(p.fields, fn(pair) = "{pair[0].text}: {show_pattern(pair[1])}")
+            var module = ""
+            if p.module != nothing:
+                module = "{p.module.text}."
+            return "{module}{p.type_name.text}({join(fields) <with: ", ">})"
+        _ => return join(map(p.options, show_pattern)) <with: " | ">
+
+fn show_if(lead, stmt, depth, out):
+    line(depth, "{lead} {show_expr(stmt.condition)}:", out)
+    show_block(stmt.body, depth + 1, out)
+    let else_body = stmt.else_body
+    if else_body == nothing:
+        return
+    if else_body.length == 1 and kind(else_body[0]) == "If":
+        show_if("else if", else_body[0], depth, out)
+    else:
+        line(depth, "else:", out)
+        show_block(else_body, depth + 1, out)
+
+fn show_setting_decl(s):
+    match s.of:
+        "choice" =>
+            let choices = map(s.choices, fn(c) = c.text)
+            return "{s.name.text}: {join(choices) <with: " | ">} = {s.default.text}"
+        "number" => return "{s.name.text}: number = {show_expr(s.default)}"
+        _ => return "{s.name.text}: text = \"{escape(s.default)}\""
+
+fn show_function(f, depth, out):
+    var head = "fn {f.name.text}({show_params(f.params)})"
+    if f.settings.length > 0:
+        head = "{head} <{join(map(f.settings, show_setting_decl)) <with: ", ">}>"
+    if f.one_line and f.body.length == 1 and kind(f.body[0]) == "Return" and f.body[0].value != nothing:
+        line(depth, "{head} = {show_expr(f.body[0].value)}", out)
+    else:
+        line(depth, "{head}:", out)
+        show_block(f.body, depth + 1, out)
+
+fn show_param(p):
+    if p.default == nothing:
+        return p.name.text
+    return "{p.name.text} = {show_expr(p.default)}"
+
+fn show_params(params) = join(map(params, show_param)) <with: ", ">
+
+fn show_setting(s) = "{s.name.text}: {show_expr(s.value)}"
+
+fn show_tag(settings) = "<" + join(map(settings, show_setting)) <with: ", "> + ">"
+
+fn show_list(items) = join(map(items, show_expr)) <with: ", ">
+
+fn show_part(part):
+    if kind(part) == "text":
+        return escape(part)
+    if part.format.length == 0:
+        return "\{{show_expr(part.expr)}\}"
+    return "\{{show_expr(part.expr)} {show_tag(part.format)}\}"
+
+fn show_expr(e):
+    match kind(e):
+        "Whole" => return "{e.value}"
+        "Decimal" => return tokens.rust_decimal(e.written)
+        "Text" => return "\"{escape(e.value)}\""
+        "TextWithSlots" => return "\"" + join(map(e.parts, show_part)) <with: ""> + "\""
+        "Bool" => return "{e.value}"
+        "NothingValue" => return "nothing"
+        "Var" => return e.name
+        "Word" => return e.word
+        "ListValue" => return "[{show_list(e.items)}]"
+        "DictValue" =>
+            let shown = map(e.entries, fn(pair) = "{show_expr(pair[0])}: {show_expr(pair[1])}")
+            return "\{{join(shown) <with: ", ">}\}"
+        "Unary" =>
+            if e.op == "-":
+                return "(-{show_expr(e.operand)})"
+            return "(not {show_expr(e.operand)})"
+        "Binary" => return "({show_expr(e.left)} {e.op} {show_expr(e.right)})"
+        "Range" => return "({show_expr(e.start)}...{show_expr(e.end)})"
+        "Call" =>
+            # Running a section: `<setup>`, or `data |> <step>`.
+            if kind(e.func) == "Var" and e.func.name.starts_with("<"):
+                if e.args.length == 0:
+                    return e.func.name
+                if e.args.length == 1:
+                    return "({show_expr(e.args[0])} |> {e.func.name})"
+            return "{show_expr(e.func)}({show_list(e.args)})"
+        "Index" => return "{show_expr(e.target)}[{show_expr(e.index)}]"
+        "Field" => return "{show_expr(e.target)}.{e.name.text}"
+        "Try" => return "{show_expr(e.inner)}?"
+        "Tagged" => return "{show_expr(e.expr)} {show_tag(e.settings)}"
+        "NamedArg" => return "{e.name.text}: {show_expr(e.value)}"
+        "Lambda" => return "fn({show_params(e.params)}) = {show_expr(e.body)}"
+        _ => stop("show_expr doesn't know {kind(e)}")
+
+fn escape(t):
+    var out = ""
+    for c in t:
+        if c == "\n":
+            out += "\\n"
+        else if c == "\t":
+            out += "\\t"
+        else if c == "\r":
+            out += "\\r"
+        else if c == "\"" or c == "\\" or c == "\{" or c == "\}":
+            out += "\\" + c
+        else if is_control(c):
+            out += "\\u\{{tokens.hex(c.code())}\}"
+        else:
+            out += c
+    return out
+
+# Control characters: the invisible ones below 32, and 127 to 159.
+fn is_control(c):
+    let n = c.code()
+    return n < 32 or (n >= 127 and n <= 159)
+
+fn reread(source) = show_program(parser.read(source))
+
+test "multiplying comes before adding":
+    expect reread("print(1 + 2 * 3)") == "print((1 + (2 * 3)))\n"
+
+test "a pipeline is a plain call":
+    expect reread("xs |> sort() <order: high_first> |> take(3)") == "take(sort(xs) <order: high_first>, 3)\n"
+
+test "a tag after a value is not less than":
+    expect reread("print(\"\{x <digits: 1>\}\", a < b)") == "print(\"\{x <digits: 1>\}\", (a < b))\n"
+
+test "else if stays else if":
+    expect reread("if a:\n    b()\nelse if c:\n    d()\n") == "if a:\n    b()\nelse if c:\n    d()\n"

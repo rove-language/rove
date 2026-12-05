@@ -1,0 +1,2 @@
+use c "math.h" <link: m>
+c fn cbrt(x: double) -> double as cube_root

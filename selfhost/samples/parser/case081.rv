@@ -1,0 +1,4 @@
+type P:
+    a: number = 1
+    b: text
+    c = [1, 2]

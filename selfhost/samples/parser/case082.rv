@@ -1,0 +1,11 @@
+match v:
+    ok([a, b]) => print(a)
+    err(ok(x)) => print(x)
+    ok(1...5) => print(1)
+    geo.Point(x: 0, y) => print(y)
+    Pet(name) => print(name)
+    [a, ...] => print(a)
+    [] => print(0)
+    -1 | -2.5 => print(1)
+    nothing => print(2)
+    _ => print(3)

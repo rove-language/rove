@@ -1,0 +1,1 @@
+let s = "{x <digits: 2>} {take(xs, 2) <from: end, width: 8>} {take(xs, 2) <from: end>} {round(x) <digits: 1>}"

@@ -11,6 +11,8 @@ use files
 use system
 use problems
 use tokens
+use parser
+use show
 
 let usage = "usage: read [--tokens] <file.rv>"
 
@@ -36,18 +38,24 @@ fn main():
         system.exit(2)
     let source = files.read(path)
 
-    let result = attempt(fn() = tokens.tokenize(source))
+    var result = nothing
+    if tokens_only:
+        result = attempt(fn() = tokens.tokenize(source))
+    else:
+        result = attempt(fn() = show.show_program(parser.read(source)))
     match result:
         err(why) =>
             if problems.latest == nothing:
                 stop(why)
             print(problems.report(problems.latest, file_name(path), source)) <to: errors>
             system.exit(1)
-        ok(list) =>
+        ok(found) =>
             if tokens_only:
                 var out = ""
-                for t in list:
+                for t in found:
                     out += tokens.show_token(t) + "\n"
                 print(out) <end: nothing>
+            else:
+                print(found) <end: nothing>
 
 main()

@@ -1,0 +1,4 @@
+expect [1, 2] == xs
+expect[0] = 3
+expect = 4
+expect -1 < 0

@@ -13,8 +13,8 @@ agree.
 | Stage | What it does | Rust original | Checked by | State |
 | --- | --- | --- | --- | --- |
 | 1a. tokens | text to tokens | `reader/src/lexer.rs` | `rove-read --tokens` gives the same output | done |
-| 1b. parser | tokens to a syntax tree | `reader/src/parser/` | `rove-read` prints the same tree | next |
-| 2. checker | finds mistakes before running | `checker/`, `settings/` | `rove check` gives the same messages | |
+| 1b. parser | tokens to a syntax tree | `reader/src/parser/`, `show.rs` | `rove-read` prints the same tree | done |
+| 2. checker | finds mistakes before running | `checker/`, `settings/` | `rove check` gives the same messages | next |
 | 3. C output | tree to C, with the same runtime | `translator/` | every example prints its `.out` | |
 | 4. bootstrapping | the compiler compiles itself | | building it twice gives the same C | |
 
@@ -24,9 +24,11 @@ agree.
 | --- | --- |
 | `problems.rv` | mistakes, the `Error:` report with `^` marks, and "did you mean" |
 | `tokens.rv` | the tokenizer |
+| `parser.rv` | the shapes of the syntax tree, and the parser that builds it |
+| `show.rv` | prints a tree back out as fully bracketed Rove |
 | `read.rv` | the `read` program, the Rove twin of `rove-read` |
 | `compare.rv` | runs both readers on many files and lists any that differ |
-| `samples/` | small programs with mistakes in them, to compare the error reports |
+| `samples/` | small programs, most with a mistake in them, to compare the error reports: `tokens/` for the tokenizer, `parser/` for the parser (taken from the Rust parser's tests, plus one for every other message) |
 
 ## Trying it
 
@@ -35,9 +37,11 @@ From the top of the repository:
 ```sh
 cargo build --release
 target/release/rove build selfhost/read.rv -o target/selfhost-read
+target/selfhost-read examples/match.rv
 target/selfhost-read --tokens examples/hello.rv
+target/release/rove run selfhost/compare.rv examples selfhost
 target/release/rove run selfhost/compare.rv --tokens examples selfhost
-target/release/rove test selfhost/tokens.rv
+target/release/rove test selfhost/show.rv
 ```
 
 ## What Rove was missing
@@ -51,6 +55,10 @@ the fix is clear.
   `while`. (Noted, not changed yet.)
 - **Taking a list apart in `let`.** `let [a, b] = pair` isn't allowed,
   so pairs are read with `pair[0]` and `pair[1]`. (Noted.)
+- **Checking fields of records from another file.** The checker only
+  accepts `part.name` on a value it can't pin down if some type it can
+  see has a `name` field, so `show.rv` needs `use parser` to see the
+  tree's types. That is reasonable, just surprising at first. (Noted.)
 - **Reading text by position is slow.** `line[i]` counts characters from
   the start every time, so the tokenizer turns each line into a list of
   characters first. (Noted.)
