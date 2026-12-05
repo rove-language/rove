@@ -84,6 +84,12 @@ Does any existing code stop working?
 What else did you consider?
 ```
 
+A change that breaks code in a **settled** part of Rove (see
+[STABILITY.md](STABILITY.md)) also needs a **Breaking** entry in the
+changelog and a checker message for the old way, with a `Fix:` line. If
+your change has to edit an existing `.out` file, or an output block in
+the book or docs, it is breaking: say so.
+
 Anyone can comment. The project's Guide makes the final decision and
 writes down why. See [GOVERNANCE.md](GOVERNANCE.md).
 

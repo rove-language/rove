@@ -27,7 +27,8 @@
 > **Rove is v0.x and not stable yet.** It works, it's tested, and you can
 > build real programs with it today, but the language can still change
 > between versions. Please try it, break it and tell us what you find.
-> Don't bet a business on it yet.
+> Don't bet a business on it yet. [STABILITY.md](STABILITY.md) says which
+> parts are settled, which may still change, and how Rove is checked.
 
 ## What Rove looks like
 

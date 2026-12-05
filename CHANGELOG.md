@@ -7,6 +7,11 @@ change the language.
 ## [Unreleased]
 
 ### Added
+- `STABILITY.md`: which parts of Rove are settled, which may still change,
+  how Rove is checked, and what can't be checked yet.
+- `tests/memory_check.sh` runs every example, and the programs in any
+  folders given, under memory checkers (AddressSanitizer and
+  UndefinedBehaviorSanitizer).
 - `selfhost/`: the start of a Rove compiler written in Rove. Its tokenizer
   and parser read every Rove file exactly like the Rust ones, and its
   checker finds the same mistakes as `rove check`, word for word, and
@@ -49,6 +54,8 @@ change the language.
   their choices inside `< >`, and go-to-definition reaches into libraries.
 
 ### Changed
+- `spawn`, `await` and `import` are saved for planned parts of Rove and
+  can't be used as names; the checker says so, with a `Fix:` line.
 - Web builds are JavaScript, so they need nothing beyond `rove`;
   `--wasm` still builds WebAssembly.
 - The packages moved out of this repository, each into its own at
@@ -64,6 +71,10 @@ change the language.
   that package.
 
 ### Fixed
+- In JavaScript, a program stopped by its time limit is no longer always
+  called busy (`stopped_while` is `nothing` there, as the docs say).
+- A program built with AddressSanitizer no longer loses memory still in
+  use when the collector runs.
 - A program whose code mentions the line that marks the start of the
   C++ part of the C builds; it used to be cut in two there.
 - When two names are equally close to a misspelled `use`, the same one

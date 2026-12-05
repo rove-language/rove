@@ -1,0 +1,124 @@
+# How stable is Rove?
+
+Short answer: **Rove is v0.x. It is well tested, but it is not stable yet**,
+and this page says exactly what that means: which parts you can build on,
+which parts may still change, and what we haven't been able to check.
+
+## What "stable" would mean
+
+A language is stable when two things are true:
+
+1. **It does what it says.** Programs give the right answers, on every
+   computer, and the compiler doesn't crash or build broken programs.
+2. **It keeps doing it.** Code that works today still works, unchanged,
+   after you update Rove.
+
+Rove 1.0 will promise both for every 1.x release. Until then, this page is
+the promise.
+
+## The promise for 0.x
+
+From 0.1 on, the parts listed as **settled** below don't change in a way
+that breaks working code without all three of these:
+
+- a **Breaking** entry in [CHANGELOG.md](CHANGELOG.md) that shows the code
+  before and after;
+- a checker message for the old way, with a `Fix:` line that says what to
+  write instead, for at least one release;
+- the change going through a [proposal](CONTRIBUTING.md#proposing-a-language-change)
+  first.
+
+**What counts as breaking.** A change is breaking if a program that ran
+before now stops, is refused by the checker, or prints something
+different. There is a simple test for it: every example in `examples/`, in
+the Rove Book and in the docs is run on every change, and checked against
+the output written next to it. A change that has to edit one of those
+outputs (other than an error report's wording) is a breaking change.
+
+**What isn't.** Better error messages, new built-ins, new settings with a
+default that keeps the old behaviour, faster programs, and bug fixes where
+Rove disagreed with its own docs. Those can come in any release.
+
+## Settled
+
+These are described in the [reference](https://rove-lang.org/docs/reference/)
+and haven't changed shape since they were built. Build on them.
+
+| Part | What's promised |
+| --- | --- |
+| Blocks and names | indentation, `#` comments, `let` and `var`, a `let` list can't change |
+| Control | `if` / `else if` / `else`, `for ... in`, `while`, `break`, `continue` |
+| Functions | `fn`, defaults, functions without names, closures, recursion |
+| Numbers | whole numbers are 64-bit and stop instead of overflowing; decimals are 64-bit; `/` gives a whole number when exact; `%` takes the sign of the number on its right; dividing by zero stops |
+| Text | `"..."` with `{slots}`, positions count characters (not bytes), `+` joins |
+| Lists and dictionaries | positions from 0, `-1` is the last, a missing position stops; dictionaries keep the order keys were added; `==` compares deeply |
+| Settings | `<name: value>` tags on calls and in slots, `using` blocks and lines, `using ... in <section>`, closest wins; each built-in's settings and defaults as `rove settings` lists them |
+| Types and `match` | `type` records with fields and defaults; `match` patterns (values, ranges, `\|`, names, `if`, lists, records, `ok`/`err`) |
+| Errors | `ok`, `err`, `?`, `attempt`; checks before running; a stop report names the line |
+| Organising | `use`, your own files as modules, named sections, `\|>` |
+| Tests | `test` blocks, `expect`, `.out` files, `rove test` |
+| Built-ins | the names and behaviour in the Rove Book, Appendix C, first table |
+| Libraries | `math`, `files`, `time`, `random`, `json`, `system` |
+| Commands | `rove run`, `rove build` for this computer, `rove test`, `rove check` |
+| Saved words | `spawn`, `await` and `import` can't be names, so they can be added later without breaking code |
+
+## May still change
+
+These work and are tested, but they are new, or we already know we may
+want them different. Use them, but expect to update code that uses them.
+
+| Part | Why it may change |
+| --- | --- |
+| Ranges that count down | `5...1` counts down, so `0...n - 1` with `n` at 0 is two numbers, not none. The book warns about it; it's the one settled-looking rule we may still change before 1.0. |
+| Calling C and C++ (`use c`, `c fn`, `use cpp`, `cpp fn`) | `import c`, reading C headers directly, is planned and may replace some of this |
+| `net`, `http`, `process`, `cli`, `compare`, `js`, `board` | the newest libraries; their names and results may still be adjusted |
+| Browser builds (`--web`, `--wasm`, `rove web`) and boards (`--board`) | new, and used far less than native programs |
+| `rove lsp` (editor help) | what it shows and offers is still growing |
+| Error and stop messages | they will keep getting clearer; don't read them from a program |
+| What `rove c` and `rove js` show | the C and JavaScript Rove writes are not a format to build on |
+| Limits | how deep functions can call themselves (100,000 on a computer, 8,000 in a browser, 200 on a board), and how much memory a program may use |
+| Packages (`harbor`, `cellar`, `page`, `robot`, ...) | each has its own version and its own changelog |
+
+Things that are planned but **not built** (`spawn` / `await`, `set`, `text?`
+and `T!` types, the `memory` setting, Windows) are listed in the
+[status page](https://rove-lang.org/docs/status.html).
+
+## How Rove is checked
+
+Rove is checked in all of these ways. There is no automatic build server
+yet, so they are run by hand, before changes are published.
+
+| Check | What it does |
+| --- | --- |
+| `cargo test` | the reader, checker, settings, translator and tools, piece by piece |
+| `rove test examples` | every example runs and prints exactly its `.out` file |
+| `rove test` on the book and docs | every Rove example on every page runs and prints what the page shows |
+| `tests/three_ways.js` | every program runs as C, as JavaScript and as WebAssembly, and all three must print the same |
+| `tests/memory_check.sh` | every program runs under memory checkers, which stop it on any out-of-bounds read, use of freed memory, or C the standard leaves open |
+| `tests/fuzz.js` | thousands of random programs run as C and JavaScript and must agree; thousands of broken programs must get an error report, never a crash |
+| `selfhost/compare.rv` | a second compiler, written in Rove, must read, check and translate every program exactly as the Rust compiler does, byte for byte |
+| `tests/board/run.sh --check` | programs built for a board run on an emulated chip and must print what they print on a computer |
+
+Each bug these find is fixed with a test that would have caught it, so it
+can't come back unnoticed.
+
+## What we can't check yet
+
+Some things can only be learned from people using Rove, and we won't call
+Rove stable until they have been:
+
+- **Real users.** So far Rove has been written and used by the people who
+  make it. The examples, the book and the tests are all programs we
+  wrote, so they share our blind spots. Real projects find different
+  bugs.
+- **Real hardware.** Board programs are tested on an emulated chip, not on
+  a real ESP32 or Pico with real sensors and timing.
+- **Real editors.** `rove lsp` is tested by sending it the messages an
+  editor would, not inside a real VS Code.
+- **Other computers.** The checks above run on Linux, with gcc. macOS is
+  supported, but checked far less, and Windows isn't supported yet.
+- **Time.** A promise is only worth something once it has been kept for a
+  while. Rove is weeks old.
+
+If you use Rove for something real, please tell us what broke or
+surprised you. That is the evidence this page is still missing.
