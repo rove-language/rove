@@ -39,3 +39,21 @@ and checks it prints exactly what it prints on a computer. It needs
 `arm-none-eabi-gcc` with newlib and `qemu-system-arm` (on Debian or
 Ubuntu: `apt install gcc-arm-none-eabi libnewlib-arm-none-eabi
 libstdc++-arm-none-eabi-newlib qemu-system-arm`).
+
+## Memory checkers
+
+    tests/memory_check.sh [FOLDER_OR_FILE...]
+
+runs every example, and the programs in any folders given (through
+`three_ways.js`), built with gcc's AddressSanitizer and
+UndefinedBehaviorSanitizer. Reading past the end of something, using
+memory after it was handed back, or C the standard leaves open stops
+the program, so it shows up as a failure.
+
+## In a real editor
+
+    tests/editor/run.sh
+
+opens a Rove file in Neovim (0.9 or newer), which starts `rove lsp`, and
+checks what an editor shows: the mistake underlined, hover, completion
+inside `< >`, go to definition, and the mistake going away once fixed.
