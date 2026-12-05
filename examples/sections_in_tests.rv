@@ -1,0 +1,12 @@
+# A test can be split into named sections. A section runs where it is
+# written (and again wherever its name appears), so its expect lines are
+# part of the test.
+fn double(x) = x * 2
+
+test "doubling, in parts":
+    <small_numbers>:
+        expect double(2) == 4
+        expect double(0) == 0
+    <big_numbers>:
+        expect double(100) == 200
+    <small_numbers>

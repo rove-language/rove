@@ -423,7 +423,9 @@ impl Checker {
         self.in_function = true;
         self.loop_depth = 0;
         self.in_section = function.name.text.starts_with('<');
-        self.in_test = false;
+        // A section runs where it's written, so one inside a test is part
+        // of that test and can use expect.
+        self.in_test = self.in_section && self.in_test;
         self.scopes.push();
         let result = self.function_in_scope(function);
         self.scopes.pop();

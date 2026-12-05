@@ -60,6 +60,8 @@ change the language.
   that package.
 
 ### Fixed
+- Sections inside a `test` block work; the compiler used to crash on
+  them.
 - A `#` inside a quoted text inside `{ }`, like `"{join(["#1"])}"`, is
   now just a character; it used to be refused as a comment.
 - `ok`, `err` and `attempt` can be handed around as values, like

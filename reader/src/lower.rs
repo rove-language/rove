@@ -199,9 +199,10 @@ fn lower_block(statements: &mut Vec<Stmt>) {
 fn blocks(stmt: &Stmt) -> Vec<&Vec<Stmt>> {
     match &stmt.kind {
         StmtKind::If { body, else_body, .. } => std::iter::once(body).chain(else_body.as_ref()).collect(),
-        StmtKind::For { body, .. } | StmtKind::While { body, .. } | StmtKind::Section { body, .. } => {
-            vec![body]
-        }
+        StmtKind::For { body, .. }
+        | StmtKind::While { body, .. }
+        | StmtKind::Section { body, .. }
+        | StmtKind::Test { body, .. } => vec![body],
         StmtKind::Function(f) => vec![&f.body],
         StmtKind::Using { body: Some(body), .. } => vec![body],
         StmtKind::Match { arms, .. } => arms.iter().map(|a| &a.body).collect(),
@@ -212,9 +213,10 @@ fn blocks(stmt: &Stmt) -> Vec<&Vec<Stmt>> {
 fn blocks_mut(stmt: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
     match &mut stmt.kind {
         StmtKind::If { body, else_body, .. } => std::iter::once(body).chain(else_body.as_mut()).collect(),
-        StmtKind::For { body, .. } | StmtKind::While { body, .. } | StmtKind::Section { body, .. } => {
-            vec![body]
-        }
+        StmtKind::For { body, .. }
+        | StmtKind::While { body, .. }
+        | StmtKind::Section { body, .. }
+        | StmtKind::Test { body, .. } => vec![body],
         StmtKind::Function(f) => vec![&mut f.body],
         StmtKind::Using { body: Some(body), .. } => vec![body],
         StmtKind::Match { arms, .. } => arms.iter_mut().map(|a| &mut a.body).collect(),
@@ -273,5 +275,23 @@ fn expr_uses_it(expr: &Expr) -> bool {
             !params.iter().any(|p| p.name.text == "it") && expr_uses_it(body)
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::show::show_program;
+
+    fn lowered(source: &str) -> String {
+        let mut program = crate::read(source).unwrap();
+        lower(&mut program).unwrap();
+        show_program(&program)
+    }
+
+    #[test]
+    fn sections_inside_tests_are_lowered() {
+        let shown = lowered("test \"t\":\n    <check>:\n        expect 1 == 1\n");
+        assert_eq!(shown, "test \"t\":\n    fn <check>():\n        expect 1 == 1\n    <check>\n");
     }
 }
