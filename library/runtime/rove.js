@@ -2670,7 +2670,9 @@ function rv_run_job(job) {
     put("cpu_seconds", 0.0);
     put("memory", 0.0);
     put("input_used", BigInt(rv_byte_length(job.input)));
-    put("stopped_while", timed_out ? "running" : null);
+    // Node stops the program itself and can't see what it was doing then,
+    // so this says nothing rather than guess (rove run reads it from /proc).
+    put("stopped_while", null);
     return d;
 }
 

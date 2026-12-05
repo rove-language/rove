@@ -35,6 +35,9 @@ test "a time limit stops a program":
     let r = process.run(["sleep", "5"], "", 0.1)
     expect r.timed_out
     expect r.code == nothing
+    # sleep waits, it isn't busy. Where Rove can't tell (as JavaScript),
+    # it says nothing rather than guess.
+    expect r.stopped_while == "waiting" or r.stopped_while == nothing
 
 test "compare finds the lines that differ":
     let d = compare.differences("a\nb\nc", "a\nc\nd")
