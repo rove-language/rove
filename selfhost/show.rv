@@ -180,7 +180,7 @@ fn show_part(part):
 fn show_expr(e):
     match kind(e):
         "Whole" => return "{e.value}"
-        "Decimal" => return tokens.rust_decimal(e.written)
+        "Decimal" => return decimal(e.written)
         "Text" => return "\"{escape(e.value)}\""
         "TextWithSlots" => return "\"" + join(map(e.parts, show_part)) <with: ""> + "\""
         "Bool" => return "{e.value}"
@@ -248,3 +248,14 @@ test "a tag after a value is not less than":
 
 test "else if stays else if":
     expect reread("if a:\n    b()\nelse if c:\n    d()\n") == "if a:\n    b()\nelse if c:\n    d()\n"
+
+# A decimal as Rove reads it: digits and a point, never an exponent (Rove
+# has no 1e20), like 100000000000000000000.0 or 0.0000001.
+fn decimal(written):
+    let shown = tokens.rust_plain(written)
+    if shown.contains("."):
+        return shown
+    return shown + ".0"
+
+test "big and tiny decimals are written out, not with e":
+    expect reread("print(100000000000000000000.0, 0.0000001, 2.5)") == "print(100000000000000000000.0, 0.0000001, 2.5)\n"

@@ -1,0 +1,12 @@
+use files
+
+let folder = files.temp_folder()
+let path = "{folder}/notes.txt"
+files.write(path, "one\ntwo\n")
+files.append(path, "threine\n")
+files(files.lines(path), files.size(path))
+files.make_folder("{folder}/old/2025")
+files.copy(path, "{folder}/old/notes.txt")
+print(files.list(folder), files.is_folder("{folder}/old"))
+files.delete_folder(folder)
+print(files.exists(folder))

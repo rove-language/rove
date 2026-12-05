@@ -1,0 +1,6 @@
+use time
+
+let start = time.now()
+time.sleep(0.05)
+time(time.now() - start >= 0.05, time.seconds() > 1700000000)
+print(time.now() - start >= 0.05, time.seconds() > 1700000000)

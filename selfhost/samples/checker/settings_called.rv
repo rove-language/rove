@@ -1,0 +1,3 @@
+fn f() <style: a | b = a>:
+    print(settings(1))
+f()

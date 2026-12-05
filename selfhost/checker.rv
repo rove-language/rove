@@ -1544,6 +1544,9 @@ fn call(c, func, args, tag):
 
     let name = func.name
     let entry = find(name)
+    # A library's or settings' own name, like system(...): say what it is.
+    if entry != nothing and (entry.made_with == "module" or entry.made_with == "settings"):
+        return name_ty(name, func.span)
     var callee = nothing
     if entry != nothing and entry.made_with == "cfn" and entry.function != nothing:
         callee = Callee("c", nothing, entry.function)
