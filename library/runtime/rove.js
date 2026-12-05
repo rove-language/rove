@@ -2301,6 +2301,15 @@ function rv_files_size(path, w) {
     return BigInt(info.size);
 }
 
+function rv_files_full_path(path, w) {
+    rv_need_files("full_path", w);
+    try {
+        return rv_fs.realpathSync(rv_path(path, "full_path", w));
+    } catch (e) {
+        return null;
+    }
+}
+
 function rv_files_temp_folder(w) {
     rv_need_files("temp_folder", w);
     const base = (typeof process !== "undefined" && process.env.TMPDIR) || "/tmp";

@@ -3869,6 +3869,16 @@ static RV rv_files_size(RV path, RvWhere w) {
     return rv_whole((int64_t)info.st_size);
 }
 
+/* The full path of a file or folder, from the top of the disk, with
+ * links followed and . and .. worked out; nothing if it isn't there. */
+static RV rv_files_full_path(RV path, RvWhere w) {
+    char *full = realpath(rv_path(path, "full_path", w), NULL);
+    if (!full) return rv_nothing();
+    RV out = rv_text(full);
+    free(full);
+    return out;
+}
+
 /* A new, empty folder of its own in the computer's place for temporary
  * files. It stays until it's deleted. */
 static RV rv_files_temp_folder(RvWhere w) {
@@ -4010,6 +4020,7 @@ static RV rv_files_move(RV from, RV to, RvWhere w) { (void)from; (void)to; retur
 static RV rv_files_modified(RV path, RvWhere w) { (void)path; return rv_files_missing("files.modified", w); }
 static RV rv_files_size(RV path, RvWhere w) { (void)path; return rv_files_missing("files.size", w); }
 static RV rv_files_temp_folder(RvWhere w) { return rv_files_missing("files.temp_folder", w); }
+static RV rv_files_full_path(RV path, RvWhere w) { (void)path; return rv_files_missing("files.full_path", w); }
 static RV rv_files_delete_folder(RV path, RvWhere w) { (void)path; return rv_files_missing("files.delete_folder", w); }
 static RV rv_files_wait_for_change(RV paths, RV seconds, RvWhere w) { (void)paths; (void)seconds; return rv_files_missing("files.wait_for_change", w); }
 
@@ -5941,7 +5952,7 @@ RV_LIB1(files, read) RV_LIB1(files, lines) RV_LIB2(files, write) RV_LIB2(files, 
 static RV rvb_files_list(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_files_list(argv[0], 0, RV_NOWHERE); }
 RV_LIB1(files, is_folder) RV_LIB1(files, make_folder)
 RV_LIB2(files, copy) RV_LIB2(files, move) RV_LIB1(files, modified) RV_LIB1(files, size) RV_LIB0(files, temp_folder)
-RV_LIB1(files, delete_folder) RV_LIB2(files, wait_for_change)
+RV_LIB1(files, delete_folder) RV_LIB2(files, wait_for_change) RV_LIB1(files, full_path)
 RV_LIB0(time, now) RV_LIB0(time, seconds) RV_LIB1(time, sleep)
 RV_LIB0(system, args) RV_LIB1(system, env) RV_LIB1(system, exit) RV_LIB0(system, is_terminal)
 RV_LIB2(system, run) RV_LIB2(system, run_all)

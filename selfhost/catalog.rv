@@ -144,6 +144,7 @@ let MODULES = [
         Builtin("delete_folder", ["path"], "delete a folder and everything in it", [], "nothing", nothing, "files"),
         Builtin("size", ["path"], "how many bytes a file holds", [], "number", nothing, "files"),
         Builtin("modified", ["path"], "when a file last changed, in seconds since 1970 (like time.seconds())", [], "number", nothing, "files"),
+        Builtin("full_path", ["path"], "the full path of a file or folder, from the top of the disk, with any links followed; nothing if it isn't there", [], "unknown", nothing, "files"),
         Builtin("temp_folder", [], "make a new, empty folder for temporary files, and give back its path", [], "text", nothing, "files"),
         Builtin("wait_for_change", ["paths", "seconds"], "wait until a file in a path or list of paths (folders all the way down) changes, appears or goes, and give back which; [] if the seconds pass first (0 waits as long as it takes)", [], "list", nothing, "files")
     ], []),

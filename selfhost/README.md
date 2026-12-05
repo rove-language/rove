@@ -62,6 +62,10 @@ the fix is clear.
   accepts `part.name` on a value it can't pin down if some type it can
   see has a `name` field, so `show.rv` needs `use parser` to see the
   tree's types. That is reasonable, just surprising at first. (Noted.)
+- **The full path of a file.** Finding libraries needs to know when two
+  paths are the same file, which Rust does with `canonicalize`. Rove had
+  no way to ask. **Fixed**: `files.full_path(path)` gives the full path
+  with links followed, or `nothing` if the file isn't there.
 - **Reading text by position is slow.** `line[i]` counts characters from
   the start every time, so the tokenizer turns each line into a list of
   characters first. (Noted.)

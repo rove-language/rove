@@ -512,6 +512,12 @@ pub static FILES: &[Builtin] = &[
         "when a file last changed, in seconds since 1970 (like time.seconds())",
     ),
     tool(
+        "full_path",
+        &["path"],
+        Returns::Unknown,
+        "the full path of a file or folder, from the top of the disk, with any links followed; nothing if it isn't there",
+    ),
+    tool(
         "temp_folder",
         &[],
         Returns::Text,
