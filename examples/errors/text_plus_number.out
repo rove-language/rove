@@ -1,4 +1,4 @@
-Stopped: I can't add text and a number.
+Error: I can't add text and a number.
   --> text_plus_number.rv, line 2
    |
  2 | print("Total: " + total)

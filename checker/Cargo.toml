@@ -1,0 +1,13 @@
+[package]
+name = "rove-checker"
+version = "0.1.0"
+description = "Checks a Rove syntax tree before it runs: names, settings and types"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rove_checker"
+
+[dependencies]
+rove-reader = { path = "../reader" }
+rove-library = { path = "../library" }

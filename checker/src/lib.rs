@@ -1,0 +1,781 @@
+//! The Rove checker: looks over a whole program before any of it runs.
+//!
+//! It catches the mistakes that can be caught without running anything:
+//!
+//! - names that don't exist ("did you mean ...?"),
+//! - changing something made with `let`,
+//! - settings tags with an unknown setting or a misspelled choice,
+//! - calls with the wrong number of values,
+//! - type mistakes it can be sure of, like adding text and a number,
+//! - `return`, `break` and `continue` in the wrong place.
+//!
+//! The checker never guesses. When it can't be sure (a value whose type
+//! depends on what happens while running), it lets the program through and
+//! the check happens at run time instead.
+//!
+//! Along the way it notes which function each call and `using` line refers
+//! to, in [`Checked`], so the settings resolver and translator don't have to
+//! work that out again.
+
+mod info;
+mod scope;
+mod tags;
+mod types;
+
+use std::collections::HashSet;
+
+use rove_library::catalog::{Method, Returns, LIST_METHODS, TEXT_METHODS};
+use rove_library::{builtin, FORMAT_SETTINGS};
+use rove_reader::ast::*;
+use rove_reader::error::did_you_mean;
+use rove_reader::{RoveError, Span};
+
+pub use info::{key, Callee, Checked, FnInfo, Key, Kind, SettingInfo};
+use scope::{Entry, MadeWith, Scopes};
+pub use types::Ty;
+
+pub type CheckResult<T> = Result<T, RoveError>;
+
+/// Check a whole program. On success, returns what the checker learned
+/// about calls and functions; on failure, the first mistake it found.
+pub fn check(program: &Program) -> CheckResult<Checked> {
+    let mut checker = Checker {
+        scopes: Scopes::default(),
+        info: Checked::default(),
+        reassigned: HashSet::new(),
+        in_function: false,
+        loop_depth: 0,
+    };
+    collect_reassigned(&program.statements, &mut checker.reassigned);
+    checker.block(&program.statements, None)?;
+    Ok(checker.info)
+}
+
+struct Checker {
+    scopes: Scopes,
+    info: Checked,
+    /// Names that get a whole new value somewhere with a plain `=`. A `var`
+    /// with one of these names could hold anything, so its type is unknown.
+    reassigned: HashSet<String>,
+    in_function: bool,
+    loop_depth: usize,
+}
+
+fn collect_reassigned(statements: &[Stmt], names: &mut HashSet<String>) {
+    for stmt in statements {
+        match &stmt.kind {
+            StmtKind::Assign {
+                target: Expr { kind: ExprKind::Name(name), .. }, op: AssignOp::Set, ..
+            } => {
+                names.insert(name.clone());
+            }
+            StmtKind::If { body, else_body, .. } => {
+                collect_reassigned(body, names);
+                if let Some(else_body) = else_body {
+                    collect_reassigned(else_body, names);
+                }
+            }
+            StmtKind::For { body, .. } | StmtKind::While { body, .. } => collect_reassigned(body, names),
+            StmtKind::Using { body: Some(body), .. } => collect_reassigned(body, names),
+            StmtKind::Function(function) => collect_reassigned(&function.body, names),
+            _ => {}
+        }
+    }
+}
+
+fn error(message: impl Into<String>, span: Span) -> RoveError {
+    RoveError::new(message, span)
+}
+
+impl Checker {
+    // ---- Statements ----
+
+    /// Check a block in a new scope. `setup` defines names first, like a
+    /// function's parameters or a loop's variable.
+    fn block(&mut self, statements: &[Stmt], setup: Option<&dyn Fn(&mut Scopes)>) -> CheckResult<()> {
+        self.scopes.push();
+        if let Some(setup) = setup {
+            setup(&mut self.scopes);
+        }
+        let result = self.block_in_scope(statements);
+        self.scopes.pop();
+        result
+    }
+
+    fn block_in_scope(&mut self, statements: &[Stmt]) -> CheckResult<()> {
+        // Functions can be called above where they're written, so define
+        // them all first. Their bodies are checked at the end of the block,
+        // when every name the block makes is known.
+        let mut functions = Vec::new();
+        for stmt in statements {
+            if let StmtKind::Function(function) = &stmt.kind {
+                let k = key(function.name.span);
+                self.define(&function.name, Entry::function(k))?;
+                self.info.functions.insert(k, FnInfo::new(function));
+                functions.push(function);
+            }
+        }
+        for stmt in statements {
+            self.statement(stmt)?;
+        }
+        for function in functions {
+            self.function_body(function)?;
+        }
+        Ok(())
+    }
+
+    fn define(&mut self, name: &Name, entry: Entry) -> CheckResult<()> {
+        if self.scopes.defined_here(&name.text) {
+            return Err(error(
+                format!("there is already something called \"{}\" here.", name.text),
+                name.span,
+            )
+            .with_fix(format!(
+                "to change it, write {} = ... (without let or var),\nor pick a different name.",
+                name.text
+            )));
+        }
+        self.scopes.define(&name.text, entry);
+        Ok(())
+    }
+
+    fn statement(&mut self, stmt: &Stmt) -> CheckResult<()> {
+        match &stmt.kind {
+            StmtKind::Let { name, value, can_change } => {
+                let mut ty = self.expr(value)?;
+                if *can_change && self.reassigned.contains(&name.text) {
+                    ty = Ty::Unknown;
+                }
+                let made_with = if *can_change { MadeWith::Var } else { MadeWith::Let };
+                self.define(name, Entry::value(made_with, ty))
+            }
+            StmtKind::Assign { target, op, value } => self.assign(target, *op, value),
+            StmtKind::If { condition, body, else_body } => {
+                self.expr(condition)?;
+                self.block(body, None)?;
+                if let Some(else_body) = else_body {
+                    self.block(else_body, None)?;
+                }
+                Ok(())
+            }
+            StmtKind::For { name, items, body } => {
+                let item_ty = match (&items.kind, self.expr(items)?) {
+                    (ExprKind::Range { .. }, _) => Ty::Number,
+                    (_, Ty::Text) => Ty::Text,
+                    (_, ty @ (Ty::Number | Ty::Bool | Ty::Nothing | Ty::Function)) => {
+                        return Err(error(
+                            format!("for can only walk through a list, a range or text, not {ty}."),
+                            items.span,
+                        ))
+                    }
+                    _ => Ty::Unknown,
+                };
+                let item_ty = if self.reassigned.contains(&name.text) { Ty::Unknown } else { item_ty };
+                self.loop_depth += 1;
+                let name_text = name.text.clone();
+                let result = self.block(
+                    body,
+                    Some(&move |scopes: &mut Scopes| {
+                        scopes.define(&name_text, Entry::value(MadeWith::Var, item_ty))
+                    }),
+                );
+                self.loop_depth -= 1;
+                result
+            }
+            StmtKind::While { condition, body } => {
+                self.expr(condition)?;
+                self.loop_depth += 1;
+                let result = self.block(body, None);
+                self.loop_depth -= 1;
+                result
+            }
+            StmtKind::Function(_) => Ok(()), // checked at the end of its block
+            StmtKind::Return { value } => {
+                if !self.in_function {
+                    return Err(error("return can only be used inside a function.", stmt.span));
+                }
+                if let Some(value) = value {
+                    self.expr(value)?;
+                }
+                Ok(())
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                if self.loop_depth == 0 {
+                    let word = if matches!(stmt.kind, StmtKind::Break) { "break" } else { "continue" };
+                    return Err(error(format!("{word} can only be used inside a loop."), stmt.span));
+                }
+                Ok(())
+            }
+            StmtKind::Using { feature, settings, body } => {
+                let callee = self.using_target(feature)?;
+                match &callee {
+                    Some(callee) => {
+                        let owner = self.info.name_of(callee);
+                        let declared = self.info.settings_of(callee);
+                        self.check_tag(&owner, &declared, settings)?;
+                    }
+                    None => {
+                        let declared: Vec<SettingInfo> =
+                            FORMAT_SETTINGS.iter().map(SettingInfo::from_builtin).collect();
+                        self.check_tag("text formatting", &declared, settings)?;
+                    }
+                }
+                self.info.usings.insert(key(stmt.span), callee);
+                match body {
+                    Some(body) => self.block(body, None),
+                    None => Ok(()),
+                }
+            }
+            StmtKind::Expr(expr) => self.expr(expr).map(|_| ()),
+        }
+    }
+
+    /// What `using NAME` refers to. `using text` means the settings for
+    /// values shown inside `{ }`.
+    fn using_target(&mut self, feature: &Name) -> CheckResult<Option<Callee>> {
+        if let Some(entry) = self.scopes.find(&feature.text) {
+            if let Some(k) = entry.function {
+                return Ok(Some(Callee::User(k)));
+            }
+            return Err(error(
+                format!("\"{}\" isn't a function, so it has no settings to use.", feature.text),
+                feature.span,
+            )
+            .with_fix("using works with functions, like: using sort <order: high_first>"));
+        }
+        if feature.text == "text" {
+            return Ok(None);
+        }
+        if let Some(b) = builtin(&feature.text) {
+            return Ok(Some(Callee::Builtin(b)));
+        }
+        Err(self.unknown_name(&feature.text, feature.span))
+    }
+
+    fn function_body(&mut self, function: &Function) -> CheckResult<()> {
+        let saved = (self.in_function, self.loop_depth);
+        self.in_function = true;
+        self.loop_depth = 0;
+        self.scopes.push();
+        let result = self.function_in_scope(function);
+        self.scopes.pop();
+        (self.in_function, self.loop_depth) = saved;
+        result
+    }
+
+    fn function_in_scope(&mut self, function: &Function) -> CheckResult<()> {
+        self.params(&function.params)?;
+        if !function.settings.is_empty() {
+            self.scopes.define("settings", Entry::settings(key(function.name.span)));
+        }
+        let mut reassigned = HashSet::new();
+        collect_reassigned(&function.body, &mut reassigned);
+        let wider = &self.reassigned | &reassigned;
+        let saved = std::mem::replace(&mut self.reassigned, wider);
+        let result = self.block_in_scope(&function.body);
+        self.reassigned = saved;
+        result
+    }
+
+    /// Parameters can change, and a default can use the ones before it.
+    fn params(&mut self, params: &[Param]) -> CheckResult<()> {
+        for param in params {
+            if let Some(default) = &param.default {
+                self.expr(default)?;
+            }
+            self.define(&param.name, Entry::value(MadeWith::Var, Ty::Unknown))?;
+        }
+        Ok(())
+    }
+
+    fn assign(&mut self, target: &Expr, op: AssignOp, value: &Expr) -> CheckResult<()> {
+        let value_ty = self.expr(value)?;
+        match &target.kind {
+            ExprKind::Name(name) => {
+                let Some(entry) = self.scopes.find(name) else {
+                    if builtin(name).is_some() {
+                        return Err(error(
+                            format!("\"{name}\" is a built-in function, so it can't change."),
+                            target.span,
+                        )
+                        .with_fix(format!("pick a different name, like: var my_{name} = ...")));
+                    }
+                    return Err(error(format!("\"{name}\" doesn't exist yet."), target.span)
+                        .with_fix(format!("create it first with: var {name} = ...")));
+                };
+                match entry.made_with {
+                    MadeWith::Var => {}
+                    MadeWith::Let => {
+                        return Err(error(
+                            format!("\"{name}\" was made with let, so it can't change."),
+                            target.span,
+                        )
+                        .with_fix(format!(
+                            "if it needs to change, make it with var instead of let:\n    var {name} = ..."
+                        )))
+                    }
+                    MadeWith::Fn => {
+                        return Err(error(
+                            format!("\"{name}\" is a function, so it can't change."),
+                            target.span,
+                        )
+                        .with_fix("to keep a value that changes, make one with var."))
+                    }
+                    MadeWith::Settings => {
+                        return Err(error("settings can't be changed inside the function.", target.span)
+                            .with_fix(
+                                "the caller picks them with a tag, like greet(\"Mia\") <style: formal>",
+                            ))
+                    }
+                }
+                if let Some(binary) = op_of(op) {
+                    self.binary_types(binary, entry.ty, value_ty, target.span, value)?;
+                }
+                Ok(())
+            }
+            ExprKind::Index { target: items, index } => {
+                let items_ty = self.expr(items)?;
+                let index_ty = self.expr(index)?;
+                self.index_types(items_ty, index_ty, target.span)?;
+                if items_ty == Ty::Text {
+                    return Err(error("text can't be changed one letter at a time.", target.span)
+                        .with_fix("build new text instead, with + or {}"));
+                }
+                Ok(())
+            }
+            _ => Err(error(
+                "I can only store a value in a name or a list position, like x = 1 or items[0] = 1.",
+                target.span,
+            )),
+        }
+    }
+
+    // ---- Expressions ----
+
+    fn expr(&mut self, expr: &Expr) -> CheckResult<Ty> {
+        Ok(match &expr.kind {
+            ExprKind::Whole(_) | ExprKind::Decimal(_) => Ty::Number,
+            ExprKind::Text(_) => Ty::Text,
+            ExprKind::TextWithSlots(parts) => {
+                for part in parts {
+                    if let TextPart::Slot { expr, format } = part {
+                        let ty = self.expr(expr)?;
+                        let declared: Vec<SettingInfo> =
+                            FORMAT_SETTINGS.iter().map(SettingInfo::from_builtin).collect();
+                        self.check_tag("text formatting", &declared, format)?;
+                        if ty.is_known() && ty != Ty::Number && format.iter().any(|s| s.name.text == "digits") {
+                            return Err(error(
+                                format!("<digits: ...> only works on numbers, but this is {ty}."),
+                                expr.span,
+                            ));
+                        }
+                    }
+                }
+                Ty::Text
+            }
+            ExprKind::Bool(_) => Ty::Bool,
+            ExprKind::Nothing => Ty::Nothing,
+            ExprKind::Name(name) => self.name(name, expr.span)?,
+            ExprKind::Word(word) => {
+                return Err(error(format!("\"{word}\" only makes sense as a setting's choice."), expr.span))
+            }
+            ExprKind::List(items) => {
+                for item in items {
+                    self.expr(item)?;
+                }
+                Ty::List
+            }
+            ExprKind::Unary { op, operand } => {
+                let ty = self.expr(operand)?;
+                match op {
+                    UnaryOp::Not => Ty::Bool,
+                    UnaryOp::Negative => {
+                        if ty.is_known() && ty != Ty::Number {
+                            return Err(error(format!("I can't make {ty} negative."), expr.span));
+                        }
+                        Ty::Number
+                    }
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                let left_ty = self.expr(left)?;
+                let right_ty = self.expr(right)?;
+                self.binary_types(*op, left_ty, right_ty, expr.span, right)?
+            }
+            ExprKind::Range { start, end } => {
+                for side in [start, end] {
+                    let ty = self.expr(side)?;
+                    if ty.is_known() && ty != Ty::Number {
+                        return Err(error(format!("a range like 1...5 needs whole numbers, but got {ty}."), expr.span));
+                    }
+                    if let ExprKind::Decimal(n) = side.kind {
+                        if n.fract() != 0.0 {
+                            return Err(error(format!("a range like 1...5 needs whole numbers, but got {n}."), side.span));
+                        }
+                    }
+                }
+                Ty::List
+            }
+            ExprKind::Call { func, args } => self.call(expr, func, args, None)?,
+            ExprKind::Tagged { expr: inner, settings } => match &inner.kind {
+                ExprKind::Call { func, args } => self.call(inner, func, args, Some((settings, expr.span)))?,
+                _ => {
+                    return Err(error("a settings tag needs to come right after a function call.", expr.span).with_fix(
+                        "put it on a call, like sort(x) <order: high_first>,\nor on a value inside text, like \"{x <digits: 1>}\".",
+                    ))
+                }
+            },
+            ExprKind::Index { target, index } => {
+                let target_ty = self.expr(target)?;
+                let index_ty = self.expr(index)?;
+                self.index_types(target_ty, index_ty, expr.span)?;
+                if target_ty == Ty::Text {
+                    Ty::Text
+                } else {
+                    Ty::Unknown
+                }
+            }
+            ExprKind::Field { target, name } => self.field(target, name)?,
+            ExprKind::Lambda { params, body } => {
+                let saved = (self.in_function, self.loop_depth);
+                self.in_function = true;
+                self.loop_depth = 0;
+                self.scopes.push();
+                let result = self.params(params).and_then(|_| self.expr(body));
+                self.scopes.pop();
+                (self.in_function, self.loop_depth) = saved;
+                result?;
+                Ty::Function
+            }
+        })
+    }
+
+    fn name(&mut self, name: &str, span: Span) -> CheckResult<Ty> {
+        if let Some(entry) = self.scopes.find(name) {
+            if entry.made_with == MadeWith::Settings {
+                return Err(error(
+                    "settings holds this function's settings. Use one of them, like settings.style.",
+                    span,
+                ));
+            }
+            return Ok(entry.ty);
+        }
+        if builtin(name).is_some() {
+            return Ok(Ty::Function);
+        }
+        Err(self.unknown_name(name, span))
+    }
+
+    fn unknown_name(&self, name: &str, span: Span) -> RoveError {
+        let names = self.scopes.all_names();
+        let options = names.iter().map(String::as_str).chain(rove_library::BUILTINS.iter().map(|b| b.name));
+        let err = error(format!("I don't know anything called \"{name}\"."), span);
+        match did_you_mean(name, options) {
+            Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+            None => err.with_fix(format!("create it first, like: let {name} = ...")),
+        }
+    }
+
+    fn field(&mut self, target: &Expr, name: &Name) -> CheckResult<Ty> {
+        if let ExprKind::Name(target_name) = &target.kind {
+            if let Some(Entry { made_with: MadeWith::Settings, settings_of: Some(k), .. }) =
+                self.scopes.find(target_name)
+            {
+                let function = &self.info.functions[&k];
+                if function.settings.iter().any(|s| s.name == name.text) {
+                    return Ok(Ty::Text);
+                }
+                let names: Vec<&str> = function.settings.iter().map(|s| s.name.as_str()).collect();
+                let mut err = error(
+                    format!("{} doesn't have a setting called \"{}\".", function.name, name.text),
+                    name.span,
+                )
+                .with_fix(format!(
+                    "the settings {} has are: {}",
+                    function.name,
+                    names.join(", ")
+                ));
+                if let Some(guess) = did_you_mean(&name.text, names) {
+                    err = err.with_pointer(format!("did you mean \"{guess}\"?"));
+                }
+                return Err(err);
+            }
+        }
+        let ty = self.expr(target)?;
+        if name.text == "length" && matches!(ty, Ty::List | Ty::Text | Ty::Unknown) {
+            return Ok(Ty::Number);
+        }
+        let mut err = error(format!("{ty} doesn't have anything called \".{}\".", name.text), name.span);
+        if ["len", "size", "count"].contains(&name.text.as_str()) {
+            err = err.with_fix("lists and text have .length");
+        } else if let Some(guess) = did_you_mean(&name.text, ["length"]) {
+            err = err.with_pointer(format!("did you mean \".{guess}\"?"));
+        }
+        Err(err)
+    }
+
+    fn index_types(&self, target: Ty, index: Ty, span: Span) -> CheckResult<()> {
+        if target.is_known() && !matches!(target, Ty::List | Ty::Text) {
+            return Err(error(
+                format!("only lists and text have positions [ ], but this is {target}."),
+                span,
+            ));
+        }
+        if index.is_known() && index != Ty::Number {
+            return Err(error(format!("a position in [ ] must be a whole number, not {index}."), span));
+        }
+        Ok(())
+    }
+
+    /// The type of `left op right`, or an error if it can't work.
+    fn binary_types(
+        &self,
+        op: BinaryOp,
+        left: Ty,
+        right: Ty,
+        span: Span,
+        right_expr: &Expr,
+    ) -> CheckResult<Ty> {
+        let fail = |message: String| Err(error(message, Span::new(span.line, span.col, op.symbol().len())));
+        let both_known = left.is_known() && right.is_known();
+        match op {
+            BinaryOp::Add => {
+                if !both_known {
+                    return Ok(if left == right { left } else { Ty::Unknown });
+                }
+                if left == right && matches!(left, Ty::Number | Ty::Text | Ty::List) {
+                    return Ok(left);
+                }
+                let message = format!("I can't add {left} and {right}.");
+                if left == Ty::Text || right == Ty::Text {
+                    return Err(error(message, Span::new(span.line, span.col, 1)).with_fix(
+                        "put the value inside the text with curly braces, like \"Total: {total}\"",
+                    ));
+                }
+                fail(message)
+            }
+            BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide | BinaryOp::Remainder => {
+                let bad = |ty: Ty| ty.is_known() && ty != Ty::Number;
+                if bad(left) || bad(right) {
+                    let words = match op {
+                        BinaryOp::Subtract => "subtract",
+                        BinaryOp::Multiply => "multiply",
+                        BinaryOp::Divide => "divide",
+                        _ => "find the remainder of",
+                    };
+                    return fail(format!("I can only {words} numbers, but got {left} and {right}."));
+                }
+                let zero = matches!(right_expr.kind, ExprKind::Whole(0))
+                    || matches!(right_expr.kind, ExprKind::Decimal(n) if n == 0.0);
+                if matches!(op, BinaryOp::Divide | BinaryOp::Remainder) && zero {
+                    return fail("I can't divide by zero.".into());
+                }
+                Ok(Ty::Number)
+            }
+            BinaryOp::Equal | BinaryOp::NotEqual => Ok(Ty::Bool),
+            BinaryOp::Less | BinaryOp::LessOrEqual | BinaryOp::Greater | BinaryOp::GreaterOrEqual => {
+                let comparable = |ty: Ty| matches!(ty, Ty::Number | Ty::Text | Ty::List | Ty::Unknown);
+                if !comparable(left) || !comparable(right) || (both_known && left != right) {
+                    return fail(format!("I can't compare {left} with {right} using {}.", op.symbol()));
+                }
+                Ok(Ty::Bool)
+            }
+            BinaryOp::And | BinaryOp::Or => Ok(left.join(right)),
+        }
+    }
+
+    // ---- Calls ----
+
+    /// A call, with the settings tag after it if there is one.
+    fn call(
+        &mut self,
+        call: &Expr,
+        func: &Expr,
+        args: &[Expr],
+        tag: Option<(&[Setting], Span)>,
+    ) -> CheckResult<Ty> {
+        let mut arg_types = Vec::with_capacity(args.len());
+        for arg in args {
+            arg_types.push(self.expr(arg)?);
+        }
+
+        // A method, like scores.add(5) or name.upper()
+        if let ExprKind::Field { target, name } = &func.kind {
+            let target_ty = self.expr(target)?;
+            if let Some((_, tag_span)) = tag {
+                return Err(error(format!(".{}() doesn't have any settings.", name.text), tag_span)
+                    .with_fix("remove this tag."));
+            }
+            return self.method(target_ty, name, args.len());
+        }
+
+        let ExprKind::Name(name) = &func.kind else {
+            if let Some((_, tag_span)) = tag {
+                return Err(error(
+                    "I can only check a settings tag on a function called by its name.",
+                    tag_span,
+                )
+                .with_fix("give the function a name with fn, then call it by that name."));
+            }
+            let ty = self.expr(func)?;
+            if ty.is_known() && ty != Ty::Function {
+                return Err(error(
+                    format!("this is {ty}, not a function, so it can't be called."),
+                    func.span,
+                ));
+            }
+            return Ok(Ty::Unknown);
+        };
+
+        let callee = match self.scopes.find(name) {
+            Some(Entry { function: Some(k), .. }) => Callee::User(k),
+            Some(entry) => {
+                if entry.ty.is_known() && entry.ty != Ty::Function {
+                    return Err(error(
+                        format!("\"{name}\" is {}, not a function, so it can't be called.", entry.ty),
+                        func.span,
+                    ));
+                }
+                if let Some((_, tag_span)) = tag {
+                    return Err(error(
+                        format!("I can't tell which function \"{name}\" holds before the program runs, so I can't check this tag."),
+                        tag_span,
+                    )
+                    .with_fix("call the function by the name it was made with."));
+                }
+                return Ok(Ty::Unknown);
+            }
+            None => match builtin(name) {
+                Some(b) => Callee::Builtin(b),
+                None => return Err(self.unknown_name(name, func.span)),
+            },
+        };
+        self.info.calls.insert(key(call.span), callee.clone());
+
+        let name_span = Span::new(func.span.line, func.span.col, name.chars().count());
+        let returns = match &callee {
+            Callee::Builtin(b) => {
+                let max = b.max_args().unwrap_or(usize::MAX);
+                if args.len() < b.required_args() || args.len() > max {
+                    return Err(error(
+                        format!(
+                            "{name} needs {} value(s) ({}), but got {}.",
+                            b.required_args(),
+                            b.param_names(),
+                            args.len()
+                        ),
+                        name_span,
+                    )
+                    .with_fix(format!("see what it takes with: rove settings {name}")));
+                }
+                self.builtin_arg_types(b.name, &arg_types, args)?;
+                match b.returns {
+                    Returns::Nothing => Ty::Nothing,
+                    Returns::Number => Ty::Number,
+                    Returns::Text => Ty::Text,
+                    Returns::Bool => Ty::Bool,
+                    Returns::List | Returns::SameList => Ty::List,
+                    Returns::ItemOfFirst | Returns::Unknown => Ty::Unknown,
+                }
+            }
+            Callee::User(k) => {
+                let function = &self.info.functions[k];
+                let total = function.params.len();
+                if args.len() < function.required || args.len() > total {
+                    let wanted = if function.required == total {
+                        total.to_string()
+                    } else {
+                        format!("{} to {total}", function.required)
+                    };
+                    return Err(error(
+                        format!(
+                            "{name} needs {wanted} value(s) ({}), but got {}.",
+                            function.params.join(", "),
+                            args.len()
+                        ),
+                        name_span,
+                    ));
+                }
+                Ty::Unknown
+            }
+        };
+
+        if let Some((settings, _)) = tag {
+            let declared = self.info.settings_of(&callee);
+            self.check_tag(name, &declared, settings)?;
+        }
+        Ok(returns)
+    }
+
+    /// Catch the argument mistakes we can be sure of, like sum("hello").
+    fn builtin_arg_types(&self, name: &str, types: &[Ty], args: &[Expr]) -> CheckResult<()> {
+        let needs_list = ["sort", "average", "sum", "min", "max", "filter", "map", "take", "join"];
+        if let (Some(&first), Some(arg)) = (types.first(), args.first()) {
+            if needs_list.contains(&name) && first.is_known() && first != Ty::List {
+                return Err(error(format!("{name} needs a list, but got {first}."), arg.span));
+            }
+            if name == "round" && first.is_known() && first != Ty::Number {
+                return Err(error(format!("round needs a number, but got {first}."), arg.span));
+            }
+        }
+        if let (Some(&second), Some(arg)) = (types.get(1), args.get(1)) {
+            if matches!(name, "filter" | "map") && second.is_known() && second != Ty::Function {
+                return Err(error(
+                    format!("{name} needs a function to run on each item, but got {second}."),
+                    arg.span,
+                )
+                .with_fix(format!("like: {name}(items, fn(x) = x * 2)")));
+            }
+            if name == "take" && second.is_known() && second != Ty::Number {
+                return Err(error(
+                    format!("take needs a count that is 0 or more, but got {second}."),
+                    arg.span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn method(&self, target: Ty, name: &Name, args: usize) -> CheckResult<Ty> {
+        let methods: Vec<Method> = match target {
+            Ty::List => LIST_METHODS.to_vec(),
+            Ty::Text => TEXT_METHODS.to_vec(),
+            Ty::Unknown => LIST_METHODS.iter().chain(TEXT_METHODS).copied().collect(),
+            _ => Vec::new(),
+        };
+        let Some(method) = methods.iter().find(|m| m.name == name.text) else {
+            let mut err =
+                error(format!("{target} doesn't have an action called \".{}()\".", name.text), name.span);
+            if let Some(guess) = did_you_mean(&name.text, methods.iter().map(|m| m.name)) {
+                err = err.with_pointer(format!("did you mean \".{guess}()\"?"));
+            }
+            return Err(err);
+        };
+        if args != method.args {
+            return Err(error(
+                format!(".{}() needs {} value(s), but got {args}.", name.text, method.args),
+                name.span,
+            ));
+        }
+        // On an unknown value, `.contains()` could be either kind's; both give a true/false.
+        Ok(match method.returns {
+            Returns::Nothing => Ty::Nothing,
+            Returns::Text => Ty::Text,
+            Returns::Bool => Ty::Bool,
+            _ => Ty::Unknown,
+        })
+    }
+}
+
+fn op_of(op: AssignOp) -> Option<BinaryOp> {
+    match op {
+        AssignOp::Set => None,
+        AssignOp::Add => Some(BinaryOp::Add),
+        AssignOp::Subtract => Some(BinaryOp::Subtract),
+        AssignOp::Multiply => Some(BinaryOp::Multiply),
+        AssignOp::Divide => Some(BinaryOp::Divide),
+    }
+}
+
+#[cfg(test)]
+mod tests;

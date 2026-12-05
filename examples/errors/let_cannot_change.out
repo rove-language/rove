@@ -1,5 +1,4 @@
-Lives: 3
-Stopped: "lives" was made with let, so it can't change.
+Error: "lives" was made with let, so it can't change.
   --> let_cannot_change.rv, line 3
    |
  3 | lives -= 1

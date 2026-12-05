@@ -1,0 +1,109 @@
+use super::*;
+
+fn checked(source: &str) -> CheckResult<Checked> {
+    let program = rove_reader::read(source).expect("test code should read");
+    check(&program)
+}
+
+/// The report for the first mistake in `source`, from "Error:" on.
+fn report(source: &str) -> String {
+    let err = checked(source).expect_err("expected a mistake");
+    err.report("test.rv", source)
+}
+
+fn ok(source: &str) {
+    if let Err(err) = checked(source) {
+        panic!("should check cleanly, but:\n{}", err.report("test.rv", source));
+    }
+}
+
+#[test]
+fn accepts_ordinary_programs() {
+    ok("let x = 1\nvar y = x + 2\ny += 1\nprint(y)");
+    ok("fn f(a, b = a) = a + b\nprint(f(1))");
+    ok("fn later() = early()\nfn early() = 1\nprint(later())");
+    ok("for i in 1...3:\n    if i == 2:\n        break\n    print(i)");
+    ok("let xs = [3, 1, 2]\nprint(sort(xs) <order: high_first, by: fn(x) = -x>)");
+    ok("fn key(x) = x\nprint(sort([1]) <by: key>)");
+    ok("using sort <order: high_first>\nsort([1, 2])");
+    ok("let avg = 2.5\nprint(\"{avg <digits: 1, width: 6, align: right>}\")");
+}
+
+#[test]
+fn names_that_dont_exist() {
+    let r = report("let fruits = [1]\nfor fruit in fruits:\n    print(frut)");
+    assert!(r.starts_with("Error: I don't know anything called \"frut\"."), "{r}");
+    assert!(r.contains("did you mean \"fruit\"?"), "{r}");
+    assert!(report("print(zzz)").contains("Fix: create it first, like: let zzz = ..."));
+}
+
+#[test]
+fn let_cannot_change() {
+    let r = report("let lives = 3\nlives -= 1");
+    assert!(r.starts_with("Error: \"lives\" was made with let, so it can't change."), "{r}");
+}
+
+#[test]
+fn settings_typos() {
+    let r = report("sort([1]) <order: hihg_first>");
+    assert!(r.contains("\"hihg_first\" isn't an order that sort knows."), "{r}");
+    assert!(r.contains("did you mean \"high_first\"?"), "{r}");
+    assert!(r.contains("choices for order: low_first (default), high_first"), "{r}");
+
+    let r =
+        report("fn greet(name) <style: friendly | formal>:\n    print(name)\ngreet(\"Leo\") <mood: formal>");
+    assert!(r.contains("greet doesn't have a setting called \"mood\"."), "{r}");
+    assert!(r.contains("the settings greet has are: style"), "{r}");
+
+    let r = report("using sort <methd: quick>");
+    assert!(r.contains("sort doesn't have a setting called \"methd\"."), "{r}");
+    assert!(r.contains("did you mean \"method\"?"), "{r}");
+
+    assert!(report("print(average([1]) <digits: 1>)").contains("average doesn't have any settings."));
+    assert!(report("join([\"a\"]) <with: 3>").contains("the with setting needs text"));
+}
+
+#[test]
+fn settings_inside_a_function() {
+    ok("fn f() <style: a | b>:\n    print(settings.style)");
+    let r = report("fn f() <style: a | b>:\n    print(settings.stlye)");
+    assert!(r.contains("f doesn't have a setting called \"stlye\"."), "{r}");
+}
+
+#[test]
+fn sure_type_mistakes() {
+    let r = report("let total = 42\nprint(\"Total: \" + total)");
+    assert!(r.starts_with("Error: I can't add text and a number."), "{r}");
+    assert!(report("print(1 / 0)").contains("I can't divide by zero."));
+    assert!(report("print(\"a\" * 2)").contains("I can only multiply numbers, but got text and a number."));
+    assert!(report("print(5.length)").contains("a number doesn't have anything called \".length\"."));
+    assert!(report("let s = \"hi\"\ns.add(1)").contains("text doesn't have an action called \".add()\"."));
+}
+
+#[test]
+fn unsure_types_are_left_for_running() {
+    ok("fn f(x) = x + 1\nprint(f(\"a\"))");
+    ok("var x = 1\nx = \"now text\"\nprint(\"a\" + x)");
+}
+
+#[test]
+fn wrong_number_of_values() {
+    assert!(report("fn f(a) = a\nf(1, 2)").contains("f needs 1 value(s) (a), but got 2."));
+    assert!(report("fn f(a, b = 1) = a\nf()").contains("f needs 1 to 2 value(s) (a, b), but got 0."));
+    assert!(report("take([1])").contains("take needs 2 value(s) (list, count), but got 1."));
+}
+
+#[test]
+fn control_flow_in_the_wrong_place() {
+    assert!(report("return 1").contains("return can only be used inside a function."));
+    assert!(report("break").contains("break can only be used inside a loop."));
+    assert!(report("fn f():\n    break").contains("break can only be used inside a loop."));
+}
+
+#[test]
+fn records_what_calls_refer_to() {
+    let info = checked("fn greet() <style: a | b>:\n    print(1)\ngreet()\nsort([1])").unwrap();
+    assert_eq!(info.calls[&(3, 1)], Callee::User((1, 4)));
+    assert!(matches!(info.calls[&(4, 1)], Callee::Builtin(b) if b.name == "sort"));
+    assert_eq!(info.functions[&(1, 4)].settings[0].name, "style");
+}

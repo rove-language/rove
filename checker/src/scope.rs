@@ -1,0 +1,76 @@
+//! The names a piece of code can see, one map per block.
+
+use std::collections::HashMap;
+
+use crate::info::Key;
+use crate::types::Ty;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MadeWith {
+    Let,
+    /// `var`, a parameter, or a loop's variable: all of these can change.
+    Var,
+    Fn,
+    /// The `settings` inside a function that declares some.
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Entry {
+    pub made_with: MadeWith,
+    pub ty: Ty,
+    /// For functions: where the function's name is written.
+    pub function: Option<Key>,
+    /// For `settings`: the function they belong to.
+    pub settings_of: Option<Key>,
+}
+
+impl Entry {
+    pub fn value(made_with: MadeWith, ty: Ty) -> Entry {
+        Entry { made_with, ty, function: None, settings_of: None }
+    }
+
+    pub fn function(k: Key) -> Entry {
+        Entry { made_with: MadeWith::Fn, ty: Ty::Function, function: Some(k), settings_of: None }
+    }
+
+    pub fn settings(k: Key) -> Entry {
+        Entry { made_with: MadeWith::Settings, ty: Ty::Unknown, function: None, settings_of: Some(k) }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Scopes {
+    blocks: Vec<HashMap<String, Entry>>,
+}
+
+impl Scopes {
+    pub fn push(&mut self) {
+        self.blocks.push(HashMap::new());
+    }
+
+    pub fn pop(&mut self) {
+        self.blocks.pop();
+    }
+
+    pub fn define(&mut self, name: &str, entry: Entry) {
+        self.blocks.last_mut().expect("a block is open").insert(name.to_string(), entry);
+    }
+
+    pub fn defined_here(&self, name: &str) -> bool {
+        self.blocks.last().is_some_and(|block| block.contains_key(name))
+    }
+
+    pub fn find(&self, name: &str) -> Option<Entry> {
+        self.blocks.iter().rev().find_map(|block| block.get(name)).copied()
+    }
+
+    /// Every name in sight, for "did you mean". Sorted so the suggestion
+    /// doesn't depend on hash order.
+    pub fn all_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.blocks.iter().flat_map(|block| block.keys().cloned()).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+}

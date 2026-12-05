@@ -1,4 +1,4 @@
-Stopped: I don't know anything called "frut".
+Error: I don't know anything called "frut".
   --> name_typo.rv, line 3
    |
  3 |     print(frut)
