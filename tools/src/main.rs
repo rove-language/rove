@@ -190,7 +190,11 @@ pub fn crash_report(status: std::process::ExitStatus, calls_c: bool) -> Option<S
             2 => return Some("\nStopped: you pressed Ctrl+C.".into()),
             n => format!("it was stopped by signal {n}"),
         };
-        let fix = if calls_c {
+        let fix = if signal == 9 {
+            "if the program keeps a text, list or dictionary that grows without end, that's the\n  \
+             likely cause: the computer stopped it before it took all the memory. If not, it may be a\n  \
+             bug in Rove: please report it, with the program."
+        } else if calls_c {
             "this program calls C (with c fn lines), so the crash is most likely in C: a value the\n  \
              C code didn't expect, a c fn line that doesn't match the C function, or memory used\n  \
              after it was freed. If not, it's a bug in Rove: please report it, with the program."

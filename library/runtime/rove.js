@@ -409,6 +409,12 @@ function rv_as_stop(e) {
     return null;
 }
 
+// JavaScript's own way of saying a text, list or buffer got too big to
+// make, which C sees as malloc failing.
+function rv_out_of_memory_error(e) {
+    return e instanceof RangeError && /Invalid (string|array|typed array) length|allocation failed|out of memory/i.test(e.message);
+}
+
 function rv_too_deep_stop() {
     const [w, name] = rv_calls.length ? rv_calls[rv_calls.length - 1] : [RV_NOWHERE, "fn"];
     rv_depth = 0;
@@ -3120,6 +3126,12 @@ function rv_guard(body) {
             return e.code;
         }
         if (e instanceof RvPassUp) e = new RvStop("? passed a value up outside any function.", RV_NOWHERE, null);
+        if (rv_out_of_memory_error(e)) {
+            // As in C, running out of memory ends the program: attempt and
+            // test blocks don't catch it.
+            rv_report("Stopped", RV_NOWHERE, "the computer ran out of memory.", null, null);
+            return 1;
+        }
         const stop = rv_as_stop(e);
         if (!stop) throw e;
         rv_report("Stopped", stop.w, stop.message, null, stop.fix);

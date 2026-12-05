@@ -452,8 +452,14 @@ async function tryMade(seed) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rove-fuzz-"));
   try {
     fs.writeFileSync(path.join(dir, "main.rv"), source);
-    const c = await run(rove, ["run", "main.rv"], dir, 20000);
+    // A random program can double a text in a loop until it needs more
+    // memory than the computer has. The C side gets 4 GB, so it stops
+    // with Rove's own report instead of being killed; JavaScript hits its
+    // own, smaller limit on text first. Both stopping that way is fine.
+    const c = await run("/bin/sh", ["-c", 'ulimit -v 4194304; exec "$0" "$@"', rove, "run", "main.rv"], dir, 20000);
     const js = await run(rove, ["run", "--js", "main.rv"], dir, 20000);
+    const outOfMemory = (r) => r.text.trimEnd().endsWith("Stopped: the computer ran out of memory.");
+    if (outOfMemory(c) && outOfMemory(js)) return "too big";
     const bad = trouble(c, "C") || trouble(js, "JavaScript");
     if (bad) return save("make", seed, source, bad, `--- C\n${c.text}\n--- JavaScript\n${js.text}`);
     if (c.text !== js.text || (c.code === 0) !== (js.code === 0))
