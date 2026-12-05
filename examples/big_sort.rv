@@ -1,0 +1,23 @@
+# Sorting a long list makes enough memory for the collector to run in the
+# middle of the sort, while the list is only on the stack. Every value must
+# still be there afterwards. (tests/memory_check.sh runs this with a memory
+# checker, which once hid the stack from the collector.)
+var big = []
+var x = 12345
+for i in 1...100000:
+    x = (x * 1103515245 + 12345) % 2147483648
+    big.add(x)
+
+for method in ["radix", "merge", "quick"]:
+    var copy = []
+    for n in big:
+        copy.add(n)
+    match method:
+        "radix" => sort(copy) <method: radix>
+        "merge" => sort(copy) <method: merge>
+        _ => sort(copy) <method: quick>
+    var ordered = true
+    for i in 1...copy.length - 1:
+        if copy[i - 1] > copy[i]:
+            ordered = false
+    print(method, copy[0], copy[copy.length - 1], copy.length, ordered)

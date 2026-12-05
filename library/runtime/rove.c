@@ -641,7 +641,27 @@ static void rv_mark_word(uintptr_t p) {
     rv_mark_stack[rv_mark_count++] = (uintptr_t)obj;
 }
 
-static void rv_mark_range(const void *start, const void *end) {
+/* The collector reads every word of the stack, including bytes no C
+ * variable owns. That's on purpose, so a memory checker (AddressSanitizer,
+ * which `tests/memory_check.sh` builds programs with) is told not to watch
+ * these reads. */
+#if defined(__SANITIZE_ADDRESS__)
+#define RV_SCANS_ANYWHERE __attribute__((no_sanitize_address))
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define RV_SCANS_ANYWHERE __attribute__((no_sanitize_address))
+#endif
+#endif
+#ifndef RV_SCANS_ANYWHERE
+#define RV_SCANS_ANYWHERE
+#else
+/* The checker can also move local variables off the stack, to catch their
+ * use after a function returns; the collector would then miss them and
+ * hand back memory still in use. Keep them on the stack. */
+const char *__asan_default_options(void) { return "detect_stack_use_after_return=0"; }
+#endif
+
+static RV_SCANS_ANYWHERE void rv_mark_range(const void *start, const void *end) {
     uintptr_t from = ((uintptr_t)start + sizeof(void *) - 1) & ~(uintptr_t)(sizeof(void *) - 1);
     for (uintptr_t p = from; p + sizeof(void *) <= (uintptr_t)end; p += sizeof(void *))
         rv_mark_word(*(const uintptr_t *)p);
