@@ -14,7 +14,8 @@ agree.
 | --- | --- | --- | --- | --- |
 | 1a. tokens | text to tokens | `reader/src/lexer.rs` | `rove-read --tokens` gives the same output | done |
 | 1b. parser | tokens to a syntax tree | `reader/src/parser/`, `show.rs` | `rove-read` prints the same tree | done |
-| 2. checker | finds mistakes before running | `checker/`, `settings/` | `rove check` gives the same messages | next |
+| 1c. sections | named sections become functions | `reader/src/lower.rs` | `rove-read --lowered` prints the same tree | done |
+| 2. checker | finds mistakes before running | `checker/`, `tools/src/load.rs` | `rove check` gives the same messages | next |
 | 3. C output | tree to C, with the same runtime | `translator/` | every example prints its `.out` | |
 | 4. bootstrapping | the compiler compiles itself | | building it twice gives the same C | |
 
@@ -26,9 +27,11 @@ agree.
 | `tokens.rv` | the tokenizer |
 | `parser.rv` | the shapes of the syntax tree, and the parser that builds it |
 | `show.rv` | prints a tree back out as fully bracketed Rove |
+| `lower.rv` | turns named sections into functions |
+| `catalog.rv` | every built-in, its settings and the methods on values; made from `library/src/catalog.rs` by `library/examples/catalog_rv.rs`, never by hand |
 | `read.rv` | the `read` program, the Rove twin of `rove-read` |
 | `compare.rv` | runs both readers on many files and lists any that differ |
-| `samples/` | small programs, most with a mistake in them, to compare the error reports: `tokens/` for the tokenizer, `parser/` for the parser (taken from the Rust parser's tests, plus one for every other message) |
+| `samples/` | small programs, most with a mistake in them, to compare the error reports: `tokens/` for the tokenizer, `parser/` for the parser, `lower/` for sections (taken from the Rust parser's tests, plus one for every other message) |
 
 ## Trying it
 

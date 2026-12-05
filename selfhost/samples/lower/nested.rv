@@ -1,0 +1,15 @@
+using sort <order: high_first> in <inner>
+using print <end: space> in <inner>
+fn f():
+    if x:
+        <outer>:
+            <inner>:
+                print(sort(x))
+            1 + 2
+        print(3 |> <step>)
+<step>:
+    let y = fn(it) = it
+    [it, "{it}"]
+test "t":
+    <inner2>:
+        expect it == 1

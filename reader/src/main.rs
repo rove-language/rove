@@ -2,19 +2,22 @@
 //!
 //!     rove-read program.rv            print the tree, as fully bracketed Rove
 //!     rove-read --tokens program.rv   print the tokens, one per line
+//!     rove-read --lowered program.rv  print the tree after named sections
+//!                                     are turned into functions (lower.rs)
 
 use std::path::Path;
 use std::process::ExitCode;
 
 use rove_reader::{lexer, read, show::show_program, RoveError};
 
-const USAGE: &str = "usage: rove-read [--tokens] <file.rv>";
+const USAGE: &str = "usage: rove-read [--tokens | --lowered] <file.rv>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (tokens_only, path) = match args.as_slice() {
-        [flag, path] if flag == "--tokens" => (true, path),
-        [path] if !path.starts_with('-') => (false, path),
+    let (tokens_only, lowered, path) = match args.as_slice() {
+        [flag, path] if flag == "--tokens" => (true, false, path),
+        [flag, path] if flag == "--lowered" => (false, true, path),
+        [path] if !path.starts_with('-') => (false, false, path),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -46,7 +49,13 @@ fn main() -> ExitCode {
         };
     }
 
-    match read(&source) {
+    let program = read(&source).and_then(|mut program| {
+        if lowered {
+            rove_reader::lower::lower(&mut program)?;
+        }
+        Ok(program)
+    });
+    match program {
         Ok(program) => {
             print!("{}", show_program(&program));
             ExitCode::SUCCESS

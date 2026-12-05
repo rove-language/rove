@@ -1,0 +1,276 @@
+# The built-ins: what each takes and gives back, and its settings.
+#
+# Made from library/src/catalog.rs by library/examples/catalog_rv.rs, so
+# both compilers know the same built-ins. Don't change it by hand: change
+# catalog.rs, then run
+#
+#     cargo run -q -p rove-library --example catalog_rv > selfhost/catalog.rv
+
+# One setting a built-in offers. `kind` is "choice", "number", "text" or
+# "function"; `choices` lists the words of a choice. `default` is Rove
+# code (a choice word, a number or quoted text), or nothing.
+type SettingSpec:
+    name: text
+    kind: text
+    choices: list
+    default
+    default_text
+    about: text
+
+# A built-in function. In `params`, a ? at the end marks one that can be
+# left out, and a * at the start means any number of values. `returns`
+# is "nothing", "number", "text", "bool", "list", "same_list", "dict",
+# "item_of_first" or "unknown". `module` is the built-in library it
+# belongs to, like "math", or nothing.
+type Builtin:
+    name: text
+    params: list
+    about: text
+    settings: list
+    returns: text
+    tip
+    module
+
+# A method on a kind of value, like scores.add(5) or name.upper().
+type Method:
+    name: text
+    args: number
+    returns: text
+
+# A library that comes with Rove. Each constant is [name, value, about].
+type BuiltinModule:
+    name: text
+    about: text
+    functions: list
+    constants: list
+
+# Settings for a value inside \{ \} in text, like \{avg <digits: 1>\}.
+let FORMAT_SETTINGS = [
+    SettingSpec("digits", "number", [], nothing, "as many as needed", "how many digits to show after the decimal point"),
+    SettingSpec("width", "number", [], "0", nothing, "pad with spaces so it takes at least this many characters"),
+    SettingSpec("align", "choice", ["left", "right"], "left", nothing, "which side to line up on when padding")
+]
+
+let BUILTINS = [
+    Builtin("print", ["*values"], "show values on the screen", [SettingSpec("end", "choice", ["new_line", "space", "nothing"], "new_line", nothing, "what to write after the values"), SettingSpec("to", "choice", ["output", "errors"], "output", nothing, "where it goes: the program's output, or its errors (standard error), which a pipe doesn't capture")], "nothing", nothing, nothing),
+    Builtin("sort", ["list"], "put a list in order (it changes the list, and also gives it back)", [SettingSpec("order", "choice", ["low_first", "high_first"], "low_first", nothing, "smallest first, or biggest first"), SettingSpec("method", "choice", ["auto", "quick", "merge", "insertion", "radix"], "auto", nothing, "which sorting method to use (radix works on numbers and text)"), SettingSpec("stable", "choice", ["yes", "no"], "yes", nothing, "keep items that tie in the order they were in (no lets auto pick a faster method)"), SettingSpec("by", "function", [], nothing, "the item itself", "a function that picks what to sort by")], "same_list", "sort(x) <by: fn(row) = row[1]> sorts a list of lists by their second item.", nothing),
+    Builtin("average", ["list"], "the average of a list of numbers", [], "number", nothing, nothing),
+    Builtin("sum", ["list"], "add up a list of numbers", [], "number", nothing, nothing),
+    Builtin("min", ["list"], "the smallest item in a list", [], "item_of_first", nothing, nothing),
+    Builtin("max", ["list"], "the biggest item in a list", [], "item_of_first", nothing, nothing),
+    Builtin("round", ["number"], "round a number", [SettingSpec("digits", "number", [], "0", nothing, "how many digits to keep after the decimal point")], "number", nothing, nothing),
+    Builtin("filter", ["list", "function"], "keep only the items where the function says true", [], "same_list", nothing, nothing),
+    Builtin("map", ["list", "function"], "run the function on every item and collect the answers", [], "list", nothing, nothing),
+    Builtin("take", ["list", "count"], "take some items from a list", [SettingSpec("from", "choice", ["start", "end"], "start", nothing, "take from the start or from the end")], "same_list", nothing, nothing),
+    Builtin("join", ["list"], "join a list into one piece of text", [SettingSpec("with", "text", [], "\", \"", nothing, "what goes between the items")], "text", nothing, nothing),
+    Builtin("text", ["value"], "turn any value into text", [], "text", nothing, nothing),
+    Builtin("kind", ["value"], "what kind of value this is: \"number\", \"text\", \"bool\", \"list\", \"dict\", \"nothing\", \"function\", \"result\", or a record's type name", [], "text", "if kind(reply) == \"dict\":", nothing),
+    Builtin("number", ["text"], "turn text like \"42\" into a number", [], "number", nothing, nothing),
+    Builtin("ok", ["value"], "a result that worked, holding its value: match it with ok(v), or take the value with ?", [], "unknown", nothing, nothing),
+    Builtin("err", ["message"], "a result that failed, holding why: match it with err(e); ? passes it up to the caller", [], "unknown", nothing, nothing),
+    Builtin("attempt", ["function"], "run a function, and give back ok(what it gives back), or err(why) if it stopped", [], "unknown", "let got = attempt(fn() = files.read(path))", nothing),
+    Builtin("character", ["code"], "the character with this number: character(65) is \"A\" (the other way is \"A\".code())", [], "text", nothing, nothing),
+    Builtin("input", ["prompt?"], "ask the person running the program to type something", [], "text", nothing, nothing),
+    Builtin("stop", ["message"], "stop the program with this message, the way Rove stops on a mistake", [], "nothing", "a library can use it to say what went wrong: stop(\"the color must be a name or #rrggbb\")", nothing)
+]
+
+let LIST_METHODS = [
+    Method("add", 1, "nothing"),
+    Method("contains", 1, "bool"),
+    Method("pop", 0, "unknown"),
+    Method("remove", 1, "nothing"),
+    Method("find", 1, "unknown"),
+    Method("slice", 2, "list")
+]
+
+let DICT_METHODS = [
+    Method("contains", 1, "bool"),
+    Method("get", 2, "unknown"),
+    Method("keys", 0, "list"),
+    Method("values", 0, "list"),
+    Method("items", 0, "list"),
+    Method("remove", 1, "nothing")
+]
+
+let TEXT_METHODS = [
+    Method("upper", 0, "text"),
+    Method("lower", 0, "text"),
+    Method("contains", 1, "bool"),
+    Method("starts_with", 1, "bool"),
+    Method("ends_with", 1, "bool"),
+    Method("find", 1, "unknown"),
+    Method("slice", 2, "text"),
+    Method("replace", 2, "text"),
+    Method("trim", 0, "text"),
+    Method("split", 1, "list"),
+    Method("words", 0, "list"),
+    Method("lines", 0, "list"),
+    Method("repeat", 1, "text"),
+    Method("matches", 1, "bool"),
+    Method("find_all", 1, "list"),
+    Method("code", 0, "number")
+]
+
+# Methods that change a list or dictionary, so a let one can't use them.
+let CHANGING_METHODS = ["add", "pop", "remove"]
+
+let MODULES = [
+    BuiltinModule("math", "square roots, angles and other number tools", [
+        Builtin("sqrt", ["x"], "the square root", [], "number", nothing, "math"),
+        Builtin("abs", ["x"], "the distance from zero: abs(-3) is 3", [], "number", nothing, "math"),
+        Builtin("floor", ["x"], "the whole number at or below x", [], "number", nothing, "math"),
+        Builtin("ceil", ["x"], "the whole number at or above x", [], "number", nothing, "math"),
+        Builtin("sin", ["angle"], "sine of an angle in radians", [], "number", nothing, "math"),
+        Builtin("cos", ["angle"], "cosine of an angle in radians", [], "number", nothing, "math"),
+        Builtin("tan", ["angle"], "tangent of an angle in radians", [], "number", nothing, "math"),
+        Builtin("atan2", ["y", "x"], "the angle (in radians) from the x axis to the point (x, y)", [], "number", nothing, "math"),
+        Builtin("hypot", ["x", "y"], "the length of the line from (0, 0) to (x, y)", [], "number", nothing, "math"),
+        Builtin("clamp", ["x", "low", "high"], "x, kept between low and high", [], "number", nothing, "math"),
+        Builtin("radians", ["degrees"], "turn degrees into radians", [], "number", nothing, "math"),
+        Builtin("degrees", ["radians"], "turn radians into degrees", [], "number", nothing, "math")
+    ], [["pi", 3.141592653589793, "half a turn in radians, 3.14159..."], ["tau", 6.283185307179586, "a whole turn in radians, 6.28318..."], ["e", 2.718281828459045, "2.71828..."]]),
+    BuiltinModule("files", "reading and writing files and folders", [
+        Builtin("read", ["path"], "all the text in a file", [], "text", nothing, "files"),
+        Builtin("lines", ["path"], "the lines of a file, as a list of text", [], "list", nothing, "files"),
+        Builtin("write", ["path", "text"], "make or replace a file holding this text", [], "nothing", nothing, "files"),
+        Builtin("append", ["path", "text"], "add text to the end of a file, making it if needed", [], "nothing", nothing, "files"),
+        Builtin("exists", ["path"], "true if there is a file or folder at this path", [], "bool", nothing, "files"),
+        Builtin("delete", ["path"], "delete a file, or a folder with nothing in it", [], "nothing", nothing, "files"),
+        Builtin("list", ["folder"], "the names in a folder, in order (\".\" is the folder it runs in)", [SettingSpec("deep", "choice", ["no", "yes"], "no", nothing, "yes: the files in the folders inside it too, as paths like \"guide/start.md\"")], "list", nothing, "files"),
+        Builtin("is_folder", ["path"], "true if this path is a folder", [], "bool", nothing, "files"),
+        Builtin("make_folder", ["path"], "make a folder, and any folders above it that are missing", [], "nothing", nothing, "files"),
+        Builtin("copy", ["from", "to"], "copy a file, or a folder with everything in it", [], "nothing", nothing, "files"),
+        Builtin("move", ["from", "to"], "move or rename a file or folder", [], "nothing", nothing, "files"),
+        Builtin("delete_folder", ["path"], "delete a folder and everything in it", [], "nothing", nothing, "files"),
+        Builtin("size", ["path"], "how many bytes a file holds", [], "number", nothing, "files"),
+        Builtin("modified", ["path"], "when a file last changed, in seconds since 1970 (like time.seconds())", [], "number", nothing, "files"),
+        Builtin("temp_folder", [], "make a new, empty folder for temporary files, and give back its path", [], "text", nothing, "files"),
+        Builtin("wait_for_change", ["paths", "seconds"], "wait until a file in a path or list of paths (folders all the way down) changes, appears or goes, and give back which; [] if the seconds pass first (0 waits as long as it takes)", [], "list", nothing, "files")
+    ], []),
+    BuiltinModule("time", "clocks and waiting", [
+        Builtin("now", [], "seconds since the program started, as a decimal", [], "number", nothing, "time"),
+        Builtin("sleep", ["seconds"], "wait this many seconds (decimals are fine)", [], "nothing", nothing, "time"),
+        Builtin("seconds", [], "seconds since 1 January 1970, the usual clock time", [], "number", nothing, "time")
+    ], []),
+    BuiltinModule("random", "random numbers and choices", [
+        Builtin("number", ["low", "high"], "a decimal from low up to (not including) high", [], "number", nothing, "random"),
+        Builtin("whole", ["low", "high"], "a whole number from low to high, both included", [], "number", nothing, "random"),
+        Builtin("pick", ["items"], "one item of a list, chosen at random", [], "unknown", nothing, "random"),
+        Builtin("shuffle", ["items"], "put a list in a random order (a let list gives back a shuffled copy)", [], "list", nothing, "random"),
+        Builtin("seed", ["n"], "start the same random numbers every run, for tests", [], "nothing", nothing, "random"),
+        Builtin("token", ["bytes"], "random text for secrets like session ids, from the system's secure source, as hex (2 letters a byte)", [], "text", nothing, "random")
+    ], []),
+    BuiltinModule("board", "the pins of a microcontroller board, like an ESP32 or a Raspberry Pi Pico", [
+        Builtin("output", ["pin"], "use a pin as an output, to turn something on and off", [], "nothing", nothing, "board"),
+        Builtin("input", ["pin"], "use a pin as an input, to read a button or a sensor", [SettingSpec("pull", "choice", ["none", "up", "down"], "none", nothing, "up or down: hold the pin high or low when nothing drives it, as for a button to ground")], "nothing", nothing, "board"),
+        Builtin("write", ["pin", "on"], "turn an output pin on (true) or off (false)", [], "nothing", nothing, "board"),
+        Builtin("read", ["pin"], "true if an input pin is high (on), false if it's low", [], "bool", nothing, "board"),
+        Builtin("analog_read", ["pin"], "the voltage on an analog pin, as a whole number (0 to 1023 on most boards, 0 to 4095 on an ESP32)", [], "number", nothing, "board"),
+        Builtin("analog_write", ["pin", "level"], "a level from 0 (off) to 255 (fully on) on a pin, by switching it fast (PWM): dims a light, slows a motor", [], "nothing", nothing, "board"),
+        Builtin("led", [], "the pin of the board's own little light", [], "number", nothing, "board"),
+        Builtin("on_board", [], "true when the program is running on a board, false on a computer", [], "bool", nothing, "board"),
+        Builtin("pretend", ["pin", "value"], "on a computer, what board.read or board.analog_read give back for this pin, for trying and testing; on a board it does nothing", [], "nothing", nothing, "board")
+    ], []),
+    BuiltinModule("system", "running other programs, arguments and the environment", [
+        Builtin("run", ["command", "options"], "run a program and wait. command is text for the shell, or a list like [\"ls\", \"-l\"]; options is a dictionary of \"input\", \"seconds\" (a time limit), \"folder\", \"env\", \"memory\" (megabytes), \"keep_input_open\", \"terminal\" and \"passthrough\". Gives back a dictionary: output, errors, code, timed_out, signal, seconds, cpu_seconds, memory (peak megabytes), input_used and stopped_while", [], "dict", nothing, "system"),
+        Builtin("run_all", ["jobs", "at_once"], "run several programs at once: jobs is a list of commands, or dictionaries with a \"command\" and any of run's options; at_once 0 means one per processor. Gives back run's results (each with its \"command\"), in order", [], "list", nothing, "system"),
+        Builtin("args", [], "the words typed after the program's name, like rove run app.rv these words", [], "list", nothing, "system"),
+        Builtin("env", ["name"], "an environment variable's text, or nothing if it isn't set", [], "unknown", nothing, "system"),
+        Builtin("exit", ["code"], "end the program now; 0 means it went fine", [], "nothing", nothing, "system"),
+        Builtin("is_terminal", [], "true if what the program prints goes to a terminal, not a file or pipe", [], "bool", nothing, "system")
+    ], []),
+    BuiltinModule("json", "reading and writing JSON data", [
+        Builtin("parse", ["text"], "the value JSON text holds: objects become dictionaries, arrays lists, null nothing", [], "unknown", nothing, "json"),
+        Builtin("text", ["value"], "a value written as JSON, on one line", [], "text", nothing, "json"),
+        Builtin("pretty", ["value"], "a value written as JSON, over several lines with indents", [], "text", nothing, "json")
+    ], []),
+    BuiltinModule("js", "the web browser and JavaScript libraries, for programs built with --web", [
+        Builtin("call", ["path", "values"], "call a JavaScript function, like js.call(\"Math.max\", [3, 9]), with a list of values; Rove functions in the list can be called back", [], "unknown", nothing, "js"),
+        Builtin("method", ["object", "name", "values"], "call a method on a handle or a path, like js.method(canvas, \"getContext\", [\"2d\"])", [], "unknown", nothing, "js"),
+        Builtin("get", ["path"], "read a value, like js.get(\"location.hash\") or js.get([handle, \"width\"])", [], "unknown", nothing, "js"),
+        Builtin("set", ["path", "value"], "change a value, like js.set(\"document.title\", \"Hi\")", [], "nothing", nothing, "js"),
+        Builtin("new", ["path", "values"], "make a new object, like js.new(\"Date\", []), and give back its handle", [], "unknown", nothing, "js"),
+        Builtin("run", ["code", "values"], "run a few lines of JavaScript, which see the list of values as `values`, and give back what it returns", [], "unknown", nothing, "js"),
+        Builtin("load", ["name", "then"], "load a JavaScript module: an npm package name like \"canvas-confetti\" (from esm.sh) or an address; then(ok(handle)) is called once it's ready, or then(err(why))", [], "nothing", nothing, "js"),
+        Builtin("free", ["object"], "let go of a handle once it's not needed", [], "nothing", nothing, "js"),
+        Builtin("in_browser", [], "true when the program is running in a web browser", [], "bool", nothing, "js")
+    ], []),
+    BuiltinModule("net", "connections over the network (TCP): servers and clients", [
+        Builtin("listen", ["host", "port"], "start a server on a port and give it back; host \"localhost\" lets only this computer connect, \"\" any computer; port 0 picks a free one", [], "number", nothing, "net"),
+        Builtin("accept", ["server", "seconds"], "wait for the next connection to a server and give it back; nothing if the seconds pass first (0 waits as long as it takes)", [], "unknown", nothing, "net"),
+        Builtin("connect", ["host", "port", "seconds"], "connect to a server, like (\"example.com\", 80, 10), and give back the connection", [], "number", nothing, "net"),
+        Builtin("send", ["connection", "text"], "send text; false if the other side has hung up", [], "bool", nothing, "net"),
+        Builtin("receive", ["connection", "seconds"], "the text that has arrived (maybe only part of a message), \"\" once the other side hangs up, or nothing if the seconds pass first (0 waits as long as it takes)", [], "unknown", nothing, "net"),
+        Builtin("send_file", ["connection", "path"], "send everything in a file, straight from the disk (pictures too); false if the other side has hung up", [], "bool", nothing, "net"),
+        Builtin("ready", ["handles", "seconds"], "wait until any of a list of servers and connections has something to read, and give back those that do; [] if the seconds pass first (0 waits as long as it takes)", [], "list", nothing, "net"),
+        Builtin("close", ["handle"], "hang up a connection, or stop a server", [], "nothing", nothing, "net"),
+        Builtin("port", ["server"], "the port a server is listening on", [], "number", nothing, "net"),
+        Builtin("peer", ["connection"], "the address of who is on the other end, like \"127.0.0.1\"", [], "unknown", nothing, "net")
+    ], [])
+]
+
+# A built-in function by its name, or nothing.
+fn builtin(name):
+    for b in BUILTINS:
+        if b.name == name:
+            return b
+    return nothing
+
+# A library that comes with Rove, by its name, or nothing.
+fn builtin_module(name):
+    for m in MODULES:
+        if m.name == name:
+            return m
+    return nothing
+
+# A built-in library's function, or nothing.
+fn module_function(m, name):
+    for f in m.functions:
+        if f.name == name:
+            return f
+    return nothing
+
+# A built-in library's constant's value, or nothing.
+fn module_constant(m, name):
+    for c in m.constants:
+        if c[0] == name:
+            return c[1]
+    return nothing
+
+fn takes_any_number(b) = b.params.length > 0 and b.params[0].starts_with("*")
+
+fn required_args(b):
+    var count = 0
+    for p in b.params:
+        if not p.ends_with("?") and not p.starts_with("*"):
+            count += 1
+    return count
+
+# The most values a built-in takes, or nothing for any number.
+fn max_args(b):
+    if takes_any_number(b):
+        return nothing
+    return b.params.length
+
+fn param_names(b):
+    var names = []
+    for p in b.params:
+        var name = p
+        if name.ends_with("?"):
+            name = name.slice(0, name.length - 1)
+        if name.starts_with("*"):
+            name = name.slice(1, name.length)
+        names.add(name)
+    return join(names) <with: ", ">
+
+fn setting_of(b, name):
+    for s in b.settings:
+        if s.name == name:
+            return s
+    return nothing
+
+test "the catalog counts values like catalog.rs":
+    expect required_args(builtin("take")) == 2
+    expect required_args(builtin("input")) == 0
+    expect max_args(builtin("input")) == 1
+    expect max_args(builtin("print")) == nothing

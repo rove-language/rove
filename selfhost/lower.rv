@@ -1,0 +1,253 @@
+# Named sections, turned into things the later stages already know.
+#
+# The Rove version of reader/src/lower.rs.
+#
+#     <setup>:                 a section: runs here, and again wherever
+#         load()               <setup> is written
+#
+#     <keep_passing>:          a section that uses `it` is a step for a
+#         filter(it, f)        pipeline: data |> <keep_passing>
+#
+# A section becomes a function named <setup> (no ordinary name has
+# brackets, so it can't clash), with `it` as its one parameter if it uses
+# `it`. Its last line, if it's a value, is what it gives back. A section
+# that doesn't use `it` also runs right where it is written.
+#
+# `using sort <method: radix> in <reports>` becomes a `using` line at the
+# top of that section.
+#
+# The Rust version changes the tree where it stands. This one builds a
+# new tree instead, because parts of the tree made with `let` can't
+# change.
+
+use problems
+use parser
+
+# Turn every section in `statements` into a function, and give back the
+# new statements.
+fn lower(statements):
+    var sections = []
+    find_sections(statements, sections)
+    var usings = []
+    var program = take_section_usings(statements, usings)
+    # Two lines setting the same thing for the same section can't both win.
+    var set = []
+    for u in usings:
+        for setting in u.settings:
+            let k = [u.section.text, u.feature.text, setting.name.text]
+            for done in set:
+                if done[0] == k:
+                    problems.fail(problems.with_fix(problems.problem("{setting.name.text} for {u.feature.text} in {u.section.text} is already set, on line {done[1]}.", setting.name.span), "keep one of the two lines."))
+            set.add([k, setting.name.span.line])
+    var i = usings.length - 1
+    while i >= 0:
+        let u = usings[i]
+        let line = parser.Using(u.feature, u.settings, nothing, nothing, u.span)
+        var state = [false]
+        let added = add_to_section(program, u.section.text, line, state)
+        if not state[0]:
+            let names = map(sections, fn(s) = s[0])
+            let p = problems.problem("I don't know a section called {u.section.text}.", u.section.span)
+            let guess = problems.did_you_mean(u.section.text, names)
+            if guess != nothing:
+                problems.fail(problems.with_pointer(p, "did you mean {guess}?"))
+            problems.fail(problems.with_fix(p, "name a part of the program first, like:\n    {u.section.text}:\n        ..."))
+        program = added
+        i -= 1
+    var steps = []
+    find_steps(program, steps)
+    check_steps_have_data(program, steps)
+    return lower_block(program)
+
+# The blocks directly inside a statement.
+fn blocks(stmt):
+    match kind(stmt):
+        "If" =>
+            if stmt.else_body == nothing:
+                return [stmt.body]
+            return [stmt.body, stmt.else_body]
+        "For" | "While" | "Section" | "Function" => return [stmt.body]
+        "Using" =>
+            if stmt.body == nothing:
+                return []
+            return [stmt.body]
+        "Match" => return map(stmt.arms, fn(a) = a.body)
+        _ => return []
+
+# The same statement, with `change` done to each block directly inside it.
+fn map_blocks(stmt, change):
+    match kind(stmt):
+        "If" =>
+            var else_body = nothing
+            if stmt.else_body != nothing:
+                else_body = change(stmt.else_body)
+            return parser.If(stmt.condition, change(stmt.body), else_body, stmt.span)
+        "For" => return parser.For(stmt.name, stmt.items, change(stmt.body), stmt.span)
+        "While" => return parser.While(stmt.condition, change(stmt.body), stmt.span)
+        "Section" => return parser.Section(stmt.name, change(stmt.body), stmt.span)
+        "Function" => return parser.Function(stmt.name, stmt.params, stmt.settings, change(stmt.body), stmt.one_line, stmt.span)
+        "Using" =>
+            if stmt.body == nothing:
+                return stmt
+            return parser.Using(stmt.feature, stmt.settings, change(stmt.body), stmt.section, stmt.span)
+        "Match" =>
+            let arms = map(stmt.arms, fn(a) = parser.MatchArm(a.pattern, a.guard, change(a.body)))
+            return parser.Match(stmt.subject, arms, stmt.span)
+        _ => return stmt
+
+# The sections that use `it`: steps for a pipeline.
+fn find_steps(statements, out):
+    for stmt in statements:
+        if kind(stmt) == "Section" and any_uses_it(stmt.body):
+            out.add(stmt.name.text)
+        for block in blocks(stmt):
+            find_steps(block, out)
+
+fn any_uses_it(statements):
+    for stmt in statements:
+        if stmt_uses_it(stmt):
+            return true
+    return false
+
+# `<double>` on its own line, when <double> works on `it`, has no data.
+fn check_steps_have_data(statements, steps):
+    for stmt in statements:
+        if kind(stmt) == "ExprStmt" and kind(stmt.expr) == "Call":
+            let call = stmt.expr
+            if kind(call.func) == "Var" and call.args.length == 0 and steps.contains(call.func.name):
+                let name = call.func.name
+                problems.fail(problems.with_fix(problems.problem("{name} works on it, the data handed to it, so it's a step for a pipeline.", call.span), "hand it some data, like:  items |> {name}"))
+        for block in blocks(stmt):
+            check_steps_have_data(block, steps)
+
+# Every section's name and line; the same name twice is a mistake.
+fn find_sections(statements, out):
+    for stmt in statements:
+        if kind(stmt) == "Section":
+            for found in out:
+                if found[0] == stmt.name.text:
+                    problems.fail(problems.with_fix(problems.problem("there's already a section called {stmt.name.text}, on line {found[1]}.", stmt.name.span), "give each section its own name."))
+            out.add([stmt.name.text, stmt.name.span.line])
+        for block in blocks(stmt):
+            find_sections(block, out)
+
+# The statements without any `using ... in <section>` line, anywhere;
+# those lines are added to `out`.
+fn take_section_usings(statements, out):
+    var kept = []
+    for stmt in statements:
+        if kind(stmt) == "Using" and stmt.section != nothing:
+            out.add(stmt)
+        else:
+            kept.add(map_blocks(stmt, fn(block) = take_section_usings(block, out)))
+    return kept
+
+# The statements with `line` put first in the section called `wanted`
+# (the first one found). `state` is a list holding one true/false: it
+# becomes true once the line is in.
+fn add_to_section(statements, wanted, line, state):
+    var out = []
+    for stmt in statements:
+        if state[0]:
+            out.add(stmt)
+        else if kind(stmt) == "Section" and stmt.name.text == wanted:
+            out.add(parser.Section(stmt.name, [line] + stmt.body, stmt.span))
+            state[0] = true
+        else:
+            out.add(map_blocks(stmt, fn(block) = add_to_section(block, wanted, line, state)))
+    return out
+
+fn lower_block(statements):
+    var out = []
+    for stmt_before in statements:
+        let stmt = map_blocks(stmt_before, lower_block)
+        if kind(stmt) != "Section":
+            out.add(stmt)
+            continue
+        let name = stmt.name
+        var body = []
+        for line in stmt.body:
+            body.add(line)
+        let takes_it = any_uses_it(body)
+        # The last line, if it's a value, is what the section gives back.
+        if body.length > 0 and kind(body[-1]) == "ExprStmt":
+            let last = body[-1]
+            body[-1] = parser.Return(last.expr, last.span)
+        var params = []
+        if takes_it:
+            params = [parser.Param(parser.Label("it", name.span), parser.NothingValue(name.span))]
+        out.add(parser.Function(name, params, [], body, false, stmt.span))
+        if not takes_it:
+            let call = parser.Call(parser.Var(name.text, name.span), [], name.span)
+            out.add(parser.ExprStmt(call, name.span))
+    return out
+
+# Does this code read `it`? Code inside a function or section of its own
+# doesn't count: that `it` would be its own.
+fn stmt_uses_it(stmt):
+    match kind(stmt):
+        "Let" => return expr_uses_it(stmt.value)
+        "Assign" => return expr_uses_it(stmt.target) or expr_uses_it(stmt.value)
+        "If" | "While" => return expr_uses_it(stmt.condition) or blocks_use_it(stmt)
+        "For" => return expr_uses_it(stmt.items) or blocks_use_it(stmt)
+        "Return" => return stmt.value != nothing and expr_uses_it(stmt.value)
+        "Using" => return any_setting_uses_it(stmt.settings) or blocks_use_it(stmt)
+        "Match" =>
+            if expr_uses_it(stmt.subject):
+                return true
+            for arm in stmt.arms:
+                if arm.guard != nothing and expr_uses_it(arm.guard):
+                    return true
+            return blocks_use_it(stmt)
+        "ExprStmt" => return expr_uses_it(stmt.expr)
+        "Expect" => return expr_uses_it(stmt.condition)
+        "Test" => return blocks_use_it(stmt)
+        _ => return false
+
+fn blocks_use_it(stmt):
+    for block in blocks(stmt):
+        if any_uses_it(block):
+            return true
+    return false
+
+fn any_setting_uses_it(settings):
+    for s in settings:
+        if expr_uses_it(s.value):
+            return true
+    return false
+
+fn any_expr_uses_it(items):
+    for item in items:
+        if expr_uses_it(item):
+            return true
+    return false
+
+fn expr_uses_it(e):
+    match kind(e):
+        "Var" => return e.name == "it"
+        "TextWithSlots" =>
+            for part in e.parts:
+                if kind(part) == "Slot" and (expr_uses_it(part.expr) or any_setting_uses_it(part.format)):
+                    return true
+            return false
+        "ListValue" => return any_expr_uses_it(e.items)
+        "DictValue" =>
+            for pair in e.entries:
+                if expr_uses_it(pair[0]) or expr_uses_it(pair[1]):
+                    return true
+            return false
+        "Unary" => return expr_uses_it(e.operand)
+        "Binary" => return expr_uses_it(e.left) or expr_uses_it(e.right)
+        "Range" => return expr_uses_it(e.start) or expr_uses_it(e.end)
+        "Call" => return expr_uses_it(e.func) or any_expr_uses_it(e.args)
+        "Index" => return expr_uses_it(e.target) or expr_uses_it(e.index)
+        "Field" => return expr_uses_it(e.target)
+        "Try" => return expr_uses_it(e.inner)
+        "Tagged" => return expr_uses_it(e.expr) or any_setting_uses_it(e.settings)
+        "NamedArg" => return expr_uses_it(e.value)
+        "Lambda" =>
+            for p in e.params:
+                if p.name.text == "it":
+                    return false
+            return expr_uses_it(e.body)
+        _ => return false
