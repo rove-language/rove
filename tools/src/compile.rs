@@ -218,10 +218,13 @@ fn cpp_compiler() -> Result<String, Failure> {
 }
 
 /// The C and the C++ bridge of a translated program: the C++ comes after
-/// its mark, when the program has `cpp fn` lines.
+/// its mark, when the program has `cpp fn` lines. The mark is looked for
+/// on a line of its own, so a program whose code mentions it (as text,
+/// which the C holds in quotes) isn't cut there.
 pub fn split_cpp(code: &str) -> (&str, Option<&str>) {
-    match code.find(rove_translator::cpp::MARK) {
-        Some(at) => (&code[..at], Some(&code[at + rove_translator::cpp::MARK.len()..])),
+    let mark = rove_translator::cpp::MARK;
+    match code.find(&format!("\n{mark}\n")) {
+        Some(at) => (&code[..at + 1], Some(&code[at + 1 + mark.len()..])),
         None => (code, None),
     }
 }
@@ -444,4 +447,20 @@ fn clean_cache(dir: &Path) {
 
 pub fn stem(path: &Path) -> String {
     path.file_stem().map_or_else(|| "program".into(), |s| s.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_cpp;
+    use rove_translator::cpp::MARK;
+
+    #[test]
+    fn the_cpp_mark_counts_only_on_its_own_line() {
+        let code = format!("int a;\n    \"say {MARK}\",\nint b;\n{MARK}\nextern \"C\" void f(void) {{}}\n");
+        let (c, cpp) = split_cpp(&code);
+        assert_eq!(c, format!("int a;\n    \"say {MARK}\",\nint b;\n"));
+        assert_eq!(cpp, Some("\nextern \"C\" void f(void) {}\n"));
+        let plain = format!("int a;\n    \"say {MARK}\",\n");
+        assert_eq!(split_cpp(&plain), (plain.as_str(), None));
+    }
 }

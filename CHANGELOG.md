@@ -61,6 +61,8 @@ change the language.
   that package.
 
 ### Fixed
+- A program whose code mentions the line that marks the start of the
+  C++ part of the C builds; it used to be cut in two there.
 - When two names are equally close to a misspelled `use`, the same one
   is suggested on every computer (folders are read in name order).
 - Sections inside a `test` block work; the compiler used to crash on
