@@ -2,6 +2,8 @@
 # middle of the sort, while the list is only on the stack. Every value must
 # still be there afterwards. (tests/memory_check.sh runs this with a memory
 # checker, which once hid the stack from the collector.)
+# It needs more memory than a small board has, so it lives in this folder,
+# which tests/board/run.sh --check leaves out.
 var big = []
 var x = 12345
 for i in 1...100000:
