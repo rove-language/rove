@@ -5,10 +5,21 @@
 // prints the same things and stops with the same reports either way.
 //
 // Values
-//   nothing is null, true/false are booleans, text is a string, whole
-//   numbers are BigInts (so they work up to 9223372036854775807 exactly,
-//   as in C) and decimals are plain numbers. Lists, dictionaries, results,
-//   records and functions are the classes below.
+//   nothing is null, true/false are booleans, text is a string. Lists,
+//   dictionaries, results, records and functions are the classes below.
+//
+// Numbers
+//   A whole number is a plain JavaScript number while it fits exactly
+//   (up to 9007199254740991), which is fast, and a BigInt beyond that, up
+//   to 9223372036854775807 as in C. Every operation checks, so a whole
+//   number never silently goes wrong: it moves to a BigInt, or stops with
+//   "too big".
+//
+//   A decimal is a plain number that isn't whole, like 2.5. A decimal
+//   that happens to be whole, like 2.0 or 1e20, is kept in an RvDec box,
+//   so it stays a decimal (1e20 * 10 mustn't stop with "too big").
+//   So a plain number with Number.isInteger true is always a whole
+//   number, and always exact.
 //
 // Errors
 //   Anything that goes wrong calls rv_stop(), which throws. The top of the
@@ -19,6 +30,14 @@
 
 const RV_MAX = 9223372036854775807n;
 const RV_MIN = -9223372036854775808n;
+const RV_SAFE = 9007199254740991n;
+
+// A decimal that happens to be whole, like 2.0 (see Numbers above).
+class RvDec {
+    constructor(v) {
+        this.v = v;
+    }
+}
 
 class RvList {
     constructor(items) {
@@ -101,11 +120,34 @@ class RvExit {
 
 const RV_NOWHERE = [0, 0, 0, 0];
 
-const rv_is_whole = (v) => typeof v === "bigint";
-const rv_is_decimal = (v) => typeof v === "number";
-const rv_is_number = (v) => typeof v === "bigint" || typeof v === "number";
+const rv_is_whole = (v) => (typeof v === "number" ? Number.isInteger(v) : typeof v === "bigint");
+const rv_is_decimal = (v) => (typeof v === "number" ? !Number.isInteger(v) : v instanceof RvDec);
+const rv_is_number = (v) => typeof v === "number" || typeof v === "bigint" || v instanceof RvDec;
 const rv_is_text = (v) => typeof v === "string";
-const rv_as_double = (v) => (typeof v === "bigint" ? Number(v) : v);
+const rv_as_double = (v) => (typeof v === "number" ? v : typeof v === "bigint" ? Number(v) : v.v);
+
+// A decimal from a JavaScript number: boxed if it's whole, so it stays
+// a decimal.
+const rv_dec = (d) => (Number.isInteger(d) ? new RvDec(d) : d);
+
+// A whole number from a BigInt: a plain number if it fits exactly, or
+// a stop if it's past what a whole number can hold.
+function rv_whole(b, w) {
+    if (b > RV_MAX || b < RV_MIN) rv_too_big(w);
+    return b <= RV_SAFE && b >= -RV_SAFE ? Number(b) : b;
+}
+
+// A whole number as a BigInt, for exact work with big ones.
+const rv_big = (v) => (typeof v === "bigint" ? v : BigInt(v));
+
+// A whole number from a number value (a decimal like 3.0 counts), or
+// undefined if it isn't one.
+function rv_whole_or_undefined(v) {
+    if (typeof v === "number") return Number.isInteger(v) ? v : undefined;
+    if (typeof v === "bigint") return v;
+    if (v instanceof RvDec && Math.abs(v.v) < 9.2e18) return rv_whole(BigInt(v.v), RV_NOWHERE);
+    return undefined;
+}
 
 // ------------------------------------------------------------ output
 
@@ -438,6 +480,7 @@ function rv_type_name(v) {
         case "string":
             return "text";
     }
+    if (v instanceof RvDec) return "a number";
     if (v instanceof RvList) return "a list";
     if (v instanceof RvDict) return "a dictionary";
     if (v instanceof RvResult) return v.ok ? "an ok(...) result" : "an err(...) result";
@@ -504,18 +547,83 @@ function rv_text_order(a, b) {
 // ------------------------------------------------------------ numbers
 
 // C's %.*g: `precision` significant digits, the shorter of the two forms.
+// C's printf rounds the exact value of a number, and a tie goes to the
+// even digit; JavaScript's toFixed sends a tie up. These do it C's way,
+// with exact arithmetic, so 1501199875790223.25 shows as ...223.2 in
+// both.
+
+// The exact value of x (0 or more) as num / den, den a power of 2.
+function rv_exact(x) {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, x);
+    const bits = view.getBigUint64(0);
+    let exp = Number((bits >> 52n) & 0x7ffn);
+    let mant = bits & ((1n << 52n) - 1n);
+    if (exp === 0) exp = 1;
+    else mant |= 1n << 52n;
+    exp -= 1075;
+    return exp >= 0 ? [mant << BigInt(exp), 1n] : [mant, 1n << BigInt(-exp)];
+}
+
+// num / den rounded to a whole number, a tie to the even one.
+function rv_round_even(num, den) {
+    let q = num / den;
+    const twice = 2n * (num % den);
+    if (twice > den || (twice === den && (q & 1n) === 1n)) q += 1n;
+    return q;
+}
+
+// How many binary digits d has after the point. Its exact value has as
+// many decimal digits after the point, the last one a 5: so toFixed can
+// only meet a tie when that is one more than the digits asked for.
+function rv_binary_places(d) {
+    let f = Math.abs(d) % 1,
+        k = 0;
+    while (f !== 0) {
+        f = (f * 2) % 1;
+        k++;
+    }
+    return k;
+}
+
+// Like C's "%.*f": d with `decimals` digits after the point.
+function rv_printf_f(d, decimals) {
+    if (Math.abs(d) < 1e21 && decimals <= 100 && rv_binary_places(d) !== decimals + 1) return d.toFixed(decimals);
+    const negative = d < 0 || Object.is(d, -0);
+    const [num, den] = rv_exact(Math.abs(d));
+    const q = rv_round_even(num * 10n ** BigInt(decimals), den);
+    const text = q.toString().padStart(decimals + 1, "0");
+    const out = decimals ? text.slice(0, text.length - decimals) + "." + text.slice(text.length - decimals) : text;
+    return (negative ? "-" : "") + out;
+}
+
+// x (more than 0) rounded to `precision` significant digits: the digits
+// as a whole number q, and e so the value is about q x 10^(e - precision + 1).
+function rv_significant(x, precision) {
+    const [num, den] = rv_exact(x);
+    let e = Number(x.toExponential().split("e")[1]);
+    for (;;) {
+        const shift = precision - 1 - e;
+        const q = shift >= 0 ? rv_round_even(num * 10n ** BigInt(shift), den) : rv_round_even(num, den * 10n ** BigInt(-shift));
+        if (q >= 10n ** BigInt(precision)) e++;
+        else if (q < 10n ** BigInt(precision - 1)) e--;
+        else return { q, e };
+    }
+}
+
+// Like C's "%.*g".
 function rv_format_g(d, precision) {
     if (d === 0) return Object.is(d, -0) ? "-0" : "0";
-    const exp = d.toExponential(precision - 1); // like "1.50e+2"
-    let [mantissa, e] = exp.split("e");
-    const x = Number(e);
+    const { q, e: x } = rv_significant(Math.abs(d), precision);
+    const sign = d < 0 ? "-" : "";
     if (x < -4 || x >= precision) {
+        const digits = q.toString();
+        let mantissa = digits.length > 1 ? digits[0] + "." + digits.slice(1) : digits;
         if (mantissa.includes(".")) mantissa = mantissa.replace(/0+$/, "").replace(/\.$/, "");
-        const sign = x < 0 ? "-" : "+";
-        const digits = String(Math.abs(x)).padStart(2, "0");
-        return `${mantissa}e${sign}${digits}`;
+        const exp_sign = x < 0 ? "-" : "+";
+        return `${sign}${mantissa}e${exp_sign}${String(Math.abs(x)).padStart(2, "0")}`;
     }
-    let fixed = d.toFixed(Math.max(precision - 1 - x, 0));
+    let fixed = rv_printf_f(d, Math.max(precision - 1 - x, 0));
     if (fixed.includes(".")) fixed = fixed.replace(/0+$/, "").replace(/\.$/, "");
     return fixed;
 }
@@ -543,6 +651,8 @@ function rv_whole_text(i) {
 function rv_fixed(x, places) {
     if (places > 300) places = 300;
     let digits, exp10, negative;
+    if (x instanceof RvDec) x = x.v;
+    else if (typeof x === "number" && Number.isInteger(x)) x = BigInt(x);
     if (typeof x === "bigint") {
         negative = x < 0n;
         digits = (negative ? -x : x).toString();
@@ -587,20 +697,21 @@ function rv_fixed(x, places) {
 
 function rv_show_number(v) {
     if (typeof v === "bigint") return v.toString();
-    const d = v;
+    if (typeof v === "number" && Number.isInteger(v)) return String(v);
+    const d = rv_as_double(v);
     if (Number.isNaN(d)) return "nan";
     if (!Number.isFinite(d)) return d < 0 ? "-infinity" : "infinity";
     if (d === Math.floor(d) && Math.abs(d) < 1e15) return BigInt(d).toString();
     if (Math.abs(d) >= 1e15) return rv_format_g(d, rv_shortest_precision(d));
     // Round to 10 digits after the point, which hides tiny errors like
     // 0.30000000000000004, then use the shortest digits for that number.
-    const rounded = Number(d.toFixed(10));
+    const rounded = Number(rv_printf_f(d, 10));
     if (rounded === 0) return "0";
     const precision = rv_shortest_precision(rounded);
     const exponent = Math.floor(Math.log10(Math.abs(rounded)));
     if (exponent >= -4 && exponent < 15) {
         const decimals = precision - 1 - exponent;
-        return rounded.toFixed(decimals > 0 ? decimals : 0);
+        return rv_printf_f(rounded, decimals > 0 ? decimals : 0);
     }
     return rv_format_g(rounded, precision);
 }
@@ -617,7 +728,7 @@ const RV_LOCKED_FIX = "if it needs to change, make it with var instead of let.";
 
 function rv_check_key(key, w) {
     const t = typeof key;
-    if (t === "string" || t === "bigint" || t === "number" || t === "boolean" || key === null) return;
+    if (t === "string" || t === "bigint" || t === "number" || t === "boolean" || key === null || key instanceof RvDec) return;
     rv_stop(w, "use text or a number as the key.", `a dictionary's key can't be ${rv_type_name(key)}.`);
 }
 
@@ -629,10 +740,14 @@ function rv_key_tag(key) {
         case "bigint":
             return "n" + key.toString();
         case "number":
-            if (key === Math.floor(key) && Math.abs(key) < 9.2e18) return "n" + BigInt(key).toString();
+            if (Number.isInteger(key)) return "n" + String(key);
             return "d" + String(key);
         case "boolean":
             return key ? "b1" : "b0";
+    }
+    if (key instanceof RvDec) {
+        if (Math.abs(key.v) < 9.2e18) return "n" + BigInt(key.v).toString();
+        return "d" + String(key.v);
     }
     return "z";
 }
@@ -734,6 +849,10 @@ function rv_show_into(parts, v, inside) {
             parts.push(inside ? rv_show_quoted(v) : v);
             return;
     }
+    if (v instanceof RvDec) {
+        parts.push(rv_show_number(v));
+        return;
+    }
     if (v instanceof RvList) {
         if (rv_showing.has(v)) {
             parts.push("[...]");
@@ -796,6 +915,7 @@ function rv_show_into(parts, v, inside) {
 function rv_show(v, inside) {
     if (typeof v === "string" && !inside) return v;
     if (typeof v === "bigint") return v.toString();
+    if (typeof v === "number" && Number.isInteger(v)) return String(v);
     const parts = [];
     rv_show_into(parts, v, inside);
     return parts.join("");
@@ -831,6 +951,7 @@ function rv_truthy(v) {
         case "string":
             return v.length !== 0;
     }
+    if (v instanceof RvDec) return v.v !== 0;
     if (v instanceof RvList) return v.items.length !== 0;
     if (v instanceof RvDict) return v.map.size !== 0;
     if (v instanceof RvResult) return v.ok;
@@ -846,8 +967,7 @@ function rv_too_big(w) {
 }
 
 function rv_check_whole(r, w) {
-    if (r > RV_MAX || r < RV_MIN) rv_too_big(w);
-    return r;
+    return rv_whole(r, w);
 }
 
 function rv_cant_do(op, a, b, w) {
@@ -855,11 +975,19 @@ function rv_cant_do(op, a, b, w) {
     rv_stop(w, null, `I can only ${words} numbers, but got ${rv_type_name(a)} and ${rv_type_name(b)}.`);
 }
 
+// Each operation first tries two plain numbers, the common case, and
+// only then the rest. `r + 0` turns -0 into 0: a whole number has no -0.
+
 function rv_add(a, b, w) {
+    if (typeof a === "number" && typeof b === "number") {
+        const r = a + b;
+        if (Number.isInteger(a) && Number.isInteger(b)) return Number.isSafeInteger(r) ? r : rv_whole(BigInt(a) + BigInt(b), w);
+        return rv_dec(r);
+    }
+    if (rv_is_whole(a) && rv_is_whole(b)) return rv_whole(rv_big(a) + rv_big(b), w);
+    if (rv_is_number(a) && rv_is_number(b)) return rv_dec(rv_as_double(a) + rv_as_double(b));
     const ta = typeof a,
         tb = typeof b;
-    if (ta === "bigint" && tb === "bigint") return rv_check_whole(a + b, w);
-    if ((ta === "number" || ta === "bigint") && (tb === "number" || tb === "bigint")) return rv_as_double(a) + rv_as_double(b);
     if (ta === "string" && tb === "string") return a + b;
     if (a instanceof RvList && b instanceof RvList) return new RvList(a.items.concat(b.items));
     if (ta === "string" || tb === "string")
@@ -872,65 +1000,85 @@ function rv_add(a, b, w) {
 }
 
 function rv_sub(a, b, w) {
-    if (typeof a === "bigint" && typeof b === "bigint") return rv_check_whole(a - b, w);
+    if (typeof a === "number" && typeof b === "number") {
+        const r = a - b;
+        if (Number.isInteger(a) && Number.isInteger(b)) return Number.isSafeInteger(r) ? r + 0 : rv_whole(BigInt(a) - BigInt(b), w);
+        return rv_dec(r);
+    }
     if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("-", a, b, w);
-    return rv_as_double(a) - rv_as_double(b);
+    if (rv_is_whole(a) && rv_is_whole(b)) return rv_whole(rv_big(a) - rv_big(b), w);
+    return rv_dec(rv_as_double(a) - rv_as_double(b));
 }
 
 function rv_mul(a, b, w) {
-    if (typeof a === "bigint" && typeof b === "bigint") return rv_check_whole(a * b, w);
+    if (typeof a === "number" && typeof b === "number") {
+        const r = a * b;
+        if (Number.isInteger(a) && Number.isInteger(b)) return Number.isSafeInteger(r) ? r + 0 : rv_whole(BigInt(a) * BigInt(b), w);
+        return rv_dec(r);
+    }
     if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("*", a, b, w);
-    return rv_as_double(a) * rv_as_double(b);
+    if (rv_is_whole(a) && rv_is_whole(b)) return rv_whole(rv_big(a) * rv_big(b), w);
+    return rv_dec(rv_as_double(a) * rv_as_double(b));
 }
 
 // 7 / 2 is 3.5, and 6 / 2 is the whole number 3.
 function rv_div(a, b, w) {
     if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("/", a, b, w);
     if (rv_as_double(b) === 0) rv_stop(w, null, "I can't divide by zero.");
-    if (typeof a === "bigint" && typeof b === "bigint") {
-        if (b === -1n && a === RV_MIN) rv_too_big(w);
-        if (a % b === 0n) return a / b;
-        return Number(a) / Number(b);
+    if (typeof a === "number" && typeof b === "number" && Number.isInteger(a) && Number.isInteger(b)) {
+        if (a % b === 0) return a / b + 0;
+        return rv_dec(a / b);
     }
-    return rv_as_double(a) / rv_as_double(b);
+    if (rv_is_whole(a) && rv_is_whole(b)) {
+        const x = rv_big(a),
+            y = rv_big(b);
+        if (y === -1n && x === RV_MIN) rv_too_big(w);
+        if (x % y === 0n) return rv_whole(x / y, w);
+        return rv_dec(Number(x) / Number(y));
+    }
+    return rv_dec(rv_as_double(a) / rv_as_double(b));
 }
 
 // The remainder takes the sign of the divisor: -7 % 3 is 2.
 function rv_rem(a, b, w) {
+    if (typeof a === "number" && typeof b === "number" && Number.isInteger(a) && Number.isInteger(b) && b !== 0) {
+        let r = a % b;
+        if (r !== 0 && r < 0 !== b < 0) r += b;
+        return r + 0;
+    }
     if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("%", a, b, w);
     if (rv_as_double(b) === 0) rv_stop(w, null, "I can't divide by zero.");
-    if (typeof a === "bigint" && typeof b === "bigint") {
-        if (b === -1n) return 0n;
-        let r = a % b;
-        if (r !== 0n && r < 0n !== b < 0n) r += b;
-        return r;
+    if (rv_is_whole(a) && rv_is_whole(b)) {
+        const x = rv_big(a),
+            y = rv_big(b);
+        if (y === -1n) return 0;
+        let r = x % y;
+        if (r !== 0n && r < 0n !== y < 0n) r += y;
+        return rv_whole(r, w);
     }
     const x = rv_as_double(a),
         y = rv_as_double(b);
     let r = x % y;
     if (r !== 0 && r < 0 !== y < 0) r += y;
-    return r;
+    return rv_dec(r);
 }
 
 function rv_neg(a, w) {
-    if (typeof a === "bigint") {
-        if (a === RV_MIN) rv_too_big(w);
-        return -a;
-    }
-    if (typeof a === "number") return -a;
+    if (typeof a === "number") return Number.isInteger(a) ? 0 - a : -a;
+    if (typeof a === "bigint") return rv_whole(-a, w);
+    if (a instanceof RvDec) return new RvDec(-a.v);
     rv_stop(w, null, `I can't make ${rv_type_name(a)} negative.`);
 }
 
 function rv_equal(a, b) {
+    if (typeof a === "number" && typeof b === "number") return a === b;
+    if (rv_is_number(a) && rv_is_number(b)) {
+        if (rv_is_whole(a) && rv_is_whole(b)) return rv_big(a) === rv_big(b);
+        // A decimal is never equal to a whole number it can't stand for exactly.
+        return rv_as_double(a) === rv_as_double(b);
+    }
     const ta = typeof a,
         tb = typeof b;
-    if (ta === "bigint" && tb === "bigint") return a === b;
-    if ((ta === "number" || ta === "bigint") && (tb === "number" || tb === "bigint")) {
-        // A decimal is never equal to a whole number it can't stand for exactly.
-        if (ta === "bigint") return Number(a) === b;
-        if (tb === "bigint") return a === Number(b);
-        return a === b;
-    }
     if (ta !== tb) return false;
     if (ta !== "object") return a === b;
     if (a === null || b === null) return a === b;
@@ -960,15 +1108,18 @@ function rv_equal(a, b) {
 // Compare two values for ordering: -1, 0 or 1, or undefined if they can't
 // be compared.
 function rv_order(a, b) {
-    const ta = typeof a,
-        tb = typeof b;
-    if (ta === "bigint" && tb === "bigint") return a > b ? 1 : a < b ? -1 : 0;
-    if ((ta === "number" || ta === "bigint") && (tb === "number" || tb === "bigint")) {
+    if (typeof a === "number" && typeof b === "number") return a > b ? 1 : a < b ? -1 : 0;
+    if (rv_is_number(a) && rv_is_number(b)) {
+        if (rv_is_whole(a) && rv_is_whole(b)) {
+            const x = rv_big(a),
+                y = rv_big(b);
+            return x > y ? 1 : x < y ? -1 : 0;
+        }
         const x = rv_as_double(a),
             y = rv_as_double(b);
         return x > y ? 1 : x < y ? -1 : 0;
     }
-    if (ta === "string" && tb === "string") return rv_text_order(a, b);
+    if (typeof a === "string" && typeof b === "string") return rv_text_order(a, b);
     if (a instanceof RvList && b instanceof RvList) {
         const n = Math.min(a.items.length, b.items.length);
         for (let i = 0; i < n; i++) {
@@ -987,30 +1138,30 @@ function rv_compare(a, b, op, w) {
 }
 
 function rv_less(a, b, w) {
-    if (typeof a === "bigint" && typeof b === "bigint") return a < b;
+    if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a < b;
     return rv_compare(a, b, "<", w) < 0;
 }
 function rv_less_eq(a, b, w) {
-    if (typeof a === "bigint" && typeof b === "bigint") return a <= b;
+    if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a <= b;
     return rv_compare(a, b, "<=", w) <= 0;
 }
 function rv_greater(a, b, w) {
-    if (typeof a === "bigint" && typeof b === "bigint") return a > b;
+    if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a > b;
     return rv_compare(a, b, ">", w) > 0;
 }
 function rv_greater_eq(a, b, w) {
-    if (typeof a === "bigint" && typeof b === "bigint") return a >= b;
+    if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a >= b;
     return rv_compare(a, b, ">=", w) >= 0;
 }
 const rv_eq = (a, b) => rv_equal(a, b);
 const rv_not_eq = (a, b) => !rv_equal(a, b);
 
-// A whole number (as a BigInt) from a number value, or stop with `message`
-// (with the value shown in place of its %s).
+// A whole number from a number value (3.0 counts), or stop with
+// `message` (with the value shown in place of its %s).
 function rv_whole_of(v, w, message) {
-    if (typeof v === "bigint") return v;
-    if (typeof v === "number" && v === Math.floor(v) && Math.abs(v) < 9.2e18) return BigInt(v);
-    rv_stop(w, null, message.replace("%s", rv_brief(v)));
+    const n = rv_whole_or_undefined(v);
+    if (n === undefined) rv_stop(w, null, message.replace("%s", rv_brief(v)));
+    return n;
 }
 
 // ------------------------------------------------------------ lists and text
@@ -1018,28 +1169,27 @@ function rv_whole_of(v, w, message) {
 const RV_RANGE_MESSAGE = "a range like 1...5 needs whole numbers, but got %s.";
 
 function rv_range(start, end, w) {
-    const s = rv_whole_of(start, w, RV_RANGE_MESSAGE);
-    const e = rv_whole_of(end, w, RV_RANGE_MESSAGE);
-    const step = e >= s ? 1n : -1n;
-    const count = (e >= s ? e - s : s - e) + 1n;
-    if (count > 1000000000n) rv_stop(w, null, "this range has more than a billion numbers in it.");
-    const items = [];
-    for (let i = s; ; i += step) {
-        items.push(i);
-        if (i === e) break;
-    }
+    const [s, step, count] = rv_range_count(start, end, w);
+    if (count > 1000000000) rv_stop(w, null, "this range has more than a billion numbers in it.");
+    const items = new Array(Number(count));
+    let k = s;
+    for (let i = 0; i < items.length; i++, k += step) items[i] = rv_norm(k);
     return new RvList(items);
 }
 
-// `for i in s...e`: [first, step, count], counting as plain numbers while
-// that's exact.
+// `for i in s...e`: [first, step, count]. They're plain numbers when both
+// ends fit exactly (so every number between does too), and BigInts
+// otherwise; rv_norm turns each one back into a Rove whole number.
 function rv_range_count(start, end, w) {
     const s = rv_whole_of(start, w, RV_RANGE_MESSAGE);
     const e = rv_whole_of(end, w, RV_RANGE_MESSAGE);
-    const step = e >= s ? 1n : -1n;
-    const count = (e >= s ? e - s : s - e) + 1n;
-    return [s, step, count];
+    if (typeof s === "number" && typeof e === "number") return e >= s ? [s, 1, e - s + 1] : [s, -1, s - e + 1];
+    const x = rv_big(s),
+        y = rv_big(e);
+    return y >= x ? [x, 1n, y - x + 1n] : [x, -1n, x - y + 1n];
 }
+
+const rv_norm = (k) => (typeof k === "number" ? k : rv_whole(k, RV_NOWHERE));
 
 // What `for x in items` walks through: a copy of a list, the letters of
 // some text, or a dictionary's keys.
@@ -1053,12 +1203,10 @@ function rv_iterate(items, w) {
 function rv_position(items, index, w, length) {
     if (!(items instanceof RvList) && typeof items !== "string")
         rv_stop(w, null, `only lists, text and dictionaries can be looked into with [ ], but this is ${rv_type_name(items)}.`);
-    let i;
-    if (typeof index === "bigint") i = index;
-    else if (typeof index === "number" && index === Math.floor(index) && Math.abs(index) < 9.2e18) i = BigInt(index);
-    else rv_stop(w, null, `a position in [ ] must be a whole number, not ${rv_brief(index)}.`);
-    const n = BigInt(length);
-    if (i < -n || i >= n) {
+    const i = rv_whole_or_undefined(index);
+    if (i === undefined) rv_stop(w, null, `a position in [ ] must be a whole number, not ${rv_brief(index)}.`);
+    const n = length;
+    if (typeof i === "bigint" || i < -n || i >= n) {
         if (length === 0) rv_stop(w, null, `there's no item at position ${i}, because it's empty.`);
         if (length === 1)
             rv_stop(w, "positions start at 0, so the only item is at 0.", `there's no item at position ${i}. It has 1 item, at position 0.`);
@@ -1068,12 +1216,12 @@ function rv_position(items, index, w, length) {
             `there's no item at position ${i}. It has ${length} items, at positions 0 to ${length - 1}.`
         );
     }
-    return Number(i < 0n ? i + n : i);
+    return i < 0 ? i + n : i;
 }
 
 function rv_index(items, index, w) {
     if (items instanceof RvList) {
-        if (typeof index === "bigint" && index >= 0n && index < items.items.length) return items.items[Number(index)];
+        if (typeof index === "number" && index >= 0 && index < items.items.length && Number.isInteger(index)) return items.items[index];
         return items.items[rv_position(items, index, w, items.items.length)];
     }
     if (typeof items === "string") {
@@ -1263,9 +1411,9 @@ function rv_set_index(items, index, value, w) {
 
 function rv_length(v, w) {
     if (v instanceof RvRecord) return rv_get_field(v, "length", w);
-    if (v instanceof RvList) return BigInt(v.items.length);
-    if (v instanceof RvDict) return BigInt(v.map.size);
-    if (typeof v === "string") return BigInt(rv_char_count(v));
+    if (v instanceof RvList) return v.items.length;
+    if (v instanceof RvDict) return v.map.size;
+    if (typeof v === "string") return rv_char_count(v);
     rv_stop(w, null, `${rv_type_name(v)} doesn't have anything called ".length".`);
 }
 
@@ -1397,20 +1545,20 @@ function rv_text_arg(v, method, w) {
 function rv_m_find(target, value, w) {
     if (target instanceof RvRecord) return rv_field_call(target, "find", [value], w);
     if (target instanceof RvList) {
-        for (let i = 0; i < target.items.length; i++) if (rv_equal(target.items[i], value)) return BigInt(i);
+        for (let i = 0; i < target.items.length; i++) if (rv_equal(target.items[i], value)) return i;
         return null;
     }
     if (typeof target !== "string") rv_no_method(target, "find", w);
     const at = target.indexOf(rv_text_arg(value, "find", w));
-    return at < 0 ? null : BigInt(rv_char_count(target.slice(0, at)));
+    return at < 0 ? null : rv_char_count(target.slice(0, at));
 }
 
 function rv_slice_position(index, count, w) {
-    if (typeof index === "number" && index === Math.trunc(index) && Math.abs(index) < 9.2e18) index = BigInt(index);
-    if (typeof index !== "bigint") rv_stop(w, null, `.slice() needs whole numbers for positions, but got ${rv_brief(index)}.`);
-    const n = BigInt(count);
-    let i = index < 0n ? n + index : index;
-    return Number(i < 0n ? 0n : i > n ? n : i);
+    const whole = rv_whole_or_undefined(index);
+    if (whole === undefined) rv_stop(w, null, `.slice() needs whole numbers for positions, but got ${rv_brief(index)}.`);
+    if (typeof whole === "bigint") return whole < 0n ? 0 : count;
+    const i = whole < 0 ? count + whole : whole;
+    return i < 0 ? 0 : i > count ? count : i;
 }
 
 function rv_m_slice(target, from, to, w) {
@@ -1499,10 +1647,10 @@ function rv_m_lines(target, w) {
 function rv_m_repeat(target, times, w) {
     if (target instanceof RvRecord) return rv_field_call(target, "repeat", [times], w);
     if (typeof target !== "string") rv_no_method(target, "repeat", w);
-    if (typeof times !== "bigint" || times < 0n)
+    if (!(typeof times === "bigint" || (typeof times === "number" && Number.isInteger(times))) || times < 0)
         rv_stop(w, null, `.repeat() needs a whole number that's 0 or more, but got ${rv_brief(times)}.`);
     const bytes = rv_byte_length(target);
-    if (bytes > 0 && times > BigInt(Math.floor(2 ** 32 / bytes)))
+    if (bytes > 0 && times > Math.floor(2 ** 32 / bytes))
         rv_stop(w, null, `that would make text too long to keep (${times} copies).`);
     return target.repeat(Number(times));
 }
@@ -1604,7 +1752,7 @@ function rv_m_code(target, w) {
             "take one character first, like word[0].code()",
             `.code() needs exactly one character, but got ${rv_brief(target)}, which is ${count} characters.`
         );
-    return BigInt(target.codePointAt(0));
+    return target.codePointAt(0);
 }
 
 // ------------------------------------------------------------ functions
@@ -1794,21 +1942,21 @@ function rv_radix_check(pairs, how) {
 }
 
 function rv_sum_of(list, w) {
-    let whole = 0n,
+    let whole = 0,
         decimal = 0,
         is_decimal = false;
     for (const v of list.items) {
-        if (typeof v === "bigint" && !is_decimal) {
-            whole = rv_check_whole(whole + v, w);
+        if (!is_decimal && rv_is_whole(v)) {
+            whole = rv_add(whole, v, w);
         } else {
             if (!is_decimal) {
-                decimal = Number(whole);
+                decimal = rv_as_double(whole);
                 is_decimal = true;
             }
             decimal += rv_as_double(v);
         }
     }
-    return is_decimal ? decimal : whole;
+    return is_decimal ? rv_dec(decimal) : whole;
 }
 
 function rv_sum(list, w) {
@@ -1821,7 +1969,7 @@ function rv_average(list, w) {
     rv_need_list(list, "average", w);
     if (list.items.length === 0) rv_stop(w, null, "I can't take the average of an empty list.");
     rv_need_numbers(list, "average", w);
-    return rv_as_double(rv_sum_of(list, w)) / list.items.length;
+    return rv_dec(rv_as_double(rv_sum_of(list, w)) / list.items.length);
 }
 
 function rv_extreme(list, biggest, w) {
@@ -1842,22 +1990,23 @@ const rv_max = (list, w) => rv_extreme(list, true, w);
 
 // A number setting like digits or width: whole, and 0 or more.
 function rv_places(v, setting, w) {
-    if (!rv_is_number(v) || (typeof v === "number" && v !== Math.floor(v)) || rv_as_double(v) < 0)
+    if (!rv_is_number(v) || rv_as_double(v) !== Math.floor(rv_as_double(v)) || rv_as_double(v) < 0)
         rv_stop(w, null, `the ${setting} setting needs a whole number that is 0 or more, like <${setting}: 2>.`);
-    return typeof v === "bigint" ? Number(v) : v;
+    return rv_as_double(v);
 }
 
 function rv_round(x, digits, w) {
     if (!rv_is_number(x)) rv_stop(w, null, `round needs a number, but got ${rv_type_name(x)}.`);
     const places = rv_places(digits, "digits", w);
-    if (typeof x === "bigint") return places === 0 ? x : Number(x);
-    if (!Number.isFinite(x)) return x;
+    if (rv_is_whole(x)) return places === 0 ? x : rv_dec(Number(x));
+    const d = rv_as_double(x);
+    if (!Number.isFinite(d)) return x;
     const text = rv_fixed(x, places);
     if (places === 0) {
         const whole = BigInt(text);
-        if (whole <= RV_MAX && whole >= RV_MIN) return whole;
+        if (whole <= RV_MAX && whole >= RV_MIN) return rv_whole(whole, w);
     }
-    return Number(text);
+    return rv_dec(Number(text));
 }
 
 function rv_filter(list, f, w) {
@@ -1878,7 +2027,7 @@ function rv_map(list, f, w) {
 function rv_take(list, count, from_end, w) {
     rv_need_list(list, "take", w);
     if (!rv_is_number(count) || rv_as_double(count) < 0) rv_stop(w, null, "take needs a count that is 0 or more.");
-    let n = typeof count === "bigint" ? Number(count) : Math.trunc(count);
+    let n = Math.trunc(rv_as_double(count));
     const len = list.items.length;
     if (n > len) n = len;
     return new RvList(from_end ? list.items.slice(len - n) : list.items.slice(0, n));
@@ -1906,14 +2055,14 @@ function rv_to_number(v, w) {
             const whole = /^[-+]?[0-9]+[ \t\n\v\f\r]*$/.exec(s);
             if (whole) {
                 const n = BigInt(s.trim());
-                if (n <= RV_MAX && n >= RV_MIN) return n;
+                if (n <= RV_MAX && n >= RV_MIN) return rv_whole(n, w);
             }
             const m = /^[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?/.exec(s);
             const stop = s.length - s.replace(/^[0-9+\-.eE]*/, "").length;
             if (m && m[0].length === stop && /^[ \t\n\v\f\r]*$/.test(s.slice(stop))) {
                 const d = Number(m[0]);
                 if (!Number.isFinite(d)) rv_stop(w, null, `${rv_brief(v)} is too big to be a number (the most is about 1.8e308).`);
-                return d;
+                return rv_dec(d);
             }
         }
     }
@@ -1948,7 +2097,7 @@ function rv_input(argc, prompt) {
 
 // A value inside { } in text, with its digits, width and align settings.
 function rv_slot(v, digits, width, align_right, w) {
-    if (digits === null && width === 0n) return rv_show(v, false);
+    if (digits === null && width === 0) return rv_show(v, false);
     let piece;
     if (digits !== null) {
         const places = rv_places(digits, "digits", w);
@@ -1964,10 +2113,11 @@ function rv_slot(v, digits, width, align_right, w) {
 }
 
 function rv_character(code, w) {
-    if (typeof code === "number" && code === Math.floor(code) && Number.isFinite(code)) code = BigInt(code);
-    if (typeof code !== "bigint" || code < 0n || code > 0x10ffffn)
+    const n = rv_is_number(code) && Number.isFinite(rv_as_double(code)) ? rv_whole_or_undefined(code) : undefined;
+    if (n === undefined || n < 0 || n > 0x10ffff)
         rv_stop(w, null, `character needs a character's number, 0 to 1114111, but got ${rv_brief(code)}.`);
-    if (code >= 0xd800n && code <= 0xdfffn)
+    code = Number(n);
+    if (code >= 0xd800 && code <= 0xdfff)
         rv_stop(w, null, `${rv_brief(code)} isn't a character: 55296 to 57343 are kept for UTF-16's surrogate pairs.`);
     return String.fromCodePoint(Number(code));
 }
@@ -1983,6 +2133,7 @@ function rv_kind(v) {
         case "string":
             return "text";
     }
+    if (v instanceof RvDec) return "number";
     if (v instanceof RvList) return "list";
     if (v instanceof RvDict) return "dict";
     if (v instanceof RvResult) return "result";
@@ -2002,7 +2153,7 @@ const rvb_average = (a) => rv_average(a[0], RV_NOWHERE);
 const rvb_sum = (a) => rv_sum(a[0], RV_NOWHERE);
 const rvb_min = (a) => rv_min(a[0], RV_NOWHERE);
 const rvb_max = (a) => rv_max(a[0], RV_NOWHERE);
-const rvb_round = (a) => rv_round(a[0], 0n, RV_NOWHERE);
+const rvb_round = (a) => rv_round(a[0], 0, RV_NOWHERE);
 const rvb_filter = (a) => rv_filter(a[0], a[1], RV_NOWHERE);
 const rvb_map = (a) => rv_map(a[0], a[1], RV_NOWHERE);
 const rvb_take = (a) => rv_take(a[0], a[1], 0, RV_NOWHERE);
@@ -2067,28 +2218,28 @@ function rv_num(v, fn, w) {
 
 // A result that is a whole number stays one, so math.abs(-3) shows 3.
 function rv_number_result(d) {
-    if (d === Math.floor(d) && Math.abs(d) < 9e15) return BigInt(d);
-    return d;
+    if (d === Math.floor(d) && Math.abs(d) < 9e15) return d + 0;
+    return rv_dec(d);
 }
 
 function rv_math_sqrt(x, w) {
     const d = rv_num(x, "sqrt", w);
     if (d < 0) rv_stop(w, null, `math.sqrt can't take the square root of a negative number (${rv_brief(x)}).`);
-    return Math.sqrt(d);
+    return rv_dec(Math.sqrt(d));
 }
 function rv_math_abs(x, w) {
-    if (typeof x === "bigint") return x < 0n ? rv_neg(x, w) : x;
-    return Math.abs(rv_num(x, "abs", w));
+    if (rv_is_whole(x)) return x < 0 ? rv_neg(x, w) : x;
+    return rv_dec(Math.abs(rv_num(x, "abs", w)));
 }
-const rv_math_floor = (x, w) => (typeof x === "bigint" ? x : rv_number_result(Math.floor(rv_num(x, "floor", w))));
-const rv_math_ceil = (x, w) => (typeof x === "bigint" ? x : rv_number_result(Math.ceil(rv_num(x, "ceil", w))));
-const rv_math_sin = (x, w) => Math.sin(rv_num(x, "sin", w));
-const rv_math_cos = (x, w) => Math.cos(rv_num(x, "cos", w));
-const rv_math_tan = (x, w) => Math.tan(rv_num(x, "tan", w));
-const rv_math_atan2 = (y, x, w) => Math.atan2(rv_num(y, "atan2", w), rv_num(x, "atan2", w));
-const rv_math_hypot = (x, y, w) => Math.hypot(rv_num(x, "hypot", w), rv_num(y, "hypot", w));
-const rv_math_radians = (x, w) => rv_num(x, "radians", w) * (Math.PI / 180.0);
-const rv_math_degrees = (x, w) => rv_num(x, "degrees", w) * (180.0 / Math.PI);
+const rv_math_floor = (x, w) => (rv_is_whole(x) ? x : rv_number_result(Math.floor(rv_num(x, "floor", w))));
+const rv_math_ceil = (x, w) => (rv_is_whole(x) ? x : rv_number_result(Math.ceil(rv_num(x, "ceil", w))));
+const rv_math_sin = (x, w) => rv_dec(Math.sin(rv_num(x, "sin", w)));
+const rv_math_cos = (x, w) => rv_dec(Math.cos(rv_num(x, "cos", w)));
+const rv_math_tan = (x, w) => rv_dec(Math.tan(rv_num(x, "tan", w)));
+const rv_math_atan2 = (y, x, w) => rv_dec(Math.atan2(rv_num(y, "atan2", w), rv_num(x, "atan2", w)));
+const rv_math_hypot = (x, y, w) => rv_dec(Math.hypot(rv_num(x, "hypot", w), rv_num(y, "hypot", w)));
+const rv_math_radians = (x, w) => rv_dec(rv_num(x, "radians", w) * (Math.PI / 180.0));
+const rv_math_degrees = (x, w) => rv_dec(rv_num(x, "degrees", w) * (180.0 / Math.PI));
 function rv_math_clamp(x, low, high, w) {
     const l = rv_num(low, "clamp", w),
         h = rv_num(high, "clamp", w);
@@ -2299,12 +2450,12 @@ function rv_files_stat(path, fn, w) {
     }
 }
 
-const rv_files_modified = (path, w) => rv_files_stat(path, "modified", w).mtimeMs / 1000;
+const rv_files_modified = (path, w) => rv_dec(rv_files_stat(path, "modified", w).mtimeMs / 1000);
 
 function rv_files_size(path, w) {
     const info = rv_files_stat(path, "size", w);
     if (info.isDirectory()) rv_stop(w, null, `files.size is for files, but "${path}" is a folder.`);
-    return BigInt(info.size);
+    return info.size;
 }
 
 function rv_files_full_path(path, w) {
@@ -2406,8 +2557,8 @@ function rv_files_wait_for_change(paths, seconds, w) {
 // ------------------------------------------------------------ time
 
 const rv_started_at = rv_now();
-const rv_time_now = (w) => rv_now() - rv_started_at;
-const rv_time_seconds = (w) => Date.now() / 1000;
+const rv_time_now = (w) => rv_dec(rv_now() - rv_started_at);
+const rv_time_seconds = (w) => rv_dec(Date.now() / 1000);
 
 function rv_time_sleep(seconds, w) {
     if (!rv_is_number(seconds)) rv_stop(w, null, `time.sleep needs a number of seconds, but got ${rv_type_name(seconds)}.`);
@@ -2502,7 +2653,7 @@ function rv_random_below(n) {
 }
 
 function rv_random_token(bytes, w) {
-    if (typeof bytes !== "bigint" || bytes < 1n || bytes > 1024n)
+    if (!rv_is_whole(bytes) || bytes < 1 || bytes > 1024)
         rv_stop(w, null, `random.token needs a whole number of bytes from 1 to 1024, but got ${rv_brief(bytes)}.`);
     const raw = new Uint8Array(Number(bytes));
     globalThis.crypto.getRandomValues(raw);
@@ -2510,8 +2661,8 @@ function rv_random_token(bytes, w) {
 }
 
 function rv_random_seed(n, w) {
-    if (typeof n !== "bigint") rv_stop(w, null, `random.seed needs a whole number, but got ${rv_brief(n)}.`);
-    rv_random_state = BigInt.asUintN(64, n);
+    if (!rv_is_whole(n)) rv_stop(w, null, `random.seed needs a whole number, but got ${rv_brief(n)}.`);
+    rv_random_state = BigInt.asUintN(64, rv_big(n));
     rv_random_seeded = true;
     return null;
 }
@@ -2522,16 +2673,18 @@ function rv_random_number(low, high, w) {
     const a = rv_as_double(low),
         b = rv_as_double(high);
     if (a > b) rv_stop(w, null, `random.number needs low to be no bigger than high, but got ${rv_brief(low)} and ${rv_brief(high)}.`);
-    return a + (b - a) * (Number(rv_random_next() >> 11n) / 9007199254740992.0);
+    return rv_dec(a + (b - a) * (Number(rv_random_next() >> 11n) / 9007199254740992.0));
 }
 
 function rv_random_whole(low, high, w) {
-    if (typeof low !== "bigint" || typeof high !== "bigint")
+    if (!rv_is_whole(low) || !rv_is_whole(high))
         rv_stop(w, null, `random.whole needs two whole numbers, but got ${rv_brief(low)} and ${rv_brief(high)}.`);
-    if (low > high) rv_stop(w, null, `random.whole needs low to be no bigger than high, but got ${rv_brief(low)} and ${rv_brief(high)}.`);
-    const span = BigInt.asUintN(64, high - low + 1n);
-    if (span === 0n) return BigInt.asIntN(64, rv_random_next());
-    return BigInt.asIntN(64, low + rv_random_below(span));
+    const a = rv_big(low),
+        b = rv_big(high);
+    if (a > b) rv_stop(w, null, `random.whole needs low to be no bigger than high, but got ${rv_brief(low)} and ${rv_brief(high)}.`);
+    const span = BigInt.asUintN(64, b - a + 1n);
+    if (span === 0n) return rv_whole(BigInt.asIntN(64, rv_random_next()), w);
+    return rv_whole(BigInt.asIntN(64, a + rv_random_below(span)), w);
 }
 
 function rv_random_pick(items, w) {
@@ -2567,7 +2720,7 @@ function rv_system_env(name, w) {
 }
 
 function rv_system_exit(code, w) {
-    if (typeof code !== "bigint" || code < 0n || code > 255n)
+    if (!rv_is_whole(code) || code < 0 || code > 255)
         rv_stop(w, "0 means it went fine; 1 to 255 say something went wrong.", `system.exit needs a whole number from 0 to 255, but got ${rv_brief(code)}.`);
     throw new RvExit(Number(code));
 }
@@ -2665,17 +2818,17 @@ function rv_run_job(job) {
     const signal = !timed_out && got.signal ? got.signal : null;
     let code = null;
     if (!timed_out) {
-        if (got.status !== null) code = BigInt(got.status);
-        else if (got.signal) code = BigInt(128 + (require("os").constants.signals[got.signal] || 0));
-        else if (got.error) code = 127n;
+        if (got.status !== null) code = got.status;
+        else if (got.signal) code = 128 + (require("os").constants.signals[got.signal] || 0);
+        else if (got.error) code = 127;
     }
     put("code", code);
     put("timed_out", timed_out);
     put("signal", signal);
-    put("seconds", rv_round_to(seconds, 0.001));
-    put("cpu_seconds", 0.0);
-    put("memory", 0.0);
-    put("input_used", BigInt(rv_byte_length(job.input)));
+    put("seconds", rv_dec(rv_round_to(seconds, 0.001)));
+    put("cpu_seconds", rv_dec(0));
+    put("memory", rv_dec(0));
+    put("input_used", rv_byte_length(job.input));
     // Node stops the program itself and can't see what it was doing then,
     // so this says nothing rather than guess (rove run reads it from /proc).
     put("stopped_while", null);
@@ -2691,7 +2844,7 @@ function rv_system_run_all(jobs, at_once, w) {
     if (!rv_node) rv_stop(w, null, "system.run_all doesn't work in a web browser yet.");
     if (!(jobs instanceof RvList))
         rv_stop(w, 'like system.run_all([{"command": "ls"}, {"command": ["echo", "hi"]}], 0)', `system.run_all needs a list of jobs, but got ${rv_brief(jobs)}.`);
-    if (typeof at_once !== "bigint" || at_once < 0n)
+    if (!rv_is_whole(at_once) || at_once < 0)
         rv_stop(w, "0 runs as many at once as the computer has processors.", `system.run_all needs how many to run at once as a whole number, 0 or more, but got ${rv_brief(at_once)}.`);
     const all = jobs.items.map((item, i) => {
         if (typeof item === "string" || item instanceof RvList) return rv_job_setup(item, null, w);
@@ -2819,14 +2972,14 @@ function rv_json_parse(text, w) {
         const t = s.slice(from, at);
         if (whole && t.length < 64) {
             const v = BigInt(t);
-            if (v <= RV_MAX && v >= RV_MIN) return v;
+            if (v <= RV_MAX && v >= RV_MIN) return rv_whole(v, RV_NOWHERE);
         }
         const d = Number(t);
         if (!Number.isFinite(d)) {
             at = from;
             stop("this number is too big for Rove (the most is about 1.8e308)", false);
         }
-        return d;
+        return rv_dec(d);
     };
     const value = () => {
         space();
@@ -2917,9 +3070,10 @@ function rv_json_write(parts, v, indent, depth, w) {
     if (v === null) parts.push("null");
     else if (typeof v === "boolean") parts.push(v ? "true" : "false");
     else if (typeof v === "bigint") parts.push(v.toString());
-    else if (typeof v === "number") {
-        if (!Number.isFinite(v)) rv_stop(w, null, `json.text can't write ${rv_brief(v)}: JSON has no such number.`);
-        parts.push(v !== Math.floor(v) ? rv_format_g(v, rv_shortest_precision(v)) : rv_show_number(v));
+    else if (typeof v === "number" || v instanceof RvDec) {
+        const d = rv_as_double(v);
+        if (!Number.isFinite(d)) rv_stop(w, null, `json.text can't write ${rv_brief(v)}: JSON has no such number.`);
+        parts.push(d !== Math.floor(d) ? rv_format_g(d, rv_shortest_precision(d)) : rv_show_number(v));
     } else if (typeof v === "string") parts.push(rv_json_quote(v));
     else if (v instanceof RvList) {
         parts.push("[");
@@ -3020,8 +3174,8 @@ function rv_web_write(parts, v, depth, w) {
     if (v === null || v === undefined) parts.push("null");
     else if (typeof v === "boolean") parts.push(v ? "true" : "false");
     else if (typeof v === "bigint") parts.push(v.toString());
-    else if (typeof v === "number") {
-        if (!Number.isFinite(v)) parts.push("null");
+    else if (typeof v === "number" || v instanceof RvDec) {
+        if (!Number.isFinite(rv_as_double(v))) parts.push("null");
         else rv_json_write(parts, v, 0, 0, w);
     } else if (typeof v === "string") parts.push(rv_json_quote(v));
     else if (v instanceof RvList) {
@@ -3066,7 +3220,7 @@ function rv_web_unmark(v) {
         const [key, value] = v.map.values().next().value;
         if (key === "$ok") return rv_ok(rv_web_unmark(value));
         if (key === "$err") return rv_err(rv_web_unmark(value));
-        if (key === "$fn" && typeof value === "bigint") {
+        if (key === "$fn" && typeof value === "number" && Number.isInteger(value)) {
             const f = rv_web_functions[Number(value)];
             if (f) return f;
         }

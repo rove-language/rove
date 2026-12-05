@@ -1,0 +1,31 @@
+use math
+# Whole numbers near where JavaScript's plain numbers stop being exact
+# (9007199254740991), and decimals that happen to be whole, like 2.0.
+# Every way of running Rove must print the same.
+
+let safe = 9007199254740991
+print(safe + 1, safe + 2, safe * 2, -safe - 2)
+print(safe + 1 - 1 == safe, (safe + 1) - 2, (safe + 2) / 2, (safe + 1) % 10)
+print(9223372036854775807 - safe, 4611686018427387904 / 2, 3037000499 * 3037000499)
+print(attempt(fn() = 4611686018427387904 * 2))
+print(attempt(fn() = 3037000500 * 3037000500))
+
+for i in 9007199254740989...9007199254740993:
+    print(i, i % 7) <end: space>
+print("")
+print(sum([safe, safe, safe]), max([safe + 5, 2]), sort([safe + 3, 1, safe + 1]))
+
+# 2.0 stays a decimal: it can grow past the most a whole number holds.
+let two = 2.0
+print(two, two * 4611686018427387904, two == 2, kind(two), 6.0 / 3, 7 / 2)
+print(100000000000000000000.0 * 100, 0.5 + 0.5, 1.5 * 2, round(2.5), round(2.567) <digits: 1>)
+var d = {}
+d[2] = "whole"
+d[2.0] = "decimal"
+d[safe + 1] = "big"
+print(d, d.get(9007199254740992.0, "missing"))
+print([1, 2.0, 3].contains(2), "abc".slice(1.0, 3), [10, 20, 30][2.0])
+print(-0.0, 0 * -5, -7 % 7, 0 - 0.0, math.floor(-0.5), math.abs(-3), math.sqrt(16))
+
+# A tie when rounding to show a decimal goes to the even digit, as in C.
+print(0.00048828125, 1501199875790223.25, -0.00048828125, [1501199875790223.25])

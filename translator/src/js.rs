@@ -652,9 +652,9 @@ impl<'a> Gen<'a> {
             let w = self.rw_len(items.span, 3);
             let k = self.fresh("_k");
             out.open(format!(
-                "for (let [{k}, _step, _n] = rv_range_count({start}, {end}, {w}); _n > 0n; _n--, {k} += _step) {{"
+                "for (let [{k}, _step, _n] = rv_range_count({start}, {end}, {w}); _n > 0; _n--, {k} += _step) {{"
             ));
-            let item = k.clone();
+            let item = format!("rv_norm({k})");
             self.block(body, out, |gen, out| bind_item(gen, out, &item));
             out.close("}");
         } else {
@@ -895,8 +895,8 @@ impl<'a> Gen<'a> {
 
     fn expr(&mut self, expr: &Expr) -> String {
         match &expr.kind {
-            ExprKind::Whole(n) => format!("{n}n"),
-            ExprKind::Decimal(n) => js_number(*n),
+            ExprKind::Whole(n) => js_whole(*n),
+            ExprKind::Decimal(n) => js_decimal(*n),
             ExprKind::Text(text) => js_string(text),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Nothing => "null".into(),
@@ -1116,10 +1116,7 @@ impl<'a> Gen<'a> {
                 let text = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
                 js_string(text)
             }
-            (_, Value::Default(Some(number))) => match number.parse::<i64>() {
-                Ok(n) => format!("{n}n"),
-                Err(_) => js_number(number.parse().unwrap_or(0.0)),
-            },
+            (_, Value::Default(Some(number))) => js_number_text(number),
         }
     }
 
@@ -1369,6 +1366,37 @@ pub fn js_string(text: &str) -> String {
 }
 
 /// A decimal as a JavaScript number that reads back exactly.
+/// A whole number: a plain JavaScript number while it fits exactly, and
+/// a BigInt past that (see "Numbers" at the top of rove.js).
+fn js_whole(n: i64) -> String {
+    const SAFE: i64 = (1 << 53) - 1;
+    if (-SAFE..=SAFE).contains(&n) {
+        if n < 0 { format!("({n})") } else { n.to_string() }
+    } else if n < 0 {
+        format!("({n}n)")
+    } else {
+        format!("{n}n")
+    }
+}
+
+/// A number written in a setting's default, like "0" or "0.5".
+fn js_number_text(number: &str) -> String {
+    match number.parse::<i64>() {
+        Ok(n) => js_whole(n),
+        Err(_) => js_decimal(number.parse().unwrap_or(0.0)),
+    }
+}
+
+/// A decimal: a plain number, or boxed when it's whole, like 2.0, so it
+/// stays a decimal.
+fn js_decimal(n: f64) -> String {
+    if n.is_finite() && n.fract() == 0.0 {
+        format!("rv_dec({})", js_number(n))
+    } else {
+        js_number(n)
+    }
+}
+
 fn js_number(n: f64) -> String {
     if n.is_nan() {
         "NaN".into()
@@ -1398,7 +1426,7 @@ fn certainly_new(expr: &Expr) -> bool {
 
 fn default_value(spec: &SettingSpec, default: &str) -> String {
     match spec.kind {
-        SettingKind::Number => format!("{default}n"),
+        SettingKind::Number => js_number_text(default),
         SettingKind::Text => js_string(default.trim_matches('"')),
         _ => "null".to_string(),
     }

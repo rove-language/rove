@@ -77,7 +77,13 @@ function makeProgram(seed) {
   function int(d) {
     const vars = of("int");
     const c = r.int(0, d > 2 ? 2 : 11);
-    if (c <= 1 || d > 3) return vars.length && r.chance(0.6) ? r.pick(vars).name : String(r.int(-20, 99));
+    if (c <= 1 || d > 3) {
+      if (vars.length && r.chance(0.6)) return r.pick(vars).name;
+      // Now and then a number near where JavaScript's plain numbers stop
+      // being exact (2^53), or near the most a whole number holds (2^63).
+      if (r.chance(0.15)) return r.pick(["9007199254740991", "9007199254740990", "4503599627370496", "94906265", "3037000499", "4611686018427387904", "9223372036854775807", "2147483648"]);
+      return String(r.int(-20, 99));
+    }
     switch (c) {
       case 2: return `${int(d + 1)} ${r.pick(["+", "-", "*"])} ${int(d + 1)}`;
       case 3: return `(${int(d + 1)} ${r.pick(["+", "-", "*", "%"])} ${r.int(1, 9)})`;
@@ -99,7 +105,7 @@ function makeProgram(seed) {
   function dec(d) {
     const c = r.int(0, d > 2 ? 1 : 8);
     switch (c) {
-      case 0: return r.pick(["0.5", "2.25", "3.14159", "1000.0", "0.1", "-7.75", "100.0", "0.0000001", "123456789.125"]);
+      case 0: return r.pick(["0.5", "2.25", "3.14159", "1000.0", "0.1", "-7.75", "100.0", "0.0000001", "123456789.125", "2.0", "-0.0", "9007199254740992.0", "0.0"]);
       case 1: return of("dec").length ? r.pick(of("dec")).name : "1.5";
       case 2: return `${int(d + 1)} / ${r.pick(["2", "3", "7", "4", "0.5"])}`;
       case 3: return `average(${ints(d + 1)})`;
