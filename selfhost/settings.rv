@@ -1,0 +1,286 @@
+# The settings resolver: works out the full settings for every call.
+#
+# The Rove version of settings/src/lib.rs.
+#
+# A setting can be written in three places, and the closest one wins:
+#
+# 1. a tag on the call itself: `sort(x) <method: quick>`
+# 2. a `using` line with a block: everything indented under it
+# 3. a `using` line without a block: the rest of the block it's in, which
+#    for a line at the top of the file means the rest of the file
+#
+# Anything not written anywhere keeps the function's default. When
+# several `using` lines cover the same call, the innermost wins, and
+# between two at the same level, the later one.
+#
+# This all happens before the program runs, so the C knows the exact
+# settings at every call and a tag costs nothing while running. The
+# same rules cover values inside \{ \} in text.
+
+use parser
+use checker
+use catalog
+
+# One setting's value, as it will be used. `kind` is:
+#   "word"     a choice word like high_first, or a bare function name
+#              for a function setting like <by: student_average>
+#   "expr"     any other value, worked out where the call is
+#   "default"  the function's default: Rove code, or nothing
+type SetValue:
+    kind: text
+    word = nothing
+    expr = nothing
+    default = nothing
+
+# One setting, as it will be used. `from` is "tag", "default", or the
+# line of the `using` line it came from.
+type Chosen:
+    name: text
+    value
+    from
+
+# The settings for every call and every \{slot\} in a program, keyed by
+# place ("LINE:COL", like the checker's keys): calls by where the call
+# is, slots by where the value inside the \{ \} is.
+type Resolved:
+    calls: dict
+    slots: dict
+
+# The choice word, for choice settings, or nothing.
+fn word(chosen):
+    let v = chosen.value
+    match v.kind:
+        "word" => return v.word
+        "default" => return v.default
+        _ =>
+            if kind(v.expr) == "Text":
+                return v.expr.value
+            return nothing
+
+fn call_settings(resolved, k) = resolved.calls.get(k, [])
+
+fn slot_settings(resolved, k) = resolved.slots.get(k, [])
+
+# ---- What the checker knows, read from a Checked record ----
+
+# The function written in Rove that a "user" or "module" callee is.
+fn function_of(checked, callee):
+    if callee.kind == "user":
+        return checked.functions[callee.key]
+    return checked.imported["{callee.unit} {callee.name}"]
+
+# The type a "type" or "module_type" callee makes.
+fn type_of(checked, callee):
+    if callee.kind == "type":
+        return checked.types[callee.key]
+    return checked.imported_types["{callee.unit} {callee.name}"]
+
+fn settings_of(checked, callee):
+    match callee.kind:
+        "builtin" => return map(callee.builtin.settings, checker.setting_from_builtin)
+        "type" | "module_type" | "c" => return []
+        _ => return function_of(checked, callee).settings
+
+# Whether two callees are the same function. Either may be nothing
+# (`using text`).
+fn same_callee(a, b):
+    if a == nothing or b == nothing:
+        return a == nothing and b == nothing
+    if a.kind != b.kind:
+        return false
+    if a.kind == "builtin":
+        return a.builtin.name == b.builtin.name and a.builtin.module == b.builtin.module
+    return a.key == b.key and a.unit == b.unit and a.name == b.name
+
+# ---- Working it out ----
+
+# A `using` line in effect: what it's for (nothing for `using text`),
+# its settings, and its line.
+type Active:
+    target
+    settings: list
+    line: number
+
+var checked_now = nothing
+# Innermost and latest last.
+var active = []
+var calls = {}
+var slots = {}
+
+# Work out the settings for every call. The program must have passed
+# the checker, which `checked` comes from.
+fn resolve(statements, checked):
+    checked_now = checked
+    active = []
+    calls = {}
+    slots = {}
+    block(statements)
+    return Resolved(calls, slots)
+
+fn block(statements):
+    let depth = active.length
+    for stmt in statements:
+        statement(stmt)
+    while active.length > depth:
+        active.pop()
+
+fn statement(stmt):
+    match kind(stmt):
+        "Let" => expr(stmt.value)
+        "Assign" =>
+            expr(stmt.target)
+            expr(stmt.value)
+        "If" =>
+            expr(stmt.condition)
+            block(stmt.body)
+            if stmt.else_body != nothing:
+                block(stmt.else_body)
+        "For" =>
+            expr(stmt.items)
+            block(stmt.body)
+        "While" =>
+            expr(stmt.condition)
+            block(stmt.body)
+        "Test" => block(stmt.body)
+        "Expect" => expr(stmt.condition)
+        "TypeDecl" =>
+            for field in stmt.fields:
+                if field.default != nothing:
+                    expr(field.default)
+        "Match" =>
+            expr(stmt.subject)
+            for arm in stmt.arms:
+                if arm.guard != nothing:
+                    expr(arm.guard)
+                block(arm.body)
+        "Function" =>
+            for p in stmt.params:
+                if p.default != nothing:
+                    expr(p.default)
+            block(stmt.body)
+        "Return" =>
+            if stmt.value != nothing:
+                expr(stmt.value)
+        "Using" =>
+            for s in stmt.settings:
+                expr(s.value)
+            let target = checked_now.usings.get(checker.key(stmt.span), nothing)
+            let a = Active(target, stmt.settings, stmt.span.line)
+            if stmt.body != nothing:
+                active.add(a)
+                block(stmt.body)
+                active.pop()
+            else:
+                # Lasts until the end of the enclosing block; block() trims it.
+                active.add(a)
+        "ExprStmt" => expr(stmt.expr)
+        _ => nothing
+
+fn expr(e):
+    match kind(e):
+        "TextWithSlots" =>
+            for part in e.parts:
+                if kind(part) == "Slot":
+                    expr(part.expr)
+                    for s in part.format:
+                        expr(s.value)
+                    let chosen = choose(nothing, map(catalog.FORMAT_SETTINGS, checker.setting_from_builtin), part.format)
+                    slots[checker.key(part.expr.span)] = chosen
+        "ListValue" =>
+            for item in e.items:
+                expr(item)
+        "DictValue" =>
+            for pair in e.entries:
+                expr(pair[0])
+                expr(pair[1])
+        "Unary" => expr(e.operand)
+        "Binary" =>
+            expr(e.left)
+            expr(e.right)
+        "Range" =>
+            expr(e.start)
+            expr(e.end)
+        "Call" => call(e, [])
+        "Tagged" =>
+            for s in e.settings:
+                expr(s.value)
+            if kind(e.expr) == "Call":
+                call(e.expr, e.settings)
+            else:
+                expr(e.expr)
+        "Index" =>
+            expr(e.target)
+            expr(e.index)
+        "Field" => expr(e.target)
+        "Try" => expr(e.inner)
+        "NamedArg" => expr(e.value)
+        "Lambda" =>
+            for p in e.params:
+                if p.default != nothing:
+                    expr(p.default)
+            expr(e.body)
+        _ => nothing
+
+fn call(c, tag):
+    expr(c.func)
+    for arg in c.args:
+        expr(arg)
+    # Your own functions and built-ins (`sort(x)`), or ones from a
+    # library (`robot_sim.follow(path)`).
+    let fk = kind(c.func)
+    if fk != "Var" and fk != "Field":
+        return
+    let k = checker.key(c.span)
+    let callee = checked_now.calls.get(k, nothing)
+    if callee == nothing:
+        return
+    let declared = settings_of(checked_now, callee)
+    if declared.length == 0:
+        return
+    calls[k] = choose(callee, declared, tag)
+
+# The final value of each declared setting: the tag, else the innermost
+# `using` for this target, else the default.
+fn choose(target, declared, tag):
+    var out = []
+    for setting in declared:
+        out.add(choose_one(target, setting, tag))
+    return out
+
+fn choose_one(target, setting, tag):
+    for written in tag:
+        if written.name.text == setting.name:
+            return Chosen(setting.name, value_of(written.value), "tag")
+    var i = active.length - 1
+    while i >= 0:
+        let a = active[i]
+        if same_callee(a.target, target):
+            for written in a.settings:
+                if written.name.text == setting.name:
+                    return Chosen(setting.name, value_of(written.value), a.line)
+        i -= 1
+    return Chosen(setting.name, SetValue("default", nothing, nothing, setting.default), "default")
+
+fn value_of(e):
+    if kind(e) == "Word":
+        return SetValue("word", e.word)
+    return SetValue("expr", nothing, e)
+
+test "a tag wins over using, and using over the default":
+    let program = parser.read("using sort <order: high_first>\nsort([1]) <method: quick>\nsort([2])\n")
+    let checked = checker.check(program, {})
+    let r = resolve(program, checked)
+    let first = call_settings(r, "2:1")
+    expect first[0].from == 1
+    expect word(first[0]) == "high_first"
+    expect first[1].from == "tag"
+    expect word(first[1]) == "quick"
+    expect first[2].from == "default"
+    expect word(first[2]) == "yes"
+
+test "using without a block ends with its block":
+    let program = parser.read("fn f():\n    using sort <order: high_first>\n    sort([1])\nsort([2])\n")
+    let checked = checker.check(program, {})
+    let r = resolve(program, checked)
+    expect word(call_settings(r, "3:5")[0]) == "high_first"
+    expect word(call_settings(r, "4:1")[0]) == "low_first"
