@@ -1,12 +1,16 @@
 # compare: check that the Rove reader in this folder reads files exactly
 # like the reader in the Rust compiler.
 #
-#     rove run compare.rv [--tokens] FILES or FOLDERS...
+#     rove run compare.rv [--tokens | --lowered] FILES or FOLDERS...
+#     rove run compare.rv --check FILES or FOLDERS...
 #
-# It needs two programs built first, from the top of the repository:
+# It needs the programs built first, from the top of the repository:
 #
-#     cargo build --release                               (makes rove-read)
+#     cargo build --release                               (makes rove and rove-read)
 #     rove build selfhost/read.rv -o target/selfhost-read
+#     rove build selfhost/check.rv -o target/selfhost-check
+#
+# With --check it compares `rove check` with check.rv instead.
 #
 # Then, for every .rv file, it runs both on the file and compares what
 # they print and how they end. Only the files that differ are listed.
@@ -14,8 +18,10 @@
 use files
 use system
 
-let rust_reader = "target/release/rove-read"
-let rove_reader = "target/selfhost-read"
+let rust_reader = ["target/release/rove-read"]
+let rove_reader = ["target/selfhost-read"]
+let rust_checker = ["target/release/rove", "check"]
+let rove_checker = ["target/selfhost-check"]
 
 fn rv_files(path):
     if not files.is_folder(path):
@@ -29,8 +35,8 @@ fn rv_files(path):
             out.add(full)
     return out
 
-fn run(reader, flags, path):
-    let result = system.run([reader] + flags + [path], {})
+fn run(command, flags, path):
+    let result = system.run(command + flags + [path], {})
     return [result["code"], result["output"], result["errors"]]
 
 fn main():
@@ -42,13 +48,19 @@ fn main():
         else:
             paths.add(arg)
     if paths.length == 0:
-        print("usage: rove run compare.rv [--tokens] FILES or FOLDERS...") <to: errors>
+        print("usage: rove run compare.rv [--tokens | --lowered | --check] FILES or FOLDERS...") <to: errors>
         system.exit(2)
     var same = 0
     var different = 0
+    var rust = rust_reader
+    var mine = rove_reader
+    if flags.contains("--check"):
+        rust = rust_checker
+        mine = rove_checker
+        flags = []
     for path in paths:
         for file in rv_files(path):
-            if run(rust_reader, flags, file) == run(rove_reader, flags, file):
+            if run(rust, flags, file) == run(mine, flags, file):
                 same += 1
             else:
                 different += 1

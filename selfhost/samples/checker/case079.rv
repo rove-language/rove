@@ -1,0 +1,2 @@
+c fn round(x: double) -> double as c_round
+print(c_round(2.5))

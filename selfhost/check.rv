@@ -1,0 +1,26 @@
+# check: look for mistakes in a Rove program without running anything.
+#
+#     rove run check.rv program.rv
+#
+# The Rove twin of `rove check`: it reads the program and every library
+# it uses, checks them all, and prints the same report.
+
+use system
+use load
+
+fn main():
+    let args = system.args()
+    if args.length == 0:
+        print("Error: tell me which file, like: rove check hello.rv") <to: errors>
+        system.exit(1)
+    let path = args[0]
+    let tried = attempt(fn() = load.load_all(load.load_source(path)))
+    match tried:
+        ok(loaded) => print("No mistakes found in {loaded[-1].source.filename}.")
+        err(why) =>
+            if load.failure == nothing:
+                stop(why)
+            print(load.failure) <to: errors>
+            system.exit(1)
+
+main()

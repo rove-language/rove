@@ -66,7 +66,7 @@ fn blocks(stmt):
             if stmt.else_body == nothing:
                 return [stmt.body]
             return [stmt.body, stmt.else_body]
-        "For" | "While" | "Section" | "Function" => return [stmt.body]
+        "For" | "While" | "Section" | "Function" | "Test" => return [stmt.body]
         "Using" =>
             if stmt.body == nothing:
                 return []
@@ -85,6 +85,7 @@ fn map_blocks(stmt, change):
         "For" => return parser.For(stmt.name, stmt.items, change(stmt.body), stmt.span)
         "While" => return parser.While(stmt.condition, change(stmt.body), stmt.span)
         "Section" => return parser.Section(stmt.name, change(stmt.body), stmt.span)
+        "Test" => return parser.Test(stmt.name, change(stmt.body), stmt.span)
         "Function" => return parser.Function(stmt.name, stmt.params, stmt.settings, change(stmt.body), stmt.one_line, stmt.span)
         "Using" =>
             if stmt.body == nothing:

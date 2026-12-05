@@ -1,0 +1,2 @@
+use files
+files.read(5)

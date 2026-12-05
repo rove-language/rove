@@ -1,0 +1,2 @@
+fn f(a, b = a) = a + b
+print(f(1))

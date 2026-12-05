@@ -1,0 +1,2 @@
+let places = 2
+print(round(2.555) <digits: places>)

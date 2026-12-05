@@ -1,0 +1,4 @@
+match true:
+    true => print(1)
+    false => print(2)
+    _ => print(3)

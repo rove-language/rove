@@ -1,0 +1,2 @@
+let sep = " - "
+print(join(["a"]) <with: sep>)

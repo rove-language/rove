@@ -1,0 +1,2 @@
+match ok(1):
+    ok(a, b) => print(a)

@@ -1,0 +1,2 @@
+fn f() <style: a | b>:
+    print(settings.stlye)

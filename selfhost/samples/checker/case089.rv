@@ -1,0 +1,7 @@
+fn f(x):
+    let v = g(x)?
+    return ok(v)
+fn g(x) = ok(x)
+match f(1):
+    ok(v) => print(v)
+    err(e) => print(e)

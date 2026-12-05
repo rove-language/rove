@@ -1,0 +1,3 @@
+use random
+let xs = [1, 2]
+random.shuffle(xs)

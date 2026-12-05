@@ -1,0 +1,2 @@
+use files
+print(files.read("a.txt").split(","))

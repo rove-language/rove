@@ -1,0 +1,2 @@
+match "b":
+    "a"..."z" => print(1)

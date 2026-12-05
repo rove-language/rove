@@ -1,0 +1,2 @@
+use random
+random.pick(3)

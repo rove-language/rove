@@ -1,0 +1,2 @@
+let avg = 2.5
+print("{avg <digits: 1, width: 6, align: right>}")

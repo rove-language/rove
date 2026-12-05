@@ -374,9 +374,11 @@ fn slot_end(chars, from):
 
 # ---- Showing tokens and numbers the way the Rust reader does ----
 
-# A decimal, written as `written` in the program, shown the way Rust's
-# {:?} shows the number: 2.5, 1.0, 1e16, 1.5e-7.
-fn rust_decimal(written):
+# The digits of a decimal written as `written`, and where its point
+# goes: [digits, exp10], meaning 0.DIGITS times ten to the power exp10,
+# with no zeros at either end of the digits. A number with more digits
+# than a decimal can hold keeps only the ones that matter.
+fn decimal_parts(written):
     var digits = ""
     var point = 0
     for c in written:
@@ -384,7 +386,8 @@ fn rust_decimal(written):
             point = digits.length
         else:
             digits += c
-    # The value is 0.DIGITS times ten to the power exp10.
+    if point == 0 and not written.contains("."):
+        point = digits.length
     var exp10 = point
     var start = 0
     while start < digits.length and digits[start] == "0":
@@ -394,12 +397,20 @@ fn rust_decimal(written):
     while stop_at > start and digits[stop_at - 1] == "0":
         stop_at -= 1
     var sig = digits.slice(start, stop_at)
-    if sig == "":
-        return "0.0"
     if sig.length > 15:
         let shorter = shortest_digits(sig, exp10, number(written))
         exp10 += shorter[1]
         sig = shorter[0]
+    return [sig, exp10]
+
+# A decimal, written as `written` in the program, shown the way Rust's
+# {:?} shows the number: 2.5, 1.0, 1e16, 1.5e-7.
+fn rust_decimal(written):
+    let parts = decimal_parts(written)
+    let sig = parts[0]
+    let exp10 = parts[1]
+    if sig == "":
+        return "0.0"
     # Rust writes numbers from 0.0001 up to (not including) 1e16 out in
     # full, and the rest with e.
     if exp10 >= -3 and exp10 <= 16:
@@ -412,6 +423,20 @@ fn rust_decimal(written):
     if sig.length > 1:
         mantissa += "." + sig.slice(1, sig.length)
     return "{mantissa}e{exp10 - 1}"
+
+# The same number shown the way Rust's {} shows it: always written out
+# in full, and without .0 when it is whole: 2.5, 1, 0.0000001.
+fn rust_plain(written):
+    let parts = decimal_parts(written)
+    let sig = parts[0]
+    let exp10 = parts[1]
+    if sig == "":
+        return "0"
+    if exp10 <= 0:
+        return "0." + "0".repeat(0 - exp10) + sig
+    if sig.length <= exp10:
+        return sig + "0".repeat(exp10 - sig.length)
+    return sig.slice(0, exp10) + "." + sig.slice(exp10, sig.length)
 
 # A number with many digits can't keep them all: a decimal holds about
 # 16 of them. Rust shows the fewest digits that still read back as the
@@ -522,6 +547,12 @@ test "decimals are shown like Rust shows them":
     expect rust_decimal("1000000000000000.0") == "1000000000000000.0"
     expect rust_decimal("0.00000015") == "1.5e-7"
     expect rust_decimal("007.50") == "7.5"
+
+test "decimals can be shown without .0":
+    expect rust_plain("2.50") == "2.5"
+    expect rust_plain("3.0") == "3"
+    expect rust_plain("0.0") == "0"
+    expect rust_plain("120") == "120"
 
 test "long decimals keep only the digits that matter":
     expect rust_decimal("123456789.123456789") == "123456789.12345679"

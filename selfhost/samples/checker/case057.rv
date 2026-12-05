@@ -1,0 +1,3 @@
+fn f():
+    test "x":
+        expect true

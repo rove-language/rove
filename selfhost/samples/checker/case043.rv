@@ -1,0 +1,3 @@
+var f = fn(x) = x
+f = fn(a, b) = a
+print(f(1, 2))

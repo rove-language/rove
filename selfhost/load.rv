@@ -1,0 +1,383 @@
+# Finding, reading and checking the libraries a program uses.
+#
+# The Rove version of tools/src/load.rs and the loading part of
+# tools/src/compile.rs.
+#
+# `use robot` looks for, in this order:
+#
+# 1. robot.rv in the program's own folder,
+# 2. rove_packages/robot/robot.rv in that folder or any folder above it
+#    (this is where `rove add robot` puts it),
+# 3. the package itself, for a program inside a package's own folder (so
+#    a package's examples can use it),
+# 4. each folder in $ROVE_PATH, as robot.rv or robot/robot.rv.
+#
+# `math` and the other built-in libraries need no file. The standard
+# library written in Rove (process, cli, compare, http) is read from
+# library/std, found through $ROVE_STD or from the folder this runs in.
+
+use files
+use system
+use problems
+use parser
+use lower
+use checker
+use catalog
+
+let ROVE_EXTENSIONS = ["rv", "rove"]
+let STANDARD_LIBRARY = ["process", "cli", "compare", "http"]
+# Rove's packages, each in its own repository.
+let PACKAGES = ["cellar", "chart", "data", "harbor", "kit", "markdown", "page", "robot", "robot_sim", "shape", "web", "wire"]
+
+# A file of Rove code: where it is, the name to show in reports, and
+# its text.
+type Source:
+    path: text
+    filename: text
+    text: text
+
+# One file, read, checked, with the libraries it uses: `uses` maps each
+# library's name to its place in the list of loaded files. `module` is
+# the library's name, or "" for the program itself.
+type Loaded:
+    source
+    module: text
+    program: list
+    checked
+    uses: dict
+
+# When loading stops, the report to show: set before stopping.
+var failure = nothing
+
+fn stop_with(report):
+    failure = report
+    stop(report)
+
+# The report for a mistake in `source`, then stop.
+fn fail_in(source, p):
+    stop_with(problems.report(p, source.filename, source.text))
+
+# ---- Paths ----
+
+fn file_name(path):
+    let parts = path.split("/")
+    return parts[-1]
+
+# The name without its folder and ending: app for code/app.rv.
+fn stem(path):
+    let name = file_name(path)
+    let dot = last_dot(name)
+    if dot == nothing or dot == 0:
+        return name
+    return name.slice(0, dot)
+
+fn last_dot(t):
+    var at = nothing
+    var i = 0
+    for c in t:
+        if c == ".":
+            at = i
+        i += 1
+    return at
+
+fn extension(path):
+    let name = file_name(path)
+    let dot = last_dot(name)
+    if dot == nothing or dot == 0:
+        return ""
+    return name.slice(dot + 1, name.length)
+
+fn with_extension(path, ext):
+    let name = file_name(path)
+    let dot = last_dot(name)
+    let folder_part = path.slice(0, path.length - name.length)
+    if dot == nothing or dot == 0:
+        return "{folder_part}{name}.{ext}"
+    return "{folder_part}{name.slice(0, dot)}.{ext}"
+
+fn is_rove_file(path) = ROVE_EXTENSIONS.contains(extension(path))
+
+fn is_file(path) = files.exists(path) and not files.is_folder(path)
+
+fn join_path(folder, name):
+    if folder == "" or folder == ".":
+        if folder == ".":
+            return "./{name}"
+        return name
+    if folder.ends_with("/"):
+        return folder + name
+    return "{folder}/{name}"
+
+# The Rove file called `name` in `folder`: name.rv, or name.rove.
+fn rove_file_in(folder, name):
+    for ext in ROVE_EXTENSIONS:
+        let path = join_path(folder, "{name}.{ext}")
+        if is_file(path):
+            return path
+    return nothing
+
+fn folder_of(path):
+    let name = file_name(path)
+    if name.length == path.length:
+        return "."
+    var folder = path.slice(0, path.length - name.length - 1)
+    if folder == "":
+        return "/"
+    return folder
+
+fn full_path(path):
+    let full = files.full_path(path)
+    if full == nothing:
+        return path
+    return full
+
+fn same_file(a, b):
+    let x = files.full_path(a)
+    let y = files.full_path(b)
+    return x != nothing and x == y
+
+# The folders from `folder` up to the top: /a/b, /a, /.
+fn ancestors(folder):
+    var out = [folder]
+    var here = folder
+    while here != "/" and here.contains("/"):
+        here = folder_of(here)
+        out.add(here)
+    return out
+
+# A short name for a library file in reports: relative to the program's
+# folder when it is inside it.
+fn shown_path(path, user):
+    let base = files.full_path(folder_of(user))
+    let full = full_path(path)
+    if base != nothing:
+        if full == base:
+            return ""
+        let prefix = base + "/"
+        if base == "/":
+            return full.slice(1, full.length)
+        if full.starts_with(prefix):
+            return full.slice(prefix.length, full.length)
+    return full
+
+fn rove_path_folders():
+    let value = system.env("ROVE_PATH")
+    if value == nothing:
+        return []
+    var out = []
+    for part in value.split(":"):
+        if part != "":
+            out.add(part)
+    return out
+
+# ---- Reading a file ----
+
+# A program's file, read. Stops with a report if it can't be.
+fn load_source(path):
+    # Every Rove file ends in .rv or .rove, so it's always clear which
+    # files are Rove.
+    if not is_rove_file(path):
+        var existing = nothing
+        for ext in ROVE_EXTENSIONS:
+            if existing == nothing and is_file(with_extension(path, ext)):
+                existing = with_extension(path, ext)
+        var fix = "rename it to {with_extension(path, "rv")}"
+        if existing != nothing:
+            fix = "did you mean {existing}?"
+        stop_with("Error: Rove files end in .rv or .rove, but this is \"{path}\".\n\n  Fix: {fix}")
+    if not is_file(path):
+        stop_with("Error: I can't find a file called \"{path}\".")
+    var text = files.read(path)
+    # Some editors start a file with an invisible byte-order mark.
+    if text.starts_with("\u{feff}"):
+        text = text.slice(1, text.length)
+    return Source(path, file_name(path), text)
+
+# ---- Loading everything ----
+
+var done = []
+# Libraries already loaded, by their full path, as their place in `done`.
+var by_path = {}
+# Files being loaded right now, as [name, full path].
+var loading = []
+
+# The program and every library it needs: libraries first, each after
+# the libraries it uses, and the program itself last.
+fn load_all(main):
+    done = []
+    by_path = {}
+    loading = []
+    failure = nothing
+    load(main, "")
+    return done
+
+# Read and lower a file's text, or stop with its report.
+fn read_program(source):
+    let tried = attempt(fn() = lower.lower(parser.read(source.text)))
+    match tried:
+        ok(program) => return program
+        err(why) => report_problem(source, why)
+
+fn report_problem(source, why):
+    if problems.latest == nothing:
+        stop(why)
+    fail_in(source, problems.latest)
+
+fn load(source, module):
+    let program = read_program(source)
+    loading.add([module, full_path(source.path)])
+
+    var imports = {}
+    var uses = {}
+    for stmt in program:
+        if kind(stmt) != "Use":
+            continue
+        let name = stmt.module
+        if imports.contains(name.text):
+            continue
+        let builtin = catalog.builtin_module(name.text)
+        let standard = STANDARD_LIBRARY.contains(name.text)
+        if builtin != nothing or standard:
+            let clash = rove_file_in(folder_of(source.path), name.text)
+            if clash != nothing and not same_file(clash, source.path):
+                let shown = file_name(clash)
+                fail_in(source, problems.with_fix(problems.problem("{name.text} is a library that comes with Rove, and there's also a file {shown} here, so I can't tell which one you mean.", name.span), "rename {shown}, like my_{shown}, and use it with: use my_{name.text}"))
+            if builtin != nothing:
+                imports[name.text] = checker.Import("builtin", builtin)
+                continue
+        var unit = 0
+        if standard:
+            unit = load_standard(name.text)
+        else:
+            unit = library(name, source)
+        let lib = done[unit]
+        imports[name.text] = checker.Import("rove", nothing, checker.interface(lib.program, unit, name.text))
+        uses[name.text] = unit
+
+    let tried = attempt(fn() = checker.check(program, imports))
+    var checked = nothing
+    match tried:
+        ok(result) => checked = result
+        err(why) => report_problem(source, why)
+    loading.pop()
+    done.add(Loaded(source, module, program, checked, uses))
+    let unit = done.length - 1
+    by_path[full_path(source.path)] = unit
+    return unit
+
+# Where the standard library written in Rove is.
+fn std_folder():
+    let given = system.env("ROVE_STD")
+    if given != nothing:
+        return given
+    for folder in ["library/std", "../library/std", "../../library/std"]:
+        if files.is_folder(folder):
+            return folder
+    return "library/std"
+
+# A standard library written in Rove. Its mistakes name it like
+# "cli.rv (standard library)".
+fn load_standard(name):
+    let path = "<standard library>/{name}.rv"
+    if by_path.contains(path):
+        return by_path[path]
+    let file = join_path(std_folder(), "{name}.rv")
+    let source = Source(path, "{name}.rv (standard library)", files.read(file))
+    return load(source, name)
+
+# The place in the list of the library `name`, loading it if needed.
+fn library(name, user):
+    let path = find_library(name.text, user.path)
+    if path == nothing:
+        var fix = "put {name.text}.rv next to your program, or add a package with: rove add {name.text}"
+        if is_known_package(name.text):
+            fix = "it's one of Rove's packages; add it to this project with: rove add {name.text}"
+        var p = problems.problem("I can't find a library called \"{name.text}\".", name.span)
+        let guess = problems.did_you_mean(name.text, nearby_names(user.path))
+        if guess != nothing:
+            p = problems.with_pointer(p, "did you mean \"{guess}\"?")
+        fail_in(user, problems.with_fix(p, fix))
+    let full = full_path(path)
+    if by_path.contains(full):
+        return by_path[full]
+    var at = nothing
+    var i = 0
+    while i < loading.length:
+        if at == nothing and loading[i][1] == full:
+            at = i
+        i += 1
+    if at != nothing:
+        var chain = []
+        var j = at
+        while j < loading.length:
+            chain.add(loading[j][0])
+            j += 1
+        chain.add(name.text)
+        var shown = join(chain) <with: " uses ">
+        if chain[0] == "":
+            shown = join(chain.slice(1, chain.length - 1)) <with: " uses "> + " uses your program"
+        fail_in(user, problems.with_fix(problems.problem("these libraries use each other in a circle: {shown}.", name.span), "move what both need into a third library that both can use."))
+    let found = load_source(path)
+    return load(Source(path, shown_path(path, user.path), found.text), name.text)
+
+fn is_known_package(name):
+    if PACKAGES.contains(name):
+        return true
+    let home = system.env("ROVE_HOME")
+    if home == nothing:
+        return false
+    let folder = join_path(home, "packages")
+    return files.is_folder(folder) and rove_file_in(join_path(folder, name), name) != nothing
+
+# Where the library `name` is, for a file at `user`, or nothing.
+fn find_library(name, user):
+    var folder = folder_of(user)
+    let next_to = rove_file_in(folder, name)
+    if next_to != nothing and not same_file(next_to, user):
+        return next_to
+    folder = full_path(folder)
+    # A package (a folder named like its .rv file) can use the packages
+    # next to it, as robot_sim uses robot.
+    if file_name(folder) == stem(user) and folder != "/":
+        let beside = rove_file_in(join_path(folder_of(folder), name), name)
+        if beside != nothing:
+            return beside
+    for dir in ancestors(folder):
+        let installed = rove_file_in(join_path(join_path(dir, "rove_packages"), name), name)
+        if installed != nothing:
+            return installed
+        if file_name(dir) == name:
+            let own = rove_file_in(dir, name)
+            if own != nothing:
+                return own
+    for dir in rove_path_folders():
+        var found = rove_file_in(dir, name)
+        if found == nothing:
+            found = rove_file_in(join_path(dir, name), name)
+        if found != nothing:
+            return found
+    return nothing
+
+# Every library name `use` could find from a file at `user`, for "did
+# you mean".
+fn nearby_names(user):
+    var names = map(catalog.MODULES, fn(m) = m.name)
+    let folder = full_path(folder_of(user))
+    names = names + stems_in(folder, user)
+    for dir in ancestors(folder):
+        let packages = join_path(dir, "rove_packages")
+        if files.is_folder(packages):
+            names = names + files.list(packages)
+    for dir in rove_path_folders():
+        names = names + stems_in(dir, user)
+    return names
+
+fn stems_in(folder, user):
+    var out = []
+    if not files.is_folder(folder):
+        return out
+    for name in files.list(folder):
+        let path = join_path(folder, name)
+        if is_rove_file(path) and is_file(path) and not same_file(path, user):
+            out.add(stem(path))
+    return out

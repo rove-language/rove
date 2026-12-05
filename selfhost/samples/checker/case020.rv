@@ -1,0 +1,2 @@
+let total = 42
+print("Total: " + total)

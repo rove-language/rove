@@ -1,0 +1,1 @@
+print(attempt(fn() = stop("no")))

@@ -1,0 +1,4 @@
+fn greet() <style: a | b>:
+    print(1)
+greet()
+sort([1])

@@ -1,0 +1,5 @@
+var d = {"a": 1}
+d["b"] = 2
+print(d.get("c", 0), d.keys(), d.length)
+for k in d:
+    print(k)

@@ -15,8 +15,8 @@ agree.
 | 1a. tokens | text to tokens | `reader/src/lexer.rs` | `rove-read --tokens` gives the same output | done |
 | 1b. parser | tokens to a syntax tree | `reader/src/parser/`, `show.rs` | `rove-read` prints the same tree | done |
 | 1c. sections | named sections become functions | `reader/src/lower.rs` | `rove-read --lowered` prints the same tree | done |
-| 2. checker | finds mistakes before running | `checker/`, `tools/src/load.rs` | `rove check` gives the same messages | next |
-| 3. C output | tree to C, with the same runtime | `translator/` | every example prints its `.out` | |
+| 2. checker | finds mistakes before running | `checker/`, `tools/src/load.rs` | `rove check` gives the same messages | done |
+| 3. C output | tree to C, with the same runtime | `translator/` | every example prints its `.out` | next |
 | 4. bootstrapping | the compiler compiles itself | | building it twice gives the same C | |
 
 ## The files
@@ -29,9 +29,12 @@ agree.
 | `show.rv` | prints a tree back out as fully bracketed Rove |
 | `lower.rv` | turns named sections into functions |
 | `catalog.rv` | every built-in, its settings and the methods on values; made from `library/src/catalog.rs` by `library/examples/catalog_rv.rs`, never by hand |
+| `checker.rv` | finds mistakes in a tree before it runs: unknown names, wrong settings, `let` values changed, calls with the wrong arguments, and the rest of what `rove check` reports |
+| `load.rv` | reads a file and every module it uses, in order, and checks each one; finds libraries the way `rove` does |
 | `read.rv` | the `read` program, the Rove twin of `rove-read` |
+| `check.rv` | the `check` program, the Rove twin of `rove check` |
 | `compare.rv` | runs both readers on many files and lists any that differ |
-| `samples/` | small programs, most with a mistake in them, to compare the error reports: `tokens/` for the tokenizer, `parser/` for the parser, `lower/` for sections (taken from the Rust parser's tests, plus one for every other message) |
+| `samples/` | small programs, most with a mistake in them, to compare the error reports: `tokens/` for the tokenizer, `parser/` for the parser, `lower/` for sections, `checker/` for the checker (taken from the Rust parser's and checker's tests, plus one for every other message) |
 
 ## Trying it
 
@@ -44,6 +47,8 @@ target/selfhost-read examples/match.rv
 target/selfhost-read --tokens examples/hello.rv
 target/release/rove run selfhost/compare.rv examples selfhost
 target/release/rove run selfhost/compare.rv --tokens examples selfhost
+target/release/rove build selfhost/check.rv -o target/selfhost-check
+target/release/rove run selfhost/compare.rv --check examples selfhost
 target/release/rove test selfhost/show.rv
 ```
 
@@ -69,3 +74,11 @@ the fix is clear.
 - **Reading text by position is slow.** `line[i]` counts characters from
   the start every time, so the tokenizer turns each line into a list of
   characters first. (Noted.)
+- **The order a folder lists its files in.** The Rust compiler took the
+  disk's order when suggesting a module name, so two equally close
+  names could give different suggestions on different computers.
+  `files.list` sorts by name. **Fixed** in the Rust compiler, which now
+  sorts too. Found because the two compilers disagreed.
+- **Sections inside tests.** The Rust compiler crashed on a named
+  section written inside a `test` block. **Fixed** in both, found while
+  comparing the checkers.

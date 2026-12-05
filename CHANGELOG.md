@@ -8,7 +8,8 @@ change the language.
 
 ### Added
 - `selfhost/`: the start of a Rove compiler written in Rove. Its tokenizer
-  and parser read every Rove file exactly like the Rust ones.
+  and parser read every Rove file exactly like the Rust ones, and its
+  checker finds the same mistakes as `rove check`, word for word.
 - `files.full_path(path)`: the full path of a file or folder, with links
   followed, or `nothing` if it isn't there.
 - Programs for web browsers: `rove build app.rv --web` makes a folder for

@@ -1,0 +1,3 @@
+type Box:
+    things: dict
+print(Box(things: {}).things.length)

@@ -1,0 +1,3 @@
+fn f():
+    let v = 5?
+    return v

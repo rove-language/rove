@@ -1,0 +1,1993 @@
+# The checker: looks over a whole program before any of it runs.
+#
+# The Rove version of the checker/ folder: lib.rs, statements.rs,
+# expressions.rs, calls.rs, records.rs, tags.rs, scope.rs, types.rs and
+# info.rs. It finds the same first mistake, with the same message.
+#
+# It catches the mistakes that can be caught without running anything:
+#
+# - names that don't exist ("did you mean ...?"),
+# - changing something made with `let`,
+# - settings tags with an unknown setting or a misspelled choice,
+# - calls with the wrong number of values,
+# - type mistakes it can be sure of, like adding text and a number,
+# - `return`, `break` and `continue` in the wrong place.
+#
+# The checker never guesses. When it can't be sure (a value whose kind
+# depends on what happens while running), it lets the program through
+# and the check happens while running instead.
+#
+# Along the way it notes which function each call and `using` line
+# refers to, in a Checked record, so the later stages don't have to work
+# that out again.
+
+use problems
+use tokens
+use parser
+use show
+use catalog
+
+# ---- Kinds of value ----
+#
+# The checker only knows a value's kind when it is certain. A kind is
+# text: "unknown", "number", "text", "bool", "nothing", "list", "dict",
+# "function", or for a record made from a `type` in this file,
+# "record|LINE:COL|Name" (where the type's name is written, and the name).
+
+fn known(ty) = ty != "unknown"
+
+# The kind of a value that could be either `a` or `b`.
+fn join_ty(a, b):
+    if a == b:
+        return a
+    return "unknown"
+
+fn record_ty(k, name) = "record|{k}|{name}"
+
+fn is_record(ty) = ty.starts_with("record|")
+
+fn record_key(ty) = ty.split("|")[1]
+
+# How a kind is talked about: "I can't add text and a number."
+fn shown(ty):
+    if is_record(ty):
+        return described(ty.split("|")[2])
+    match ty:
+        "unknown" => return "a value"
+        "number" => return "a number"
+        "text" => return "text"
+        "bool" => return "a true/false value"
+        "nothing" => return "nothing"
+        "list" => return "a list"
+        "dict" => return "a dictionary"
+        _ => return "a function"
+
+# "a Player", or "an Apple".
+fn described(name):
+    var i = 0
+    while i < name.length and not tokens.is_letter(name[i]):
+        i += 1
+    let vowel = i < name.length and "AEIOUaeiou".contains(name[i])
+    let parts = name.split(".")
+    let last = parts[-1]
+    if vowel:
+        return "an {last}"
+    return "a {last}"
+
+# ---- What the checker learns ----
+
+# A place in the file, as a key: "LINE:COL".
+fn key(at) = "{at.line}:{at.col}"
+
+# Which function a call or a `using` line refers to. `kind` is one of:
+#   "builtin"      a built-in; `builtin` is its catalog entry
+#   "user"         a function written in this file; `key` is where its name is
+#   "module"       a function at the top of a library written in Rove:
+#                  `unit` is the library's place in the list of files, `name` its name
+#   "type"         making a value of a `type` in this file; `key` as for "user"
+#   "module_type"  making a value of a type from a library; `unit` and `name`
+#   "c"            a C function from a `c fn` line; `key` as for "user"
+type Callee:
+    kind: text
+    builtin = nothing
+    key = nothing
+    unit = nothing
+    name = nothing
+
+# A `c fn` line: the C function's name, the name Rove calls it by, each
+# value's [name, C type], and the C type it gives back (nothing for void).
+type CFnInfo:
+    name: text
+    rove_name: text
+    params: list
+    returns
+    cpp: bool
+
+# A `use c` line: a header to include and libraries to link.
+type CUse:
+    header
+    links: list
+    cpp: bool
+
+type FieldInfo:
+    name: text
+    # number, text, bool, list, function, any, a type's name, or nothing.
+    kind
+    has_default: bool
+
+type TypeInfo:
+    name: text
+    fields: list
+
+# A setting as the later stages need it, whoever declared it. `kind` is
+# "choice", "count" (a whole number, 0 or more), "number", "text" or
+# "function". `default` is Rove code, or nothing.
+type SettingInfo:
+    name: text
+    kind: text
+    choices: list
+    default
+
+# A function written in Rove.
+type FnInfo:
+    name: text
+    params: list
+    required: number
+    settings: list
+
+# Everything the checker found out, for the stages after it. The keys
+# are places, as key() makes them.
+type Checked:
+    # Every call whose function the checker could pin down, by where it is.
+    calls: dict
+    # What each `using` line refers to; nothing means `using text`.
+    usings: dict
+    # Every function written in Rove, by where its name is.
+    functions: dict
+    # Functions from libraries written in Rove, by "UNIT NAME".
+    imported: dict
+    types: dict
+    imported_types: dict
+    # The type each Player(...) case in a match is about, by where the case is.
+    patterns: dict
+    c_functions: dict
+    c_uses: list
+
+# A library a file can `use`: one that comes with Rove ("builtin", with
+# its catalog entry in `module`), or one written in Rove ("rove", with
+# what it offers in `offers`).
+type Import:
+    kind: text
+    module = nothing
+    offers = nothing
+
+# What a library written in Rove offers: everything at the top of its
+# file. Function names are shown as `robot_sim.follow`.
+type ModuleInterface:
+    unit: number
+    functions: dict
+    values: list
+    types: dict
+
+fn setting_from_builtin(spec):
+    match spec.kind:
+        "choice" => return SettingInfo(spec.name, "choice", spec.choices, spec.default)
+        "number" => return SettingInfo(spec.name, "count", [], spec.default)
+        "text" => return SettingInfo(spec.name, "text", [], spec.default)
+        _ => return SettingInfo(spec.name, "function", [], spec.default)
+
+fn setting_from_declared(d):
+    match d.of:
+        "choice" => return SettingInfo(d.name.text, "choice", map(d.choices, fn(c) = c.text), d.default.text)
+        "number" => return SettingInfo(d.name.text, "number", [], number_text(d.default))
+        # Quoted, like a built-in's text default.
+        _ => return SettingInfo(d.name.text, "text", [], "\"{d.default}\"")
+
+# A number default written out plainly, like 8000 or -1.5.
+fn number_text(e):
+    match kind(e):
+        "Whole" => return "{e.value}"
+        "Decimal" => return tokens.rust_decimal(e.written)
+        _ => return "-" + number_text(e.operand)
+
+fn fn_info(f):
+    var required = 0
+    for p in f.params:
+        if p.default == nothing:
+            required += 1
+    return FnInfo(f.name.text, map(f.params, fn(p) = p.name.text), required, map(f.settings, setting_from_declared))
+
+fn type_info_of(decl):
+    let fields = map(decl.fields, fn(f) = FieldInfo(f.name.text, kind_text(f.kind), f.default != nothing))
+    return TypeInfo(decl.name.text, fields)
+
+fn kind_text(label):
+    if label == nothing:
+        return nothing
+    return label.text
+
+fn field_of(info, name):
+    for f in info.fields:
+        if f.name == name:
+            return f
+    return nothing
+
+# For a `cpp fn` method like Motor.spin: [class, method], or nothing.
+fn cpp_method(f):
+    if not f.cpp:
+        return nothing
+    let at = last_index(f.name.text, ".")
+    if at == nothing:
+        return nothing
+    return [f.name.text.slice(0, at), f.name.text.slice(at + 1, f.name.text.length)]
+
+fn last_index(t, part):
+    var at = nothing
+    var i = 0
+    while i + part.length <= t.length:
+        if t.slice(i, i + part.length) == part:
+            at = i
+        i += 1
+    return at
+
+# The text after the last `::`.
+fn after_colons(t):
+    let parts = t.split("::")
+    return parts[-1]
+
+# The name Rove code calls a C function by. `as` gives one; otherwise
+# it's the C name, and for C++ the last part of it: geo::area is area,
+# and a method like Motor.spin is motor_spin.
+fn c_rove_name(f):
+    if f.rove_name != nothing:
+        return f.rove_name
+    if not f.cpp:
+        return f.name
+    let last = after_colons(f.name.text)
+    let dot = last.find(".")
+    if dot == nothing:
+        return parser.Label(last, f.name.span)
+    return parser.Label(last.slice(0, dot).lower() + "_" + last.slice(dot + 1, last.length), f.name.span)
+
+fn c_fn_info(f):
+    var params = map(f.params, fn(pair) = [pair[0].text, pair[1].text])
+    var returns = nothing
+    if f.returns != nothing:
+        returns = f.returns.text
+    let method = cpp_method(f)
+    if method != nothing:
+        if method[1] == "new":
+            # Making an object gives back a pointer to it.
+            returns = "pointer"
+        else:
+            # A method is called on an object, which comes first.
+            params = [[after_colons(method[0]).lower(), "pointer"]] + params
+    return CFnInfo(f.name.text, c_rove_name(f).text, params, returns, f.cpp)
+
+# What a checked library offers to the files that use it.
+fn interface(statements, unit, module):
+    var functions = {}
+    var values = []
+    var types = {}
+    for stmt in statements:
+        match kind(stmt):
+            "Function" =>
+                let info = fn_info(stmt)
+                functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings)
+            "Let" => values.add(stmt.name.text)
+            "TypeDecl" =>
+                let info = type_info_of(stmt)
+                types[stmt.name.text] = TypeInfo("{module}.{stmt.name.text}", info.fields)
+            _ => nothing
+    return ModuleInterface(unit, functions, values, types)
+
+# ---- The names a piece of code can see: one dictionary per block ----
+
+# `made_with` is "let", "var" (also a parameter or a loop's variable),
+# "fn", "settings" (inside a function that declares some), "module" (a
+# library from `use`), "type" or "cfn" (a `c fn` line).
+type Entry:
+    made_with: text
+    ty: text
+    # For functions: where the function's name is written.
+    function = nothing
+    # For `settings`: the function they belong to.
+    settings_of = nothing
+    # For a `let` holding a function with no name: [required, total].
+    arity = nothing
+    # For a `let` made from a list written out in full that mixes values
+    # that can't be put in order together, like [1, "a"].
+    mixed_list: bool = false
+    # For a `type`: where its name is written.
+    type_key = nothing
+
+fn value_entry(made_with, ty) = Entry(made_with, ty)
+
+var scopes = []
+
+fn push_scope():
+    scopes.add({})
+
+fn pop_scope():
+    scopes.pop()
+
+fn scope_define(name, entry):
+    scopes[-1][name] = entry
+
+fn depth() = scopes.length
+
+fn defined_here(name) = scopes.length > 0 and scopes[-1].contains(name)
+
+fn find(name):
+    var i = scopes.length - 1
+    while i >= 0:
+        if scopes[i].contains(name):
+            return scopes[i][name]
+        i -= 1
+    return nothing
+
+# The names of every type in sight, sorted.
+fn type_names():
+    var out = []
+    for block in scopes:
+        for name in block.keys():
+            if block[name].type_key != nothing:
+                out.add(name)
+    return sort(out)
+
+fn without_repeats(sorted):
+    var out = []
+    for name in sorted:
+        if out.length == 0 or out[-1] != name:
+            out.add(name)
+    return out
+
+fn function_names():
+    var out = []
+    for block in scopes:
+        for name in block.keys():
+            if block[name].function != nothing:
+                out.add(name)
+    return without_repeats(sort(out))
+
+# Every name in sight, for "did you mean". Sorted so the suggestion
+# doesn't depend on the order they were made in.
+fn all_names():
+    var out = []
+    for block in scopes:
+        for name in block.keys():
+            out.add(name)
+    return without_repeats(sort(out))
+
+# ---- The checker's state ----
+
+let FIELD_KINDS = ["number", "text", "bool", "list", "dict", "function", "any"]
+
+var imports = {}
+# The line each library's `use` is on.
+var use_lines = {}
+# Names that get a whole new value somewhere with a plain =. A `var` with
+# one of these names could hold anything, so its kind is unknown.
+var reassigned = {}
+var in_function = false
+var loop_depth = 0
+var in_section = false
+var in_test = false
+var test_names = {}
+
+var calls = {}
+var usings = {}
+var functions = {}
+var imported = {}
+var types = {}
+var imported_types = {}
+var patterns = {}
+var c_functions = {}
+var c_uses = []
+
+fn error(message, at) = problems.problem(message, at)
+
+fn fail(p):
+    problems.fail(p)
+
+fn fail_at(message, at):
+    problems.fail(problems.problem(message, at))
+
+fn fail_with_fix(message, at, fix):
+    problems.fail(problems.with_fix(problems.problem(message, at), fix))
+
+fn with_guess(p, guess, before, after):
+    if guess == nothing:
+        return p
+    return problems.with_pointer(p, "did you mean {before}{guess}{after}?")
+
+# Check a whole program (already lowered), which may `use` the libraries
+# in `given`. Gives back a Checked record, or stops at the first mistake.
+fn check(statements, given):
+    imports = given
+    use_lines = {}
+    scopes = []
+    reassigned = {}
+    in_function = false
+    loop_depth = 0
+    in_section = false
+    in_test = false
+    test_names = {}
+    calls = {}
+    usings = {}
+    functions = {}
+    imported = {}
+    types = {}
+    imported_types = {}
+    patterns = {}
+    c_functions = {}
+    c_uses = []
+    collect_reassigned(statements, reassigned)
+    uses_come_first(statements)
+    block(statements, [])
+    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses)
+
+fn collect_reassigned(statements, names):
+    for stmt in statements:
+        match kind(stmt):
+            "Assign" =>
+                if kind(stmt.target) == "Var" and stmt.op == "=":
+                    names[stmt.target.name] = true
+            "If" =>
+                collect_reassigned(stmt.body, names)
+                if stmt.else_body != nothing:
+                    collect_reassigned(stmt.else_body, names)
+            "For" | "While" | "Test" | "Function" => collect_reassigned(stmt.body, names)
+            "Match" =>
+                for arm in stmt.arms:
+                    collect_reassigned(arm.body, names)
+            "Using" =>
+                if stmt.body != nothing:
+                    collect_reassigned(stmt.body, names)
+            _ => nothing
+
+# Where the name at the bottom of xs[0][1] is written.
+fn root_span(e):
+    let k = kind(e)
+    if k == "Index" or k == "Field":
+        return root_span(e.target)
+    return e.span
+
+# `use` lines go before any other code, so a library's own top-level code
+# never runs in the middle of the file.
+fn uses_come_first(statements):
+    var code = nothing
+    for stmt in statements:
+        let k = kind(stmt)
+        if k == "UseC" or k == "CFunction":
+            continue
+        if k == "Use":
+            if code != nothing:
+                fail_with_fix("use goes at the top of the file, before any other code (like line {code}).", stmt.span, "move it to the top: use {stmt.module.text}")
+        else if code == nothing:
+            code = stmt.span.line
+
+# The values written out in a case, as text to compare (so 1 and 1.0 are
+# the same), with where each is: a list of [text, span].
+fn literal_values(p):
+    if kind(p) == "PEither":
+        var out = []
+        for option in p.options:
+            out = out + literal_values(option)
+        return out
+    if kind(p) != "PValue":
+        return []
+    let value = p.value
+    var text = ""
+    match kind(value):
+        "Whole" => text = "{value.value}"
+        "Decimal" => text = tokens.rust_plain(value.written)
+        "Unary" =>
+            let operand = value.operand
+            if kind(operand) == "Whole":
+                text = "-{operand.value}"
+                if operand.value == 0:
+                    text = "-0"
+            else if kind(operand) == "Decimal":
+                text = "-" + tokens.rust_plain(operand.written)
+            else:
+                return []
+        _ => text = show.show_expr(value)
+    let k = kind(value)
+    if k != "Text" and k != "Bool" and k != "NothingValue":
+        while text.ends_with(".0"):
+            text = text.slice(0, text.length - 2)
+    return [[text, p.span]]
+
+# The number a case's value stands for, like -5 for `-5`, or nothing.
+fn number_value(e):
+    match kind(e):
+        "Whole" | "Decimal" => return e.value
+        "Unary" =>
+            if e.op != "-":
+                return nothing
+            let inner = number_value(e.operand)
+            if inner == nothing:
+                return nothing
+            return 0 - inner
+        _ => return nothing
+
+# A list that's certain to mix values with no order between them, like
+# [1, "a"]: written out in full, or a `let` made from one.
+fn is_mixed_list(e):
+    if kind(e) == "Var":
+        let entry = find(e.name)
+        return entry != nothing and entry.mixed_list
+    if kind(e) != "ListValue":
+        return false
+    var seen = nothing
+    for item in e.items:
+        var ty = ""
+        match kind(item):
+            "Whole" | "Decimal" => ty = "number"
+            "Text" | "TextWithSlots" => ty = "text"
+            "Bool" => ty = "bool"
+            "NothingValue" => ty = "nothing"
+            "ListValue" => ty = "list"
+            _ => return false
+        if (ty == "bool" or ty == "nothing") and e.items.length > 1:
+            return true
+        if seen != nothing and seen != ty:
+            return true
+        seen = ty
+    return false
+
+fn lambda_arity(params):
+    var required = 0
+    for p in params:
+        if p.default == nothing:
+            required += 1
+    return [required, params.length]
+
+# Sure kind mistakes in calls to the built-in libraries, like files.read(5).
+fn module_arg_types(module, name, arg_types, args):
+    var wanted = []
+    if module == "math":
+        wanted = ["number", "number", "number"]
+    else if module == "files":
+        if ["write", "append", "copy", "move"].contains(name):
+            wanted = ["text", "text"]
+        else if name == "wait_for_change":
+            wanted = ["unknown", "number"]
+        else:
+            wanted = ["text"]
+    else if module == "time":
+        wanted = ["number"]
+    else if module == "system":
+        match name:
+            "run" => wanted = ["unknown", "dict"]
+            "run_all" => wanted = ["list", "number"]
+            "env" => wanted = ["text"]
+            "exit" => wanted = ["number"]
+            _ => wanted = []
+    else if module == "random":
+        if name == "pick" or name == "shuffle":
+            wanted = ["list"]
+        else if name == "token":
+            wanted = ["number"]
+        else:
+            wanted = ["number", "number"]
+    else if module == "json":
+        if name == "parse":
+            wanted = ["text"]
+    else if module == "net":
+        match name:
+            "listen" => wanted = ["text", "number"]
+            "connect" => wanted = ["text", "number", "number"]
+            "send" | "send_file" => wanted = ["number", "text"]
+            "ready" => wanted = ["list", "number"]
+            _ => wanted = ["number", "number"]
+    var i = 0
+    while i < arg_types.length and i < args.length and i < wanted.length:
+        let ty = arg_types[i]
+        let want = wanted[i]
+        if known(ty) and known(want) and ty != want:
+            let p = error("{module}.{name} needs {shown(want)} here, but this is {shown(ty)}.", args[i].span)
+            if want == "text":
+                fail(problems.with_fix(p, "turn it into text first with text(...)"))
+            fail(p)
+        i += 1
+
+# Words C keeps for itself, which can't be a C function's name.
+let C_KEYWORDS = ["auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "_Bool", "_Complex", "_Imaginary", "bool", "true", "false", "main", "exit", "abort", "NULL"]
+
+# A `c fn` line's names: the C name must be a real C function's, and the
+# name Rove calls it by mustn't hide one of Rove's own.
+fn c_function_name(f):
+    let name = f.name
+    if C_KEYWORDS.contains(name.text) or name.text.starts_with("rv_") or name.text.starts_with("RV"):
+        fail_with_fix("\"{name.text}\" can't be the name of a C function to call from Rove.", name.span, "use the name of the C function you want, as its header spells it.")
+    let rove_name = c_rove_name(f)
+    if catalog.builtin(rove_name.text) != nothing:
+        let p = error("{rove_name.text} is already one of Rove's own functions.", rove_name.span)
+        if f.rove_name == nothing:
+            fail(problems.with_fix(p, "give the C one another name to call it by in Rove, with as:\n    c fn {name.text}(...) -> ... as c_{name.text}"))
+        fail(p)
+
+# A `cpp fn` line: its file says which C++ header it's in, and making and
+# freeing objects have fixed shapes.
+fn cpp_function(f, statements):
+    var has_header = false
+    for s in statements:
+        if kind(s) == "UseC" and s.header != nothing and s.cpp:
+            has_header = true
+    if not has_header:
+        fail_with_fix("a cpp fn line needs the C++ header it's declared in.", f.name.span, "name the header at the top of the file, like:\n    use cpp \"motor.hpp\"")
+    for part in f.name.text.replace(":", ".").split("."):
+        if part != "" and C_KEYWORDS.contains(part) and part != "delete":
+            fail_at("\"{part}\" can't be part of a C++ name to call.", f.name.span)
+    let method = cpp_method(f)
+    if method == nothing:
+        return
+    if method[1] == "new":
+        if f.returns != nothing and f.returns.text != "pointer":
+            fail_with_fix("making a C++ object gives back a pointer to it.", f.returns.span, "leave out the -> part, or write -> pointer")
+    else if method[1] == "delete":
+        if f.params.length > 0 or f.returns != nothing:
+            fail_with_fix("freeing a C++ object takes only the object, and gives back nothing.", f.name.span, "write it as: cpp fn {f.name.text}()")
+
+# The kind of Rove value each C type takes.
+fn c_type_wants(c_type):
+    match c_type:
+        "text" => return "text"
+        "bool" => return "bool"
+        "pointer" => return "unknown"
+        _ => return "number"
+
+# `use c "header.h" <link: name>`: only at the top of a file, and `link`
+# is its only setting.
+fn use_c(at, header, settings, cpp):
+    if in_function or depth() > 1:
+        fail_at("use c goes at the top level of the file.", at)
+    if header != nothing:
+        let bad = header.trim() == "" or header.contains("\"") or header.contains("<") or header.contains(">") or header.contains("\n")
+        if bad:
+            fail_at("use c needs the header's file name, like use c \"math.h\".", at)
+    var links = []
+    for setting in settings:
+        if setting.name.text != "link":
+            var p = problems.with_fix(error("use c doesn't have a setting called \"{setting.name.text}\".", setting.name.span), "its one setting is link, the C library to link with, like <link: m>.")
+            if problems.did_you_mean(setting.name.text, ["link"]) != nothing:
+                p = problems.with_pointer(p, "did you mean \"link\"?")
+            fail(p)
+        var library = ""
+        let v = setting.value
+        match kind(v):
+            "Word" => library = v.word
+            "Var" => library = v.name
+            "Text" => library = v.value
+            _ => library = ""
+        var fine = library != "" and not library.starts_with("-")
+        for c in library:
+            let plain = (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9")
+            if not plain and not "_.+-".contains(c):
+                fine = false
+        if not fine:
+            fail_at("link takes a C library's name, like <link: m> or <link: \"pigpio\">.", v.span)
+        links.add(library)
+    if header == nothing and links.length == 0:
+        fail_with_fix("use c needs a header, a library to link, or both.", at, "like this:\n    use c \"math.h\" <link: m>")
+    c_uses.add(CUse(header, links, cpp))
+
+# A call to a `c fn`: the right number of values, and no value of a kind
+# its C type can't take. Gives back what the call gives back.
+fn c_call_types(info, name_span, args, arg_types):
+    if args.length != info.params.length:
+        let names = map(info.params, fn(pair) = pair[0])
+        fail_at("{info.rove_name} needs {names.length} value(s) ({join(names) <with: ", ">}), but got {args.length}.", name_span)
+    var i = 0
+    while i < args.length:
+        let param = info.params[i][0]
+        let c_type = info.params[i][1]
+        let ty = arg_types[i]
+        let wanted = c_type_wants(c_type)
+        var wrong = false
+        if c_type == "pointer":
+            wrong = ["number", "text", "bool", "list", "dict", "function"].contains(ty) or is_record(ty)
+        else:
+            wrong = known(ty) and ty != wanted
+        if wrong:
+            var needs = shown(wanted)
+            if c_type == "pointer":
+                needs = "a C pointer"
+            fail_at("{param} in {info.rove_name} is a C {c_type}, so it needs {needs}, but this is {shown(ty)}.", args[i].span)
+        i += 1
+    if info.returns == nothing:
+        return "nothing"
+    if info.returns == "text" or info.returns == "pointer":
+        return "unknown"    # can be nothing
+    return c_type_wants(info.returns)
+
+fn wrong_count(name, required, total, got, at):
+    var wanted = "{total}"
+    if required != total:
+        wanted = "{required} to {total}"
+    return error("{name} needs {values(wanted, total)}, but got {got}.", problems.span(at.line, at.col, name.length))
+
+# The most values any function can take, standing in for "no limit".
+let NO_LIMIT = 1000000000
+
+# How many values a function value takes, when that's certain:
+# [required, total], or nothing.
+fn arity_of(e):
+    let k = kind(e)
+    if k == "Lambda":
+        return lambda_arity(e.params)
+    if k != "Var" and k != "Word":
+        return nothing
+    var name = ""
+    if k == "Var":
+        name = e.name
+    else:
+        name = e.word
+    let entry = find(name)
+    if entry != nothing:
+        if entry.function != nothing and functions.contains(entry.function):
+            let f = functions[entry.function]
+            return [f.required, f.params.length]
+        return entry.arity
+    let b = catalog.builtin(name)
+    if b == nothing:
+        return nothing
+    var most = catalog.max_args(b)
+    if most == nothing:
+        most = NO_LIMIT
+    return [catalog.required_args(b), most]
+
+# Functions handed to filter, map and <by: ...> get one value each time.
+fn takes_one_item(func, why):
+    let arity = arity_of(func)
+    if arity == nothing:
+        return
+    let required = arity[0]
+    let total = arity[1]
+    if required > 1 or total < 1:
+        var needs = "none"
+        if required > 1:
+            needs = "{required} values"
+        fail_with_fix("{why}, but this function needs {needs}.", func.span, "give it exactly one parameter, like fn(x) = x * 2")
+
+fn op_of(op):
+    if op == "=":
+        return nothing
+    return op.slice(0, 1)
+
+# Names people bring along from Python, JavaScript or C, with what Rove
+# writes instead, or nothing. `called`: the name is used like a function.
+fn word_from_other_languages(name, called):
+    if called and ["len", "length", "size", "count", "lenght", "lengh"].contains(name):
+        return "Rove asks a list, text or dictionary for its length, like: items.length"
+    if called and name == "range":
+        return "Rove makes a range with three dots, and it includes both ends: for i in 0...2 counts 0, 1 and 2."
+    if ["None", "null", "nil", "undefined", "NULL", "Nil"].contains(name):
+        return "Rove calls the empty value nothing, like: let found = nothing"
+    if name == "True" or name == "TRUE":
+        return "Rove writes true in small letters."
+    if name == "False" or name == "FALSE":
+        return "Rove writes false in small letters."
+    if called and ["str", "String", "string", "toString"].contains(name):
+        return "text(value) turns any value into text."
+    if called and ["int", "float", "parseInt", "parseFloat", "Number", "atoi"].contains(name):
+        return "number(\"42\") turns text into a number."
+    if ["println", "printf", "puts", "echo", "console", "printLn"].contains(name):
+        return "Rove shows values with print(...), like: print(\"hi\")"
+    if called and ["raw_input", "readline", "readLine", "scanf", "prompt"].contains(name):
+        return "Rove asks for a line with input(...), like: let name = input(\"Name? \")"
+    return nothing
+
+# "1 value", "2 values" or "1 to 3 values". `last` is the biggest number
+# in `wanted`, which decides between value and values.
+fn values(wanted, last):
+    if last == 1:
+        return "{wanted} value"
+    return "{wanted} values"
+
+# What other languages call some of Rove's actions on lists, text and
+# dictionaries, or nothing.
+fn method_from_other_languages(name):
+    if ["push", "append", "push_back"].contains(name):
+        return "add"
+    if ["indexOf", "index", "index_of"].contains(name):
+        return "find"
+    if ["includes", "has", "has_key", "containsKey"].contains(name):
+        return "contains"
+    if name == "strip" or name == "trimmed":
+        return "trim"
+    if ["toUpperCase", "to_upper", "toUpper"].contains(name):
+        return "upper"
+    if ["toLowerCase", "to_lower", "toLower"].contains(name):
+        return "lower"
+    if name == "startsWith":
+        return "starts_with"
+    if name == "endsWith":
+        return "ends_with"
+    if name == "substring" or name == "substr":
+        return "slice"
+    if name == "replaceAll" or name == "replace_all":
+        return "replace"
+    return nothing
+
+# ---- What a callee is ----
+
+# The function written in Rove that a "user" or "module" callee is.
+fn function_of(callee):
+    if callee.kind == "user":
+        return functions[callee.key]
+    return imported["{callee.unit} {callee.name}"]
+
+# The type a call makes, if it makes one.
+fn type_info(callee):
+    if callee.kind == "type":
+        return types.get(callee.key, nothing)
+    if callee.kind == "module_type":
+        return imported_types.get("{callee.unit} {callee.name}", nothing)
+    return nothing
+
+fn settings_of(callee):
+    match callee.kind:
+        "builtin" => return map(callee.builtin.settings, setting_from_builtin)
+        "type" | "module_type" | "c" => return []
+        _ => return function_of(callee).settings
+
+fn name_of(callee):
+    match callee.kind:
+        "builtin" => return callee.builtin.name
+        "type" | "module_type" => return type_info(callee).name
+        "c" => return c_functions[callee.key].rove_name
+        _ => return function_of(callee).name
+
+fn format_settings() = map(catalog.FORMAT_SETTINGS, setting_from_builtin)
+
+# ---- Statements ----
+
+# Check a block in a new scope. `first` lists [name, Entry] pairs to
+# define before it, like a loop's variable.
+fn block(statements, first):
+    push_scope()
+    for pair in first:
+        scope_define(pair[0], pair[1])
+    block_in_scope(statements)
+    pop_scope()
+
+fn block_in_scope(statements):
+    # Functions can be called above where they're written, so define them
+    # all first. Their bodies are checked at the end of the block, when
+    # every name the block makes is known.
+    for stmt in statements:
+        if kind(stmt) == "TypeDecl":
+            if in_function or depth() > 1:
+                fail_at("type goes at the top level of the file, not inside a block.", stmt.span)
+            let k = key(stmt.name.span)
+            define(stmt.name, Entry("type", "unknown", nothing, nothing, nothing, false, k))
+            types[k] = type_info_of(stmt)
+    for stmt in statements:
+        if kind(stmt) == "CFunction":
+            if in_function or depth() > 1:
+                fail_at("c fn goes at the top level of the file, not inside a block.", stmt.span)
+            c_function_name(stmt)
+            if stmt.cpp:
+                cpp_function(stmt, statements)
+            let rove_name = c_rove_name(stmt)
+            let k = key(rove_name.span)
+            define(rove_name, Entry("cfn", "function", k))
+            c_functions[k] = c_fn_info(stmt)
+    var later = []
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            let k = key(stmt.name.span)
+            if catalog.builtin(stmt.name.text) != nothing:
+                fail_with_fix("\"{stmt.name.text}\" is one of Rove's built-in functions, so a function can't take its name.", stmt.name.span, "pick a different name, like my_{stmt.name.text}")
+            define(stmt.name, Entry("fn", "function", k))
+            functions[k] = fn_info(stmt)
+            later.add(stmt)
+    for stmt in statements:
+        statement(stmt)
+    for f in later:
+        function_body(f)
+
+fn define(name, entry):
+    if depth() == 1 and use_lines.contains(name.text):
+        let line = use_lines[name.text]
+        if entry.made_with == "module":
+            fail_with_fix("{name.text} is already used, on line {line}.", name.span, "one use line for each library is enough.")
+        fail_with_fix("\"{name.text}\" is already the name of the library used on line {line}.", name.span, "pick a different name.")
+    if defined_here(name.text) and entry.made_with == "module":
+        fail_with_fix("this file already has something called \"{name.text}\", so a library can't use that name.", name.span, "rename the one in this file.")
+    if defined_here(name.text):
+        let existing = find(name.text)
+        if existing.type_key != nothing:
+            let line = existing.type_key.split(":")[0]
+            fail_with_fix("\"{name.text}\" is already a type, on line {line}.", name.span, "pick a different name.")
+        fail_with_fix("there is already something called \"{name.text}\" here.", name.span, "to change it, write {name.text} = ... (without let or var),\nor pick a different name.")
+    scope_define(name.text, entry)
+
+fn statement(stmt):
+    match kind(stmt):
+        "Let" =>
+            var ty = expr(stmt.value)
+            if stmt.can_change and reassigned.contains(stmt.name.text):
+                ty = "unknown"
+            if stmt.can_change:
+                define(stmt.name, value_entry("var", ty))
+            else:
+                var arity = nothing
+                if kind(stmt.value) == "Lambda":
+                    arity = lambda_arity(stmt.value.params)
+                define(stmt.name, Entry("let", ty, nothing, nothing, arity, is_mixed_list(stmt.value)))
+        "Assign" => assign(stmt.target, stmt.op, stmt.value)
+        "If" =>
+            expr(stmt.condition)
+            block(stmt.body, [])
+            if stmt.else_body != nothing:
+                block(stmt.else_body, [])
+        "For" =>
+            let items_ty = expr(stmt.items)
+            var item_ty = "unknown"
+            if kind(stmt.items) == "Range":
+                item_ty = "number"
+            else if items_ty == "text":
+                item_ty = "text"
+            else if ["number", "bool", "nothing", "function"].contains(items_ty):
+                fail_at("for can only walk through a list, a range, text or a dictionary, not {shown(items_ty)}.", stmt.items.span)
+            if reassigned.contains(stmt.name.text):
+                item_ty = "unknown"
+            loop_depth += 1
+            block(stmt.body, [[stmt.name.text, value_entry("var", item_ty)]])
+            loop_depth -= 1
+        "While" =>
+            expr(stmt.condition)
+            loop_depth += 1
+            block(stmt.body, [])
+            loop_depth -= 1
+        "Match" => match_statement(stmt.subject, stmt.arms)
+        "Test" =>
+            if in_test:
+                fail_at("a test can't go inside another test.", stmt.span)
+            if test_names.contains(stmt.name):
+                let line = test_names[stmt.name]
+                fail_with_fix("there is already a test called \"{stmt.name}\", on line {line}.", stmt.span, "give each test its own name, so rove test can find it.")
+            test_names[stmt.name] = stmt.span.line
+            if in_function and not in_section:
+                fail_with_fix("a test goes at the top level of the file or inside a named section, not inside a function.", stmt.span, "move it out of the function, under it.")
+            let saved = [in_test, loop_depth]
+            in_test = true
+            loop_depth = 0
+            block(stmt.body, [])
+            in_test = saved[0]
+            loop_depth = saved[1]
+        "Expect" =>
+            if not in_test:
+                fail_with_fix("expect goes inside a test.", stmt.span, "like this:\n    test \"adding works\":\n        expect add(2, 3) == 5")
+            let ty = expr(stmt.condition)
+            if ty != "unknown" and ty != "bool":
+                fail_with_fix("expect needs true or false, but this is {shown(ty)}.", stmt.condition.span, "compare it with something, like expect x == 5")
+        "TypeDecl" => type_statement(stmt)
+        "UseC" => use_c(stmt.span, stmt.header, stmt.settings, stmt.cpp)
+        "Return" =>
+            if in_test:
+                fail_with_fix("return can't be used inside a test.", stmt.span, "a test ends by itself at its last line.")
+            if not in_function:
+                fail_at("return can only be used inside a function.", stmt.span)
+            if stmt.value != nothing:
+                expr(stmt.value)
+        "Break" =>
+            if loop_depth == 0:
+                fail_at("break can only be used inside a loop.", stmt.span)
+        "Continue" =>
+            if loop_depth == 0:
+                fail_at("continue can only be used inside a loop.", stmt.span)
+        "Using" =>
+            let callee = using_target(stmt.feature)
+            if callee != nothing:
+                check_tag(name_of(callee), settings_of(callee), stmt.settings)
+            else:
+                check_tag("text formatting", format_settings(), stmt.settings)
+            usings[key(stmt.span)] = callee
+            if stmt.body != nothing:
+                block(stmt.body, [])
+        "Use" =>
+            let module = stmt.module
+            if in_function or depth() > 1:
+                fail_with_fix("use goes at the top of the file, not inside a block.", stmt.span, "move it to the top: use {module.text}")
+            if not imports.contains(module.text):
+                fail_at("I can't find a library called \"{module.text}\".", module.span)
+            define(module, value_entry("module", "unknown"))
+            use_lines[module.text] = module.span.line
+        "ExprStmt" =>
+            expr(stmt.expr)
+            sort_in_place(stmt.expr)
+        "Section" => stop("sections are lowered to functions first")
+        _ => nothing    # functions and c fn lines were dealt with above
+
+fn is_module(name):
+    let entry = find(name)
+    return entry != nothing and entry.made_with == "module"
+
+# Everything a library offers, for "did you mean".
+fn module_names(module):
+    let i = imports[module]
+    if i.kind == "builtin":
+        return map(i.module.functions, fn(f) = f.name) + map(i.module.constants, fn(c) = c[0])
+    return i.offers.functions.keys() + i.offers.values + i.offers.types.keys()
+
+fn not_in_module(module, name):
+    let names = sort(module_names(module))
+    let p = error("{module} doesn't have anything called \"{name.text}\".", name.span)
+    let guess = problems.did_you_mean(name.text, names)
+    if guess != nothing:
+        return problems.with_pointer(p, "did you mean \"{guess}\"?")
+    return problems.with_fix(p, "what {module} has: {join(names) <with: ", ">}")
+
+# The function `module.name`, for a call.
+fn module_function(module, name):
+    let i = imports[module]
+    if i.kind == "builtin":
+        let b = catalog.module_function(i.module, name.text)
+        if b != nothing:
+            return Callee("builtin", b)
+        if catalog.module_constant(i.module, name.text) != nothing:
+            fail_at("{module}.{name.text} is a number, not a function, so it can't be called.", name.span)
+        fail(not_in_module(module, name))
+    let offers = i.offers
+    if offers.functions.contains(name.text):
+        imported["{offers.unit} {name.text}"] = offers.functions[name.text]
+        return Callee("module", nothing, nothing, offers.unit, name.text)
+    if offers.values.contains(name.text):
+        fail_with_fix("{module}.{name.text} is a value, not a function you can call by name.", name.span, "if it holds a function, keep it in a name first: let f = {module}.{name.text}")
+    fail(not_in_module(module, name))
+
+# `module.name` used as a value.
+fn module_value(module, name):
+    let i = imports[module]
+    if i.kind == "builtin":
+        if catalog.module_function(i.module, name.text) != nothing:
+            return "function"
+        if catalog.module_constant(i.module, name.text) != nothing:
+            return "number"
+        fail(not_in_module(module, name))
+    let offers = i.offers
+    if offers.types.contains(name.text):
+        fail_at("{module}.{name.text} is a type. To make one, call it, like {module}.{name.text}(...).", name.span)
+    if offers.functions.contains(name.text):
+        return "function"
+    if offers.values.contains(name.text):
+        return "unknown"
+    fail(not_in_module(module, name))
+
+# What `using NAME` refers to. `using text` means the settings for values
+# shown inside { }, and gives back nothing.
+fn using_target(feature):
+    let entry = find(feature.text)
+    if entry != nothing:
+        if entry.function != nothing:
+            return Callee("user", nothing, entry.function)
+        fail_with_fix("\"{feature.text}\" isn't a function, so it has no settings to use.", feature.span, "using works with functions, like: using sort <order: high_first>")
+    if feature.text == "text":
+        return nothing
+    let b = catalog.builtin(feature.text)
+    if b != nothing:
+        return Callee("builtin", b)
+    var names = function_names()
+    for b in catalog.BUILTINS:
+        if b.settings.length > 0:
+            names.add(b.name)
+    names.add("text")
+    let p = problems.with_fix(error("I don't know a function called \"{feature.text}\".", feature.span), "using works with functions that have settings, like: using sort <order: high_first>")
+    fail(with_guess(p, problems.did_you_mean(feature.text, names), "\"", "\""))
+
+fn function_body(f):
+    let saved = [in_function, loop_depth, in_section, in_test]
+    in_function = true
+    loop_depth = 0
+    in_section = f.name.text.starts_with("<")
+    # A section runs where it's written, so one inside a test is part of
+    # that test and can use expect.
+    in_test = in_section and in_test
+    push_scope()
+    function_in_scope(f)
+    pop_scope()
+    in_function = saved[0]
+    loop_depth = saved[1]
+    in_section = saved[2]
+    in_test = saved[3]
+
+fn function_in_scope(f):
+    params(f.params)
+    if f.settings.length > 0:
+        scope_define("settings", Entry("settings", "unknown", nothing, key(f.name.span)))
+    var mine = {}
+    collect_reassigned(f.body, mine)
+    var wider = {}
+    for name in reassigned.keys():
+        wider[name] = true
+    for name in mine.keys():
+        wider[name] = true
+    let saved = reassigned
+    reassigned = wider
+    block_in_scope(f.body)
+    reassigned = saved
+
+fn match_statement(subject, arms):
+    let subject_ty = expr(subject)
+    # The line of a case above that fits everything, and the values cases
+    # above already fit, as [text, line].
+    var catch_all = nothing
+    var seen = []
+    for arm in arms:
+        let p = arm.pattern
+        if catch_all != nothing:
+            fail_with_fix("this case can never be reached: the case on line {catch_all} above fits everything.", p.span, "move this case above it, or remove it.")
+        check_pattern(p, subject_ty)
+        let names = parser.pattern_names(p)
+        var i = 0
+        while i < names.length:
+            var j = 0
+            while j < i:
+                if names[j].text == names[i].text:
+                    fail_with_fix("{names[i].text} is used twice in this case.", names[i].span, "give each part its own name, or use _ for a part you don't need.")
+                j += 1
+            i += 1
+        if kind(p) == "PBind" and arm.guard == nothing and find(p.name.text) != nothing:
+            let n = p.name.text
+            fail_with_fix("\"{n}\" already means something here, but a name on its own as a case fits everything and makes a new {n}.", p.name.span, "to compare with it, write:  n if n == {n} => ...")
+        for value in literal_values(p):
+            for before in seen:
+                if before[0] == value[0]:
+                    fail_at("{value[0]} is already a case, on line {before[1]}, so this one is never used.", value[1])
+            if arm.guard == nothing:
+                seen.add([value[0], value[1].line])
+        if arm.guard == nothing and (kind(p) == "PAnything" or kind(p) == "PBind"):
+            catch_all = p.span.line
+        # true and false together cover every true/false value.
+        if subject_ty == "bool":
+            var has_true = false
+            var has_false = false
+            for before in seen:
+                if before[0] == "true":
+                    has_true = true
+                if before[0] == "false":
+                    has_false = true
+            if has_true and has_false:
+                catch_all = p.span.line
+        push_scope()
+        for name in names:
+            define(name, value_entry("var", "unknown"))
+        if arm.guard != nothing:
+            expr(arm.guard)
+        block_in_scope(arm.body)
+        pop_scope()
+
+fn case_kind(e):
+    match kind(e):
+        "Whole" | "Decimal" | "Unary" => return "number"
+        "Text" => return "text"
+        "Bool" => return "bool"
+        _ => return "nothing"
+
+# A case that can never fit the value being matched is a mistake, and so
+# is one that names a type or field that doesn't exist.
+fn check_pattern(p, subject):
+    var ty = ""
+    match kind(p):
+        "PValue" => ty = case_kind(p.value)
+        "PRange" =>
+            if case_kind(p.start) != "number" or case_kind(p.end) != "number":
+                fail_at("a range in a case only works with numbers, like 1...5.", p.span)
+            let a = number_value(p.start)
+            let b = number_value(p.end)
+            if a != nothing and b != nothing and a > b:
+                fail_with_fix("a range in a case goes from the low number to the high one, so this one fits nothing.", p.span, "write it low to high:  {show.show_expr(p.end)}...{show.show_expr(p.start)}")
+            ty = "number"
+        "PList" =>
+            for item in p.items:
+                check_pattern(item, "unknown")
+            ty = "list"
+        "PRecord" =>
+            let tn = p.type_name.text
+            if p.module == nothing and (tn == "ok" or tn == "err") and find(tn) == nothing:
+                # A result: ok(value) or err(message), holding one thing.
+                if p.fields.length != 1:
+                    fail_at("{tn}(...) holds one value, like {tn}(x).", p.span)
+                check_pattern(p.fields[0][1], "unknown")
+                return
+            let callee = type_named(p.module, p.type_name)
+            let info = type_info(callee)
+            patterns[key(p.span)] = callee
+            for pair in p.fields:
+                let declared = field_of(info, pair[0].text)
+                if declared == nothing:
+                    fail(no_such_field(info, pair[0]))
+                check_pattern(pair[1], kind_ty(declared.kind))
+            if callee.kind != "type":
+                return
+            ty = record_ty(callee.key, info.name)
+        "PEither" =>
+            for option in p.options:
+                check_pattern(option, subject)
+            return
+        _ => return
+    if subject == "unknown" or ty == subject:
+        return
+    fail_at("this case can never fit: the value being matched is {shown(subject)}, but this is {shown(ty)}.", p.span)
+
+# ---- Expressions ----
+
+fn expr(e):
+    match kind(e):
+        "Whole" | "Decimal" => return "number"
+        "Text" => return "text"
+        "TextWithSlots" =>
+            for part in e.parts:
+                if kind(part) == "Slot":
+                    let ty = expr(part.expr)
+                    check_tag("text formatting", format_settings(), part.format)
+                    if known(ty) and ty != "number":
+                        for s in part.format:
+                            if s.name.text == "digits":
+                                fail_at("<digits: ...> only works on numbers, but this is {shown(ty)}.", part.expr.span)
+            return "text"
+        "Bool" => return "bool"
+        "NothingValue" => return "nothing"
+        "Var" => return name_ty(e.name, e.span)
+        "Word" => fail_at("\"{e.word}\" only makes sense as a setting's choice.", e.span)
+        "ListValue" =>
+            for item in e.items:
+                expr(item)
+            return "list"
+        "DictValue" =>
+            var written = []
+            for pair in e.entries:
+                let k = pair[0]
+                if kind(k) == "Text" or kind(k) == "Whole" or kind(k) == "Bool":
+                    let text_of_key = show.show_expr(k)
+                    if written.contains(text_of_key):
+                        fail_with_fix("the key {text_of_key} is written twice in this dictionary.", k.span, "keep one of them: a key holds only one value.")
+                    written.add(text_of_key)
+                let key_ty = expr(k)
+                dict_key_type(key_ty, k.span)
+                expr(pair[1])
+            return "dict"
+        "Unary" =>
+            let ty = expr(e.operand)
+            if e.op == "not":
+                return "bool"
+            if known(ty) and ty != "number":
+                fail_at("I can't make {shown(ty)} negative.", e.span)
+            return "number"
+        "Binary" =>
+            let left = expr(e.left)
+            let right = expr(e.right)
+            return binary_types(e.op, left, right, e.span, e.right)
+        "Range" =>
+            for side in [e.start, e.end]:
+                let ty = expr(side)
+                if known(ty) and ty != "number":
+                    fail_at("a range like 1...5 needs whole numbers, but got {shown(ty)}.", e.span)
+                if kind(side) == "Decimal" and not whole_written(side.written):
+                    fail_at("a range like 1...5 needs whole numbers, but got {tokens.rust_plain(side.written)}.", side.span)
+            return "list"
+        "Call" => return call(e, e.func, e.args, nothing)
+        "Tagged" =>
+            let inner = e.expr
+            if kind(inner) == "Call":
+                return call(inner, inner.func, inner.args, [e.settings, e.span])
+            fail_with_fix("a settings tag needs to come right after a function call.", e.span, "put it on a call, like sort(x) <order: high_first>,\nor on a value inside text, like \"\{x <digits: 1>\}\".")
+        "Index" =>
+            let target_ty = expr(e.target)
+            let index_ty = expr(e.index)
+            index_types(target_ty, index_ty, e.span)
+            if target_ty == "text":
+                return "text"
+            return "unknown"
+        "Field" => return field(e.target, e.name)
+        "Try" =>
+            let ty = expr(e.inner)
+            if known(ty) and ty != "nothing":
+                fail_at("? passes an err(...) or nothing up to the caller, but this is always {shown(ty)}, so ? does nothing here.", e.span)
+            return "unknown"
+        "NamedArg" => fail_at("only a type's fields can be given by name, like Player({e.name.text}: ...).", e.name.span)
+        "Lambda" =>
+            let saved = [in_function, loop_depth]
+            in_function = true
+            loop_depth = 0
+            push_scope()
+            params(e.params)
+            expr(e.body)
+            pop_scope()
+            in_function = saved[0]
+            loop_depth = saved[1]
+            return "function"
+        _ => stop("the checker doesn't know {kind(e)}")
+
+# Is this decimal, as written, a whole number, like 3.0?
+fn whole_written(written):
+    let parts = written.split(".")
+    if parts.length < 2:
+        return true
+    for c in parts[1]:
+        if c != "0":
+            return false
+    return true
+
+fn name_ty(name, at):
+    let entry = find(name)
+    if entry != nothing:
+        match entry.made_with:
+            "module" => fail_at("{name} is a library. Use something from it, like {name}.something.", at)
+            "settings" => fail_at("settings holds this function's settings. Use one of them, like settings.style.", at)
+            "type" => fail_at("{name} is a type. To make one, call it, like {name}(...).", at)
+            "cfn" => fail_with_fix("{name} is a C function, so it can only be called, like {name}(...).", at, "to pass it around, wrap it in a Rove function:\n    fn my_{name}(x) = {name}(x)")
+            _ => return entry.ty
+    if catalog.builtin(name) != nothing:
+        return "function"
+    fail(unknown_name(name, at, false))
+
+# `called`: the name is used like a function, as in name(...).
+fn unknown_name(name, at, called):
+    let names = all_names()
+    if name.starts_with("<"):
+        var sections = []
+        for n in names:
+            if n.starts_with("<"):
+                sections.add(n)
+        let p = error("I don't know a section called {name} here.", at)
+        let guess = problems.did_you_mean(name, sections)
+        if guess != nothing:
+            return problems.with_pointer(p, "did you mean {guess}?")
+        return problems.with_fix(p, "name a part of the program first, like:\n    {name}:\n        ...\nA section can be used in the block it's in, and the blocks inside that.")
+    let p = error("I don't know anything called \"{name}\".", at)
+    let fix = word_from_other_languages(name, called)
+    if fix != nothing:
+        return problems.with_fix(p, fix)
+    let options = names + map(catalog.BUILTINS, fn(b) = b.name)
+    let guess = problems.did_you_mean(name, options)
+    if guess != nothing:
+        return problems.with_pointer(p, "did you mean \"{guess}\"?")
+    if called:
+        return problems.with_fix(p, "make the function first, like:\n    fn {name}(...):")
+    return problems.with_fix(p, "create it first, like: let {name} = ...")
+
+fn field(target, name):
+    if kind(target) == "Var":
+        let target_name = target.name
+        if is_module(target_name):
+            return module_value(target_name, name)
+        let entry = find(target_name)
+        if entry != nothing and entry.made_with == "settings" and entry.settings_of != nothing:
+            let f = functions[entry.settings_of]
+            for s in f.settings:
+                if s.name == name.text:
+                    # Choice words are read as text.
+                    if s.kind == "choice" or s.kind == "text":
+                        return "text"
+                    if s.kind == "number" or s.kind == "count":
+                        return "number"
+                    return "function"
+            let names = map(f.settings, fn(s) = s.name)
+            let p = problems.with_fix(error("{f.name} doesn't have a setting called \"{name.text}\".", name.span), "the settings {f.name} has are: {join(names) <with: ", ">}")
+            fail(with_guess(p, problems.did_you_mean(name.text, names), "\"", "\""))
+    let ty = expr(target)
+    if is_record(ty):
+        let info = types[record_key(ty)]
+        let declared = field_of(info, name.text)
+        if declared == nothing:
+            fail(no_such_field(info, name))
+        return kind_ty(declared.kind)
+    if name.text == "length" and ["list", "text", "dict", "unknown"].contains(ty):
+        return "number"
+    # Any value the checker can't pin down might be made from a type with
+    # this field.
+    if ty == "unknown" and any_type_has_field(name.text):
+        return "unknown"
+    let p = error("{shown(ty)} doesn't have anything called \".{name.text}\".", name.span)
+    if ["len", "size", "count"].contains(name.text):
+        fail(problems.with_fix(p, "lists, text and dictionaries have .length"))
+    if ty == "dict":
+        fail(problems.with_fix(p, "to get the value stored under a key, use [ ], like: d[\"{name.text}\"]"))
+    fail(with_guess(p, problems.did_you_mean(name.text, ["length"]), "\".", "\""))
+
+fn index_types(target, index, at):
+    if target == "dict":
+        dict_key_type(index, at)
+        return
+    if known(target) and target != "list" and target != "text":
+        fail_at("only lists, text and dictionaries can be looked into with [ ], but this is {shown(target)}.", at)
+    if known(target) and known(index) and index != "number":
+        fail_at("a position in [ ] must be a whole number, not {shown(index)}.", at)
+
+# A dictionary's keys are text, numbers, true/false or nothing: values
+# that can't change, so a key always finds its way back.
+fn dict_key_type(key_ty, at):
+    if ["list", "dict", "function"].contains(key_ty) or is_record(key_ty):
+        fail_with_fix("a dictionary's key can't be {shown(key_ty)}.", at, "use text or a number as the key, like \{\"Mia\": 12\}")
+
+# The kind of `left op right`, or a mistake if it can't work.
+fn binary_types(op, left, right, at, right_expr):
+    let op_span = problems.span(at.line, at.col, op.length)
+    let both_known = known(left) and known(right)
+    if op == "+":
+        if not both_known:
+            if left == right:
+                return left
+            return "unknown"
+        if left == right and ["number", "text", "list"].contains(left):
+            return left
+        let message = "I can't add {shown(left)} and {shown(right)}."
+        if left == "text" or right == "text":
+            fail_with_fix(message, problems.span(at.line, at.col, 1), "put the value inside the text with curly braces, like \"Total: \{total\}\"")
+        fail_at(message, op_span)
+    if ["-", "*", "/", "%"].contains(op):
+        let bad_left = known(left) and left != "number"
+        let bad_right = known(right) and right != "number"
+        if bad_left or bad_right:
+            var words = "find the remainder of"
+            if op == "-":
+                words = "subtract"
+            else if op == "*":
+                words = "multiply"
+            else if op == "/":
+                words = "divide"
+            fail_at("I can only {words} numbers, but got {shown(left)} and {shown(right)}.", op_span)
+        var zero = false
+        if kind(right_expr) == "Whole":
+            zero = right_expr.value == 0
+        else if kind(right_expr) == "Decimal":
+            zero = right_expr.value == 0
+        if (op == "/" or op == "%") and zero:
+            fail_at("I can't divide by zero.", op_span)
+        return "number"
+    if op == "==" or op == "!=":
+        return "bool"
+    if ["<", "<=", ">", ">="].contains(op):
+        let comparable = ["number", "text", "list", "unknown"]
+        if not comparable.contains(left) or not comparable.contains(right) or (both_known and left != right):
+            fail_at("I can't compare {shown(left)} with {shown(right)} using {op}.", op_span)
+        return "bool"
+    return join_ty(left, right)
+
+# ---- Calls ----
+
+# A call, with the settings tag after it if there is one: `tag` is
+# [settings, where the tag is], or nothing.
+fn call(c, func, args, tag):
+    var arg_types = []
+    for arg in args:
+        if kind(arg) == "NamedArg":
+            arg_types.add(expr(arg.value))
+        else:
+            arg_types.add(expr(arg))
+
+    # Making a value of a type, like Player(name: "Zed") or geo.Point(1, 2)
+    var type_call = nothing
+    if kind(func) == "Var":
+        let entry = find(func.name)
+        if entry != nothing and entry.type_key != nothing:
+            type_call = Callee("type", nothing, entry.type_key)
+    else if kind(func) == "Field" and kind(func.target) == "Var":
+        let module = func.target.name
+        if is_module(module):
+            let i = imports[module]
+            if i.kind == "rove" and i.offers.types.contains(func.name.text):
+                type_call = type_named(parser.Label(module, func.target.span), func.name)
+    if type_call != nothing:
+        var name_span = func.span
+        if kind(func) == "Field":
+            name_span = func.name.span
+        return construct(c, type_call, name_span, args, arg_types, tag)
+    for arg in args:
+        if kind(arg) == "NamedArg":
+            fail_with_fix("only a type's fields can be given by name, but this isn't making a type, so {arg.name.text} can't be named.", arg.name.span, "give the values in order, without names.")
+
+    # A function from a library, like math.sqrt(2) or robot_sim.follow(path)
+    if kind(func) == "Field" and kind(func.target) == "Var" and is_module(func.target.name):
+        let module = func.target.name
+        let name = func.name
+        let callee = module_function(module, name)
+        let name_span = problems.span(name.span.line, name.span.col, name.text.length)
+        return finish_call(c, callee, "{module}.{name.text}", name_span, args, arg_types, tag)
+
+    # A method, like scores.add(5) or name.upper()
+    if kind(func) == "Field":
+        let target = func.target
+        let name = func.name
+        let target_ty = expr(target)
+        if catalog.CHANGING_METHODS.contains(name.text) and ["list", "dict", "unknown"].contains(target_ty):
+            let locked_name = locked(target)
+            if locked_name != nothing:
+                var what = "it can't change"
+                if name.text == "add":
+                    what = "nothing can be added to it"
+                fail_with_fix("\"{locked_name}\" was made with let, so {what}.", target.span, "if it needs to change, make it with var instead of let:\n    var {locked_name} = ...")
+        if tag != nothing:
+            fail_with_fix(".{name.text}() doesn't have any settings.", tag[1], "remove this tag.")
+        # A function kept in a field, like button.on_click(3)
+        if is_record(target_ty):
+            let info = types[record_key(target_ty)]
+            if field_of(info, name.text) == nothing:
+                fail(no_such_field(info, name))
+            return "unknown"
+        var is_method = false
+        for m in catalog.LIST_METHODS + catalog.TEXT_METHODS + catalog.DICT_METHODS:
+            if m.name == name.text:
+                is_method = true
+        if target_ty == "unknown" and not is_method and any_type_has_field(name.text):
+            return "unknown"
+        return method(target_ty, name, args.length)
+
+    if kind(func) != "Var":
+        if tag != nothing:
+            fail_with_fix("I can only check a settings tag on a function called by its name.", tag[1], "give the function a name with fn, then call it by that name.")
+        let ty = expr(func)
+        if known(ty) and ty != "function":
+            fail_at("this is {shown(ty)}, not a function, so it can't be called.", func.span)
+        return "unknown"
+
+    let name = func.name
+    let entry = find(name)
+    var callee = nothing
+    if entry != nothing and entry.made_with == "cfn" and entry.function != nothing:
+        callee = Callee("c", nothing, entry.function)
+    else if entry != nothing and entry.function != nothing:
+        callee = Callee("user", nothing, entry.function)
+    else if entry != nothing:
+        if known(entry.ty) and entry.ty != "function":
+            fail_at("\"{name}\" is {shown(entry.ty)}, not a function, so it can't be called.", func.span)
+        if entry.arity != nothing:
+            let required = entry.arity[0]
+            let total = entry.arity[1]
+            if args.length < required or args.length > total:
+                fail(wrong_count(name, required, total, args.length, func.span))
+        if tag != nothing:
+            fail_with_fix("I can't tell which function \"{name}\" holds before the program runs, so I can't check this tag.", tag[1], "call the function by the name it was made with.")
+        return "unknown"
+    else:
+        let b = catalog.builtin(name)
+        if b == nothing:
+            fail(unknown_name(name, func.span, true))
+        callee = Callee("builtin", b)
+    let name_span = problems.span(func.span.line, func.span.col, name.length)
+    return finish_call(c, callee, name, name_span, args, arg_types, tag)
+
+# The checks every call to a known function gets: the number of values,
+# sure kind mistakes, and its settings tag.
+fn finish_call(c, callee, name, name_span, args, arg_types, tag):
+    calls[key(c.span)] = callee
+    var returns = "unknown"
+    if callee.kind == "builtin":
+        let b = callee.builtin
+        let required = catalog.required_args(b)
+        var most = catalog.max_args(b)
+        if most == nothing:
+            most = NO_LIMIT
+        if args.length < required or args.length > most:
+            fail_with_fix("{name} needs {values("{required}", required)} ({catalog.param_names(b)}), but got {args.length}.", name_span, "see what it takes with: rove settings {name}")
+        if b.module != nothing:
+            module_arg_types(b.module, b.name, arg_types, args)
+        else:
+            builtin_arg_types(b.name, arg_types, args, name_span)
+        match b.returns:
+            "nothing" => returns = "nothing"
+            "number" => returns = "number"
+            "text" => returns = "text"
+            "bool" => returns = "bool"
+            "list" | "same_list" => returns = "list"
+            "dict" => returns = "dict"
+            _ => returns = "unknown"
+    else if callee.kind == "c":
+        if tag != nothing:
+            fail_with_fix("{name} is a C function, so it doesn't have settings.", tag[1], "remove this tag.")
+        returns = c_call_types(c_functions[callee.key], name_span, args, arg_types)
+    else:
+        let f = function_of(callee)
+        let total = f.params.length
+        if args.length < f.required or args.length > total:
+            var wanted = "{total}"
+            if f.required != total:
+                wanted = "{f.required} to {total}"
+            fail_at("{name} needs {values(wanted, total)} ({join(f.params) <with: ", ">}), but got {args.length}.", name_span)
+        returns = "unknown"
+    if tag != nothing:
+        check_tag(name, settings_of(callee), tag[0])
+    return returns
+
+# Catch the argument mistakes we can be sure of, like sum("hello").
+fn builtin_arg_types(name, arg_types, args, name_span):
+    if args.length > 0 and ["sort", "min", "max"].contains(name) and is_mixed_list(args[0]):
+        var message = "{name} can't compare the items in this list, because they are different kinds of values."
+        if name == "sort":
+            message = "I can't sort this list, because it mixes kinds of values (like text and numbers)."
+        fail_at(message, problems.span(name_span.line, name_span.col, name.length))
+    let needs_list = ["sort", "average", "sum", "min", "max", "filter", "map", "take", "join"]
+    if arg_types.length > 0 and args.length > 0:
+        let first = arg_types[0]
+        if needs_list.contains(name) and known(first) and first != "list":
+            fail_at("{name} needs a list, but got {shown(first)}.", args[0].span)
+        if name == "round" and known(first) and first != "number":
+            fail_at("round needs a number, but got {shown(first)}.", args[0].span)
+    if arg_types.length > 1 and args.length > 1:
+        let second = arg_types[1]
+        let arg = args[1]
+        if name == "filter" or name == "map":
+            takes_one_item(arg, "{name} gives the function one item at a time")
+            if known(second) and second != "function":
+                fail_with_fix("{name} needs a function to run on each item, but got {shown(second)}.", arg.span, "like: {name}(items, fn(x) = x * 2)")
+        if name == "take" and known(second) and second != "number":
+            fail_at("take needs a count that is 0 or more, but got {shown(second)}.", arg.span)
+
+fn method(target, name, arg_count):
+    var methods = []
+    match target:
+        "list" => methods = catalog.LIST_METHODS
+        "text" => methods = catalog.TEXT_METHODS
+        "dict" => methods = catalog.DICT_METHODS
+        "unknown" => methods = catalog.LIST_METHODS + catalog.TEXT_METHODS + catalog.DICT_METHODS
+        _ => methods = []
+    var found = nothing
+    for m in methods:
+        if found == nothing and m.name == name.text:
+            found = m
+    let method_names = map(methods, fn(m) = m.name)
+    if found == nothing:
+        let p = error("{shown(target)} doesn't have an action called \".{name.text}()\".", name.span)
+        if name.text == "length":
+            fail(problems.with_fix(p, "length is a value, not an action: write .length, without ()"))
+        var guess = method_from_other_languages(name.text)
+        if guess != nothing and not method_names.contains(guess):
+            guess = nothing
+        if guess == nothing:
+            guess = problems.did_you_mean(name.text, method_names)
+        fail(with_guess(p, guess, "\".", "()\""))
+    if arg_count != found.args:
+        fail_at(".{name.text}() needs {values("{found.args}", found.args)}, but got {arg_count}.", name.span)
+    # On an unknown value, .slice() could be a list's or text's: the
+    # result is only known when both would give back the same kind.
+    for m in methods:
+        if m.name == name.text and m.returns != found.returns:
+            return "unknown"
+    match found.returns:
+        "nothing" => return "nothing"
+        "text" => return "text"
+        "bool" => return "bool"
+        "list" => return "list"
+        "dict" => return "dict"
+        _ => return "unknown"
+
+# ---- Types and records ----
+
+# The type called `name` (or `module.name`).
+fn type_named(module, name):
+    if module != nothing:
+        if not is_module(module.text):
+            fail_with_fix("there's no library called \"{module.text}\" here.", module.span, "bring it in at the top of the file:  use {module.text}")
+        let i = imports[module.text]
+        if i.kind == "rove" and i.offers.types.contains(name.text):
+            let unit = i.offers.unit
+            imported_types["{unit} {name.text}"] = i.offers.types[name.text]
+            return Callee("module_type", nothing, nothing, unit, name.text)
+        fail(not_in_module(module.text, name))
+    let entry = find(name.text)
+    if entry != nothing and entry.type_key != nothing:
+        return Callee("type", nothing, entry.type_key)
+    let p = error("I don't know a type called \"{name.text}\".", name.span)
+    let guess = problems.did_you_mean(name.text, type_names())
+    if guess != nothing:
+        fail(problems.with_pointer(p, "did you mean \"{guess}\"?"))
+    fail(problems.with_fix(p, "make it first, like:\n    type {name.text}:\n        name: text"))
+
+# Does any type this file can see have a field called `name`?
+fn any_type_has_field(name):
+    for k in types.keys():
+        if field_of(types[k], name) != nothing:
+            return true
+    for module in imports.keys():
+        let i = imports[module]
+        if i.kind == "rove":
+            for t in i.offers.types.keys():
+                if field_of(i.offers.types[t], name) != nothing:
+                    return true
+    return false
+
+fn no_such_field(info, field):
+    let names = map(info.fields, fn(f) = f.name)
+    let p = error("{info.name} doesn't have a field called \"{field.text}\".", field.span)
+    let guess = problems.did_you_mean(field.text, names)
+    if guess != nothing:
+        return problems.with_pointer(p, "did you mean \"{guess}\"?")
+    return problems.with_fix(p, "the fields of {info.name} are: {join(names) <with: ", ">}")
+
+# The kind a field of this declared kind holds, as far as the checker knows.
+fn kind_ty(declared):
+    if declared == nothing:
+        return "unknown"
+    if ["number", "text", "bool", "list", "dict", "function"].contains(declared):
+        return declared
+    let entry = find(declared)
+    if entry != nothing and entry.type_key != nothing:
+        return record_ty(entry.type_key, declared)
+    return "unknown"
+
+# A value of kind `got` can surely not go in a field of kind `want`.
+# `nothing` fits a field that holds a type, so a Node's `next` can end.
+fn kind_clash(want, got) = known(want) and known(got) and want != got and not (is_record(want) and got == "nothing")
+
+# The fields of a `type` line: their kinds must exist, and defaults are
+# checked like any value.
+fn type_statement(decl):
+    # A default can use the fields above it, like `height = width`.
+    push_scope()
+    type_fields(decl)
+    pop_scope()
+
+fn type_fields(decl):
+    for f in decl.fields:
+        if f.kind != nothing:
+            let entry = find(f.kind.text)
+            let is_type = entry != nothing and entry.type_key != nothing
+            if not FIELD_KINDS.contains(f.kind.text) and not is_type:
+                let options = FIELD_KINDS + type_names()
+                let p = error("I don't know the kind \"{f.kind.text}\".", f.kind.span)
+                let guess = problems.did_you_mean(f.kind.text, options)
+                if guess != nothing:
+                    fail(problems.with_pointer(p, "did you mean \"{guess}\"?"))
+                fail(problems.with_fix(p, "a field can hold: {join(FIELD_KINDS) <with: ", ">}, or a type"))
+        let declared = kind_text(f.kind)
+        if f.default != nothing:
+            let ty = expr(f.default)
+            let want = kind_ty(declared)
+            if kind_clash(want, ty):
+                fail_at("{f.name.text} should be {shown(want)}, but its default is {shown(ty)}.", f.default.span)
+        define(f.name, value_entry("var", kind_ty(declared)))
+
+# Player(name: "Zed"): every field is given or has a default, no field is
+# given twice, and values are the right kind when that's sure.
+fn construct(c, callee, name_span, args, arg_types, tag):
+    let info = type_info(callee)
+    if tag != nothing:
+        fail_with_fix("making {described(info.name)} doesn't have any settings.", tag[1], "remove this tag.")
+    var given = map(info.fields, fn(f) = nothing)
+    var i = 0
+    while i < args.length:
+        let arg = args[i]
+        var index = 0
+        var at = arg.span
+        if kind(arg) == "NamedArg":
+            var found = nothing
+            var j = 0
+            while j < info.fields.length:
+                if found == nothing and info.fields[j].name == arg.name.text:
+                    found = j
+                j += 1
+            if found == nothing:
+                fail(no_such_field(info, arg.name))
+            index = found
+            at = arg.name.span
+        else:
+            if i >= info.fields.length:
+                fail_at("{info.name} has {info.fields.length} field(s), but got {args.length} values.", arg.span)
+            index = i
+        if given[index] != nothing:
+            fail_at("{info.fields[index].name} is given twice.", at)
+        given[index] = at
+        let want = kind_ty(info.fields[index].kind)
+        let ty = arg_types[i]
+        if kind_clash(want, ty):
+            fail_at("{info.name}'s {info.fields[index].name} should be {shown(want)}, but this is {shown(ty)}.", at)
+        i += 1
+    var missing = []
+    var k = 0
+    while k < info.fields.length:
+        if given[k] == nothing and not info.fields[k].has_default:
+            missing.add(info.fields[k].name)
+        k += 1
+    if missing.length > 0:
+        let example = map(missing, fn(m) = "{m}: ...")
+        fail_with_fix("making {described(info.name)} needs {join(missing) <with: " and ">}.", name_span, "like this: {info.name}({join(example) <with: ", ">})")
+    calls[key(c.span)] = callee
+    if callee.kind == "type":
+        return record_ty(callee.key, info.name)
+    return "unknown"
+
+# Parameters can change, and a default can use the ones before it.
+fn params(list):
+    for p in list:
+        if p.default != nothing:
+            expr(p.default)
+        define(p.name, value_entry("var", "unknown"))
+
+fn assign(target, op, value):
+    let value_ty = expr(value)
+    match kind(target):
+        "Var" =>
+            let name = target.name
+            let entry = find(name)
+            if entry == nothing:
+                if catalog.builtin(name) != nothing:
+                    fail_with_fix("\"{name}\" is a built-in function, so it can't change.", target.span, "pick a different name, like: var my_{name} = ...")
+                fail_with_fix("\"{name}\" doesn't exist yet.", target.span, "create it first with: var {name} = ...")
+            match entry.made_with:
+                "var" => nothing
+                "let" => fail_with_fix("\"{name}\" was made with let, so it can't change.", target.span, "if it needs to change, make it with var instead of let:\n    var {name} = ...")
+                "fn" => fail_with_fix("\"{name}\" is a function, so it can't change.", target.span, "to keep a value that changes, make one with var.")
+                "module" => fail_at("\"{name}\" is a library, so it can't change.", target.span)
+                "type" => fail_at("\"{name}\" is a type, so it can't change.", target.span)
+                "cfn" => fail_at("\"{name}\" is a C function, so it can't change.", target.span)
+                _ => fail_with_fix("settings can't be changed inside the function.", target.span, "the caller picks them with a tag, like greet(\"Mia\") <style: formal>")
+            let b = op_of(op)
+            if b != nothing:
+                binary_types(b, entry.ty, value_ty, target.span, value)
+        "Index" =>
+            let items = target.target
+            let locked_name = locked(items)
+            if locked_name != nothing:
+                fail_with_fix("\"{locked_name}\" was made with let, so its items can't change.", root_span(items), "if it needs to change, make it with var instead of let:\n    var {locked_name} = ...")
+            let items_ty = expr(items)
+            let index_ty = expr(target.index)
+            index_types(items_ty, index_ty, target.span)
+            if items_ty == "text":
+                fail_with_fix("text can't be changed one letter at a time.", target.span, "build new text instead, with + or \{\}")
+        "Field" =>
+            let record = target.target
+            let name = target.name
+            if kind(record) == "Var" and is_module(record.name):
+                fail_at("{record.name}.{name.text} belongs to the {record.name} library, so it can't be changed here.", target.span)
+            let locked_name = locked(record)
+            if locked_name != nothing:
+                fail_with_fix("\"{locked_name}\" was made with let, so its fields can't change.", root_span(record), "if it needs to change, make it with var instead of let:\n    var {locked_name} = ...")
+            let field_ty = field(record, name)
+            let b = op_of(op)
+            if b != nothing:
+                binary_types(b, field_ty, value_ty, target.span, value)
+            else if kind_clash(field_ty, value_ty):
+                fail_at("{name.text} should be {shown(field_ty)}, but this is {shown(value_ty)}.", value.span)
+        _ => fail_at("I can only store a value in a name, a list position or a field, like x = 1, items[0] = 1 or p.score = 1.", target.span)
+
+# The name of the `let` that `e` is, or is an item inside of, like xs for
+# xs[0][1], or nothing. A list made with let can't change.
+fn locked(e):
+    match kind(e):
+        "Var" =>
+            let entry = find(e.name)
+            if entry != nothing and entry.made_with == "let":
+                return e.name
+            return nothing
+        "Index" => return locked(e.target)
+        "Field" =>
+            if kind(e.target) == "Var" and is_module(e.target.name):
+                return nothing
+            return locked(e.target)
+        _ => return nothing
+
+# sort(xs) on its own line sorts xs in place, which a let list can't
+# allow. (Used as a value, it gives back a sorted copy instead.)
+fn sort_in_place(e):
+    if kind(e) != "Call":
+        return
+    let callee = calls.get(key(e.span), nothing)
+    if callee == nothing or callee.kind != "builtin":
+        return
+    let b = callee.builtin
+    var what = ""
+    var copy = ""
+    if b.name == "sort" and b.module == nothing:
+        what = "sort"
+        copy = "sorted"
+    else if b.name == "shuffle":
+        what = "random.shuffle"
+        copy = "shuffled"
+    else:
+        return
+    if e.args.length == 0:
+        return
+    let name = locked(e.args[0])
+    if name == nothing:
+        return
+    fail_with_fix("\"{name}\" was made with let, so {what} can't change it in place.", e.span, "make it with var, or keep the {copy} copy:\n    let {copy} = {what}({name})")
+
+# ---- Settings tags ----
+#
+# This is what makes sort(x) <order: hihg_first> on line 50 a mistake
+# before line 1 runs.
+
+fn check_tag(owner, declared, settings):
+    for setting in settings:
+        let name = setting.name
+        var info = nothing
+        for d in declared:
+            if info == nothing and d.name == name.text:
+                info = d
+        if info == nothing:
+            fail(unknown_setting(owner, declared, name.text, name.span))
+        setting_value(owner, info, setting)
+
+fn setting_value(owner, info, setting):
+    let value = setting.value
+    let name = info.name
+    match info.kind:
+        "choice" =>
+            var word = nothing
+            if kind(value) == "Word":
+                word = value.word
+            else if kind(value) == "Text":
+                word = value.value
+            if word == nothing:
+                fail_with_fix("the {name} setting needs one of its choice words, like <{name}: {info.choices[0]}>.", value.span, "choices for {name}: {list_choices(info)}")
+            if not info.choices.contains(word):
+                var article = "a"
+                if "aeiou".contains(name.slice(0, 1)) and name.length > 0:
+                    article = "an"
+                let at = problems.span(value.span.line, value.span.col, word.length)
+                let p = problems.with_fix(error("\"{word}\" isn't {article} {name} that {owner} knows.", at), "choices for {name}: {list_choices(info)}")
+                fail(with_guess(p, problems.did_you_mean(word, info.choices), "\"", "\""))
+        "number" => value_of_type(value, "number", "the {name} setting needs a number, like <{name}: 30>.")
+        "count" =>
+            let needs = "the {name} setting needs a whole number that is 0 or more, like <{name}: 2>."
+            let n = number_literal(value)
+            if n != nothing and (n < 0 or not whole_number(value)):
+                fail_at(needs, value.span)
+            value_of_type(value, "number", needs)
+        "text" => value_of_type(value, "text", "the {name} setting needs text in quotes, like <{name}: \"hello\">.")
+        _ =>
+            let needs = "the {name} setting needs a function, like <{name}: fn(x) = x * 2>."
+            if kind(value) == "Word":
+                # A bare word here names a function, like <by: student_average>.
+                let entry = find(value.word)
+                var ty = "unknown"
+                if entry != nothing:
+                    if entry.made_with != "settings":
+                        ty = entry.ty
+                else if catalog.builtin(value.word) != nothing:
+                    ty = "function"
+                else:
+                    fail(unknown_name(value.word, value.span, false))
+                if known(ty) and ty != "function":
+                    fail_at(needs, value.span)
+            else:
+                value_of_type(value, "function", needs)
+            takes_one_item(value, "{owner} gives the {name} function one item at a time")
+
+fn value_of_type(value, wanted, message):
+    # A lone name like `sep` in <with: sep> reads as a word; here it means
+    # the value with that name.
+    var ty = "unknown"
+    if kind(value) == "Word":
+        ty = name_ty(value.word, value.span)
+    else:
+        ty = expr(value)
+    if known(ty) and ty != wanted:
+        fail_at(message, value.span)
+
+# The number written, for a plain number like 2 or -3, or nothing.
+fn number_literal(value) = number_value(value)
+
+# Is this number, written out, a whole one?
+fn whole_number(value):
+    match kind(value):
+        "Whole" => return true
+        "Decimal" => return whole_written(value.written)
+        "Unary" => return whole_number(value.operand)
+        _ => return true
+
+fn unknown_setting(owner, declared, name, at):
+    if declared.length == 0:
+        var fix = "remove this tag."
+        if ["digits", "width", "align"].contains(name):
+            fix = "to change how a value looks, put it inside text,\nlike \"\{{owner}(...) <{name}: ...>\}\""
+        return problems.with_fix(error("{owner} doesn't have any settings.", at), fix)
+    let names = map(declared, fn(d) = d.name)
+    let p = problems.with_fix(error("{owner} doesn't have a setting called \"{name}\".", at), "the settings {owner} has are: {join(names) <with: ", ">}")
+    return with_guess(p, problems.did_you_mean(name, names), "\"", "\"")
+
+# `low_first (default), high_first`
+fn list_choices(info):
+    let shown_choices = map(info.choices, fn(c) = choice_shown(c, info.default))
+    return join(shown_choices) <with: ", ">
+
+fn choice_shown(c, default):
+    if c == default:
+        return "{c} (default)"
+    return c

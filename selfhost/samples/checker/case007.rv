@@ -1,0 +1,2 @@
+fn key(x) = x
+print(sort([1]) <by: key>)

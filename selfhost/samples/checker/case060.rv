@@ -1,0 +1,3 @@
+use c "math.h" <link: m>
+c fn cos(x: double) -> double
+print(cos(0) + 1)

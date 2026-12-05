@@ -1,0 +1,2 @@
+use files
+files.write("a", 5)
