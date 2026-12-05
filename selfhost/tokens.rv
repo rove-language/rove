@@ -1,0 +1,528 @@
+# The tokenizer: turns the text of a program into a flat list of tokens.
+#
+# This is the Rove version of reader/src/lexer.rs and token.rs, and it
+# gives back exactly the same tokens.
+#
+# Most of it is the usual business of reading names, numbers and symbols.
+# The interesting part is indentation: like Python, Rove uses it to mark
+# blocks, so each line's indent is compared with the one above and turned
+# into "indent" and "dedent" tokens. The parser then never has to think
+# about spaces.
+
+use problems
+
+# Words that mean something to Rove and can't be used as names.
+let KEYWORDS = ["let", "var", "fn", "return", "if", "else", "for", "in", "while", "and", "or", "not", "true", "false", "nothing", "break", "continue", "using", "use", "match", "type"]
+
+# Every symbol, longest first, so that ... wins over . and == over =.
+# The settings tag brackets < and > are among them.
+let SYMBOLS = ["...", "|>", "=>", "->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "+", "-", "*", "/", "%", "<", ">", "=", "(", ")", "[", "]", "\{", "\}", ",", ":", ".", "|", "?"]
+
+# One token. `kind` is one of:
+#   "whole"    a whole number like 42; `value` is the number
+#   "decimal"  a number with a point like 2.5; `value` is the number,
+#              `written` the digits as they were typed
+#   "text"     text in quotes; `value` is exactly what was between the
+#              quotes (escapes and {slots} are the parser's job)
+#   "name", "keyword", "symbol"   `value` is the word or symbol
+#   "newline"  the end of a statement
+#   "indent", "dedent"   the start and end of an indented block
+#   "end"      the end of the file
+type Token:
+    kind: text
+    value
+    span
+    written: text = ""
+
+fn is_symbol(t, symbol) = t.kind == "symbol" and t.value == symbol
+
+fn is_keyword(t, word) = t.kind == "keyword" and t.value == word
+
+fn is_name(t) = t.kind == "name"
+
+fn is_name_of(t, word) = t.kind == "name" and t.value == word
+
+# True for anything that ends a line of code.
+fn ends_statement(t) = t.kind == "newline" or t.kind == "dedent" or t.kind == "end"
+
+# How a token is talked about in a message.
+fn describe(t):
+    match t.kind:
+        "newline" => return "the end of the line"
+        "end" => return "the end of the file"
+        "indent" | "dedent" => return "a change in indentation"
+        "text" => return "some text"
+        "decimal" => return "\"{rust_decimal(t.written)}\""
+        _ => return "\"{t.value}\""
+
+# ---- Characters ----
+
+fn is_digit(c) = c >= "0" and c <= "9" and c.length == 1
+
+# Letters, for names. Any letter of any language counts, as in the Rust
+# reader; characters that are clearly symbols (arrows, ticks, emoji and
+# the like) don't.
+fn is_letter(c):
+    if (c >= "a" and c <= "z") or (c >= "A" and c <= "Z"):
+        return true
+    let n = c.code()
+    if n < 128:
+        return false
+    if n == 170 or n == 181 or n == 186:
+        return true
+    if n < 192 or n == 215 or n == 247:
+        return false
+    if n >= 8192 and n <= 11263:
+        return false
+    if n >= 12288 and n <= 12351:
+        return false
+    if n >= 65024 and n <= 65039:
+        return false
+    if n == 65279 or n >= 65520 and n <= 65535:
+        return false
+    if n >= 126976:
+        return false
+    return true
+
+fn is_word_char(c) = is_letter(c) or is_digit(c) or c == "_"
+
+# The characters of a piece of text, as a list, so that reading the one
+# at a position is quick.
+fn characters(t):
+    var out = []
+    for c in t:
+        out.add(c)
+    return out
+
+fn joined(chars, from, to):
+    var out = ""
+    var i = from
+    while i < to:
+        out += chars[i]
+        i += 1
+    return out
+
+fn closer_for(opener):
+    match opener:
+        "(" => return ")"
+        "[" => return "]"
+        _ => return "\}"
+
+# ---- The tokenizer ----
+
+var tokens = []
+# Widths of the blocks we're inside, like [0, 4, 8].
+var indents = [0]
+# Brackets that are still open, each as [symbol, span]. While any are,
+# line breaks and indentation are ignored, so a list can spread over
+# several lines.
+var open_brackets = []
+
+fn push(kind, value, at):
+    tokens.add(Token(kind, value, at))
+
+fn last_kind():
+    if tokens.length == 0:
+        return nothing
+    return tokens[-1].kind
+
+# All the tokens of `source`. Stops with a Problem if it can't be read.
+fn tokenize(source):
+    tokens = []
+    indents = [0]
+    open_brackets = []
+    var line_count = 0
+    for text in source.split("\n"):
+        line_count += 1
+        var chars = characters(text)
+        if chars.length > 0 and chars[-1] == "\r":
+            chars.pop()
+        read_line(chars, line_count)
+
+    if open_brackets.length > 0:
+        let bracket = open_brackets[-1][0]
+        let at = open_brackets[-1][1]
+        problems.fail(problems.with_fix(problems.problem("this \"{bracket}\" is never closed.", at), "add a \"{closer_for(bracket)}\" where it should end."))
+
+    while indents.length > 1:
+        indents.pop()
+        push("dedent", nothing, problems.span(line_count, 1, 1))
+    push("end", nothing, problems.span(line_count, 1, 1))
+    let out = tokens
+    tokens = []
+    return out
+
+fn read_line(line, line_no):
+    var i = 0
+    if open_brackets.length == 0:
+        var indent = 0
+        var tab = false
+        while indent < line.length and (line[indent] == " " or line[indent] == "\t"):
+            if line[indent] == "\t":
+                tab = true
+            indent += 1
+        if indent == line.length or line[indent] == "#":
+            return    # blank lines and comments don't affect blocks
+        if tab:
+            problems.fail(problems.with_fix(problems.problem("this line is indented with a tab.", problems.span(line_no, 1, 1)), "indent with spaces instead (4 spaces is the usual choice)."))
+        indentation(indent, line, line_no)
+        i = indent
+
+    while i < line.length:
+        let c = line[i]
+        if c == " " or c == "\t":
+            i += 1
+        else if c == "#":
+            break
+        else if is_digit(c):
+            i = read_number(line, i, line_no)
+        else if c == "\"":
+            i = read_text(line, i, line_no)
+        else if is_letter(c) or c == "_":
+            var end = i
+            while end < line.length and is_word_char(line[end]):
+                end += 1
+            let word = joined(line, i, end)
+            let at = problems.span(line_no, i + 1, end - i)
+            if KEYWORDS.contains(word):
+                push("keyword", word, at)
+            else:
+                push("name", word, at)
+            i = end
+        else:
+            i = read_symbol(line, i, line_no)
+
+    # A line break ends the statement, unless a bracket is still open.
+    let last = last_kind()
+    let last_is_break = last == nothing or last == "newline" or last == "indent" or last == "dedent"
+    if open_brackets.length == 0 and not last_is_break:
+        push("newline", nothing, problems.span(line_no, line.length + 1, 1))
+
+fn indentation(width, line, line_no):
+    # A line starting with |> carries on the line above, so a pipeline can
+    # be written one step per line.
+    if width + 1 < line.length and line[width] == "|" and line[width + 1] == ">" and last_kind() == "newline":
+        tokens.pop()
+        return
+    if width > indents[-1]:
+        indents.add(width)
+        push("indent", nothing, problems.span(line_no, 1, 1))
+    while width < indents[-1]:
+        indents.pop()
+        push("dedent", nothing, problems.span(line_no, 1, 1))
+    if width != indents[-1]:
+        problems.fail(problems.with_fix(problems.problem("this line's indentation doesn't line up with the lines above it.", problems.span(line_no, 1, width)), "line it up exactly with the other lines in its block."))
+
+fn digits_end(line, from):
+    var i = from
+    while i < line.length and is_digit(line[i]):
+        i += 1
+    return i
+
+fn char_at(line, i):
+    if i < line.length:
+        return line[i]
+    return ""
+
+fn read_number(line, start, line_no):
+    var end = digits_end(line, start)
+
+    # Only a dot followed by a digit makes a decimal, so 1...3 is still a range.
+    let is_decimal = char_at(line, end) == "." and is_digit(char_at(line, end + 1))
+    if is_decimal:
+        end = digits_end(line, end + 1)
+
+    # 1e20 or 2.5E-3: scientific notation, which Rove doesn't have.
+    let e = char_at(line, end)
+    var exponent = false
+    if e == "e" or e == "E":
+        let sign = char_at(line, end + 1)
+        if sign == "+" or sign == "-":
+            exponent = is_digit(char_at(line, end + 2))
+        else:
+            exponent = is_digit(sign)
+    if exponent:
+        var stop_at = end + 2
+        while stop_at < line.length and is_digit(line[stop_at]):
+            stop_at += 1
+        let written = joined(line, start, stop_at)
+        problems.fail(problems.with_fix(problems.problem("Rove doesn't write numbers with e, like {written}.", problems.span(line_no, start + 1, stop_at - start)), "write the number out in full, like 1500000.0 for 1.5e6, or 0.001 for 1e-3."))
+
+    let written = joined(line, start, end)
+    let at = problems.span(line_no, start + 1, end - start)
+    if is_decimal:
+        tokens.add(Token("decimal", number(written), at, written))
+    else:
+        if too_big(written):
+            problems.fail(problems.with_fix(problems.problem("this number is too big for a whole number.", at), "the biggest whole number is 9223372036854775807."))
+        push("whole", number(written), at)
+    return end
+
+# Is this row of digits more than the biggest whole number?
+fn too_big(digits):
+    var i = 0
+    while i < digits.length - 1 and digits[i] == "0":
+        i += 1
+    let d = digits.slice(i, digits.length)
+    if d.length != 19:
+        return d.length > 19
+    return d > "9223372036854775807"
+
+fn read_text(line, start, line_no):
+    var i = text_end(line, start + 1)
+    if i == nothing:
+        i = line.length
+    if i >= line.length:
+        problems.fail(problems.with_fix(problems.problem("this text is missing its closing quote.", problems.span(line_no, start + 1, 1)), "end the text with a \" on the same line."))
+    push("text", joined(line, start + 1, i), problems.span(line_no, start + 1, i + 1 - start))
+    return i + 1
+
+fn read_symbol(line, i, line_no):
+    let col = i + 1
+    var found = nothing
+    for sym in SYMBOLS:
+        if found == nothing and starts_at(line, i, sym):
+            found = sym
+    if found == nothing:
+        problems.fail(unknown_character(line[i], problems.span(line_no, col, 1)))
+    let sym = found
+    let at = problems.span(line_no, col, sym.length)
+
+    if sym == "(" or sym == "[" or sym == "\{":
+        open_brackets.add([sym, at])
+    else if sym == ")" or sym == "]" or sym == "\}":
+        var opener = "\{"
+        if sym == ")":
+            opener = "("
+        else if sym == "]":
+            opener = "["
+        if open_brackets.length == 0:
+            problems.fail(problems.problem("this \"{sym}\" doesn't have a matching \"{opener}\" before it.", at))
+        let open = open_brackets.pop()[0]
+        if open != opener:
+            problems.fail(problems.with_fix(problems.problem("this \"{sym}\" is trying to close a \"{open}\".", at), "close the \"{open}\" with \"{closer_for(open)}\" first."))
+    push("symbol", sym, at)
+    return i + sym.length
+
+fn starts_at(line, i, sym):
+    if i + sym.length > line.length:
+        return false
+    var k = 0
+    while k < sym.length:
+        if line[i + k] != sym[k]:
+            return false
+        k += 1
+    return true
+
+# People coming from other languages tend to reach for the same few
+# characters, so for those we can say what Rove uses instead.
+fn unknown_character(c, at):
+    let p = problems.problem("I don't know what \"{c}\" means here.", at)
+    match c:
+        "&" => return problems.with_fix(p, "Rove uses the word and, like: if a and b:")
+        "!" => return problems.with_fix(p, "Rove uses the word not, like: if not done:")
+        "'" => return problems.with_fix(p, "text goes in double quotes, like \"hello\".")
+        "\{" | "\}" => return problems.with_fix(p, "curly braces only go inside text, like \"Hi \{name\}\".")
+        ";" => return problems.with_fix(p, "there's no need for ; in Rove. Each statement goes on its own line.")
+        _ => return p
+
+# Where the text that starts at `from` (just after its opening quote)
+# ends: the place of its closing quote, or nothing. The code in a { }
+# slot can hold text of its own, like "{ages["Mia"]}", so slots are
+# skipped whole.
+fn text_end(chars, from):
+    var i = from
+    while i < chars.length:
+        let c = chars[i]
+        if c == "\\":
+            i += 2    # whatever is escaped, including a quote
+        else if c == "\"":
+            return i
+        else if c == "\{":
+            # A { with no closing } is left for the parser to explain.
+            let close = slot_end(chars, i + 1)
+            if close == nothing:
+                i += 1
+            else:
+                i = close + 1
+        else:
+            i += 1
+    return nothing
+
+# The place of the } that closes the slot whose code starts at `from`.
+fn slot_end(chars, from):
+    var depth = 0
+    var i = from
+    while i < chars.length:
+        let c = chars[i]
+        if c == "\"":
+            let close = text_end(chars, i + 1)
+            if close == nothing:
+                return nothing
+            i = close + 1
+        else if c == "\{":
+            depth += 1
+            i += 1
+        else if c == "\}" and depth == 0:
+            return i
+        else if c == "\}":
+            depth -= 1
+            i += 1
+        else:
+            i += 1
+    return nothing
+
+# ---- Showing tokens and numbers the way the Rust reader does ----
+
+# A decimal, written as `written` in the program, shown the way Rust's
+# {:?} shows the number: 2.5, 1.0, 1e16, 1.5e-7.
+fn rust_decimal(written):
+    var digits = ""
+    var point = 0
+    for c in written:
+        if c == ".":
+            point = digits.length
+        else:
+            digits += c
+    # The value is 0.DIGITS times ten to the power exp10.
+    var exp10 = point
+    var start = 0
+    while start < digits.length and digits[start] == "0":
+        start += 1
+        exp10 -= 1
+    var stop_at = digits.length
+    while stop_at > start and digits[stop_at - 1] == "0":
+        stop_at -= 1
+    var sig = digits.slice(start, stop_at)
+    if sig == "":
+        return "0.0"
+    if sig.length > 15:
+        let shorter = shortest_digits(sig, exp10, number(written))
+        exp10 += shorter[1]
+        sig = shorter[0]
+    # Rust writes numbers from 0.0001 up to (not including) 1e16 out in
+    # full, and the rest with e.
+    if exp10 >= -3 and exp10 <= 16:
+        if exp10 <= 0:
+            return "0." + "0".repeat(0 - exp10) + sig
+        if sig.length <= exp10:
+            return sig + "0".repeat(exp10 - sig.length) + ".0"
+        return sig.slice(0, exp10) + "." + sig.slice(exp10, sig.length)
+    var mantissa = sig.slice(0, 1)
+    if sig.length > 1:
+        mantissa += "." + sig.slice(1, sig.length)
+    return "{mantissa}e{exp10 - 1}"
+
+# A number with many digits can't keep them all: a decimal holds about
+# 16 of them. Rust shows the fewest digits that still read back as the
+# same number, so this finds those. `sig` are the digits after "0.", and
+# the answer is [the digits, how much the power of ten went up].
+fn shortest_digits(sig, exp10, value):
+    var keep = 1
+    while keep < sig.length:
+        let rounded = round_digits(sig, keep)
+        let digits = rounded[0]
+        if same_decimal(digits, exp10 + rounded[1], value):
+            return rounded
+        keep += 1
+    return [sig, 0]
+
+fn same_decimal(digits, exp10, value):
+    # Written out as a decimal and read back, is it the very same number?
+    var text = ""
+    if exp10 <= 0:
+        text = "0." + "0".repeat(0 - exp10) + digits
+    else if digits.length <= exp10:
+        text = digits + "0".repeat(exp10 - digits.length) + ".0"
+    else:
+        text = digits.slice(0, exp10) + "." + digits.slice(exp10, digits.length)
+    return number(text) == value
+
+# The first `keep` digits of `sig`, rounded half up, without zeros at
+# the end. A carry past the first digit (999 -> 1000) raises the power.
+fn round_digits(sig, keep):
+    var kept = characters(sig.slice(0, keep))
+    var carry = sig[keep] >= "5"
+    var i = keep - 1
+    while carry and i >= 0:
+        if kept[i] == "9":
+            kept[i] = "0"
+            i -= 1
+        else:
+            kept[i] = character(kept[i].code() + 1)
+            carry = false
+    var out = joined(kept, 0, kept.length)
+    var raised = 0
+    if carry:
+        out = "1" + out
+        raised = 1
+    var stop_at = out.length
+    while stop_at > 1 and out[stop_at - 1] == "0":
+        stop_at -= 1
+    return [out.slice(0, stop_at), raised]
+
+# Text written the way Rust's {:?} writes it, inside quotes.
+fn rust_text(t):
+    var out = "\""
+    for c in t:
+        if c == "\"":
+            out += "\\\""
+        else if c == "\\":
+            out += "\\\\"
+        else if c == "\t":
+            out += "\\t"
+        else if c == "\r":
+            out += "\\r"
+        else if c == "\n":
+            out += "\\n"
+        else if c.code() < 32 or c.code() == 127:
+            out += "\\u\{{hex(c.code())}\}"
+        else:
+            out += c
+    return out + "\""
+
+fn hex(n):
+    let digits = "0123456789abcdef"
+    if n < 16:
+        return digits[n]
+    return hex((n - n % 16) / 16) + digits[n % 16]
+
+# One token as `rove-read --tokens` shows it, like `   3:5    Name("x")`.
+fn show_token(t):
+    let place = "{t.span.line <width: 4, align: right>}:{t.span.col <width: 4>}"
+    match t.kind:
+        "whole" => return "{place} Whole({t.value})"
+        "decimal" => return "{place} Decimal({rust_decimal(t.written)})"
+        "text" => return "{place} Text({rust_text(t.value)})"
+        "name" => return "{place} Name({rust_text(t.value)})"
+        "keyword" => return "{place} Keyword({rust_text(t.value)})"
+        "symbol" => return "{place} Symbol({rust_text(t.value)})"
+        "newline" => return "{place} Newline"
+        "indent" => return "{place} Indent"
+        "dedent" => return "{place} Dedent"
+        _ => return "{place} End"
+
+test "a simple line":
+    let shown = map(tokenize("let x = 2.5"), fn(t) = t.kind)
+    expect shown == ["keyword", "name", "symbol", "decimal", "newline", "end"]
+
+test "ranges are not decimals":
+    expect map(tokenize("1...3"), fn(t) = t.value) == [1, "...", 3, nothing, nothing]
+
+test "blocks become indent and dedent":
+    let kinds = map(tokenize("if x:\n    y\n\n    # comment\nz"), fn(t) = t.kind)
+    expect kinds == ["keyword", "name", "symbol", "newline", "indent", "name", "newline", "dedent", "name", "newline", "end"]
+
+test "decimals are shown like Rust shows them":
+    expect rust_decimal("2.5") == "2.5"
+    expect rust_decimal("1.0") == "1.0"
+    expect rust_decimal("0.0001") == "0.0001"
+    expect rust_decimal("0.00001") == "1e-5"
+    expect rust_decimal("10000000000000000.0") == "1e16"
+    expect rust_decimal("1000000000000000.0") == "1000000000000000.0"
+    expect rust_decimal("0.00000015") == "1.5e-7"
+    expect rust_decimal("007.50") == "7.5"
+
+test "long decimals keep only the digits that matter":
+    expect rust_decimal("123456789.123456789") == "123456789.12345679"
+    expect rust_decimal("0.1000000000000000000001") == "0.1"

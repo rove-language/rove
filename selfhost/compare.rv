@@ -1,0 +1,60 @@
+# compare: check that the Rove reader in this folder reads files exactly
+# like the reader in the Rust compiler.
+#
+#     rove run compare.rv [--tokens] FILES or FOLDERS...
+#
+# It needs two programs built first, from the top of the repository:
+#
+#     cargo build --release                               (makes rove-read)
+#     rove build selfhost/read.rv -o target/selfhost-read
+#
+# Then, for every .rv file, it runs both on the file and compares what
+# they print and how they end. Only the files that differ are listed.
+
+use files
+use system
+
+let rust_reader = "target/release/rove-read"
+let rove_reader = "target/selfhost-read"
+
+fn rv_files(path):
+    if not files.is_folder(path):
+        return [path]
+    var out = []
+    for name in files.list(path):
+        let full = "{path}/{name}"
+        if files.is_folder(full):
+            out = out + rv_files(full)
+        else if name.ends_with(".rv") or name.ends_with(".rove"):
+            out.add(full)
+    return out
+
+fn run(reader, flags, path):
+    let result = system.run([reader] + flags + [path], {})
+    return [result["code"], result["output"], result["errors"]]
+
+fn main():
+    var flags = []
+    var paths = []
+    for arg in system.args():
+        if arg.starts_with("--"):
+            flags.add(arg)
+        else:
+            paths.add(arg)
+    if paths.length == 0:
+        print("usage: rove run compare.rv [--tokens] FILES or FOLDERS...") <to: errors>
+        system.exit(2)
+    var same = 0
+    var different = 0
+    for path in paths:
+        for file in rv_files(path):
+            if run(rust_reader, flags, file) == run(rove_reader, flags, file):
+                same += 1
+            else:
+                different += 1
+                print("different: {file}")
+    print("same: {same}, different: {different}")
+    if different > 0:
+        system.exit(1)
+
+main()

@@ -1,0 +1,158 @@
+# Mistakes in a Rove program, explained in plain words.
+#
+# This is the Rove version of reader/src/error.rs. A Problem says what
+# went wrong and where. report() draws the same picture the rove command
+# prints:
+#
+#     Error: a single = stores a value. To compare two values, use ==.
+#       --> missing_colon.rv, line 2
+#        |
+#      2 | if age = 12:
+#        |        ^
+#
+# The reader stops at the first mistake it finds. fail() keeps the
+# Problem in `latest` and stops; whoever started the reading catches the
+# stop with attempt() and reads `latest` to show it.
+
+# A place in the file. Lines and columns start at 1, like an editor
+# shows them, and columns count characters.
+type Span:
+    line: number
+    col: number
+    len: number = 1
+
+type Problem:
+    message: text
+    span = nothing
+    pointer = nothing
+    fix = nothing
+    # "Error" for mistakes found before running, "Stopped" while running.
+    label: text = "Error"
+
+# The last Problem given to fail(), if any.
+var latest = nothing
+
+# A place, at least one character long.
+fn span(line, col, len):
+    if len < 1:
+        return Span(line, col, 1)
+    return Span(line, col, len)
+
+fn problem(message, at) = Problem(message, at)
+
+fn with_fix(p, fix) = Problem(p.message, p.span, p.pointer, fix, p.label)
+
+fn with_pointer(p, pointer) = Problem(p.message, p.span, pointer, p.fix, p.label)
+
+# Stop reading here, because of this Problem.
+fn fail(p):
+    latest = p
+    stop(p.message)
+
+# The full report, with the line of code and marks under the problem.
+fn report(p, filename, source):
+    var out = ["{p.label}: {p.message}"]
+    if p.span != nothing:
+        let at = p.span
+        out.add("  --> {filename}, line {at.line}")
+        let lines = source.split("\n")
+        if at.line - 1 < lines.length:
+            let code = lines[at.line - 1]
+            let num = "{at.line}"
+            let pad = " ".repeat(num.length)
+            var marks = " ".repeat(at.col - 1) + "^".repeat(at.len)
+            if p.pointer != nothing:
+                marks += " " + p.pointer
+            out.add(" {pad} |")
+            out.add(" {num} | {trim_end(code)}")
+            out.add(" {pad} | {marks}")
+    if p.fix != nothing:
+        let fix_lines = p.fix.split("\n")
+        out.add("")
+        out.add("  Fix: {fix_lines[0]}")
+        for more in fix_lines.slice(1, fix_lines.length):
+            out.add("       {more}")
+    return join(out) <with: "\n">
+
+# The text without spaces, tabs or line breaks at its end.
+fn trim_end(t):
+    var end = t.length
+    while end > 0 and " \t\r\n".contains(t[end - 1]):
+        end -= 1
+    return t.slice(0, end)
+
+# Pick the option that looks most like `word`, to catch typos. Two words
+# count as close when it takes at most one edit for every three letters
+# to turn one into the other: "frut" -> "fruit", "retrun" -> "return".
+fn did_you_mean(word, options):
+    var best = nothing
+    var best_distance = 0
+    for option in options:
+        if option == word:
+            continue
+        let distance = edit_distance(word, option)
+        var longest = word.length
+        if option.length > longest:
+            longest = option.length
+        if distance * 3 <= longest and (best == nothing or distance < best_distance):
+            best = option
+            best_distance = distance
+    return best
+
+# How many single-letter changes (add, remove or swap one letter for
+# another, or swap two letters next to each other) turn `a` into `b`.
+fn edit_distance(a_text, b_text):
+    var a = []
+    for c in a_text:
+        a.add(c)
+    var b = []
+    for c in b_text:
+        b.add(c)
+    # d[i][j] is the distance between the first i letters of a and the
+    # first j letters of b.
+    var d = []
+    for i in 0...a.length:
+        var row = []
+        for j in 0...b.length:
+            row.add(0)
+        row[0] = i
+        d.add(row)
+    for j in 0...b.length:
+        d[0][j] = j
+    # (A range like 1...0 counts down in Rove, so these loops use while.)
+    var i = 1
+    while i <= a.length:
+        var j = 1
+        while j <= b.length:
+            var cost = 1
+            if a[i - 1] == b[j - 1]:
+                cost = 0
+            var best = d[i - 1][j] + 1
+            if d[i][j - 1] + 1 < best:
+                best = d[i][j - 1] + 1
+            if d[i - 1][j - 1] + cost < best:
+                best = d[i - 1][j - 1] + cost
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                if d[i - 2][j - 2] + 1 < best:
+                    best = d[i - 2][j - 2] + 1
+            d[i][j] = best
+            j += 1
+        i += 1
+    return d[a.length][b.length]
+
+test "close words are found":
+    expect did_you_mean("frut", ["fruits", "fruit"]) == "fruit"
+    expect did_you_mean("hihg_first", ["low_first", "high_first"]) == "high_first"
+    expect did_you_mean("retrun", ["return", "let"]) == "return"
+    expect did_you_mean("banana", ["return", "let"]) == nothing
+
+test "edit distance":
+    expect edit_distance("", "abc") == 3
+    expect edit_distance("kitten", "sitting") == 3
+    expect edit_distance("srot", "sort") == 1
+
+test "a report points at the problem":
+    let source = "let age = 12\nif age = 12:\n    print(age)\n"
+    let p = with_fix(problem("a single = stores a value.", span(2, 8, 1)), "use ==\nlike this: if age == 12:")
+    let expected = "Error: a single = stores a value.\n  --> test.rv, line 2\n   |\n 2 | if age = 12:\n   |        ^\n\n  Fix: use ==\n       like this: if age == 12:"
+    expect report(p, "test.rv", source) == expected

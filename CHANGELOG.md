@@ -7,6 +7,8 @@ change the language.
 ## [Unreleased]
 
 ### Added
+- `selfhost/`: the start of a Rove compiler written in Rove. Its tokenizer
+  reads every Rove file exactly like the Rust one.
 - Programs for web browsers: `rove build app.rv --web` makes a folder for
   any web host, and `rove web app.rv` serves it and reloads on save.
 - `js`, for any JavaScript from Rove: browser objects and npm packages.
