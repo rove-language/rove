@@ -97,6 +97,7 @@ yet, so they are run by hand, before changes are published.
 | `tests/memory_check.sh` | every program runs under memory checkers, which stop it on any out-of-bounds read, use of freed memory, or C the standard leaves open |
 | `tests/fuzz.js` | thousands of random programs run as C and JavaScript and must agree; thousands of broken programs must get an error report, never a crash |
 | `selfhost/compare.rv` | a second compiler, written in Rove, must read, check and translate every program exactly as the Rust compiler does, byte for byte |
+| `tests/editor/run.sh` | Neovim starts `rove lsp` and must show the mistake, hover, completion and go to definition |
 | `tests/board/run.sh --check` | programs built for a board run on an emulated chip and must print what they print on a computer |
 
 Each bug these find is fixed with a test that would have caught it, so it
@@ -113,8 +114,9 @@ Rove stable until they have been:
   bugs.
 - **Real hardware.** Board programs are tested on an emulated chip, not on
   a real ESP32 or Pico with real sensors and timing.
-- **Real editors.** `rove lsp` is tested by sending it the messages an
-  editor would, not inside a real VS Code.
+- **Real editors.** `rove lsp` is tested message by message, and inside
+  Neovim, a real editor we didn't write (`tests/editor/run.sh`). It
+  hasn't been tried inside a real VS Code with the Rove extension.
 - **Other computers.** The checks above run on Linux, with gcc. macOS is
   supported, but checked far less, and Windows isn't supported yet.
 - **Time.** A promise is only worth something once it has been kept for a
