@@ -462,7 +462,11 @@ async function tryMade(seed) {
     // memory than the computer has. The C side gets 4 GB, so it stops
     // with Rove's own report instead of being killed; JavaScript hits its
     // own, smaller limit on text first. Both stopping that way is fine.
-    const c = await run("/bin/sh", ["-c", 'ulimit -v 4194304; exec "$0" "$@"', rove, "run", "main.rv"], dir, 20000);
+    // (Not under AddressSanitizer, which sets ASAN_OPTIONS and needs far
+    // more address space than that just to start.)
+    const c = process.env.ASAN_OPTIONS
+      ? await run(rove, ["run", "main.rv"], dir, 20000)
+      : await run("/bin/sh", ["-c", 'ulimit -v 4194304; exec "$0" "$@"', rove, "run", "main.rv"], dir, 20000);
     const js = await run(rove, ["run", "--js", "main.rv"], dir, 20000);
     const outOfMemory = (r) => r.text.trimEnd().endsWith("Stopped: the computer ran out of memory.");
     if (outOfMemory(c) && outOfMemory(js)) return "too big";
