@@ -499,6 +499,19 @@ fn literal_values(p):
             text = text.slice(0, text.length - 2)
     return [[text, p.span]]
 
+# A whole number written out, like 5 or -3, or nothing.
+fn written_whole(e):
+    match kind(e):
+        "Whole" => return e.value
+        "Unary" =>
+            if e.op != "-":
+                return nothing
+            let inner = written_whole(e.operand)
+            if inner == nothing:
+                return nothing
+            return 0 - inner
+        _ => return nothing
+
 # The number a case's value stands for, like -5 for `-5`, or nothing.
 fn number_value(e):
     match kind(e):
@@ -1285,6 +1298,10 @@ fn expr(e):
                     fail_at("a range like 1...5 needs whole numbers, but got {shown(ty)}.", e.span)
                 if kind(side) == "Decimal" and not whole_written(side.written):
                     fail_at("a range like 1...5 needs whole numbers, but got {tokens.rust_plain(side.written)}.", side.span)
+            let from = written_whole(e.start)
+            let to = written_whole(e.end)
+            if from != nothing and to != nothing and from > to:
+                fail_with_fix("a range counts up, and this one starts above its end, so it has no numbers in it.", e.span, "to count down, sort the range high first:\n    sort(1...5) <order: high_first>")
             return "list"
         "Call" => return call(e, e.func, e.args, nothing)
         "Tagged" =>

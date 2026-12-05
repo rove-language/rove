@@ -48,6 +48,7 @@ and haven't changed shape since they were built. Build on them.
 | --- | --- |
 | Blocks and names | indentation, `#` comments, `let` and `var`, a `let` list can't change |
 | Control | `if` / `else if` / `else`, `for ... in`, `while`, `break`, `continue` |
+| Ranges | `a...b` includes both ends and only counts up: it is empty when `b` is smaller, so `0...n - 1` with `n` at 0 runs no times |
 | Functions | `fn`, defaults, functions without names, closures, recursion |
 | Numbers | whole numbers are 64-bit and stop instead of overflowing; decimals are 64-bit; `/` gives a whole number when exact; `%` takes the sign of the number on its right; dividing by zero stops |
 | Text | `"..."` with `{slots}`, positions count characters (not bytes), `+` joins |
@@ -69,13 +70,13 @@ want them different. Use them, but expect to update code that uses them.
 
 | Part | Why it may change |
 | --- | --- |
-| Ranges that count down | `5...1` counts down, so `0...n - 1` with `n` at 0 is two numbers, not none. The book warns about it; it's the one settled-looking rule we may still change before 1.0. |
 | Calling C and C++ (`use c`, `c fn`, `use cpp`, `cpp fn`) | `import c`, reading C headers directly, is planned and may replace some of this |
 | `net`, `http`, `process`, `cli`, `compare`, `js`, `board` | the newest libraries; their names and results may still be adjusted |
 | Browser builds (`--web`, `--wasm`, `rove web`) and boards (`--board`) | new, and used far less than native programs |
 | `rove lsp` (editor help) | what it shows and offers is still growing |
 | Error and stop messages | they will keep getting clearer; don't read them from a program |
 | What `rove c` and `rove js` show | the C and JavaScript Rove writes are not a format to build on |
+| `math` functions in the browser | `math.cos`, `math.sin` and friends come from the computer's maths library natively and from JavaScript's in a browser; the two can differ in the last bit, which a huge number like `math.cos(7e14)` makes visible. Making them match exactly needs Rove's own versions. |
 | Limits | how deep functions can call themselves (100,000 on a computer, 8,000 in a browser, 200 on a board), and how much memory a program may use |
 | Packages (`harbor`, `cellar`, `page`, `robot`, ...) | each has its own version and its own changelog |
 

@@ -119,7 +119,7 @@ fn edit_distance(a_text, b_text):
         d.add(row)
     for j in 0...b.length:
         d[0][j] = j
-    # (A range like 1...0 counts down in Rove, so these loops use while.)
+    # (These loops use while from when a range like 1...0 counted down.)
     var i = 1
     while i <= a.length:
         var j = 1

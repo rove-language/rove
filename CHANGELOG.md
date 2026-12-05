@@ -6,6 +6,19 @@ change the language.
 
 ## [Unreleased]
 
+### Breaking
+- A range only counts up. `a...b` with `b` smaller than `a` is now empty,
+  so `for i in 0...n - 1` runs no times when `n` is 0 (it used to run for
+  0 and -1). A range written with two numbers that can't count up, like
+  `5...1`, is a checker mistake whose `Fix:` line shows how to count down:
+
+  ```rove
+  # before
+  print(5...1)
+  # after
+  print(sort(1...5) <order: high_first>)
+  ```
+
 ### Added
 - `STABILITY.md`: which parts of Rove are settled, which may still change,
   how Rove is checked, and what can't be checked yet.

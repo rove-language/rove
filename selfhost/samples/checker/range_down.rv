@@ -1,0 +1,4 @@
+# A range only counts up, so one written from 5 down to 1 would be
+# empty. The checker says so, and shows how to count down.
+for i in 5...1:
+    print(i)

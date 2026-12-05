@@ -83,6 +83,15 @@ impl Checker {
                         }
                     }
                 }
+                if let (Some(from), Some(to)) = (written_whole(start), written_whole(end)) {
+                    if from > to {
+                        return Err(error(
+                            "a range counts up, and this one starts above its end, so it has no numbers in it.",
+                            expr.span,
+                        )
+                        .with_fix("to count down, sort the range high first:\n    sort(1...5) <order: high_first>"));
+                    }
+                }
                 Ty::List
             }
             ExprKind::Call { func, args } => self.call(expr, func, args, None)?,
@@ -343,5 +352,14 @@ impl Checker {
             }
             BinaryOp::And | BinaryOp::Or => Ok(left.join(right)),
         }
+    }
+}
+
+/// A whole number written out, like 5 or -3, exactly.
+fn written_whole(e: &Expr) -> Option<i128> {
+    match &e.kind {
+        ExprKind::Whole(n) => Some(*n as i128),
+        ExprKind::Unary { op: UnaryOp::Negative, operand } => written_whole(operand).map(|v| -v),
+        _ => None,
     }
 }

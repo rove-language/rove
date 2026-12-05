@@ -2087,26 +2087,30 @@ static int64_t rv_whole_of(RV v, RvWhere w, const char *message) {
 
 static const char RV_RANGE_MESSAGE[] = "a range like 1...5 needs whole numbers, but got %s.";
 
+/* A range counts up, and has no numbers when its end is below its start:
+ * 0...n - 1 with n at 0 is empty, so a loop over it runs no times. */
 static RV rv_range(RV start, RV end, RvWhere w) {
     int64_t s = rv_whole_of(start, w, RV_RANGE_MESSAGE);
     int64_t e = rv_whole_of(end, w, RV_RANGE_MESSAGE);
-    int64_t step = e >= s ? 1 : -1;
-    uint64_t count = (e >= s ? (uint64_t)e - (uint64_t)s : (uint64_t)s - (uint64_t)e) + 1;
+    if (e < s) return rv_list_value(rv_list_new(0));
+    uint64_t count = (uint64_t)e - (uint64_t)s + 1;
     if (count > 1000000000ULL) rv_stop(w, NULL, "this range has more than a billion numbers in it.");
     RvList *l = rv_list_new((int64_t)count);
-    for (int64_t i = s;; i += step) {
+    for (int64_t i = s;; i++) {
         rv_list_push(l, rv_whole(i));
         if (i == e) break;
     }
     return rv_list_value(l);
 }
 
-/* How many numbers `for i in s...e` walks through, and in which direction. */
+/* How many numbers `for i in s...e` walks through: none when e is below s.
+ * (The step is always 1; it's kept for the translated loops.) */
 static uint64_t rv_range_count(RV start, RV end, RvWhere w, int64_t *s, int64_t *step) {
     *s = rv_whole_of(start, w, RV_RANGE_MESSAGE);
     int64_t e = rv_whole_of(end, w, RV_RANGE_MESSAGE);
-    *step = e >= *s ? 1 : -1;
-    return (e >= *s ? (uint64_t)e - (uint64_t)*s : (uint64_t)*s - (uint64_t)e) + 1;
+    *step = 1;
+    if (e < *s) return 0;
+    return (uint64_t)e - (uint64_t)*s + 1;
 }
 
 static RV rv_text_chars(RV t) {

@@ -1183,10 +1183,11 @@ function rv_range(start, end, w) {
 function rv_range_count(start, end, w) {
     const s = rv_whole_of(start, w, RV_RANGE_MESSAGE);
     const e = rv_whole_of(end, w, RV_RANGE_MESSAGE);
-    if (typeof s === "number" && typeof e === "number") return e >= s ? [s, 1, e - s + 1] : [s, -1, s - e + 1];
+    // A range counts up: none at all when the end is below the start.
+    if (typeof s === "number" && typeof e === "number") return e >= s ? [s, 1, e - s + 1] : [s, 1, 0];
     const x = rv_big(s),
         y = rv_big(e);
-    return y >= x ? [x, 1n, y - x + 1n] : [x, -1n, x - y + 1n];
+    return y >= x ? [x, 1n, y - x + 1n] : [x, 1n, 0n];
 }
 
 const rv_norm = (k) => (typeof k === "number" ? k : rv_whole(k, RV_NOWHERE));

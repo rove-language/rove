@@ -73,8 +73,9 @@ awkward. Each of these is noted here when found, and fixed in Rove when
 the fix is clear.
 
 - **Counting up to a number that might be smaller.** `for i in 1...n`
-  counts *down* when `n` is 0, so loops that may run zero times use
-  `while`. (Noted, not changed yet.)
+  counted *down* when `n` was 0, so loops that may run zero times use
+  `while`. **Fixed**: a range only counts up, and is empty when its end
+  is smaller; `5...1` written out is a checker mistake.
 - **Taking a list apart in `let`.** `let [a, b] = pair` isn't allowed,
   so pairs are read with `pair[0]` and `pair[1]`. (Noted.)
 - **Checking fields of records from another file.** The checker only

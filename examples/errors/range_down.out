@@ -1,0 +1,8 @@
+Error: a range counts up, and this one starts above its end, so it has no numbers in it.
+  --> range_down.rv, line 3
+   |
+ 3 | for i in 5...1:
+   |           ^^^
+
+  Fix: to count down, sort the range high first:
+           sort(1...5) <order: high_first>

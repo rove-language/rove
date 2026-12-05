@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use rove_checker::{check_with, Import, Imports};
 use rove_reader::read;
 
-const CHECKER_ERRORS: [&str; 6] = [
+const CHECKER_ERRORS: [&str; 7] = [
     "let_cannot_change.rv",
     "name_typo.rv",
+    "range_down.rv",
     "saved_name.rv",
     "setting_typo.rv",
     "text_plus_number.rv",
