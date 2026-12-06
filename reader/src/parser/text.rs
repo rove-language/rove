@@ -59,6 +59,14 @@ impl Parser {
                         return Err(RoveError::new("there's nothing inside these { }.", here(close - i + 1))
                             .with_fix("put a value inside, like {name}"));
                     }
+                    if let Some(hash) = inner.find('#') {
+                        let at = col + 1 + inner[..hash].chars().count();
+                        return Err(RoveError::new(
+                            "# starts a comment, so it can't go inside { }.",
+                            Span::new(span.line, at, 1),
+                        )
+                        .with_fix("to show a # in text, put it outside the { }."));
+                    }
                     if !plain.is_empty() {
                         parts.push(TextPart::Plain(std::mem::take(&mut plain)));
                     }

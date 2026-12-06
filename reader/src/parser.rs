@@ -322,7 +322,7 @@ impl Parser {
         let keyword = self.advance();
         let example = format!("using sort {TAG_OPEN}method: quick{TAG_CLOSE}");
         let feature = self.expect_name(&format!("after using, like: {example}"))?;
-        if !self.at_settings_tag() {
+        if !self.looks_like_tag_start() {
             return Err(self.error_here(format!(
                 "I expected a settings tag after using {}, like: {example}",
                 feature.text
@@ -370,6 +370,18 @@ impl Parser {
                     ));
                 }
                 let default = if p.take_sym("=").is_some() { Some(p.expression()?) } else { None };
+                if default.is_none() {
+                    if let Some(before) = params.iter().find(|existing| existing.default.is_some()) {
+                        return Err(RoveError::new(
+                            format!(
+                                "\"{}\" needs a default too, because \"{}\" before it has one.",
+                                name.text, before.name.text
+                            ),
+                            name.span,
+                        )
+                        .with_fix("put the parameters without defaults first, like fn f(a, b = 1)"));
+                    }
+                }
                 params.push(Param { name, default });
                 if p.take_sym(",").is_none() {
                     break;
@@ -575,7 +587,9 @@ impl Parser {
         loop {
             let span = node.span;
             let is_call = matches!(node.kind, ExprKind::Call { .. });
-            if self.at_settings_tag() && (is_call || !self.in_text_slot) {
+            // After a call, `<name: value` can only be a tag, so a missing
+            // `>` gets a message about the tag.
+            if (is_call && self.looks_like_tag_start()) || (!self.in_text_slot && self.at_settings_tag()) {
                 let tag_span = self.peek().span;
                 let settings = self.settings_tag()?;
                 node = Expr { kind: ExprKind::Tagged { expr: Box::new(node), settings }, span: tag_span };
@@ -620,7 +634,13 @@ impl Parser {
     /// `<` also means "less than", so we look a few tokens ahead: a tag is
     /// the opening bracket, a name, a colon, then the start of a value. In
     /// `if a < b:` the colon is followed by the end of the line instead.
+    /// A tag also has to close on the same line.
     fn at_settings_tag(&self) -> bool {
+        self.looks_like_tag_start() && self.tag_closes_on_this_line()
+    }
+
+    /// The start of a tag: the opening bracket, `name:`, and a value.
+    fn looks_like_tag_start(&self) -> bool {
         if !self.is_sym(TAG_OPEN) || !self.peek_ahead(1).is_name() || !self.peek_ahead(2).is_symbol(":") {
             return false;
         }
@@ -630,6 +650,28 @@ impl Parser {
             TokenKind::Symbol(symbol) => matches!(*symbol, "-" | "(" | "["),
             _ => false,
         }
+    }
+
+    /// A tag always closes on the line it opens on. In `if x < y: print(x)`
+    /// nothing closes the `<`, so it must mean "less than".
+    fn tag_closes_on_this_line(&self) -> bool {
+        let mut depth = 0usize;
+        for token in &self.tokens[self.pos + 1..] {
+            if matches!(
+                token.kind,
+                TokenKind::Newline | TokenKind::End | TokenKind::Indent | TokenKind::Dedent
+            ) {
+                return false;
+            }
+            if token.is_symbol("(") || token.is_symbol("[") {
+                depth += 1;
+            } else if token.is_symbol(")") || token.is_symbol("]") {
+                depth = depth.saturating_sub(1);
+            } else if depth == 0 && token.is_symbol(TAG_CLOSE) {
+                return true;
+            }
+        }
+        false
     }
 
     /// `<name: value, name: value>`

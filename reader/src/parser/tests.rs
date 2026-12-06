@@ -307,3 +307,22 @@ fn other_problems() {
     assert_eq!(error("print(x) print(y)").message, "I didn't expect \"print\" here.");
     assert_eq!(error("let x = ").message, "I expected a value here, but found the end of the line.");
 }
+
+#[test]
+fn less_than_with_a_colon_on_the_same_line() {
+    // Not a tag: nothing closes it. So the message is about the if.
+    let err = error("if x < y: print(x)").message;
+    assert!(err.starts_with("the code inside this if should start on the next line"), "{err}");
+}
+
+#[test]
+fn a_default_before_a_required_parameter() {
+    let err = error("fn f(a = 1, b):\n    return b").message;
+    assert!(err.contains("\"b\" needs a default too"), "{err}");
+}
+
+#[test]
+fn a_comment_inside_a_slot() {
+    let err = error("print(\"{a # b}\")").message;
+    assert!(err.contains("# starts a comment"), "{err}");
+}
