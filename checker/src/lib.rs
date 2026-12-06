@@ -152,6 +152,7 @@ impl Checker {
                     if let ExprKind::Lambda { params, .. } = &value.kind {
                         entry.arity = Some(lambda_arity(params));
                     }
+                    entry.mixed_list = self.is_mixed_list(value);
                 }
                 self.define(name, entry)
             }
@@ -689,7 +690,7 @@ impl Checker {
                     )
                     .with_fix(format!("see what it takes with: rove settings {name}")));
                 }
-                self.builtin_arg_types(b.name, &arg_types, args)?;
+                self.builtin_arg_types(b.name, &arg_types, args, name_span)?;
                 match b.returns {
                     Returns::Nothing => Ty::Nothing,
                     Returns::Number => Ty::Number,
@@ -729,7 +730,24 @@ impl Checker {
     }
 
     /// Catch the argument mistakes we can be sure of, like sum("hello").
-    fn builtin_arg_types(&self, name: &str, types: &[Ty], args: &[Expr]) -> CheckResult<()> {
+    fn builtin_arg_types(
+        &mut self,
+        name: &str,
+        types: &[Ty],
+        args: &[Expr],
+        name_span: Span,
+    ) -> CheckResult<()> {
+        if let Some(arg) = args.first() {
+            if matches!(name, "sort" | "min" | "max") && self.is_mixed_list(arg) {
+                let message = if name == "sort" {
+                    "I can't sort this list, because it mixes kinds of values (like text and numbers)."
+                        .to_string()
+                } else {
+                    format!("{name} can't compare the items in this list, because they are different kinds of values.")
+                };
+                return Err(error(message, Span::new(name_span.line, name_span.col, name.len())));
+            }
+        }
         let needs_list = ["sort", "average", "sum", "min", "max", "filter", "map", "take", "join"];
         if let (Some(&first), Some(arg)) = (types.first(), args.first()) {
             if needs_list.contains(&name) && first.is_known() && first != Ty::List {
@@ -788,6 +806,38 @@ impl Checker {
             Returns::Bool => Ty::Bool,
             _ => Ty::Unknown,
         })
+    }
+}
+
+impl Checker {
+    /// A list that's certain to mix values with no order between them,
+    /// like `[1, "a"]`: written out in full, or a `let` made from one.
+    fn is_mixed_list(&mut self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::List(items) => {
+                let mut seen: Option<Ty> = None;
+                for item in items {
+                    let ty = match &item.kind {
+                        ExprKind::Whole(_) | ExprKind::Decimal(_) => Ty::Number,
+                        ExprKind::Text(_) | ExprKind::TextWithSlots(_) => Ty::Text,
+                        ExprKind::Bool(_) => Ty::Bool,
+                        ExprKind::Nothing => Ty::Nothing,
+                        ExprKind::List(_) => Ty::List,
+                        _ => return false,
+                    };
+                    if matches!(ty, Ty::Bool | Ty::Nothing) && items.len() > 1 {
+                        return true;
+                    }
+                    match seen {
+                        Some(other) if other != ty => return true,
+                        _ => seen = Some(ty),
+                    }
+                }
+                false
+            }
+            ExprKind::Name(name) => self.scopes.find(name).is_some_and(|e| e.mixed_list),
+            _ => false,
+        }
     }
 }
 

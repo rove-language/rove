@@ -26,15 +26,25 @@ pub struct Entry {
     /// For a `let` holding a function with no name, like
     /// `let double = fn(x) = x * 2`: how many values it takes.
     pub arity: Option<(usize, usize)>,
+    /// For a `let` made from a list written out in full: true when it holds
+    /// values that can't be put in order together, like `[1, "a"]`.
+    pub mixed_list: bool,
 }
 
 impl Entry {
     pub fn value(made_with: MadeWith, ty: Ty) -> Entry {
-        Entry { made_with, ty, function: None, settings_of: None, arity: None }
+        Entry { made_with, ty, function: None, settings_of: None, arity: None, mixed_list: false }
     }
 
     pub fn function(k: Key) -> Entry {
-        Entry { made_with: MadeWith::Fn, ty: Ty::Function, function: Some(k), settings_of: None, arity: None }
+        Entry {
+            made_with: MadeWith::Fn,
+            ty: Ty::Function,
+            function: Some(k),
+            settings_of: None,
+            arity: None,
+            mixed_list: false,
+        }
     }
 
     pub fn settings(k: Key) -> Entry {
@@ -44,6 +54,7 @@ impl Entry {
             function: None,
             settings_of: Some(k),
             arity: None,
+            mixed_list: false,
         }
     }
 }
