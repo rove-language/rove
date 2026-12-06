@@ -147,7 +147,13 @@ impl Checker {
                     ty = Ty::Unknown;
                 }
                 let made_with = if *can_change { MadeWith::Var } else { MadeWith::Let };
-                self.define(name, Entry::value(made_with, ty))
+                let mut entry = Entry::value(made_with, ty);
+                if !*can_change {
+                    if let ExprKind::Lambda { params, .. } = &value.kind {
+                        entry.arity = Some(lambda_arity(params));
+                    }
+                }
+                self.define(name, entry)
             }
             StmtKind::Assign { target, op, value } => self.assign(target, *op, value),
             StmtKind::If { condition, body, else_body } => {
@@ -249,7 +255,17 @@ impl Checker {
         if let Some(b) = builtin(&feature.text) {
             return Ok(Some(Callee::Builtin(b)));
         }
-        Err(self.unknown_name(&feature.text, feature.span))
+        let mut functions = self.scopes.function_names();
+        functions.extend(
+            rove_library::BUILTINS.iter().filter(|b| !b.settings.is_empty()).map(|b| b.name.to_string()),
+        );
+        functions.push("text".into());
+        let err = error(format!("I don't know a function called \"{}\".", feature.text), feature.span)
+            .with_fix("using works with functions that have settings, like: using sort <order: high_first>");
+        Err(match did_you_mean(&feature.text, functions.iter().map(String::as_str)) {
+            Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+            None => err,
+        })
     }
 
     fn function_body(&mut self, function: &Function) -> CheckResult<()> {
@@ -636,6 +652,11 @@ impl Checker {
                         func.span,
                     ));
                 }
+                if let Some((required, total)) = entry.arity {
+                    if args.len() < required || args.len() > total {
+                        return Err(wrong_count(name, required, total, args.len(), func.span));
+                    }
+                }
                 if let Some((_, tag_span)) = tag {
                     return Err(error(
                         format!("I can't tell which function \"{name}\" holds before the program runs, so I can't check this tag."),
@@ -719,6 +740,9 @@ impl Checker {
             }
         }
         if let (Some(&second), Some(arg)) = (types.get(1), args.get(1)) {
+            if matches!(name, "filter" | "map") {
+                self.takes_one_item(arg, &format!("{name} gives the function one item at a time"))?;
+            }
             if matches!(name, "filter" | "map") && second.is_known() && second != Ty::Function {
                 return Err(error(
                     format!("{name} needs a function to run on each item, but got {second}."),
@@ -764,6 +788,51 @@ impl Checker {
             Returns::Bool => Ty::Bool,
             _ => Ty::Unknown,
         })
+    }
+}
+
+fn lambda_arity(params: &[Param]) -> (usize, usize) {
+    (params.iter().filter(|p| p.default.is_none()).count(), params.len())
+}
+
+fn wrong_count(name: &str, required: usize, total: usize, got: usize, span: Span) -> RoveError {
+    let wanted = if required == total { total.to_string() } else { format!("{required} to {total}") };
+    error(
+        format!("{name} needs {wanted} value(s), but got {got}."),
+        Span::new(span.line, span.col, name.chars().count()),
+    )
+}
+
+impl Checker {
+    /// How many values a function value takes, when that's certain.
+    fn arity_of(&self, expr: &Expr) -> Option<(usize, usize)> {
+        match &expr.kind {
+            ExprKind::Lambda { params, .. } => Some(lambda_arity(params)),
+            ExprKind::Name(name) | ExprKind::Word(name) => match self.scopes.find(name) {
+                Some(Entry { function: Some(k), .. }) => {
+                    let f = &self.info.functions[&k];
+                    Some((f.required, f.params.len()))
+                }
+                Some(entry) => entry.arity,
+                None => builtin(name).map(|b| (b.required_args(), b.max_args().unwrap_or(usize::MAX))),
+            },
+            _ => None,
+        }
+    }
+
+    /// Functions handed to filter, map and <by: ...> get one value each time.
+    pub(crate) fn takes_one_item(&self, func: &Expr, why: &str) -> CheckResult<()> {
+        match self.arity_of(func) {
+            Some((required, total)) if required > 1 || total < 1 => Err(error(
+                format!(
+                    "{why}, but this function needs {}.",
+                    if required > 1 { format!("{required} values") } else { "none".into() }
+                ),
+                func.span,
+            )
+            .with_fix("give it exactly one parameter, like fn(x) = x * 2")),
+            _ => Ok(()),
+        }
     }
 }
 

@@ -183,9 +183,15 @@ pub const BUILTINS: &[Builtin] = &[
             ),
             setting(
                 "method",
-                SettingKind::Choice(&["auto", "quick", "merge", "insertion"]),
+                SettingKind::Choice(&["auto", "quick", "merge", "insertion", "radix"]),
                 "auto",
-                "which sorting method to use",
+                "which sorting method to use (radix only sorts whole numbers)",
+            ),
+            setting(
+                "stable",
+                SettingKind::Choice(&["yes", "no"]),
+                "yes",
+                "keep items that tie in the order they were in (no lets auto pick a faster method)",
             ),
             SettingSpec {
                 name: "by",

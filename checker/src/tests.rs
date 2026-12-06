@@ -107,3 +107,31 @@ fn records_what_calls_refer_to() {
     assert!(matches!(info.calls[&(4, 1)], Callee::Builtin(b) if b.name == "sort"));
     assert_eq!(info.functions[&(1, 4)].settings[0].name, "style");
 }
+
+#[test]
+fn settings_from_names() {
+    ok("let sep = \" - \"\nprint(join([\"a\"]) <with: sep>)");
+    ok("let places = 2\nprint(round(2.555) <digits: places>)");
+    assert!(report("let n = 2\nprint(join([\"a\"]) <with: n>)").contains("the with setting needs text"));
+    assert!(report("round(1.5) <digits: 2.5>").contains("needs a whole number that is 0 or more"));
+    assert!(report("print(\"{1 <width: -3>}\")").contains("needs a whole number that is 0 or more"));
+}
+
+#[test]
+fn using_a_function_that_doesnt_exist() {
+    let r = report("using srot <order: high_first>");
+    assert!(r.contains("I don't know a function called \"srot\"."), "{r}");
+    assert!(r.contains("did you mean \"sort\"?"), "{r}");
+}
+
+#[test]
+fn counts_values_for_functions_held_by_let() {
+    assert!(
+        report("let double = fn(x) = x * 2\ndouble(1, 2)").contains("double needs 1 value(s), but got 2.")
+    );
+    assert!(
+        report("print(filter([1], fn(a, b) = a))").contains("filter gives the function one item at a time")
+    );
+    assert!(report("print(sort([1]) <by: fn(a, b) = a>)").contains("sort gives the by function one item"));
+    ok("var f = fn(x) = x\nf = fn(a, b) = a\nprint(f(1, 2))");
+}

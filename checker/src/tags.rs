@@ -62,9 +62,17 @@ impl Checker {
                 }
                 Ok(())
             }
-            Kind::Number => self.value_of_type(value, Ty::Number, || {
-                format!("the {name} setting needs a number, like <{name}: 2>.")
-            }),
+            Kind::Number => {
+                let needs = || {
+                    format!("the {name} setting needs a whole number that is 0 or more, like <{name}: 2>.")
+                };
+                if let Some(n) = number_literal(value) {
+                    if n < 0.0 || n.fract() != 0.0 {
+                        return Err(RoveError::new(needs(), value.span));
+                    }
+                }
+                self.value_of_type(value, Ty::Number, needs)
+            }
             Kind::Text => self.value_of_type(value, Ty::Text, || {
                 format!("the {name} setting needs text in quotes, like <{name}: \", \">.")
             }),
@@ -81,9 +89,10 @@ impl Checker {
                     if ty.is_known() && ty != Ty::Function {
                         return Err(RoveError::new(needs(), value.span));
                     }
-                    return Ok(());
+                } else {
+                    self.value_of_type(value, Ty::Function, needs)?;
                 }
-                self.value_of_type(value, Ty::Function, needs)
+                self.takes_one_item(value, &format!("{owner} gives the {name} function one item at a time"))
             }
         }
     }
@@ -94,14 +103,28 @@ impl Checker {
         wanted: Ty,
         message: impl Fn() -> String,
     ) -> CheckResult<()> {
-        if matches!(value.kind, ExprKind::Word(_)) {
-            return Err(RoveError::new(message(), value.span));
-        }
-        let ty = self.expr(value)?;
+        // A lone name like `sep` in <with: sep> reads as a word; here it
+        // means the value with that name.
+        let ty = match &value.kind {
+            ExprKind::Word(word) => self.name(word, value.span)?,
+            _ => self.expr(value)?,
+        };
         if ty.is_known() && ty != wanted {
             return Err(RoveError::new(message(), value.span));
         }
         Ok(())
+    }
+}
+
+/// The number written, for a plain number like `2` or `-3`.
+fn number_literal(value: &rove_reader::ast::Expr) -> Option<f64> {
+    match &value.kind {
+        ExprKind::Whole(n) => Some(*n as f64),
+        ExprKind::Decimal(n) => Some(*n),
+        ExprKind::Unary { op: rove_reader::ast::UnaryOp::Negative, operand } => {
+            number_literal(operand).map(|n| -n)
+        }
+        _ => None,
     }
 }
 

@@ -23,19 +23,28 @@ pub struct Entry {
     pub function: Option<Key>,
     /// For `settings`: the function they belong to.
     pub settings_of: Option<Key>,
+    /// For a `let` holding a function with no name, like
+    /// `let double = fn(x) = x * 2`: how many values it takes.
+    pub arity: Option<(usize, usize)>,
 }
 
 impl Entry {
     pub fn value(made_with: MadeWith, ty: Ty) -> Entry {
-        Entry { made_with, ty, function: None, settings_of: None }
+        Entry { made_with, ty, function: None, settings_of: None, arity: None }
     }
 
     pub fn function(k: Key) -> Entry {
-        Entry { made_with: MadeWith::Fn, ty: Ty::Function, function: Some(k), settings_of: None }
+        Entry { made_with: MadeWith::Fn, ty: Ty::Function, function: Some(k), settings_of: None, arity: None }
     }
 
     pub fn settings(k: Key) -> Entry {
-        Entry { made_with: MadeWith::Settings, ty: Ty::Unknown, function: None, settings_of: Some(k) }
+        Entry {
+            made_with: MadeWith::Settings,
+            ty: Ty::Unknown,
+            function: None,
+            settings_of: Some(k),
+            arity: None,
+        }
     }
 }
 
@@ -63,6 +72,18 @@ impl Scopes {
 
     pub fn find(&self, name: &str) -> Option<Entry> {
         self.blocks.iter().rev().find_map(|block| block.get(name)).copied()
+    }
+
+    /// The names of every function in sight.
+    pub fn function_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .blocks
+            .iter()
+            .flat_map(|block| block.iter().filter(|(_, e)| e.function.is_some()).map(|(n, _)| n.clone()))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Every name in sight, for "did you mean". Sorted so the suggestion
