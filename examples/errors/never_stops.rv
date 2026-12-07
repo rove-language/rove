@@ -1,0 +1,3 @@
+fn down(n) = down(n + 1)
+print("start")
+down(0)

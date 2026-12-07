@@ -1,0 +1,19 @@
+# A using line sets a setting for every call it covers. The closest one wins:
+# a tag on the call, then the innermost using, then the default.
+using sort <order: high_first>
+let sep = " | "
+using join <with: sep>
+
+fn report(rows):
+    using sort <order: low_first>:
+        print(sort(rows))
+        print(sort(rows) <order: high_first>)
+    print(sort(rows))
+    print(join(rows))
+
+report([3, 1, 2])
+
+# using text sets how values inside { } are shown.
+using text <digits: 2>
+let avg = 2.5
+print("avg {avg}, {avg <digits: 0>}, {avg <width: 8, align: right>}|")

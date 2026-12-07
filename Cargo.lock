@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "rove"
+version = "0.1.0"
+dependencies = [
+ "rove-checker",
+ "rove-library",
+ "rove-reader",
+ "rove-settings",
+ "rove-translator",
+]
+
+[[package]]
 name = "rove-checker"
 version = "0.1.0"
 dependencies = [
@@ -25,4 +36,14 @@ dependencies = [
  "rove-checker",
  "rove-library",
  "rove-reader",
+]
+
+[[package]]
+name = "rove-translator"
+version = "0.1.0"
+dependencies = [
+ "rove-checker",
+ "rove-library",
+ "rove-reader",
+ "rove-settings",
 ]

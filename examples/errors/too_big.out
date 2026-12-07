@@ -1,0 +1,8 @@
+9223372036854775807
+Stopped: this number got too big for a whole number (the most is 9223372036854775807).
+  --> too_big.rv, line 3
+   |
+ 3 | big += 1
+   | ^^^
+
+  Fix: if you need bigger numbers, use a decimal, like 1.0 * x.

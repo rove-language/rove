@@ -1,0 +1,17 @@
+[package]
+name = "rove"
+version = "0.1.0"
+description = "The rove command: run, build and test Rove programs"
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rove"
+path = "src/main.rs"
+
+[dependencies]
+rove-reader = { path = "../reader" }
+rove-library = { path = "../library" }
+rove-checker = { path = "../checker" }
+rove-settings = { path = "../settings" }
+rove-translator = { path = "../translator" }

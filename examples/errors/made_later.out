@@ -1,0 +1,7 @@
+Stopped: "y" hasn't been given a value yet when this line runs.
+  --> made_later.rv, line 3
+   |
+ 3 |     return y
+   |            ^
+
+  Fix: make sure the line that makes "y" runs before this one.

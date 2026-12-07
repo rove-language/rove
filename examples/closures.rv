@@ -1,0 +1,61 @@
+# Functions made inside other functions keep the values around them.
+fn make_counter():
+    var count = 0
+    fn bump():
+        count += 1
+        return count
+    return bump
+
+let a = make_counter()
+let b = make_counter()
+a()
+a()
+print("a counted to {a()}, b counted to {b()}")
+
+# A function with no name can use the values around it.
+fn add_to_all(items, amount):
+    return map(items, fn(x) = x + amount)
+print(add_to_all([1, 2, 3], 10))
+
+# Each time round the loop gets its own value.
+var makers = []
+for i in 1...3:
+    makers.add(fn() = i * 100)
+for m in makers:
+    print(m()) <end: space>
+print("")
+
+# Nested functions can call themselves and each other.
+fn outer(n):
+    fn is_even(k):
+        if k == 0:
+            return true
+        return is_odd(k - 1)
+    fn is_odd(k):
+        if k == 0:
+            return false
+        return is_even(k - 1)
+    return is_even(n)
+print(outer(10), outer(7))
+
+# Built-ins can be handed around like any function.
+print(map([1.25, 2.5, 3.75], round))
+print(map([3, 1, 2], text))
+let shout = fn(w) = w.upper()
+print(map(["hi", "there"], shout))
+
+# Settings used by a function inside a function
+fn label(items) <style: plain | loud = plain>:
+    return map(items, fn(x) = if_loud(x, settings.style))
+fn if_loud(x, style):
+    if style == "loud":
+        return text(x).upper()
+    return text(x)
+print(label(["a", "b"]))
+print(label(["a", "b"]) <style: loud>)
+
+# Text can be walked one letter at a time
+for letter in "héllo":
+    print(letter) <end: nothing>
+print("")
+print("héllo".length, "héllo"[1])

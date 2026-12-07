@@ -1,0 +1,130 @@
+//! `rove`: one command for everything.
+//!
+//! ```text
+//! rove run hello.rv        run a program
+//! rove build hello.rv      make a fast program file
+//! rove test [folder]       run every .rv that has a .out next to it and compare
+//! rove check hello.rv      look for mistakes without running
+//! rove settings [name]     list the built-ins, or one built-in's settings
+//! rove c hello.rv          show the C code Rove makes
+//! ```
+
+mod compile;
+mod settings;
+mod test;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use compile::{Failure, Speed};
+
+const USAGE: &str = "Rove
+
+  rove run FILE.rv             run a program
+  rove build FILE.rv [-o OUT]  make a fast program file you can share
+  rove test [FOLDER or FILE]   run every .rv with a .out next to it, and compare
+  rove check FILE.rv           look for mistakes without running anything
+  rove settings [NAME]         list the built-ins, or the settings of one, like: rove settings sort
+  rove c FILE.rv               show the C code Rove turns a program into
+
+  rove FILE.rv                 the same as rove run FILE.rv
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(command) = args.first() else {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    };
+    let rest = &args[1..];
+    let result = match command.as_str() {
+        "help" | "-h" | "--help" => {
+            print!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        "run" => need_file(rest, "run").and_then(|file| run(&file, &rest[1..])),
+        "build" => build(rest),
+        "test" => Ok(test::run_tests(rest)),
+        "check" => need_file(rest, "check").and_then(|file| check(&file)),
+        "c" => need_file(rest, "c").and_then(|file| show_c(&file)),
+        "settings" => Ok(settings::show(rest.first().map(String::as_str))),
+        file if file.ends_with(".rv") => run(Path::new(file), rest),
+        other => Err(Failure::Other(format!("Error: I don't know the command \"{other}\".\n\n{USAGE}"))),
+    };
+    match result {
+        Ok(code) => code,
+        Err(Failure::Rove(report)) | Err(Failure::Other(report)) => {
+            eprintln!("{report}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn need_file(args: &[String], command: &str) -> Result<PathBuf, Failure> {
+    match args.first() {
+        Some(file) => Ok(PathBuf::from(file)),
+        None => Err(Failure::Other(format!("Error: tell me which file, like: rove {command} hello.rv"))),
+    }
+}
+
+fn run(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure> {
+    let source = compile::load(path)?;
+    let program = compile::cached_program(&source)?;
+    let status = Command::new(&program)
+        .args(program_args)
+        .status()
+        .map_err(|e| Failure::Other(format!("Error: couldn't start the program: {e}")))?;
+    Ok(exit_code(status))
+}
+
+pub fn exit_code(status: std::process::ExitStatus) -> ExitCode {
+    match status.code() {
+        Some(0) => ExitCode::SUCCESS,
+        Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        None => ExitCode::FAILURE,
+    }
+}
+
+fn build(args: &[String]) -> Result<ExitCode, Failure> {
+    let mut file = None;
+    let mut output = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" => {
+                output = args.get(i + 1).map(PathBuf::from);
+                i += 2;
+            }
+            other => {
+                file = Some(PathBuf::from(other));
+                i += 1;
+            }
+        }
+    }
+    let Some(file) = file else {
+        return Err(Failure::Other("Error: tell me which file, like: rove build hello.rv".into()));
+    };
+    let source = compile::load(&file)?;
+    let c_code = compile::to_c(&source)?;
+    let output = output.unwrap_or_else(|| {
+        let name = format!("{}{}", compile::stem(&file), std::env::consts::EXE_SUFFIX);
+        file.with_file_name(name)
+    });
+    compile::compile_c(&c_code, &output, Speed::Full)?;
+    let _ = std::fs::remove_file(output.with_extension("c"));
+    println!("Built {}", output.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn check(path: &Path) -> Result<ExitCode, Failure> {
+    let source = compile::load(path)?;
+    compile::to_c(&source)?;
+    println!("No mistakes found in {}.", source.filename);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn show_c(path: &Path) -> Result<ExitCode, Failure> {
+    let source = compile::load(path)?;
+    print!("{}", compile::to_c(&source)?);
+    Ok(ExitCode::SUCCESS)
+}

@@ -1,0 +1,5 @@
+# A function can use a name made later in the file, but only once it has been made.
+fn f():
+    return y
+print(f())
+let y = 1
