@@ -1,0 +1,15 @@
+[package]
+name = "rove-translator"
+version = "0.1.0"
+description = "Turns a checked Rove program into C"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rove_translator"
+
+[dependencies]
+rove-reader = { path = "../reader" }
+rove-library = { path = "../library" }
+rove-checker = { path = "../checker" }
+rove-settings = { path = "../settings" }
