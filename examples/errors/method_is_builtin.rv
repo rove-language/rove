@@ -1,0 +1,5 @@
+# filter, sort and sum aren't actions you put after a list, as in some
+# other languages: they're built-ins you give the list to. The checker
+# says so, and shows how.
+let scores = [88, 42, 97]
+print(scores.filter(fn(s) = s > 50))

@@ -20,6 +20,10 @@ change the language.
   ```
 
 ### Added
+- Calling a built-in as if it were an action, like `scores.filter(...)`,
+  `scores.sum()` or `scores.sort()`, gets a `Fix:` line that shows how:
+  `filter isn't an action: it's a built-in, used like filter(list, function)`.
+  (`examples/errors/method_is_builtin.rv`; both compilers.)
 - `js.call(module, values)` calls a module loaded with `js.load` when its
   main thing is one function (its default export), so
   `js.call(confetti, [])` works where it took

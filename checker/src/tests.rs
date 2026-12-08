@@ -81,6 +81,9 @@ fn sure_type_mistakes() {
     assert!(report("print(\"a\" * 2)").contains("I can only multiply numbers, but got text and a number."));
     assert!(report("print(5.length)").contains("a number doesn't have anything called \".length\"."));
     assert!(report("let s = \"hi\"\ns.add(1)").contains("text doesn't have an action called \".add()\"."));
+    let r = report("let xs = [1, 2]\nprint(xs.filter(fn(x) = x > 1))");
+    assert!(r.contains("a list doesn't have an action called \".filter()\"."), "{r}");
+    assert!(r.contains("Fix: filter isn't an action: it's a built-in, used like filter(list, function)"), "{r}");
 }
 
 #[test]

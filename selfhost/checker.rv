@@ -1671,6 +1671,10 @@ fn method(target, name, arg_count):
         let p = error("{shown(target)} doesn't have an action called \".{name.text}()\".", name.span)
         if name.text == "length":
             fail(problems.with_fix(p, "length is a value, not an action: write .length, without ()"))
+        # .filter(), .sum(), .sort(): built-ins you give the value to.
+        let b = catalog.builtin(name.text)
+        if b != nothing and b.params.length > 0:
+            fail(problems.with_fix(p, "{b.name} isn't an action: it's a built-in, used like {b.name}({catalog.param_names(b)})"))
         var guess = method_from_other_languages(name.text)
         if guess != nothing and not method_names.contains(guess):
             guess = nothing

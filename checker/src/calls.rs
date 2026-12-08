@@ -305,6 +305,15 @@ impl Checker {
             if name.text == "length" {
                 return Err(err.with_fix("length is a value, not an action: write .length, without ()"));
             }
+            // .filter(), .sum(), .sort(): built-ins you give the value to.
+            if let Some(b) = rove_library::builtin(&name.text).filter(|b| !b.params.is_empty()) {
+                return Err(err.with_fix(format!(
+                    "{} isn't an action: it's a built-in, used like {}({})",
+                    b.name,
+                    b.name,
+                    b.param_names()
+                )));
+            }
             let rove_name = method_from_other_languages(&name.text)
                 .filter(|known| methods.iter().any(|m| m.name == *known))
                 .map(str::to_string);

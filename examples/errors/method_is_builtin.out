@@ -1,0 +1,7 @@
+Error: a list doesn't have an action called ".filter()".
+  --> method_is_builtin.rv, line 5
+   |
+ 5 | print(scores.filter(fn(s) = s > 50))
+   |              ^^^^^^
+
+  Fix: filter isn't an action: it's a built-in, used like filter(list, function)
