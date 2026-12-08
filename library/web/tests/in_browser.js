@@ -25,14 +25,14 @@ function check(what, got, want) {
 }
 
 // Serve a copy of an example, so changing it for a test leaves the real one alone.
-async function serve(example, from_folder = path.join(repo, "examples/web")) {
+async function serve(example, from_folder = path.join(repo, "examples/web"), more = []) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "rove-browser-test-"));
   for (const f of fs.readdirSync(from_folder)) {
     const from = path.join(from_folder, f);
     if (fs.statSync(from).isFile()) fs.copyFileSync(from, path.join(folder, f));
   }
   const at = port++;
-  const server = spawn(rove, ["web", example, "--port", String(at)], { cwd: folder });
+  const server = spawn(rove, ["web", example, "--port", String(at), ...more], { cwd: folder });
   await new Promise((resolve, reject) => {
     server.stdout.on("data", (d) => String(d).includes("Serving") && resolve());
     server.on("exit", (code) => reject(new Error(`rove web stopped (${code})`)));
@@ -96,6 +96,17 @@ async function main() {
     check("js.run", lines[4], "Hello From Rove");
     check("js.load", lines.find((l) => l.startsWith("Loaded it")), "Loaded it: rove-in-the-browser");
     check("js.call on a module calls its default export", lines.find((l) => l.startsWith("Called it")), "Called it: ROVE!");
+    s.stop();
+  }
+
+  // Records that went to the page come back as records, as JavaScript and as WebAssembly.
+  for (const way of [[], ["--wasm"]]) {
+    const s = await serve("records.rv", path.join(__dirname, "apps"), way);
+    const page = await newPage();
+    await page.goto(s.url);
+    await page.waitForFunction(() => document.querySelector("#rove-output").textContent.trim().split("\n").length >= 3);
+    const lines = (await page.textContent("#rove-output")).trim().split("\n");
+    check(`records come back as records${way.length ? " (WebAssembly)" : ""}`, lines, ["Shape Point 3", "dict", "dict"]);
     s.stop();
   }
 

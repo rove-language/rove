@@ -1,0 +1,19 @@
+# Records that go to the page come back as the same type, not dictionaries.
+use js
+
+type Point:
+    x: number
+    y: number
+
+type Shape:
+    name: text
+    corner: Point
+
+js.set("kept", [Shape("box", Point(1, 2))])
+let back = js.get("kept")[0]
+print(kind(back), kind(back.corner), back.corner.x + back.corner.y)
+
+# A wrong field, or a name no type has, stays a dictionary.
+js.run("window.odd = [\{$type: 'Point', x: 'one', y: 2\}, \{$type: 'Nope', a: 1\}]", [])
+for d in js.get("odd"):
+    print(kind(d))

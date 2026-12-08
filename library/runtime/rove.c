@@ -5816,6 +5816,49 @@ static void rv_web_write(RvBuf *b, RV v, int depth, RvWhere w) {
 }
 
 /* What the page sent back, with its marks turned into Rove values again. */
+#ifdef RV_WEB
+/* Every type the program has, set by rove_start, so a record that went to
+ * the page as {"$type": "Todo", ...} comes back as a Todo. */
+static const RvType *const *rv_web_types = NULL;
+#endif
+
+/* A dictionary marked {"$type": "Todo", ...} as the record it stands for,
+ * when exactly one type has that name, its fields are exactly that type's,
+ * and each fits its kind. Anything else stays the dictionary it is. */
+static RV rv_web_record(RV v) {
+#ifdef RV_WEB
+    RvDict *d = v.as.dict;
+    if (rv_web_types == NULL) return v;
+    RV mark = rv_nothing();
+    for (int64_t i = 0; i < d->len; i++)
+        if (d->keys[i].kind == RV_TEXT && strcmp(d->keys[i].as.t->data, "$type") == 0) mark = d->values[i];
+    if (mark.kind != RV_TEXT) return v;
+    const RvType *t = NULL;
+    for (const RvType *const *each = rv_web_types; *each != NULL; each++) {
+        if (strcmp((*each)->name, mark.as.t->data) != 0) continue;
+        if (t != NULL) return v; /* two types share the name */
+        t = *each;
+    }
+    if (t == NULL || d->len != t->nfields + 1) return v;
+    RvRecord *r = rv_alloc(sizeof(RvRecord) + sizeof(RV) * (size_t)t->nfields);
+    r->type = t;
+    for (int f = 0; f < t->nfields; f++) {
+        bool found = false;
+        for (int64_t i = 0; i < d->len; i++) {
+            if (d->keys[i].kind == RV_TEXT && strcmp(d->keys[i].as.t->data, t->fields[f]) == 0) {
+                if (!rv_fits_kind(d->values[i], t->kinds[f])) return v;
+                r->fields[f] = d->values[i];
+                found = true;
+            }
+        }
+        if (!found) return v;
+    }
+    return (RV){.kind = RV_RECORD, .as.r = r};
+#else
+    return v;
+#endif
+}
+
 static RV rv_web_unmark(RV v) {
     if (v.kind == RV_LIST) {
         for (int64_t i = 0; i < v.as.l->len; i++) v.as.l->items[i] = rv_web_unmark(v.as.l->items[i]);
@@ -5835,7 +5878,7 @@ static RV rv_web_unmark(RV v) {
 #endif
     }
     for (int64_t i = 0; i < d->len; i++) d->values[i] = rv_web_unmark(d->values[i]);
-    return v;
+    return rv_web_record(v);
 }
 
 static RV rv_web_read(const char *data, int64_t len, RvWhere w) {

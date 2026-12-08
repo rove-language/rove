@@ -59,6 +59,8 @@ type Part:
     # `use cpp` headers, and the C++ bridge function for each `cpp fn`.
     cpp_headers: list
     cpp_bridges: text
+    # The C names of its types (T_...), for the web build's table.
+    types: list
 
 # About how many lines of C go in each piece of top-level code.
 let CHUNK_LINES = 400
@@ -371,7 +373,10 @@ fn finish(chunks):
         start += "    {pair[0]} = {pair[1]};\n"
 
     let protos = join(map(prototypes, fn(p) = p + "\n")) <with: "">
-    return Part(c_lines, declarations, protos, join(functions) <with: "\n">, start, chunks, cpp_headers, cpp_bridges)
+    var types = []
+    for line in type_forward:
+        types.add(line.replace("static RvType ", "").replace(";", ""))
+    return Part(c_lines, declarations, protos, join(functions) <with: "\n">, start, chunks, cpp_headers, cpp_bridges, types)
 
 fn returns_of(f):
     if f.returns == nothing:
@@ -433,8 +438,13 @@ fn assemble(units, all_tags, parts, runtime):
     # its setup().
     let n = units.length
     out.add("#ifndef RV_BOARD\nint main(int argc, char **argv) \{\n    rv_setup(rv_all_files, {n}, argc, argv);\n    return rv_run(rove_main);\n\}\n#else\nvoid rove_board_start(void) \{\n    rv_setup(rv_all_files, {n}, 0, NULL);\n    rv_run(rove_main);\n\}\n#endif\n")
-    # Built for a web browser, the page starts the program instead.
-    out.add("#ifdef RV_WEB\nRV_WEB_EXPORT(\"rove_start\") void rove_start(void) \{ rv_web_start(rv_all_files, {n}, rove_main); \}\n#endif\n")
+    # Built for a web browser, the page starts the program instead. It
+    # also gets every type, so records that went to the page come back.
+    var types = ""
+    for part in parts:
+        for t in part.types:
+            types += "&{t}, "
+    out.add("#ifdef RV_WEB\nstatic const RvType *const rv_all_types[] = \{{types}NULL\};\nRV_WEB_EXPORT(\"rove_start\") void rove_start(void) \{ rv_web_types = rv_all_types; rv_web_start(rv_all_files, {n}, rove_main); \}\n#endif\n")
     # The C++ bridge for `cpp fn` lines, after its mark: the rove command
     # cuts it off and compiles it as C++.
     var any_cpp = false

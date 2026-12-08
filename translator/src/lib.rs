@@ -158,6 +158,8 @@ struct Part {
     /// `use cpp` headers, and the C++ bridge function for each `cpp fn`.
     cpp_headers: Vec<String>,
     cpp_bridges: String,
+    /// The C names of its types (`T_...`), for the web build's table.
+    types: Vec<String>,
 }
 
 /// About how many lines of C go in each piece of top-level code.
@@ -467,6 +469,12 @@ impl<'a> Gen<'a> {
             chunks,
             cpp_headers,
             cpp_bridges,
+            types: self
+                .type_forward
+                .iter()
+                .filter_map(|line| line.strip_prefix("static RvType ")?.strip_suffix(';'))
+                .map(String::from)
+                .collect(),
         }
     }
 }
@@ -527,9 +535,12 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
         units.len(),
         units.len()
     ));
-    // Built for a web browser, the page starts the program instead.
+    // Built for a web browser, the page starts the program instead. It
+    // also gets every type, so records that went to the page come back.
+    let types: Vec<String> = parts.iter().flat_map(|p| &p.types).map(|t| format!("&{t}, ")).collect();
     out.push_str(&format!(
-        "#ifdef RV_WEB\nRV_WEB_EXPORT(\"rove_start\") void rove_start(void) {{ rv_web_start(rv_all_files, {}, rove_main); }}\n#endif\n",
+        "#ifdef RV_WEB\nstatic const RvType *const rv_all_types[] = {{{}NULL}};\nRV_WEB_EXPORT(\"rove_start\") void rove_start(void) {{ rv_web_types = rv_all_types; rv_web_start(rv_all_files, {}, rove_main); }}\n#endif\n",
+        types.concat(),
         units.len()
     ));
     // The C++ bridge for `cpp fn` lines, after its mark: the rove command

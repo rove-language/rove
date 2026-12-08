@@ -81,7 +81,16 @@ class RvType {
         this.described = described;
         this.fields = fields;
         this.kinds = kinds;
+        rv_known_type(this);
     }
+}
+
+// Every type the program has, by name, so a record that went to the page
+// as {"$type": "Todo", ...} comes back as a Todo. A name two types share
+// (a program's Todo and a package's) is kept as null: it can't be told apart.
+const rv_types_by_name = new Map();
+function rv_known_type(t) {
+    rv_types_by_name.set(t.name, rv_types_by_name.has(t.name) ? null : t);
 }
 
 class RvRecord {
@@ -3227,7 +3236,24 @@ function rv_web_unmark(v) {
         }
     }
     for (const e of v.map.values()) e[1] = rv_web_unmark(e[1]);
-    return v;
+    return rv_web_record(v);
+}
+
+// A dictionary marked {"$type": "Todo", ...} as the record it stands for,
+// when its fields are exactly that type's and each fits its kind. Anything
+// else stays the dictionary it is.
+function rv_web_record(d) {
+    const mark = d.map.get("t$type");
+    if (!mark || typeof mark[1] !== "string") return d;
+    const t = rv_types_by_name.get(mark[1]);
+    if (!t || d.map.size !== t.fields.length + 1) return d;
+    const values = [];
+    for (let i = 0; i < t.fields.length; i++) {
+        const entry = d.map.get("t" + t.fields[i]);
+        if (!entry || !rv_fits_kind(entry[1], t.kinds[i])) return d;
+        values.push(entry[1]);
+    }
+    return new RvRecord(t, values);
 }
 
 function rv_web_read(text, w) {

@@ -20,6 +20,11 @@ change the language.
   ```
 
 ### Added
+- A record that goes to the page and back (`page.save` and `page.load`,
+  `js.set` and `js.get`) comes back as the same type, not a dictionary,
+  when its fields are exactly that type's. So `page.load("todos", [])`
+  gives `Todo`s. As JavaScript and as WebAssembly; anything else stays a
+  dictionary, as before. (`library/web/tests/apps/records.rv`.)
 - Calling a built-in as if it were an action, like `scores.filter(...)`,
   `scores.sum()` or `scores.sort()`, gets a `Fix:` line that shows how:
   `filter isn't an action: it's a built-in, used like filter(list, function)`.
