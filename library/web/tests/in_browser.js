@@ -89,12 +89,13 @@ async function main() {
     const s = await serve("from_js.rv");
     const page = await newPage();
     await page.goto(s.url);
-    await page.waitForFunction(() => document.querySelector("#rove-output").textContent.includes("Loaded it"));
+    await page.waitForFunction(() => ["Loaded it", "Called it"].every((w) => document.querySelector("#rove-output").textContent.includes(w)));
     const lines = (await page.textContent("#rove-output")).trim().split("\n");
     check("Math.max", lines[1], "The biggest of 3, 9 and 4 is 9.");
     check("Intl.NumberFormat", lines[3], "Formatted: ₹12,34,567.50");
     check("js.run", lines[4], "Hello From Rove");
-    check("js.load", lines[5], "Loaded it: rove-in-the-browser");
+    check("js.load", lines.find((l) => l.startsWith("Loaded it")), "Loaded it: rove-in-the-browser");
+    check("js.call on a module calls its default export", lines.find((l) => l.startsWith("Called it")), "Called it: ROVE!");
     s.stop();
   }
 

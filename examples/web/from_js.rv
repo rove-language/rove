@@ -30,3 +30,12 @@ fn loaded(result):
         err(why) => print("Couldn't load it: {why}")
 
 js.load("./slug.mjs", loaded)
+
+# A package whose main thing is one function (its default export) is
+# called as it is, with js.call.
+fn loaded_shout(result):
+    match result:
+        ok(shout) => print("Called it: {js.call(shout, ["rove"])}")
+        err(why) => print("Couldn't load it: {why}")
+
+js.load("./shout.mjs", loaded_shout)

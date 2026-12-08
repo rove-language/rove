@@ -298,6 +298,14 @@
       throw new Error("js.set needs a path like \"document.title\" or [handle, \"name\"]");
     }
 
+    // A module loaded with js.load whose main thing is its default export
+    // (export default function ...), or an old-style package wrapped as one
+    // (its methods on .default): use that, so nobody has to know the word.
+    function orDefault(value) {
+      if (typeof value === "function" || value === null || typeof value !== "object") return value;
+      return typeof value.default === "function" ? value.default : value;
+    }
+
     function asArgs(values) {
       if (values === null || values === undefined) return [];
       return Array.isArray(values) ? values : [values];
@@ -305,16 +313,18 @@
 
     const requests = {
       call(path, values) {
-        const { parent, value } = resolve(path);
+        const { parent, value: found } = resolve(path);
+        const value = orDefault(found);
         if (typeof value !== "function") throw new Error(`${describe(path)} isn't a function`);
-        return value.apply(parent, asArgs(values));
+        return value.apply(value === found ? parent : found, asArgs(values));
       },
       method(object, name, values) {
         const target = resolve(object).value;
         if (target === undefined || target === null) throw new Error(`there's nothing to call ${name} on`);
-        const f = target[name];
-        if (typeof f !== "function") throw new Error(`${name} isn't a method of ${describe(object)}`);
-        return f.apply(target, asArgs(values));
+        if (typeof target[name] === "function") return target[name].apply(target, asArgs(values));
+        const inner = target.default;
+        if (inner && typeof inner[name] === "function") return inner[name].apply(inner, asArgs(values));
+        throw new Error(`${name} isn't a method of ${describe(object)}`);
       },
       get(path) {
         return resolve(path).value;
@@ -325,7 +335,7 @@
         return null;
       },
       new(path, values) {
-        const { value } = resolve(path);
+        const value = orDefault(resolve(path).value);
         if (typeof value !== "function") throw new Error(`${describe(path)} can't make new objects`);
         return { $handle: new value(...asArgs(values)) };
       },

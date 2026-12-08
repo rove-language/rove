@@ -20,6 +20,11 @@ change the language.
   ```
 
 ### Added
+- `js.call(module, values)` calls a module loaded with `js.load` when its
+  main thing is one function (its default export), so
+  `js.call(confetti, [])` works where it took
+  `js.call([confetti, "default"], [])`, which still works too.
+  `js.method` and `js.new` find functions on a default export the same way.
 - The compiler for web pages (`wasm/`, `rove_wasm.wasm`) takes packages
   from the page with `rove_add_package` before it compiles, so a page
   like the playground can run programs that `use page`. A missing

@@ -114,11 +114,15 @@ module by its address:
 ```
 fn loaded(result):
     match result:
-        ok(confetti) => js.call([confetti, "default"], [])
+        ok(confetti) => js.call(confetti, [])
         err(why) => print(why)
 
 js.load("canvas-confetti", loaded)
 ```
+
+A module whose main thing is one function (its default export, like
+canvas-confetti) is called with `js.call(module, [...])`; its other
+functions with `js.method(module, "name", [...])`.
 
 And for the odd line that's simplest in JavaScript, `js.run` runs it,
 with the values you pass as `values`:
