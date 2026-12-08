@@ -521,7 +521,7 @@ impl<'a> Gen<'a> {
         self.scopes.push(HashMap::new());
         let mut body = Code { indent: 1, ..Code::default() };
         body.line("(void)self; (void)argc; (void)argv; (void)settings;");
-        body.line("rv_enter();");
+        body.line(format!("rv_enter({}, {});", rw(function.name.span), c::string(&function.name.text)));
         self.params(&function.params, &mut body);
 
         if !function.settings.is_empty() {
@@ -583,7 +583,7 @@ impl<'a> Gen<'a> {
         self.scopes.push(HashMap::new());
         let mut out = Code { indent: 1, ..Code::default() };
         out.line("(void)self; (void)argc; (void)argv; (void)settings;");
-        out.line("rv_enter();");
+        out.line(format!("rv_enter({}, \"fn\");", rw_len(span, 2)));
         self.params(params, &mut out);
         let value = self.expr(body);
         out.line(format!("RV _r = {};", value.code));
@@ -951,6 +951,15 @@ impl<'a> Gen<'a> {
         }
 
         out.push_str("static void rove_main(void) {\n");
+        // The garbage collector looks through these for values in use.
+        out.push_str("    rv_add_root(L, sizeof L);\n");
+        for name in &self.builtin_values {
+            out.push_str(&format!("    rv_add_root(&B_{name}, sizeof(RV));\n"));
+        }
+        for global in &self.globals {
+            let name = global.trim_start_matches("static RV ").trim_end_matches(';');
+            out.push_str(&format!("    rv_add_root(&{name}, sizeof(RV));\n"));
+        }
         for (i, text) in self.literals.iter().enumerate() {
             out.push_str(&format!("    L[{i}] = rv_text_n({}, {});\n", c::string(text), text.len()));
         }

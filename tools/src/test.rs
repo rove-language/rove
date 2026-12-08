@@ -74,7 +74,15 @@ fn output_of(file: &Path) -> String {
     };
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     match Command::new(&program).current_dir(dir).stdin(Stdio::null()).output() {
-        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr),
+        Ok(out) => {
+            let mut text =
+                String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            if let Some(report) = crate::crash_report(out.status) {
+                text.push_str(&report);
+                text.push('\n');
+            }
+            text
+        }
         Err(e) => format!("Error: couldn't start the program: {e}\n"),
     }
 }

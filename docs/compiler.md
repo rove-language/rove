@@ -91,8 +91,9 @@ lines 1 to 49 run.
 - `let` fixes the name, not the contents: `let xs = [1]` then `xs.add(2)` is
   fine, `xs = [2]` isn't.
 - `xs[-1]` is the last item, as in the toy interpreter.
-- Memory isn't handed back until the program ends. The design's `memory`
-  setting (auto/owned/manual) is the next big piece.
+- Memory is cleaned up automatically by a conservative garbage collector
+  (the design's `memory: auto`). The `owned` and `manual` choices
+  are still to come.
 
 ## Adding a built-in
 

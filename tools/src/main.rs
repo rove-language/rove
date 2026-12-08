@@ -77,7 +77,39 @@ fn run(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure> {
     Ok(exit_code(status))
 }
 
+/// What to say when the program was stopped by the system rather than
+/// ending by itself, like a crash. `None` if it ended normally.
+pub fn crash_report(status: std::process::ExitStatus) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let signal = status.signal()?;
+        let what = match signal {
+            11 => "it crashed (segmentation fault)".to_string(),
+            10 | 7 => "it crashed (bus error)".to_string(),
+            6 => "it crashed (abort)".to_string(),
+            8 => "it crashed (arithmetic error)".to_string(),
+            9 => "it was killed, maybe because it used too much memory".to_string(),
+            2 => return Some("\nStopped: you pressed Ctrl+C.".into()),
+            n => format!("it was stopped by signal {n}"),
+        };
+        Some(format!(
+            "Stopped: the program ended without a message: {what}.\n\n  \
+             Fix: this is a bug in Rove, not in your program. Please report it, with the program."
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
+}
+
 pub fn exit_code(status: std::process::ExitStatus) -> ExitCode {
+    if let Some(report) = crash_report(status) {
+        eprintln!("{report}");
+        return ExitCode::FAILURE;
+    }
     match status.code() {
         Some(0) => ExitCode::SUCCESS,
         Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),

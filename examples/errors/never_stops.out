@@ -1,2 +1,10 @@
 start
-Stopped: a function kept calling itself and never stopped.
+Stopped: down kept calling itself and never stopped.
+  --> never_stops.rv, line 1
+   |
+ 1 | fn down(n) = down(n + 1)
+   |    ^^^^
+
+  Fix: make sure it has a way to stop, like:
+           if n == 0:
+               return 0

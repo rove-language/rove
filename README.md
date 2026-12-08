@@ -67,5 +67,5 @@ Built-ins: `print`, `sort`, `average`, `sum`, `min`, `max`, `round`,
 
 Not yet (see the design doc): `match`, `type`, maybe-values (`?`), errors as
 values (`!`), named sections, `set`, `spawn`/`await`, `test` blocks, imports,
-and the `memory` setting. For now a program keeps all the memory it uses
-until it ends.
+and the `owned`/`manual` choices of the `memory` setting. Memory is cleaned
+up automatically by a garbage collector.

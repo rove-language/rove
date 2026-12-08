@@ -15,15 +15,14 @@
  *   pointing at the line of Rove code, and exits with status 1.
  *
  * Memory
- *   For now memory is never handed back while the program runs; it is all
- *   returned when the program ends. Fine for scripts and tools, but long
- *   running programs will want the memory setting (auto/owned/manual) from
- *   the design, which is still to come.
+ *   A garbage collector hands back memory nothing uses any more (see the
+ *   memory section below).
  */
 
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <setjmp.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -110,18 +109,347 @@ static inline double rv_as_double(RV v) { return v.kind == RV_WHOLE ? (double)v.
 
 /* ---------------------------------------------------------------- memory */
 
+/*
+ * Memory is cleaned up automatically by a garbage collector, the design's
+ * `memory: auto`.
+ *
+ * It is a "conservative" mark-and-sweep collector: when enough has been
+ * allocated, it looks through the program's stack, its globals, and every
+ * object still in use for anything that looks like a pointer into the heap.
+ * Whatever no one points to is reused. Because it doesn't need to know
+ * where pointers are, the C code the translator writes needs no
+ * bookkeeping at all.
+ *
+ * Objects live in 64 KB pages, each holding objects of one size. Big
+ * objects get pages of their own. A page table (a hash map from page
+ * address to page) tells whether an address is inside the heap, and a
+ * pointer anywhere inside an object keeps that object alive.
+ *
+ * Text is "atomic": it holds no pointers, so it isn't looked through.
+ */
+
 static void rv_out_of_memory(void);
 
-static void *rv_alloc(size_t size) {
+static void *rv_malloc(size_t size) {
     void *p = malloc(size ? size : 1);
     if (!p) rv_out_of_memory();
     return p;
 }
 
-static void *rv_realloc(void *old, size_t size) {
+static void *rv_malloc_realloc(void *old, size_t size) {
     void *p = realloc(old, size ? size : 1);
     if (!p) rv_out_of_memory();
     return p;
+}
+
+#define RV_PAGE ((size_t)1 << 16)
+#define RV_PAGE_MASK (~(uintptr_t)(RV_PAGE - 1))
+
+static const size_t rv_size_classes[] = {16,  32,   48,   64,   96,   128,  192,   256,   384,  512,
+                                         768, 1024, 1536, 2048, 3072, 4096, 8192, 16384, 32768};
+#define RV_CLASSES (sizeof rv_size_classes / sizeof rv_size_classes[0])
+
+typedef struct RvPage {
+    char *start;
+    size_t obj_size; /* for a big object: its whole size */
+    int nobj;        /* 0 for a big object */
+    int cls;
+    uint8_t *used, *mark, *atomic;
+    struct RvPage *next; /* every page, for sweeping */
+} RvPage;
+
+typedef struct RvFree {
+    struct RvFree *next;
+} RvFree;
+
+static RvPage *rv_pages = NULL;
+static RvFree *rv_free_lists[RV_CLASSES];
+
+/* page address -> page, open addressing */
+static uintptr_t *rv_map_keys = NULL;
+static RvPage **rv_map_vals = NULL;
+static size_t rv_map_cap = 0, rv_map_count = 0;
+
+static size_t rv_hash(uintptr_t k) { return (size_t)((k >> 16) * 0x9E3779B97F4A7C15ULL); }
+
+static void rv_map_put(uintptr_t k, RvPage *v);
+
+static void rv_map_grow(void) {
+    uintptr_t *keys = rv_map_keys;
+    RvPage **vals = rv_map_vals;
+    size_t cap = rv_map_cap;
+    rv_map_cap = cap ? cap * 2 : 1024;
+    rv_map_keys = calloc(rv_map_cap, sizeof(uintptr_t));
+    rv_map_vals = calloc(rv_map_cap, sizeof(RvPage *));
+    if (!rv_map_keys || !rv_map_vals) rv_out_of_memory();
+    rv_map_count = 0;
+    for (size_t i = 0; i < cap; i++)
+        if (keys[i] && vals[i]) rv_map_put(keys[i], vals[i]);
+    free(keys);
+    free(vals);
+}
+
+static void rv_map_put(uintptr_t k, RvPage *v) {
+    if ((rv_map_count + 1) * 2 > rv_map_cap) rv_map_grow();
+    size_t i = rv_hash(k) & (rv_map_cap - 1);
+    while (rv_map_keys[i] && rv_map_keys[i] != k) i = (i + 1) & (rv_map_cap - 1);
+    if (!rv_map_keys[i]) rv_map_count++;
+    rv_map_keys[i] = k;
+    rv_map_vals[i] = v;
+}
+
+static RvPage *rv_map_get(uintptr_t k) {
+    if (!rv_map_cap) return NULL;
+    size_t i = rv_hash(k) & (rv_map_cap - 1);
+    while (rv_map_keys[i]) {
+        if (rv_map_keys[i] == k) return rv_map_vals[i];
+        i = (i + 1) & (rv_map_cap - 1);
+    }
+    return NULL;
+}
+
+/* Removed pages keep their key with a NULL value, so lookups still probe
+ * past them. */
+static void rv_map_remove(uintptr_t k) {
+    if (!rv_map_cap) return;
+    size_t i = rv_hash(k) & (rv_map_cap - 1);
+    while (rv_map_keys[i]) {
+        if (rv_map_keys[i] == k) {
+            rv_map_vals[i] = NULL;
+            return;
+        }
+        i = (i + 1) & (rv_map_cap - 1);
+    }
+}
+
+/* What the collector looks through for pointers, besides the heap. */
+typedef struct {
+    void *start;
+    size_t bytes;
+} RvRoot;
+static RvRoot *rv_roots = NULL;
+static size_t rv_root_count = 0, rv_root_cap = 0;
+static char *rv_stack_top = NULL;
+
+static void rv_add_root(void *start, size_t bytes) {
+    if (rv_root_count == rv_root_cap) {
+        rv_root_cap = rv_root_cap ? rv_root_cap * 2 : 64;
+        rv_roots = rv_malloc_realloc(rv_roots, rv_root_cap * sizeof(RvRoot));
+    }
+    rv_roots[rv_root_count].start = start;
+    rv_roots[rv_root_count].bytes = bytes;
+    rv_root_count++;
+}
+
+static size_t rv_heap_live = 0;     /* bytes in use after the last collection */
+static size_t rv_heap_since = 0;    /* bytes handed out since then */
+static size_t rv_heap_trigger = (size_t)8 << 20;
+
+static void *rv_page_memory(size_t bytes) {
+    void *p = NULL;
+    if (posix_memalign(&p, RV_PAGE, bytes) != 0 || !p) rv_out_of_memory();
+    return p;
+}
+
+static RvPage *rv_new_page(int cls) {
+    RvPage *page = rv_malloc(sizeof(RvPage));
+    page->start = rv_page_memory(RV_PAGE);
+    page->obj_size = rv_size_classes[cls];
+    page->nobj = (int)(RV_PAGE / page->obj_size);
+    page->cls = cls;
+    page->used = calloc((size_t)page->nobj * 3, 1);
+    if (!page->used) rv_out_of_memory();
+    page->mark = page->used + page->nobj;
+    page->atomic = page->mark + page->nobj;
+    page->next = rv_pages;
+    rv_pages = page;
+    rv_map_put((uintptr_t)page->start, page);
+    /* Thread the new objects onto the free list, lowest address first. */
+    for (int i = page->nobj - 1; i >= 0; i--) {
+        RvFree *f = (RvFree *)(page->start + (size_t)i * page->obj_size);
+        f->next = rv_free_lists[cls];
+        rv_free_lists[cls] = f;
+    }
+    return page;
+}
+
+/* The object an address points into, or NULL. */
+static char *rv_object_of(uintptr_t p, RvPage **page_out, int *index_out) {
+    RvPage *page = rv_map_get(p & RV_PAGE_MASK);
+    if (!page) return NULL;
+    if (page->nobj == 0) {
+        if (p >= (uintptr_t)page->start + page->obj_size) return NULL;
+        *page_out = page;
+        *index_out = 0;
+        return page->used[0] ? page->start : NULL;
+    }
+    size_t index = (p - (uintptr_t)page->start) / page->obj_size;
+    if (index >= (size_t)page->nobj || !page->used[index]) return NULL;
+    *page_out = page;
+    *index_out = (int)index;
+    return page->start + index * page->obj_size;
+}
+
+static void rv_collect(void);
+
+static void *rv_gc_alloc(size_t size, bool atomic) {
+    size += 1; /* so a pointer just past the end still counts as inside */
+    if (rv_heap_since > rv_heap_trigger) rv_collect();
+    if (size > rv_size_classes[RV_CLASSES - 1]) {
+        size_t bytes = (size + RV_PAGE - 1) & ~(RV_PAGE - 1);
+        RvPage *page = rv_malloc(sizeof(RvPage));
+        page->start = rv_page_memory(bytes);
+        page->obj_size = bytes;
+        page->nobj = 0;
+        page->cls = -1;
+        page->used = calloc(3, 1);
+        if (!page->used) rv_out_of_memory();
+        page->mark = page->used + 1;
+        page->atomic = page->mark + 1;
+        page->used[0] = 1;
+        page->atomic[0] = atomic;
+        page->next = rv_pages;
+        rv_pages = page;
+        for (size_t off = 0; off < bytes; off += RV_PAGE) rv_map_put((uintptr_t)page->start + off, page);
+        rv_heap_since += bytes;
+        memset(page->start, 0, bytes);
+        return page->start;
+    }
+    int cls = 0;
+    while (rv_size_classes[cls] < size) cls++;
+    if (!rv_free_lists[cls]) rv_new_page(cls);
+    RvFree *f = rv_free_lists[cls];
+    rv_free_lists[cls] = f->next;
+    RvPage *page = rv_map_get((uintptr_t)f & RV_PAGE_MASK);
+    int index = (int)(((char *)f - page->start) / page->obj_size);
+    page->used[index] = 1;
+    page->atomic[index] = atomic;
+    rv_heap_since += page->obj_size;
+    memset(f, 0, page->obj_size);
+    return f;
+}
+
+static void *rv_alloc(size_t size) { return rv_gc_alloc(size, false); }
+static void *rv_alloc_atomic(size_t size) { return rv_gc_alloc(size, true); }
+
+static size_t rv_size_of(void *p) {
+    RvPage *page;
+    int index;
+    if (!rv_object_of((uintptr_t)p, &page, &index)) return 0;
+    return page->obj_size - 1;
+}
+
+static void *rv_realloc(void *old, size_t size) {
+    void *p = rv_alloc(size);
+    if (old) {
+        size_t have = rv_size_of(old);
+        memcpy(p, old, have < size ? have : size);
+    }
+    return p;
+}
+
+/* Hand back an object we know nobody else points to. */
+static void rv_free(void *p) {
+    RvPage *page;
+    int index;
+    char *obj = p ? rv_object_of((uintptr_t)p, &page, &index) : NULL;
+    if (!obj || obj != p || page->nobj == 0) return; /* big objects wait for the collector */
+    page->used[index] = 0;
+    RvFree *f = (RvFree *)obj;
+    f->next = rv_free_lists[page->cls];
+    rv_free_lists[page->cls] = f;
+}
+
+/* --- the collector --- */
+
+static uintptr_t *rv_mark_stack = NULL;
+static size_t rv_mark_count = 0, rv_mark_cap = 0;
+
+static void rv_mark_word(uintptr_t p) {
+    RvPage *page;
+    int index;
+    char *obj = rv_object_of(p, &page, &index);
+    if (!obj || page->mark[index]) return;
+    page->mark[index] = 1;
+    if (page->atomic[index]) return;
+    if (rv_mark_count == rv_mark_cap) {
+        rv_mark_cap = rv_mark_cap ? rv_mark_cap * 2 : 4096;
+        rv_mark_stack = rv_malloc_realloc(rv_mark_stack, rv_mark_cap * sizeof(uintptr_t));
+    }
+    rv_mark_stack[rv_mark_count++] = (uintptr_t)obj;
+}
+
+static void rv_mark_range(const void *start, const void *end) {
+    uintptr_t from = ((uintptr_t)start + sizeof(void *) - 1) & ~(uintptr_t)(sizeof(void *) - 1);
+    for (uintptr_t p = from; p + sizeof(void *) <= (uintptr_t)end; p += sizeof(void *))
+        rv_mark_word(*(const uintptr_t *)p);
+}
+
+static void rv_mark_everything(void) {
+    while (rv_mark_count) {
+        uintptr_t obj = rv_mark_stack[--rv_mark_count];
+        RvPage *page = rv_map_get(obj & RV_PAGE_MASK);
+        rv_mark_range((void *)obj, (char *)obj + page->obj_size);
+    }
+}
+
+static void rv_sweep(void) {
+    size_t live = 0;
+    for (int c = 0; c < (int)RV_CLASSES; c++) rv_free_lists[c] = NULL;
+    RvPage **link = &rv_pages;
+    while (*link) {
+        RvPage *page = *link;
+        if (page->nobj == 0) {
+            if (!page->mark[0]) {
+                for (size_t off = 0; off < page->obj_size; off += RV_PAGE)
+                    rv_map_remove((uintptr_t)page->start + off);
+                *link = page->next;
+                free(page->start);
+                free(page->used);
+                free(page);
+                continue;
+            }
+            page->mark[0] = 0;
+            live += page->obj_size;
+        } else {
+            for (int i = page->nobj - 1; i >= 0; i--) {
+                if (page->mark[i]) {
+                    page->mark[i] = 0;
+                    live += page->obj_size;
+                } else {
+                    page->used[i] = 0;
+                    RvFree *f = (RvFree *)(page->start + (size_t)i * page->obj_size);
+                    f->next = rv_free_lists[page->cls];
+                    rv_free_lists[page->cls] = f;
+                }
+            }
+        }
+        link = &page->next;
+    }
+    rv_heap_live = live;
+    rv_heap_since = 0;
+    rv_heap_trigger = live > ((size_t)8 << 20) ? live : ((size_t)8 << 20);
+}
+
+static void __attribute__((noinline)) rv_collect_here(void) {
+    jmp_buf registers; /* setjmp puts the CPU's registers where we can see them */
+    setjmp(registers);
+    volatile char here = 0;
+    char *bottom = (char *)&here;
+    if ((char *)&registers < bottom) bottom = (char *)&registers;
+    if (rv_stack_top) rv_mark_range(bottom, rv_stack_top);
+    for (size_t i = 0; i < rv_root_count; i++)
+        rv_mark_range(rv_roots[i].start, (char *)rv_roots[i].start + rv_roots[i].bytes);
+    rv_mark_everything();
+    rv_sweep();
+}
+
+static void rv_collect(void) {
+    if (!rv_stack_top) { /* not running yet: nothing to look through */
+        rv_heap_since = 0;
+        return;
+    }
+    rv_collect_here();
 }
 
 /* A heap cell holding one value, for variables that a function with no name
@@ -212,9 +540,16 @@ static inline RV rv_read(RV v, const char *name, RvWhere w) {
     return v;
 }
 
-static inline void rv_enter(void) {
+/* Every function starts with this. `w` is where its name is written. */
+static inline void rv_enter(RvWhere w, const char *name) {
     if (__builtin_expect(++rv_depth > RV_MAX_DEPTH, 0)) {
-        rv_report("Stopped", RV_NOWHERE, "a function kept calling itself and never stopped.", NULL, NULL);
+        char message[256];
+        if (strcmp(name, "fn") == 0)
+            snprintf(message, sizeof message, "a function kept calling itself and never stopped.");
+        else
+            snprintf(message, sizeof message, "%s kept calling itself and never stopped.", name);
+        rv_report("Stopped", w, message, NULL,
+                  "make sure it has a way to stop, like:\n    if n == 0:\n        return 0");
         exit(1);
     }
 }
@@ -223,7 +558,7 @@ static inline void rv_leave(void) { rv_depth--; }
 /* ------------------------------------------------------------------ text */
 
 static RV rv_text_n(const char *data, int64_t len) {
-    RvText *t = rv_alloc(sizeof(RvText) + (size_t)len + 1);
+    RvText *t = rv_alloc_atomic(sizeof(RvText) + (size_t)len + 1);
     t->len = len;
     memcpy(t->data, data, (size_t)len);
     t->data[len] = 0;
@@ -235,22 +570,32 @@ static RV rv_text_n(const char *data, int64_t len) {
 
 static RV rv_text(const char *s) { return rv_text_n(s, (int64_t)strlen(s)); }
 
-/* A growing buffer for building text. */
+/* A growing buffer for building text. Short text stays in the buffer
+ * itself; longer text moves to malloc'd memory. */
 typedef struct {
     char *data;
     int64_t len, cap;
+    char inline_data[120];
 } RvBuf;
 
 static void rv_buf_init(RvBuf *b) {
-    b->cap = 64;
+    b->cap = sizeof b->inline_data;
     b->len = 0;
-    b->data = rv_alloc((size_t)b->cap);
+    b->data = b->inline_data;
+    b->data[0] = 0;
 }
 
 static void rv_buf_add(RvBuf *b, const char *s, int64_t n) {
     if (b->len + n + 1 > b->cap) {
-        while (b->len + n + 1 > b->cap) b->cap *= 2;
-        b->data = rv_realloc(b->data, (size_t)b->cap);
+        int64_t cap = b->cap;
+        while (b->len + n + 1 > cap) cap *= 2;
+        if (b->data == b->inline_data) {
+            b->data = rv_malloc((size_t)cap);
+            memcpy(b->data, b->inline_data, (size_t)b->len);
+        } else {
+            b->data = rv_malloc_realloc(b->data, (size_t)cap);
+        }
+        b->cap = cap;
     }
     memcpy(b->data + b->len, s, (size_t)n);
     b->len += n;
@@ -259,9 +604,13 @@ static void rv_buf_add(RvBuf *b, const char *s, int64_t n) {
 
 static void rv_buf_cstr(RvBuf *b, const char *s) { rv_buf_add(b, s, (int64_t)strlen(s)); }
 
+static void rv_buf_free(RvBuf *b) {
+    if (b->data != b->inline_data) free(b->data);
+}
+
 static RV rv_buf_done(RvBuf *b) {
     RV v = rv_text_n(b->data, b->len);
-    free(b->data);
+    rv_buf_free(b);
     return v;
 }
 
@@ -332,7 +681,7 @@ static void rv_fixed(RV x, int64_t places, RvBuf *out) {
     int int_len = exp10 > 0 ? exp10 : 1;
     int total = int_len + (int)places;
     int offset = exp10 - int_len; /* kept digit i is digits[i + offset] */
-    char *kept = rv_alloc((size_t)total + 2);
+    char *kept = rv_malloc((size_t)total + 2);
     kept[0] = '0';
     for (int i = 0; i < total; i++) {
         int src = i + offset;
@@ -363,8 +712,15 @@ static void rv_fixed(RV x, int64_t places, RvBuf *out) {
 static void rv_show_number(RV v, RvBuf *b) {
     char buf[64];
     if (v.kind == RV_WHOLE) {
-        snprintf(buf, sizeof buf, "%" PRId64, v.as.i);
-        rv_buf_cstr(b, buf);
+        /* Written by hand: snprintf is slow enough to matter here. */
+        uint64_t n = v.as.i < 0 ? (uint64_t)0 - (uint64_t)v.as.i : (uint64_t)v.as.i;
+        char *end = buf + sizeof buf, *p = end;
+        do {
+            *--p = (char)('0' + n % 10);
+            n /= 10;
+        } while (n);
+        if (v.as.i < 0) *--p = '-';
+        rv_buf_add(b, p, end - p);
         return;
     }
     double d = v.as.d;
@@ -380,14 +736,19 @@ static void rv_show_number(RV v, RvBuf *b) {
         rv_buf_cstr(b, buf);
         return;
     }
-    /* Up to 10 digits after the point, which hides tiny errors like
-     * 0.30000000000000004. */
+    /* Round to 10 digits after the point, which hides tiny errors like
+     * 0.30000000000000004, then use the shortest digits that stand for
+     * exactly that number. */
     snprintf(buf, sizeof buf, "%.10f", d);
-    int n = (int)strlen(buf);
-    while (n > 0 && buf[n - 1] == '0') n--;
-    if (n > 0 && buf[n - 1] == '.') n--;
-    buf[n] = 0;
-    if (strcmp(buf, "-0") == 0) strcpy(buf, "0");
+    double rounded = strtod(buf, NULL);
+    if (rounded == 0) {
+        rv_buf_cstr(b, "0");
+        return;
+    }
+    for (int precision = 1; precision <= 17; precision++) {
+        snprintf(buf, sizeof buf, "%.*g", precision, rounded);
+        if (strtod(buf, NULL) == rounded) break;
+    }
     rv_buf_cstr(b, buf);
 }
 
@@ -403,8 +764,10 @@ static RvList *rv_list_new(int64_t cap) {
 
 static void rv_list_push(RvList *l, RV v) {
     if (l->len == l->cap) {
+        RV *old = l->items;
         l->cap *= 2;
-        l->items = rv_realloc(l->items, sizeof(RV) * (size_t)l->cap);
+        l->items = rv_realloc(old, sizeof(RV) * (size_t)l->cap);
+        rv_free(old); /* only the list ever points at its items */
     }
     l->items[l->len++] = v;
 }
@@ -432,14 +795,29 @@ static void rv_show_into(RvBuf *b, RV v, bool inside) {
         rv_buf_add(b, v.as.t->data, v.as.t->len);
         if (inside) rv_buf_cstr(b, "\"");
         break;
-    case RV_LIST:
+    case RV_LIST: {
+        /* A list that holds itself is shown as [...] the second time. */
+        static RvList **showing = NULL;
+        static size_t depth = 0, cap = 0;
+        for (size_t i = 0; i < depth; i++)
+            if (showing[i] == v.as.l) {
+                rv_buf_cstr(b, "[...]");
+                return;
+            }
+        if (depth == cap) {
+            cap = cap ? cap * 2 : 16;
+            showing = rv_malloc_realloc(showing, cap * sizeof *showing);
+        }
+        showing[depth++] = v.as.l;
         rv_buf_cstr(b, "[");
         for (int64_t i = 0; i < v.as.l->len; i++) {
             if (i) rv_buf_cstr(b, ", ");
             rv_show_into(b, v.as.l->items[i], true);
         }
         rv_buf_cstr(b, "]");
+        depth--;
         break;
+    }
     case RV_FUNC:
         rv_buf_cstr(b, v.as.f->builtin ? "<built-in " : "<fn ");
         rv_buf_cstr(b, v.as.f->name);
@@ -858,7 +1236,7 @@ static RV rv_print(int argc, const RV *argv, int end) {
             rv_buf_init(&b);
             rv_show_into(&b, v, false);
             fwrite(b.data, 1, (size_t)b.len, stdout);
-            free(b.data);
+            rv_buf_free(&b);
         }
     }
     if (end == 0) fputc('\n', stdout);
@@ -922,7 +1300,7 @@ static void rv_quick_sort(RvPair *items, int64_t n, const RvSortHow *how, bool s
         if (stable) {
             RvPair *parts = rv_alloc(sizeof(RvPair) * (size_t)n);
             int64_t a = 0, same = 0, b = 0;
-            signed char *side = rv_alloc((size_t)n);
+            signed char *side = rv_alloc_atomic((size_t)n);
             for (int64_t i = 0; i < n; i++) {
                 int c = rv_sort_cmp(&items[i], &pivot, how);
                 side[i] = (signed char)c;
@@ -937,8 +1315,8 @@ static void rv_quick_sort(RvPair *items, int64_t n, const RvSortHow *how, bool s
             }
             b = n - a - same;
             memcpy(items, parts, sizeof(RvPair) * (size_t)n);
-            free(parts);
-            free(side);
+            rv_free(parts);
+            rv_free(side);
             lo = a;
             hi_start = a + same;
             hi = b;
@@ -988,7 +1366,7 @@ static void rv_radix_sort(RvPair *items, int64_t n, const RvSortHow *how) {
         }
         memcpy(items, scratch, sizeof(RvPair) * (size_t)n);
     }
-    free(scratch);
+    rv_free(scratch);
 }
 
 /* sort. method: 0 auto, 1 quick, 2 merge, 3 insertion, 4 radix.
@@ -1013,11 +1391,11 @@ static RV rv_sort(RV list, int high_first, int method, int stable, RV by, RvWher
     default: {
         RvPair *scratch = rv_alloc(sizeof(RvPair) * (size_t)(n ? n : 1));
         rv_merge_sort(pairs, scratch, n, &how);
-        free(scratch);
+        rv_free(scratch);
     }
     }
     for (int64_t i = 0; i < n; i++) l->items[i] = pairs[i].item;
-    free(pairs);
+    rv_free(pairs);
     return list;
 }
 
@@ -1092,7 +1470,7 @@ static RV rv_round(RV x, RV digits, RvWhere w) {
         long long whole = strtoll(b.data, NULL, 10);
         if (errno != ERANGE) result = rv_whole(whole);
     }
-    free(b.data);
+    rv_buf_free(&b);
     return result;
 }
 
@@ -1200,7 +1578,7 @@ static void rv_buf_slot(RvBuf *b, RV v, RV digits, RV width, int align_right, Rv
     rv_buf_add(b, piece.data, piece.len);
     if (!align_right)
         for (int64_t i = 0; i < pad; i++) rv_buf_add(b, " ", 1);
-    free(piece.data);
+    rv_buf_free(&piece);
 }
 
 /* --- built-ins used as values, like map(xs, text) or <by: round> --- */
@@ -1238,6 +1616,8 @@ static void rv_setup(const char *filename, const char *const *lines, int count) 
 }
 
 static void *rv_thread_main(void *program) {
+    volatile char top = 0;
+    rv_stack_top = (char *)&top + sizeof top;
     ((void (*)(void))program)();
     return NULL;
 }
@@ -1251,9 +1631,9 @@ static int rv_run(void (*program)(void)) {
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, (size_t)1 << 30);
     if (pthread_create(&thread, &attr, rv_thread_main, (void *)program) == 0) pthread_join(thread, NULL);
-    else program();
+    else rv_thread_main((void *)program);
 #else
-    program();
+    rv_thread_main((void *)program);
 #endif
     fflush(stdout);
     return 0;
