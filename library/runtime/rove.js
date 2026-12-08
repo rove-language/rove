@@ -2087,6 +2087,7 @@ function rv_input(argc, prompt) {
     rv_flush();
     if (rv_input_line) return rv_input_line();
     if (!rv_fs) return "";
+    rv_keys_pause();
     let line = [];
     const one = Buffer.alloc(1);
     let n = 1;
@@ -2855,7 +2856,7 @@ function rv_run_job(job) {
     const got = child.spawnSync(job.words[0], job.words.slice(1), {
         input: job.input,
         cwd: job.folder || undefined,
-        env: job.env || undefined,
+        env: rv_child_env(job.env),
         timeout: job.seconds > 0 ? job.seconds * 1000 : undefined,
         maxBuffer: 1 << 30,
         stdio: job.passthrough ? ["pipe", "inherit", "inherit"] : "pipe",
@@ -2994,6 +2995,16 @@ function rv_ask_main(request) {
 }
 let rv_main_ignoring = 0;
 
+// The environment for a program we start. `rove test` marks the program
+// it runs with ROVE_TESTING; a program that one starts isn't the one being
+// tested, so the mark doesn't go on to it.
+function rv_child_env(env) {
+    const copy = Object.assign({}, env || process.env);
+    delete copy.ROVE_TESTING;
+    delete copy.ROVE_TEST_ONLY;
+    return copy;
+}
+
 // A word for /bin/sh, in single quotes so nothing in it is special.
 const rv_sh_quote = (word) => "'" + word.replace(/'/g, "'\\''") + "'";
 
@@ -3099,11 +3110,12 @@ function rv_system_pipeline(commands, options, w) {
         process.stderr.write(problems);
     }
     rv_flush();
+    rv_keys_pause();
     const started = rv_now();
     rv_ask_main({rove_ask: "interrupts", on: true}); // Ctrl-C is for the programs
     const got = require("child_process").spawnSync("/bin/sh", ["-c", parts.join(" | ")], {
         cwd: wiring.folder || undefined,
-        env: wiring.env || undefined,
+        env: rv_child_env(wiring.env),
         maxBuffer: 1 << 30,
         stdio: ["inherit", wiring.capture ? "pipe" : "inherit", "inherit"],
     });
@@ -3128,6 +3140,7 @@ function rv_system_pipeline(commands, options, w) {
         output: wiring.capture && got.stdout ? got.stdout.toString("utf8") : "",
         errors: problems,
         seconds: rv_dec(rv_round_to(rv_now() - started, 0.001)),
+        stopped: null,
     });
 }
 
@@ -3138,17 +3151,25 @@ const RV_START_OPTIONS = ["from", "to", "append", "errors_to", "folder", "env"];
 
 function rv_system_start(command, options, w) {
     rv_system_needs_node("system.start", w);
-    const words = rv_command_words(command, w);
+    const piped = command instanceof RvList && command.items.length > 0 && command.items[0] instanceof RvList;
+    const words = (piped ? command.items : [command]).map((c) => rv_command_words(c, w));
     const wiring = rv_wiring_setup(options, "system.start", RV_START_OPTIONS, w);
+    const missing = words.filter((ws) => !rv_program_found(ws[0], wiring)).map((ws) => `I couldn't start "${ws[0]}": there's no program with that name`);
+    if (missing.length === words.length) rv_stop(w, null, `${missing[missing.length - 1]}.`);
+    if (missing.length) {
+        rv_flush();
+        process.stderr.write(missing.join("\n") + "\n");
+    }
     const fs = require("fs"), path = require("path"), os = require("os");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rove-job-"));
     const code_file = path.join(dir, "code");
     const input = wiring.from !== null ? "" : " </dev/null";
-    const script = `${words.map(rv_sh_quote).join(" ")}${input}${rv_wiring_redirects(wiring, true, true)}; echo $? >${rv_sh_quote(code_file + ".part")}; mv ${rv_sh_quote(code_file + ".part")} ${rv_sh_quote(code_file)}`;
+    const line = words.map((ws) => ws.map(rv_sh_quote).join(" ")).join(" | ");
+    const script = `{ ${line}; }${input}${rv_wiring_redirects(wiring, true, true)}; echo $? >${rv_sh_quote(code_file + ".part")}; mv ${rv_sh_quote(code_file + ".part")} ${rv_sh_quote(code_file)}`;
     rv_flush();
     const child = require("child_process").spawn("/bin/sh", ["-c", script], {
         cwd: wiring.folder || undefined,
-        env: wiring.env || undefined,
+        env: rv_child_env(wiring.env),
         detached: true,
         stdio: ["ignore", "inherit", "inherit"],
     });
@@ -3159,7 +3180,7 @@ function rv_system_start(command, options, w) {
 
 function rv_background_job(job, who, w) {
     if (!rv_is_whole(job) || job < 1 || job > rv_background.length)
-        rv_stop(w, "the number system.start gave back.", `${who} needs a job number, but got ${rv_brief(job)}.`);
+        rv_stop(w, 'the number system.start gave back, or a pipeline\'s "stopped".', `${who} needs a job number, but got ${rv_brief(job)}.`);
     return rv_background[Number(job) - 1];
 }
 
@@ -3173,7 +3194,7 @@ function rv_background_check(job) {
         return null;
     }
     const code = Number(text.trim());
-    job.result = rv_fields_dict({code, signal: rv_signal_of_code(code), seconds: rv_dec(rv_round_to(rv_now() - job.started, 0.001)), command: job.command});
+    job.result = rv_fields_dict({code, signal: rv_signal_of_code(code), seconds: rv_dec(rv_round_to(rv_now() - job.started, 0.001)), command: job.command, stopped: null});
     fs.rmSync(job.dir, {recursive: true, force: true});
     return job.result;
 }
@@ -3187,7 +3208,10 @@ function rv_system_wait(job_number, seconds, w) {
     const limit = rv_as_double(seconds), until = rv_now() + limit;
     for (;;) {
         const result = rv_background_check(job);
-        if (result) return result;
+        if (result) {
+            job.told = true;
+            return result;
+        }
         if (limit > 0 && rv_now() >= until) return null;
         rv_pause(0.01);
     }
@@ -3195,6 +3219,7 @@ function rv_system_wait(job_number, seconds, w) {
 
 function rv_system_end(job_number, w) {
     const job = rv_background_job(job_number, "system.end", w);
+    job.told = true;
     if (rv_background_check(job)) return job.result;
     try {
         process.kill(-job.pid, "SIGTERM");
@@ -3216,7 +3241,7 @@ function rv_system_end(job_number, w) {
             }
         }
         if (!alive) {
-            job.result = rv_fields_dict({code: 143, signal: "SIGTERM", seconds: rv_dec(rv_round_to(rv_now() - job.started, 0.001)), command: job.command});
+            job.result = rv_fields_dict({code: 143, signal: "SIGTERM", seconds: rv_dec(rv_round_to(rv_now() - job.started, 0.001)), command: job.command, stopped: null});
             require("fs").rmSync(job.dir, {recursive: true, force: true});
             break;
         }
@@ -3228,6 +3253,148 @@ function rv_system_end(job_number, w) {
         rv_pause(0.01);
     }
     return job.result;
+}
+
+// Under Node a job is never stopped: Ctrl-Z isn't passed on to programs,
+// so resuming one in front is waiting for it, and in the background
+// there's nothing to do.
+function rv_system_resume(job_number, front, w) {
+    const job = rv_background_job(job_number, "system.resume", w);
+    if (typeof front !== "boolean")
+        rv_stop(w, "true to wait for it with the terminal (like fg), false to let it run in the background (like bg).",
+                `system.resume needs true or false after the job, but got ${rv_brief(front)}.`);
+    if (!front) return null;
+    return rv_system_wait(job_number, 0, w);
+}
+
+// The jobs that are running, and those that ended since the last look
+// (each listed as done once).
+function rv_system_jobs(w) {
+    rv_system_needs_node("system.jobs", w);
+    const list = [];
+    rv_background.forEach((job, i) => {
+        if (job.told) return;
+        const result = rv_background_check(job);
+        if (result) job.told = true;
+        list.push(rv_fields_dict({
+            job: i + 1,
+            command: job.command,
+            state: result ? "done" : "running",
+            code: result ? rv_dict_get(result, "code", w) : null,
+            signal: result ? rv_dict_get(result, "signal", w) : null,
+        }));
+    });
+    return new RvList(list);
+}
+
+// ------------------------------------------------------------ keys
+//
+// system.read_key: one key at a time. The first call puts the terminal in
+// key mode (nothing typed shows, Ctrl-C arrives as a key), through stty;
+// input(), running a program and the end of the program put it back.
+
+let rv_keys_before = null;
+
+function rv_stty(args) {
+    return require("child_process").spawnSync("stty", args, {stdio: [0, "pipe", "ignore"]});
+}
+
+function rv_keys_begin() {
+    if (rv_keys_before !== null || !require("tty").isatty(0)) return;
+    const saved = rv_stty(["-g"]);
+    if (saved.status !== 0) return;
+    rv_keys_before = saved.stdout.toString().trim();
+    rv_stty(["-icanon", "-echo", "-isig", "-iexten", "-ixon", "-icrnl", "-inlcr", "min", "1", "time", "0"]);
+    process.once("exit", rv_keys_pause);
+}
+
+function rv_keys_pause() {
+    if (rv_keys_before === null) return;
+    rv_stty([rv_keys_before]);
+    rv_keys_before = null;
+}
+
+// One byte, or -1 at the end of the input. `soon`: give up after a tenth
+// of a second at a terminal (the rest of an arrow key comes at once;
+// Escape alone has no rest).
+function rv_key_byte(soon) {
+    const one = Buffer.alloc(1);
+    if (soon && rv_keys_before !== null) rv_stty(["min", "0", "time", "1"]);
+    let n;
+    for (;;) {
+        try {
+            n = rv_fs.readSync(0, one, 0, 1, null);
+            break;
+        } catch (e) {
+            if (e.code === "EAGAIN") continue;
+            if (e.code === "EOF") {
+                n = 0;
+                break;
+            }
+            throw e;
+        }
+    }
+    if (soon && rv_keys_before !== null) rv_stty(["min", "1", "time", "0"]);
+    return n === 0 ? -1 : one[0];
+}
+
+const RV_KEY_TILDE = {1: "home", 2: "insert", 3: "delete", 4: "end", 5: "page_up", 6: "page_down", 7: "home", 8: "end",
+    15: "f5", 17: "f6", 18: "f7", 19: "f8", 20: "f9", 21: "f10", 23: "f11", 24: "f12"};
+const RV_KEY_FINAL = {A: "up", B: "down", C: "right", D: "left", H: "home", F: "end", P: "f1", Q: "f2", R: "f3", S: "f4"};
+
+function rv_key_escape() {
+    const c = rv_key_byte(true);
+    if (c < 0 || c === 27) return "escape";
+    if (c !== 91 && c !== 79) return c >= 32 && c < 127 ? "alt-" + String.fromCharCode(c) : "escape";
+    const numbers = [0, 0];
+    let count = 0, final = -1;
+    for (let i = 0; i < 16; i++) {
+        const b = rv_key_byte(true);
+        if (b < 0) break;
+        if (b >= 48 && b <= 57) {
+            if (count === 0) count = 1;
+            numbers[count - 1] = numbers[count - 1] * 10 + (b - 48);
+        } else if (b === 59) {
+            if (count === 0) count = 1;
+            if (count < 2) count++;
+        } else {
+            final = b;
+            break;
+        }
+    }
+    const modifier = count === 2 ? numbers[1] : 1;
+    const mods = {2: "shift-", 3: "alt-", 5: "ctrl-", 6: "ctrl-shift-"}[modifier] || "";
+    const f = final < 0 ? "" : String.fromCharCode(final);
+    if (f === "Z") return "shift-tab";
+    if (RV_KEY_FINAL[f]) return mods + RV_KEY_FINAL[f];
+    if (f === "~" && RV_KEY_TILDE[numbers[0]]) return mods + RV_KEY_TILDE[numbers[0]];
+    return "unknown";
+}
+
+function rv_system_read_key(w) {
+    rv_system_needs_node("system.read_key", w);
+    rv_flush();
+    rv_keys_begin();
+    const c = rv_key_byte(false);
+    if (c < 0) {
+        rv_input_has_ended = true;
+        return null;
+    }
+    if (c === 13 || c === 10) return "enter";
+    if (c === 9) return "tab";
+    if (c === 127 || c === 8) return "backspace";
+    if (c === 27) return rv_key_escape();
+    if (c === 0) return "ctrl-space";
+    if (c < 27) return "ctrl-" + String.fromCharCode(96 + c);
+    if (c < 32) return "unknown";
+    const more = (c & 0xe0) === 0xc0 ? 1 : (c & 0xf0) === 0xe0 ? 2 : (c & 0xf8) === 0xf0 ? 3 : 0;
+    const bytes = [c];
+    for (let i = 0; i < more; i++) {
+        const b = rv_key_byte(false);
+        if (b < 0) break;
+        bytes.push(b);
+    }
+    return Buffer.from(bytes).toString("utf8");
 }
 
 // ------------------------------------------------------------ json

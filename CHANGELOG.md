@@ -6,6 +6,38 @@ change the language.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+### Added
+- `system.read_key()` reads one key as it's pressed, for line editors
+  and menus: a character like `"a"`, or a name like `"enter"`, `"up"`,
+  `"ctrl-c"`, `"alt-x"`, `"shift-tab"` or `"f5"`; nothing at the end of
+  the input. Typed keys don't show while a program reads keys; `input()`,
+  running a program and the end of the program put the terminal back.
+- Job control, as a shell has it. Ctrl-Z stops the programs a
+  `system.pipeline` is running and gives the terminal back: the result's
+  `"stopped"` is then a job number. `system.resume(job, true)` lets the
+  job go on with the terminal and waits for it (like `fg`);
+  `system.resume(job, false)` lets it run in the background (like `bg`).
+  `system.jobs()` lists the jobs that are running or stopped, and those
+  that ended since the last look. Under Node (`--js`), programs are
+  never stopped, so resuming one in front is waiting for it.
+- `system.start` takes a list of commands too, joined by pipes, like a
+  shell's `a | b &`.
+
+### Changed
+- `system.ignore_interrupts(true)` keeps Ctrl-Z from stopping the
+  program too, as it keeps Ctrl-C from ending it.
+- A pipeline, a background job or `system.wait` gives the terminal's
+  settings back as they were before the programs ran, so a program that
+  crashed or was stopped can't leave the terminal in its own mode.
+- Programs that a `rove test` run starts no longer inherit its
+  `ROVE_TESTING` mark, so a Rove program they start runs as itself
+  rather than as a test.
+- Results of `system.pipeline`, `system.wait` and `system.end` have a
+  `"stopped"` field (nothing unless the programs were stopped). Stop
+  signals have names (`"SIGTSTP"`, `"SIGTTIN"`, `"SIGHUP"`, ...).
+
 ## [0.2.0] - 2026-12-08
 
 ### Breaking

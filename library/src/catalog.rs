@@ -673,7 +673,8 @@ pub static SYSTEM: &[Builtin] = &[
         "ignore_interrupts",
         &["on"],
         Returns::Nothing,
-        "true: Ctrl-C no longer ends this program (programs it runs still get it); false: it does again",
+        "true: Ctrl-C no longer ends this program, nor Ctrl-Z stops it (programs it runs still get them); \
+         false: they do again",
     ),
     tool(
         "pipeline",
@@ -682,27 +683,51 @@ pub static SYSTEM: &[Builtin] = &[
         "run programs joined by pipes, like a shell's a | b | c: each one's output flows into the next as it's printed. \
          options is a dictionary of \"from\" (a file for the first one's input), \"to\" (a file for the last one's output), \
          \"append\", \"errors_to\" (a file, or \"output\"), \"capture\" (true gives the output back instead of printing it), \
-         \"folder\" and \"env\". Gives back a dictionary: code (the last one's), codes, signal, output, errors and seconds",
+         \"folder\" and \"env\". Gives back a dictionary: code (the last one's), codes, signal, output, errors, seconds \
+         and stopped (a job number if Ctrl-Z stopped them, for system.resume; otherwise nothing)",
     ),
     tool(
         "start",
         &["command", "options"],
         Returns::Number,
-        "start a program in the background and go on at once; gives back its job number for system.wait and system.end. \
+        "start a program, or a list of commands joined by pipes, in the background and go on at once; gives back its \
+         job number for system.wait, system.end and system.resume. \
          options: \"from\", \"to\", \"append\", \"errors_to\", \"folder\" and \"env\", as for system.pipeline",
     ),
     tool(
         "wait",
         &["job", "seconds"],
         Returns::Unknown,
-        "wait for a job from system.start to end and give back a dictionary of its code, signal, seconds and command; \
-         nothing if the seconds pass first (0 waits as long as it takes)",
+        "wait for a job from system.start to end, or to be stopped, and give back a dictionary of its code, signal, \
+         seconds, command and stopped; nothing if the seconds pass first (0 waits as long as it takes)",
     ),
     tool(
         "end",
         &["job"],
         Returns::Dict,
         "end a job from system.start, and everything it started, and give back what system.wait would",
+    ),
+    tool(
+        "resume",
+        &["job", "front"],
+        Returns::Unknown,
+        "let a stopped job go on. front true: it gets the terminal and this waits for it, like a shell's fg, \
+         giving back what system.pipeline would; false: it runs in the background, like bg, and this gives back nothing",
+    ),
+    tool(
+        "jobs",
+        &[],
+        Returns::List,
+        "the jobs that are running or stopped, and those that ended since the last look (each listed once), as \
+         dictionaries of job, command, state (\"running\", \"stopped\" or \"done\"), code and signal",
+    ),
+    tool(
+        "read_key",
+        &[],
+        Returns::Unknown,
+        "wait for one key and give back its name: a character like \"a\", or \"enter\", \"tab\", \"backspace\", \
+         \"escape\", \"up\", \"down\", \"left\", \"right\", \"home\", \"end\", \"delete\", \"ctrl-c\" and the like; \
+         nothing at the end of the input. Typed keys don't show while a program reads keys",
     ),
 ];
 

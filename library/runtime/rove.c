@@ -3369,7 +3369,178 @@ static int rv_hw_getc(void) {
 
 static bool rv_input_has_ended;
 
+/* ------------------------------------------------------------ keys
+ *
+ * system.read_key: one key at a time, as it's pressed, for line editors
+ * and menus. The first call puts the terminal in key mode (nothing typed
+ * shows, Ctrl-C arrives as a key); input(), running a program and the
+ * end of the program put it back. */
+
+#if !defined(_WIN32) && !defined(RV_WEB) && !defined(RV_BOARD)
+
+static struct termios rv_keys_before;
+static bool rv_keys_on, rv_keys_cleanup_set;
+
+static void rv_keys_pause(void) {
+    if (!rv_keys_on) return;
+    tcsetattr(0, TCSADRAIN, &rv_keys_before);
+    rv_keys_on = false;
+}
+
+static void rv_keys_begin(void) {
+    if (rv_keys_on || !isatty(0) || tcgetattr(0, &rv_keys_before) != 0) return;
+    struct termios keys = rv_keys_before;
+    keys.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG | IEXTEN);
+    keys.c_iflag &= ~(tcflag_t)(IXON | ICRNL | INLCR);
+    keys.c_cc[VMIN] = 1;
+    keys.c_cc[VTIME] = 0;
+    if (tcsetattr(0, TCSADRAIN, &keys) != 0) return;
+    rv_keys_on = true;
+    if (!rv_keys_cleanup_set) {
+        rv_keys_cleanup_set = true;
+        atexit(rv_keys_pause);
+    }
+}
+
+/* Bytes stdio has read ahead and not given out yet. */
+static bool rv_stdin_buffered(void) {
+#if defined(__GLIBC__)
+    return stdin->_IO_read_ptr < stdin->_IO_read_end;
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+    return stdin->_r > 0;
+#else
+    return false;
+#endif
+}
+
+/* The next byte, or -1 if none comes within a tenth of a second (the rest
+ * of a key like an arrow arrives at once; Escape alone has no rest). */
+static int rv_key_byte_soon(void) {
+    if (!rv_stdin_buffered()) {
+        struct pollfd p = {0, POLLIN, 0};
+        if (poll(&p, 1, 100) <= 0) return -1;
+    }
+    int c = fgetc(stdin);
+    return c == EOF ? -1 : c;
+}
+
+static RV rv_key_named(const char *mods, const char *name) {
+    char both[64];
+    snprintf(both, sizeof both, "%s%s", mods, name);
+    return rv_text(both);
+}
+
+/* After Escape: an arrow or another key with a name, or Alt with a key. */
+static RV rv_key_escape(void) {
+    int c = rv_key_byte_soon();
+    if (c < 0) return rv_text("escape");
+    if (c != '[' && c != 'O') {
+        if (c == 27) return rv_text("escape");
+        if (c >= 32 && c < 127) {
+            char alt[8] = "alt-";
+            alt[4] = (char)c;
+            alt[5] = 0;
+            return rv_text(alt);
+        }
+        return rv_text("escape");
+    }
+    /* ESC [ numbers ; modifier final */
+    int numbers[2] = {0, 0}, count = 0;
+    int final = -1;
+    for (int i = 0; i < 16; i++) {
+        int b = rv_key_byte_soon();
+        if (b < 0) break;
+        if (b >= '0' && b <= '9') {
+            if (count == 0) count = 1;
+            numbers[count - 1] = numbers[count - 1] * 10 + (b - '0');
+        } else if (b == ';') {
+            if (count == 0) count = 1;
+            if (count < 2) count++;
+        } else {
+            final = b;
+            break;
+        }
+    }
+    int modifier = count == 2 ? numbers[1] : 1;
+    const char *mods = modifier == 2 ? "shift-" : modifier == 3 ? "alt-" : modifier == 5 ? "ctrl-"
+                     : modifier == 6 ? "ctrl-shift-" : "";
+    switch (final) {
+    case 'A': return rv_key_named(mods, "up");
+    case 'B': return rv_key_named(mods, "down");
+    case 'C': return rv_key_named(mods, "right");
+    case 'D': return rv_key_named(mods, "left");
+    case 'H': return rv_key_named(mods, "home");
+    case 'F': return rv_key_named(mods, "end");
+    case 'Z': return rv_text("shift-tab");
+    case 'P': return rv_key_named(mods, "f1");
+    case 'Q': return rv_key_named(mods, "f2");
+    case 'R': return rv_key_named(mods, "f3");
+    case 'S': return rv_key_named(mods, "f4");
+    case '~':
+        switch (numbers[0]) {
+        case 1: case 7: return rv_key_named(mods, "home");
+        case 2: return rv_key_named(mods, "insert");
+        case 3: return rv_key_named(mods, "delete");
+        case 4: case 8: return rv_key_named(mods, "end");
+        case 5: return rv_key_named(mods, "page_up");
+        case 6: return rv_key_named(mods, "page_down");
+        case 15: return rv_key_named(mods, "f5");
+        case 17: return rv_key_named(mods, "f6");
+        case 18: return rv_key_named(mods, "f7");
+        case 19: return rv_key_named(mods, "f8");
+        case 20: return rv_key_named(mods, "f9");
+        case 21: return rv_key_named(mods, "f10");
+        case 23: return rv_key_named(mods, "f11");
+        case 24: return rv_key_named(mods, "f12");
+        }
+    }
+    return rv_text("unknown");
+}
+
+static RV rv_system_read_key(RvWhere w) {
+    (void)w;
+    fflush(stdout);
+    rv_keys_begin();
+    int c = fgetc(stdin);
+    if (c == EOF) {
+        rv_input_has_ended = true;
+        return rv_nothing();
+    }
+    if (c == '\r' || c == '\n') return rv_text("enter");
+    if (c == '\t') return rv_text("tab");
+    if (c == 127 || c == 8) return rv_text("backspace");
+    if (c == 27) return rv_key_escape();
+    if (c == 0) return rv_text("ctrl-space");
+    if (c < 27) {
+        char name[8] = "ctrl-";
+        name[5] = (char)('a' + c - 1);
+        name[6] = 0;
+        return rv_text(name);
+    }
+    if (c < 32) return rv_text("unknown");
+    /* A character: one byte, or the lead byte and the rest of its UTF-8. */
+    char ch[5] = {(char)c, 0, 0, 0, 0};
+    int more = (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : 0;
+    for (int i = 1; i <= more; i++) {
+        int b = fgetc(stdin);
+        if (b == EOF) break;
+        ch[i] = (char)b;
+    }
+    return rv_text(ch);
+}
+
+#else
+
+static void rv_keys_pause(void) {}
+static RV rv_system_read_key(RvWhere w) {
+    rv_stop(w, NULL, "system.read_key doesn't work " RV_NOT_HERE " yet.");
+    return rv_nothing();
+}
+
+#endif
+
 static RV rv_input(int argc, RV prompt) {
+    rv_keys_pause();
     if (argc > 0) {
         RV shown = rv_show(prompt, false);
         rv_out(shown.as.t->data, (size_t)shown.as.t->len);
@@ -4721,6 +4892,15 @@ static void rv_job_end_input(RvJob *job) {
     rv_job_close(&job->to_child);
 }
 
+/* `rove test` marks the program it runs with ROVE_TESTING. A program
+ * that program starts is not the one being tested: if it's a Rove
+ * program, it should run as itself. (A `rove test` it starts sets the
+ * mark again.) */
+static void rv_child_not_a_test(void) {
+    unsetenv("ROVE_TESTING");
+    unsetenv("ROVE_TEST_ONLY");
+}
+
 static void rv_job_start(RvJob *job) {
     rv_buf_init(&job->out);
     rv_buf_init(&job->err);
@@ -4749,6 +4929,8 @@ static void rv_job_start(RvJob *job) {
         signal(SIGINT, SIG_DFL);
         signal(SIGQUIT, SIG_DFL);
         signal(SIGPIPE, SIG_DFL);
+        signal(SIGTSTP, SIG_DFL);
+        rv_keys_pause();
         /* Its own process group, so a time limit can stop all it started.
          * With a terminal, its own session, so the terminal is its own. */
         if (job->terminal) {
@@ -4777,6 +4959,7 @@ static void rv_job_start(RvJob *job) {
                 extern char **environ;
                 environ = job->env;
             }
+            rv_child_not_a_test();
             execvp(job->words[0], job->words);
             why[0] = 2;
             why[1] = errno;
@@ -4945,6 +5128,15 @@ static RV rv_signal_name(int signal) {
     case SIGINT: return rv_text("SIGINT");
     case SIGPIPE: return rv_text("SIGPIPE");
     case SIGXCPU: return rv_text("SIGXCPU");
+    case SIGQUIT: return rv_text("SIGQUIT");
+    case SIGHUP: return rv_text("SIGHUP");
+    case SIGALRM: return rv_text("SIGALRM");
+    case SIGUSR1: return rv_text("SIGUSR1");
+    case SIGUSR2: return rv_text("SIGUSR2");
+    case SIGSTOP: return rv_text("SIGSTOP");
+    case SIGTSTP: return rv_text("SIGTSTP");
+    case SIGTTIN: return rv_text("SIGTTIN");
+    case SIGTTOU: return rv_text("SIGTTOU");
     default: {
         char name[32];
         snprintf(name, sizeof name, "signal %d", signal);
@@ -5221,6 +5413,9 @@ static void rv_child_signals(void) {
     signal(SIGINT, SIG_DFL);
     signal(SIGQUIT, SIG_DFL);
     signal(SIGPIPE, SIG_DFL);
+    signal(SIGTSTP, SIG_DFL);
+    signal(SIGTTIN, SIG_DFL);
+    signal(SIGTTOU, SIG_DFL);
 }
 
 static bool rv_interrupts_ignored = false;
@@ -5229,6 +5424,7 @@ static RV rv_system_ignore_interrupts(RV on, RvWhere w) {
     if (on.kind != RV_BOOL) rv_stop(w, NULL, "system.ignore_interrupts needs true or false, but got %s.", rv_brief(on));
     rv_interrupts_ignored = on.as.b;
     signal(SIGINT, on.as.b ? SIG_IGN : SIG_DFL);
+    signal(SIGTSTP, on.as.b ? SIG_IGN : SIG_DFL);
     return rv_nothing();
 }
 
@@ -5334,6 +5530,7 @@ static pid_t rv_spawn(char **words, int in, int out, int err, pid_t group, const
                 extern char **environ;
                 environ = wiring->env;
             }
+            rv_child_not_a_test();
             execvp(words[0], words);
             reason[0] = 2;
             reason[1] = errno;
@@ -5372,8 +5569,13 @@ static void rv_status_into(RvDict *d, int status) {
 
 /* Give the terminal to a group of programs, or back to us. Only when there
  * is a terminal, and we're the ones in front on it. */
+static struct termios rv_terminal_ours;
+static bool rv_terminal_kept;
+
 static bool rv_terminal_to(pid_t group) {
     if (!isatty(0) || tcgetpgrp(0) != getpgrp()) return false;
+    rv_keys_pause();
+    rv_terminal_kept = tcgetattr(0, &rv_terminal_ours) == 0;
     sigset_t block, old;
     sigemptyset(&block);
     sigaddset(&block, SIGTTOU); /* changing it from the background would stop us */
@@ -5383,22 +5585,214 @@ static bool rv_terminal_to(pid_t group) {
     return true;
 }
 
+/* Take the terminal back, as we left it: a program that was stopped
+ * (Ctrl-Z) or crashed may have left it in its own settings. */
 static void rv_terminal_back(void) {
     sigset_t block, old;
     sigemptyset(&block);
     sigaddset(&block, SIGTTOU);
     sigprocmask(SIG_BLOCK, &block, &old);
     tcsetpgrp(0, getpgrp());
+    if (rv_terminal_kept) tcsetattr(0, TCSADRAIN, &rv_terminal_ours);
     sigprocmask(SIG_SETMASK, &old, NULL);
 }
 
 static const char *const rv_pipeline_options[] = {"from", "to", "append", "errors_to", "capture", "folder", "env"};
 
+/* A job: programs joined by pipes (or just one), in a process group of
+ * their own. system.start makes one that runs in the background; a
+ * pipeline that is stopped with Ctrl-Z becomes one too. */
+typedef struct {
+    pid_t group;            /* the process group: the first program's pid */
+    pid_t *pids;            /* -1 for a program that couldn't start */
+    int *statuses;
+    bool *done;
+    int64_t count;
+    bool ended, stopped, listed_done, kept_modes;
+    int status, stop_signal;  /* the last program's status; what stopped it */
+    struct termios modes;     /* its terminal settings when it was stopped */
+    double started, seconds;
+    RV command;
+} RvBackground;
+
+static RvBackground **rv_background;
+static int64_t rv_background_count, rv_background_cap;
+
+/* Start the programs, piped into each other. `front`: they get the terminal. */
+static RvBackground *rv_job_spawn(char ***words, int64_t n, int first_in, int last_out, int errors,
+                                  const RvWiring *wiring, bool front, RvBuf *problems, RV command) {
+    RvBackground *job = rv_alloc(sizeof(RvBackground));
+    memset(job, 0, sizeof *job);
+    job->pids = rv_alloc_atomic(sizeof(pid_t) * (size_t)n);
+    job->statuses = rv_alloc_atomic(sizeof(int) * (size_t)n);
+    job->done = rv_alloc_atomic(sizeof(bool) * (size_t)n);
+    job->count = n;
+    job->command = command;
+    job->started = rv_now();
+    int in = first_in;
+    for (int64_t i = 0; i < n; i++) {
+        job->pids[i] = -1;
+        job->statuses[i] = 127 << 8;
+        job->done[i] = true;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        int link[2] = {-1, -1};
+        int out = last_out;
+        if (i < n - 1) {
+            if (pipe(link) != 0) {
+                rv_buf_cstr(problems, "there are too many files open\n");
+                break;
+            }
+            fcntl(link[0], F_SETFD, FD_CLOEXEC);
+            fcntl(link[1], F_SETFD, FD_CLOEXEC);
+            out = link[1];
+        }
+        int err = wiring->errors_with_output ? out : errors;
+        char why[600];
+        job->pids[i] = rv_spawn(words[i], in, out, err, job->group, wiring, why, sizeof why);
+        if (job->pids[i] < 0) {
+            /* As a shell does: say so, and the rest still run. */
+            rv_buf_cstr(problems, why);
+            rv_buf_cstr(problems, "\n");
+        } else {
+            job->done[i] = false;
+            if (job->group == 0) {
+                job->group = job->pids[i];
+                if (front) rv_terminal_to(job->group);
+            }
+        }
+        if (in != 0) close(in);
+        in = -1;
+        if (i < n - 1) {
+            close(link[1]);
+            in = link[0];
+        }
+    }
+    if (in > 0) close(in);
+    return job;
+}
+
+static void rv_job_settle(RvBackground *job) {
+    bool all = true;
+    for (int64_t i = 0; i < job->count; i++) all = all && job->done[i];
+    if (all && !job->ended) {
+        job->ended = true;
+        job->stopped = false;
+        job->status = job->statuses[job->count - 1];
+        job->seconds = rv_now() - job->started;
+    }
+}
+
+/* What waitpid said about one of the job's programs. */
+static void rv_job_note(RvBackground *job, pid_t pid, int status) {
+    for (int64_t i = 0; i < job->count; i++) {
+        if (job->pids[i] != pid || job->done[i]) continue;
+        if (WIFSTOPPED(status)) {
+            job->stopped = true;
+            job->stop_signal = WSTOPSIG(status);
+        } else if (WIFCONTINUED(status)) {
+            job->stopped = false;
+        } else {
+            job->done[i] = true;
+            job->statuses[i] = status;
+        }
+    }
+    rv_job_settle(job);
+}
+
+/* Look at the job's programs without waiting. */
+static void rv_job_check(RvBackground *job) {
+    for (int64_t i = 0; i < job->count; i++) {
+        if (job->done[i]) continue;
+        int status;
+        pid_t got;
+        while ((got = waitpid(job->pids[i], &status, WNOHANG | WUNTRACED | WCONTINUED)) < 0 && errno == EINTR) {}
+        if (got == job->pids[i]) rv_job_note(job, got, status);
+        else if (got < 0) { /* someone else collected it */
+            job->done[i] = true;
+            job->statuses[i] = 127 << 8;
+        }
+    }
+    rv_job_settle(job);
+}
+
+/* Wait until the job ends or is stopped. `limit` seconds at most (0: as
+ * long as it takes). False if the time ran out first. */
+static bool rv_job_wait(RvBackground *job, double limit) {
+    double until = rv_now() + limit;
+    for (;;) {
+        rv_job_check(job);
+        if (job->ended || job->stopped) return true;
+        if (limit == 0) {
+            int status;
+            pid_t got = waitpid(-job->group, &status, WUNTRACED);
+            if (got > 0) rv_job_note(job, got, status);
+            else if (errno == ECHILD) {
+                for (int64_t i = 0; i < job->count; i++) job->done[i] = true;
+                rv_job_settle(job);
+            }
+            continue;
+        }
+        if (rv_now() >= until) return false;
+        struct timespec pause = {0, 10 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+}
+
+/* Keep a job, so system.resume, system.wait and system.jobs can find it.
+ * Gives back its number. */
+static int64_t rv_job_keep(RvBackground *job) {
+    if (rv_background_count == rv_background_cap) {
+        /* On the collector's heap, so the commands the jobs hold are kept. */
+        if (!rv_background) rv_add_root(&rv_background, sizeof rv_background);
+        int64_t cap = rv_background_cap ? rv_background_cap * 2 : 8;
+        RvBackground **more = rv_alloc(sizeof(RvBackground *) * (size_t)cap);
+        if (rv_background_count) memcpy(more, rv_background, sizeof(RvBackground *) * (size_t)rv_background_count);
+        rv_background = more;
+        rv_background_cap = cap;
+    }
+    rv_background[rv_background_count++] = job;
+    return rv_background_count; /* job numbers start at 1 */
+}
+
+/* Wait for a job that has the terminal, as a shell does: Ctrl-C and
+ * Ctrl-Z are for it, not us. If it's stopped, it's kept as a job (with
+ * its terminal settings), and the terminal comes back to us. */
+static void rv_job_in_front(RvBackground *job, bool has_terminal) {
+    rv_job_wait(job, 0);
+    if (job->stopped && has_terminal) job->kept_modes = tcgetattr(0, &job->modes) == 0;
+    if (has_terminal) rv_terminal_back();
+}
+
+static int64_t rv_job_number(RvBackground *job) {
+    for (int64_t i = 0; i < rv_background_count; i++)
+        if (rv_background[i] == job) return i + 1;
+    return 0;
+}
+
+/* A job's result: code, signal, seconds, command, and stopped (its job
+ * number, if it was stopped rather than ended). */
+static RV rv_background_result(RvBackground *job) {
+    RvDict *d = rv_dict_new(5);
+    if (job->stopped) {
+        rv_dict_put(d, rv_text("code"), rv_whole(128 + job->stop_signal));
+        rv_dict_put(d, rv_text("signal"), rv_signal_name(job->stop_signal));
+    } else {
+        rv_status_into(d, job->status);
+    }
+    rv_dict_put(d, rv_text("seconds"), rv_decimal(rv_round_to(job->stopped ? rv_now() - job->started : job->seconds, 0.001)));
+    rv_dict_put(d, rv_text("command"), job->command);
+    int64_t number = job->stopped ? rv_job_number(job) : 0;
+    rv_dict_put(d, rv_text("stopped"), number ? rv_whole(number) : rv_nothing());
+    if (job->ended) job->listed_done = true; /* told: system.jobs needn't say so */
+    return rv_dict_value(d);
+}
+
 /* Programs joined by pipes, like a shell's `a | b | c`: what each prints
  * goes straight into the next as it's printed. The first reads this
  * program's input (or "from" a file), the last prints to this program's
  * output (or "to" a file, or "capture"s it). They share the terminal, so
- * Ctrl-C stops them, not us. */
+ * Ctrl-C stops them, not us; Ctrl-Z stops them and makes them a job. */
 static RV rv_system_pipeline(RV commands, RV options, RvWhere w) {
     if (commands.kind != RV_LIST || commands.as.l->len == 0)
         rv_stop(w, "like system.pipeline([[\"ls\"], [\"grep\", \"txt\"]], {})",
@@ -5425,42 +5819,10 @@ static RV rv_system_pipeline(RV commands, RV options, RvWhere w) {
     RvSignalsKept kept;
     rv_signals_ignore(&kept);
     signal(SIGPIPE, SIG_IGN);
-    pid_t *pids = rv_alloc(sizeof(pid_t) * (size_t)n);
-    pid_t group = 0;
     RvBuf problems;
     rv_buf_init(&problems);
-    int in = first_in;
-    double started = rv_now();
-    for (int64_t i = 0; i < n; i++) {
-        int link[2] = {-1, -1};
-        int out = last_out;
-        if (i < n - 1) {
-            if (pipe(link) != 0) {
-                pids[i] = -1;
-                rv_buf_cstr(&problems, "there are too many files open\n");
-                break;
-            }
-            fcntl(link[0], F_SETFD, FD_CLOEXEC);
-            fcntl(link[1], F_SETFD, FD_CLOEXEC);
-            out = link[1];
-        }
-        int err = wiring.errors_with_output ? out : errors;
-        char why[600];
-        pids[i] = rv_spawn(words[i], in, out, err, group, &wiring, why, sizeof why);
-        if (pids[i] < 0) {
-            /* As a shell does: say so, and the rest still run. */
-            rv_buf_cstr(&problems, why);
-            rv_buf_cstr(&problems, "\n");
-        } else if (group == 0) {
-            group = pids[i];
-            rv_terminal_to(group);
-        }
-        if (in != 0) close(in);
-        if (i < n - 1) {
-            close(link[1]);
-            in = link[0];
-        }
-    }
+    bool front = isatty(0) && tcgetpgrp(0) == getpgrp();
+    RvBackground *job = rv_job_spawn(words, n, first_in, last_out, errors, &wiring, front, &problems, commands);
     if (last_out != 1 && !wiring.capture) close(last_out);
     if (captured[1] >= 0) close(captured[1]);
     if (errors != 2) close(errors);
@@ -5478,108 +5840,91 @@ static RV rv_system_pipeline(RV commands, RV options, RvWhere w) {
         }
         close(captured[0]);
     }
-    RvList *codes = rv_list_new(n);
-    RvDict *result = rv_dict_new(6);
-    int last_status = 127 << 8;
-    for (int64_t i = 0; i < n; i++) {
-        int status = 127 << 8;
-        if (pids[i] > 0)
-            while (waitpid(pids[i], &status, 0) < 0 && errno == EINTR) {}
-        rv_list_push(codes, rv_whole(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)));
-        last_status = status;
-    }
-    if (group) rv_terminal_back();
+    rv_job_in_front(job, front && job->group != 0);
     rv_signals_restore(&kept);
+    if (job->stopped) rv_job_keep(job);
     if (problems.len > 0 && !wiring.capture) {
         fflush(stdout);
         if (write(2, problems.data, (size_t)problems.len) < 0) {}
     }
-    rv_status_into(result, last_status);
-    rv_dict_put(result, rv_text("codes"), rv_list_value(codes));
-    rv_dict_put(result, rv_text("output"), rv_buf_done(&out));
-    rv_dict_put(result, rv_text("errors"), rv_buf_done(&problems));
-    rv_dict_put(result, rv_text("seconds"), rv_decimal(rv_round_to(rv_now() - started, 0.001)));
-    return rv_dict_value(result);
+    RvList *codes = rv_list_new(n);
+    for (int64_t i = 0; i < n; i++) {
+        int status = job->statuses[i];
+        int code = !job->done[i] ? 128 + job->stop_signal
+                 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+        rv_list_push(codes, rv_whole(code));
+    }
+    RV result = rv_background_result(job);
+    RvDict *d = result.as.dict;
+    rv_dict_put(d, rv_text("codes"), rv_list_value(codes));
+    rv_dict_put(d, rv_text("output"), rv_buf_done(&out));
+    rv_dict_put(d, rv_text("errors"), rv_buf_done(&problems));
+    return result;
 }
-
-/* Programs left running in the background: system.start gives back a job
- * number, system.wait waits for it, system.end ends it. */
-typedef struct {
-    pid_t pid;
-    bool ended;
-    int status;
-    double started, seconds;
-    RV command;
-} RvBackground;
-
-static RvBackground *rv_background;
-static int64_t rv_background_count, rv_background_cap;
 
 static const char *const rv_start_options[] = {"from", "to", "append", "errors_to", "folder", "env"};
 
+/* Start a program, or programs joined by pipes (a list of commands), in
+ * the background. They don't read the keyboard: their input is empty
+ * unless it comes "from" a file. */
 static RV rv_system_start(RV command, RV options, RvWhere w) {
-    char **words = rv_command_words(command, w);
+    bool piped = command.kind == RV_LIST && command.as.l->len > 0 && command.as.l->items[0].kind == RV_LIST;
+    int64_t n = piped ? command.as.l->len : 1;
+    char ***words = rv_alloc(sizeof(char **) * (size_t)n);
+    for (int64_t i = 0; i < n; i++) words[i] = rv_command_words(piped ? command.as.l->items[i] : command, w);
     RvWiring wiring;
     rv_wiring_setup(&wiring, options, "system.start", rv_start_options,
                     (int)(sizeof rv_start_options / sizeof *rv_start_options), w);
-    /* A program in the background doesn't read the keyboard: its input is
-     * empty unless it comes "from" a file. */
     int in = wiring.from ? rv_wiring_open(wiring.from, false, false, w) : open("/dev/null", O_RDONLY | O_CLOEXEC);
     int out = wiring.to ? rv_wiring_open(wiring.to, true, wiring.append, w) : 1;
-    int err = wiring.errors_with_output ? out : wiring.errors_to ? rv_wiring_open(wiring.errors_to, true, wiring.append, w) : 2;
-    char why[600];
-    pid_t pid = rv_spawn(words, in, out, err, 0, &wiring, why, sizeof why);
-    close(in);
+    int err = wiring.errors_to && !wiring.errors_with_output ? rv_wiring_open(wiring.errors_to, true, wiring.append, w) : 2;
+    fflush(stdout);
+    RvBuf problems;
+    rv_buf_init(&problems);
+    RvBackground *job = rv_job_spawn(words, n, in, out, err, &wiring, false, &problems, command);
     if (out != 1) close(out);
-    if (err != 2 && err != out) close(err);
-    if (pid < 0) rv_stop(w, NULL, "%s.", why);
-    if (rv_background_count == rv_background_cap) {
-        /* On the collector's heap, so the commands it holds are kept. */
-        if (!rv_background) rv_add_root(&rv_background, sizeof rv_background);
-        int64_t cap = rv_background_cap ? rv_background_cap * 2 : 8;
-        RvBackground *more = rv_alloc(sizeof(RvBackground) * (size_t)cap);
-        if (rv_background_count) memcpy(more, rv_background, sizeof(RvBackground) * (size_t)rv_background_count);
-        rv_background = more;
-        rv_background_cap = cap;
+    if (err != 2) close(err);
+    if (job->group == 0) {
+        problems.len--; /* the last line's end */
+        rv_buf_cstr(&problems, ".");
+        rv_stop(w, NULL, "%s", rv_buf_done(&problems).as.t->data);
     }
-    rv_background[rv_background_count] = (RvBackground){pid, false, 0, rv_now(), 0, command};
-    rv_background_count++;
-    return rv_whole(rv_background_count); /* job numbers start at 1 */
+    if (problems.len > 0) {
+        fflush(stdout);
+        if (write(2, problems.data, (size_t)problems.len) < 0) {}
+    }
+    return rv_whole(rv_job_keep(job));
 }
 
 static RvBackground *rv_background_job(RV job, const char *who, RvWhere w) {
     if (job.kind != RV_WHOLE || job.as.i < 1 || job.as.i > rv_background_count)
-        rv_stop(w, "the number system.start gave back.", "%s needs a job number, but got %s.", who, rv_brief(job));
-    return &rv_background[job.as.i - 1];
-}
-
-static RV rv_background_result(RvBackground *job) {
-    RvDict *d = rv_dict_new(4);
-    rv_status_into(d, job->status);
-    rv_dict_put(d, rv_text("seconds"), rv_decimal(rv_round_to(job->seconds, 0.001)));
-    rv_dict_put(d, rv_text("command"), job->command);
-    return rv_dict_value(d);
+        rv_stop(w, "the number system.start gave back, or a pipeline's \"stopped\".", "%s needs a job number, but got %s.", who, rv_brief(job));
+    return rv_background[job.as.i - 1];
 }
 
 static RV rv_system_wait(RV job_number, RV seconds, RvWhere w) {
     RvBackground *job = rv_background_job(job_number, "system.wait", w);
     if (!rv_is_number(seconds) || rv_as_double(seconds) < 0)
         rv_stop(w, "0 waits as long as it takes.", "system.wait needs 0 or more seconds, but got %s.", rv_brief(seconds));
-    double limit = rv_as_double(seconds), until = rv_now() + limit;
-    while (!job->ended) {
-        pid_t got = waitpid(job->pid, &job->status, limit == 0 ? 0 : WNOHANG);
-        if (got == job->pid) {
-            job->ended = true;
-            job->seconds = rv_now() - job->started;
-            break;
-        }
-        if (got < 0 && errno != EINTR) { /* someone else collected it */
-            job->ended = true;
-            job->status = 127 << 8;
-            break;
-        }
-        if (limit > 0) {
-            if (rv_now() >= until) return rv_nothing();
+    if (!job->ended && !rv_job_wait(job, rv_as_double(seconds))) return rv_nothing();
+    return rv_background_result(job);
+}
+
+static RV rv_system_end(RV job_number, RvWhere w) {
+    RvBackground *job = rv_background_job(job_number, "system.end", w);
+    rv_job_check(job);
+    if (!job->ended) {
+        kill(-job->group, SIGTERM); /* the programs and anything they started */
+        kill(-job->group, SIGCONT); /* a stopped one has to run to end */
+        job->stopped = false;
+        double until = rv_now() + 2;
+        while (!job->ended) {
+            rv_job_check(job);
+            if (job->ended) break;
+            if (rv_now() >= until) { /* they didn't listen */
+                kill(-job->group, SIGKILL);
+                until = rv_now() + 5;
+            }
             struct timespec pause = {0, 10 * 1000 * 1000};
             nanosleep(&pause, NULL);
         }
@@ -5587,24 +5932,58 @@ static RV rv_system_wait(RV job_number, RV seconds, RvWhere w) {
     return rv_background_result(job);
 }
 
-static RV rv_system_end(RV job_number, RvWhere w) {
-    RvBackground *job = rv_background_job(job_number, "system.end", w);
-    if (!job->ended) {
-        kill(-job->pid, SIGTERM); /* the program and anything it started */
-        double until = rv_now() + 2;
-        while (waitpid(job->pid, &job->status, WNOHANG) == 0) {
-            if (rv_now() >= until) { /* it didn't listen */
-                kill(-job->pid, SIGKILL);
-                waitpid(job->pid, &job->status, 0);
-                break;
-            }
-            struct timespec pause = {0, 10 * 1000 * 1000};
-            nanosleep(&pause, NULL);
+/* Let a stopped job go on. In front, it gets the terminal and we wait for
+ * it, as a shell's fg does, giving back what system.pipeline would; in
+ * the background, like bg, we go on at once. */
+static RV rv_system_resume(RV job_number, RV front, RvWhere w) {
+    RvBackground *job = rv_background_job(job_number, "system.resume", w);
+    if (front.kind != RV_BOOL)
+        rv_stop(w, "true to wait for it with the terminal (like fg), false to let it run in the background (like bg).",
+                "system.resume needs true or false after the job, but got %s.", rv_brief(front));
+    rv_job_check(job);
+    if (!front.as.b) {
+        if (!job->ended) {
+            job->stopped = false;
+            kill(-job->group, SIGCONT);
         }
-        job->ended = true;
-        job->seconds = rv_now() - job->started;
+        return rv_nothing();
     }
+    if (job->ended) return rv_background_result(job);
+    fflush(stdout);
+    RvSignalsKept kept;
+    rv_signals_ignore(&kept);
+    bool has_terminal = rv_terminal_to(job->group);
+    if (has_terminal && job->kept_modes) tcsetattr(0, TCSADRAIN, &job->modes);
+    job->stopped = false;
+    kill(-job->group, SIGCONT);
+    rv_job_in_front(job, has_terminal);
+    rv_signals_restore(&kept);
     return rv_background_result(job);
+}
+
+/* The jobs that are running or stopped, and those that ended since the
+ * last look (each is listed as done once), as a shell's jobs shows. */
+static RV rv_system_jobs(RvWhere w) {
+    (void)w;
+    RvList *list = rv_list_new(rv_background_count);
+    for (int64_t i = 0; i < rv_background_count; i++) {
+        RvBackground *job = rv_background[i];
+        if (job->listed_done) continue;
+        rv_job_check(job);
+        RvDict *d = rv_dict_new(5);
+        rv_dict_put(d, rv_text("job"), rv_whole(i + 1));
+        rv_dict_put(d, rv_text("command"), job->command);
+        rv_dict_put(d, rv_text("state"), rv_text(job->ended ? "done" : job->stopped ? "stopped" : "running"));
+        if (job->ended) {
+            rv_status_into(d, job->status);
+            job->listed_done = true;
+        } else {
+            rv_dict_put(d, rv_text("code"), rv_nothing());
+            rv_dict_put(d, rv_text("signal"), rv_nothing());
+        }
+        rv_list_push(list, rv_dict_value(d));
+    }
+    return rv_list_value(list);
 }
 
 #else
@@ -5621,6 +6000,8 @@ static RV rv_system_pipeline(RV commands, RV options, RvWhere w) { (void)command
 static RV rv_system_start(RV command, RV options, RvWhere w) { (void)command; (void)options; return rv_system_missing("system.start", w); }
 static RV rv_system_wait(RV job, RV seconds, RvWhere w) { (void)job; (void)seconds; return rv_system_missing("system.wait", w); }
 static RV rv_system_end(RV job, RvWhere w) { (void)job; return rv_system_missing("system.end", w); }
+static RV rv_system_resume(RV job, RV front, RvWhere w) { (void)job; (void)front; return rv_system_missing("system.resume", w); }
+static RV rv_system_jobs(RvWhere w) { return rv_system_missing("system.jobs", w); }
 
 #endif
 
@@ -6603,6 +6984,7 @@ RV_LIB0(system, args) RV_LIB1(system, env) RV_LIB1(system, exit) RV_LIB0(system,
 RV_LIB2(system, run) RV_LIB2(system, run_all)
 RV_LIB0(system, input_ended) RV_LIB0(system, folder) RV_LIB1(system, change_folder) RV_LIB2(system, set_env)
 RV_LIB1(system, ignore_interrupts) RV_LIB2(system, pipeline) RV_LIB2(system, start) RV_LIB2(system, wait) RV_LIB1(system, end)
+RV_LIB2(system, resume) RV_LIB0(system, jobs) RV_LIB0(system, read_key)
 RV_LIB1(json, parse) RV_LIB1(json, text) RV_LIB1(json, pretty)
 #define RV_LIB3(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], argv[1], argv[2], RV_NOWHERE); }
 RV_LIB2(net, listen) RV_LIB2(net, accept) RV_LIB3(net, connect) RV_LIB2(net, send) RV_LIB2(net, send_file) RV_LIB2(net, receive)
