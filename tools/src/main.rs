@@ -52,6 +52,7 @@ const USAGE: &str = "Rove
   rove time FILE.rv            run, then show how long each named section like <setup> took
   rove add NAME or FOLDER      add a package to this project (--update to replace it; rove add on its own lists them)
   rove lsp                     help for code editors, like VS Code: mistakes as you type, hover, completion
+  rove version                 which Rove this is, like: rove 0.2.0
 
   rove FILE.rv                 the same as rove run FILE.rv
 ";
@@ -120,6 +121,10 @@ fn rove() -> ExitCode {
     let result = match command.as_str() {
         "help" | "-h" | "--help" => {
             print!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        "version" | "--version" | "-V" => {
+            println!("rove {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
         }
         "run" if rest.first().is_some_and(|a| a == "--js") => {

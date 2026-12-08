@@ -6,6 +6,8 @@ change the language.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
 ### Breaking
 - A range only counts up. `a...b` with `b` smaller than `a` is now empty,
   so `for i in 0...n - 1` runs no times when `n` is 0 (it used to run for
@@ -20,6 +22,8 @@ change the language.
   ```
 
 ### Added
+- `rove version` says which Rove this is, so a project can check it
+  has the Rove it was written for.
 - Tools for the command line, in `system`: `system.folder()` and
   `system.change_folder(path)` (like `cd`), `system.set_env(name, value)`,
   `system.pipeline(commands, options)` (programs joined by pipes, like
