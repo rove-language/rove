@@ -80,8 +80,9 @@ Error: "formel" isn't a style that greet knows.
 - **Mistakes caught early.** Clear error messages that say what went wrong
   and how to fix it.
 - **Runs in the browser too.** `rove build --web` turns a program into
-  WebAssembly for any web page, and `js` reaches all of JavaScript, so
-  Rove can stand in for JavaScript or TypeScript.
+  JavaScript for any web page, with nothing else to install (`--wasm`
+  makes WebAssembly for heavy work), and `js` reaches all of JavaScript,
+  so Rove can stand in for JavaScript or TypeScript.
 - **Made for things that move.** The official `robot` and `robot_sim`
   packages, and `rove build --target` for small boards, make Rove a good fit
   for robotics, smart devices and student projects.
