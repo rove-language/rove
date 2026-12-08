@@ -98,12 +98,20 @@ pub fn cached_program(source: &Source) -> Result<PathBuf, Failure> {
     let mut hasher = DefaultHasher::new();
     c_code.hash(&mut hasher);
     env!("CARGO_PKG_VERSION").hash(&mut hasher);
-    let dir = env::temp_dir().join("rove-cache");
+    c_compiler()?.hash(&mut hasher);
+    let dir = cache_dir();
     fs::create_dir_all(&dir)
         .map_err(|e| Failure::Other(format!("Error: couldn't make {}: {e}", dir.display())))?;
+    clean_cache(&dir);
     let name = format!("{}-{:016x}{}", stem(&source.path), hasher.finish(), env::consts::EXE_SUFFIX);
     let program = dir.join(name);
-    if !program.exists() {
+    if program.exists() {
+        // Mark it as used, so cleaning keeps it.
+        let _ = fs::File::options()
+            .append(true)
+            .open(&program)
+            .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    } else {
         // Build under a temporary name, so a half-written file is never run.
         let partial = dir.join(format!("partial-{}-{:016x}", std::process::id(), hasher.finish()));
         compile_c(&c_code, &partial, Speed::Quick)?;
@@ -112,6 +120,34 @@ pub fn cached_program(source: &Source) -> Result<PathBuf, Failure> {
         let _ = fs::remove_file(partial.with_extension("c"));
     }
     Ok(program)
+}
+
+/// Where `rove run` keeps built programs: one folder per person, so people
+/// sharing a computer don't share builds. $ROVE_CACHE overrides it.
+fn cache_dir() -> PathBuf {
+    if let Some(dir) = env::var_os("ROVE_CACHE") {
+        return PathBuf::from(dir);
+    }
+    let user = env::var("USER").or_else(|_| env::var("USERNAME")).unwrap_or_else(|_| "user".into());
+    env::temp_dir().join(format!("rove-cache-{}", user.replace(|c: char| !c.is_ascii_alphanumeric(), "_")))
+}
+
+/// Keep the cache small: builds not used for a week are removed, and only
+/// the 100 most recently used are kept.
+fn clean_cache(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+    for (i, (modified, path)) in files.iter().enumerate() {
+        let old = modified.elapsed().is_ok_and(|age| age > week);
+        if old || i >= 100 {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 pub fn stem(path: &Path) -> String {
