@@ -1,0 +1,18 @@
+true
+false
+err("I couldn't go into the folder \"no-such-folder\": there's no folder with that name.")
+hello
+hello from the shell
+nothing
+2 apples
+1 figs
+1 pears
+codes: [0, 0]
+["first", "second"]
+[127, 0] I couldn't start "no-such-program": there's no program with that name
+nothing
+0
+SIGTERM
+Sunday 20 July 1969, 20:17 UTC
+Monday 5:17, 540 minutes ahead
+err("I don't know a time zone called \"Moon/Tranquility\".")

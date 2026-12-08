@@ -2089,18 +2089,22 @@ function rv_input(argc, prompt) {
     if (!rv_fs) return "";
     let line = [];
     const one = Buffer.alloc(1);
+    let n = 1;
     for (;;) {
-        let n;
         try {
             n = rv_fs.readSync(0, one, 0, 1, null);
         } catch (e) {
             if (e.code === "EAGAIN") continue;
-            if (e.code === "EOF") break;
+            if (e.code === "EOF") {
+                n = 0;
+                break;
+            }
             throw e;
         }
         if (n === 0 || one[0] === 10) break;
         line.push(one[0]);
     }
+    if (n === 0 && line.length === 0) rv_input_has_ended = true;
     if (line.length && line[line.length - 1] === 13) line.pop();
     return Buffer.from(line).toString("utf8");
 }
@@ -2580,6 +2584,42 @@ function rv_time_sleep(seconds, w) {
     return null;
 }
 
+// A moment as a calendar date and clock time, in a time zone.
+const RV_WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const RV_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+function rv_time_date(seconds, zone, w) {
+    if (!rv_is_number(seconds)) rv_stop(w, "like time.date(time.seconds())", `time.date needs a number of seconds since 1970, but got ${rv_brief(seconds)}.`);
+    if (typeof zone !== "string") rv_stop(w, 'like <zone: "Asia/Kolkata">, "UTC" or "local"', `the zone setting needs text, but got ${rv_brief(zone)}.`);
+    const ms = Math.floor(rv_as_double(seconds)) * 1000;
+    let format;
+    try {
+        format = new Intl.DateTimeFormat("en-US", {
+            timeZone: zone === "local" ? undefined : zone,
+            hourCycle: "h23",
+            year: "numeric", month: "numeric", day: "numeric",
+            hour: "numeric", minute: "numeric", second: "numeric",
+            timeZoneName: "short",
+        });
+    } catch (e) {
+        rv_stop(w, 'a name from the time zone database, like "Europe/London" or "Asia/Kolkata", or "UTC" or "local".', `I don't know a time zone called "${zone}".`);
+    }
+    const parts = {};
+    for (const p of format.formatToParts(new Date(ms))) parts[p.type] = p.value;
+    const y = Number(parts.year), mo = Number(parts.month), d = Number(parts.day);
+    const h = Number(parts.hour) % 24, mi = Number(parts.minute), s = Number(parts.second);
+    const as_utc = Date.UTC(y, mo - 1, d, h, mi, s);
+    const day_number = Math.round((Date.UTC(y, mo - 1, d) - Date.UTC(y, 0, 1)) / 86400000) + 1;
+    return rv_fields_dict({
+        year: y, month: mo, day: d, hour: h, minute: mi, second: s,
+        weekday: RV_WEEKDAYS[new Date(Date.UTC(y, mo - 1, d)).getUTCDay()],
+        month_name: RV_MONTHS[mo - 1],
+        day_of_year: day_number,
+        zone: zone === "UTC" ? "UTC" : parts.timeZoneName || zone,
+        offset_minutes: Math.round((as_utc - ms) / 60000),
+    });
+}
+
 // ------------------------------------------------------------ board
 
 // The pins of a microcontroller board. JavaScript never runs on a board,
@@ -2811,6 +2851,7 @@ function rv_run_job(job) {
     const child = require("child_process");
     rv_flush();
     const started = rv_now();
+    if (job.passthrough) rv_ask_main({rove_ask: "interrupts", on: true}); // Ctrl-C is for the program
     const got = child.spawnSync(job.words[0], job.words.slice(1), {
         input: job.input,
         cwd: job.folder || undefined,
@@ -2819,6 +2860,7 @@ function rv_run_job(job) {
         maxBuffer: 1 << 30,
         stdio: job.passthrough ? ["pipe", "inherit", "inherit"] : "pipe",
     });
+    if (job.passthrough) rv_ask_main({rove_ask: "interrupts", on: false});
     const seconds = rv_now() - started;
     const timed_out = !!(got.error && got.error.code === "ETIMEDOUT");
     const d = new RvDict();
@@ -2873,6 +2915,319 @@ function rv_system_run_all(jobs, at_once, w) {
             return d;
         })
     );
+}
+
+
+// ---------------------------------------- the program's own surroundings
+//
+// What a command-line tool or a shell needs besides running programs. Node
+// runs everything here through child_process, so pipes and background jobs
+// go through /bin/sh, and Ctrl-C is left to the terminal.
+
+let rv_input_has_ended = false; // set by rv_input at the end of the input
+
+const rv_system_input_ended = (w) => rv_input_has_ended;
+
+function rv_system_needs_node(name, w) {
+    if (!rv_node) rv_stop(w, null, `${name} doesn't work in a web browser yet.`);
+}
+
+function rv_system_folder(w) {
+    rv_system_needs_node("system.folder", w);
+    return process.cwd();
+}
+
+function rv_system_change_folder(path, w) {
+    rv_system_needs_node("system.change_folder", w);
+    if (typeof path !== "string") rv_stop(w, 'like system.change_folder("photos")', `system.change_folder needs a path as text, but got ${rv_brief(path)}.`);
+    const failed = rv_ask_main({rove_ask: "chdir", path});
+    if (failed) {
+        const why = failed === 1 ? "there's no folder with that name" : failed === 2 ? "that's a file, not a folder" : "it can't be opened";
+        rv_stop(w, failed === 1 ? "files.exists(path) tells you first whether it's there." : null, `I couldn't go into the folder "${path}": ${why}.`);
+    }
+    return null;
+}
+
+function rv_system_set_env(name, value, w) {
+    rv_system_needs_node("system.set_env", w);
+    if (typeof name !== "string" || name.length === 0 || name.includes("="))
+        rv_stop(w, 'like system.set_env("LANG", "C")', `system.set_env needs a name as text, without "=", but got ${rv_brief(name)}.`);
+    if (value === null) delete process.env[name];
+    else process.env[name] = typeof value === "string" ? value : rv_show(value, false);
+    return null;
+}
+
+function rv_system_ignore_interrupts(on, w) {
+    rv_system_needs_node("system.ignore_interrupts", w);
+    if (typeof on !== "boolean") rv_stop(w, null, `system.ignore_interrupts needs true or false, but got ${rv_brief(on)}.`);
+    if (on !== rv_interrupts_ignored) rv_ask_main({rove_ask: "interrupts", on});
+    rv_interrupts_ignored = on;
+    return null;
+}
+let rv_interrupts_ignored = false;
+function rv_no_interrupt() {}
+
+
+// Ask the main thread to do something only it may do, and wait for its
+// answer (0 when it went fine). On the main thread, do it here.
+function rv_ask_main(request) {
+    const threads = require("worker_threads");
+    if (threads.isMainThread) {
+        if (request.rove_ask === "chdir") {
+            try {
+                process.chdir(request.path);
+            } catch (e) {
+                return e.code === "ENOENT" ? 1 : e.code === "ENOTDIR" ? 2 : 3;
+            }
+        } else if (request.rove_ask === "interrupts") {
+            rv_main_ignoring += request.on ? 1 : -1;
+            if (rv_main_ignoring === 1 && request.on) process.on("SIGINT", rv_no_interrupt);
+            if (rv_main_ignoring === 0) process.removeListener("SIGINT", rv_no_interrupt);
+        }
+        return 0;
+    }
+    const answer = new SharedArrayBuffer(4);
+    threads.parentPort.postMessage(Object.assign({answer}, request));
+    const cell = new Int32Array(answer);
+    Atomics.wait(cell, 0, 0);
+    return Atomics.load(cell, 0) - 1;
+}
+let rv_main_ignoring = 0;
+
+// A word for /bin/sh, in single quotes so nothing in it is special.
+const rv_sh_quote = (word) => "'" + word.replace(/'/g, "'\\''") + "'";
+
+function rv_wiring_setup(options, who, allowed, w) {
+    const wiring = {from: null, to: null, errors_to: null, errors_with_output: false, append: false, capture: false, folder: null, env: null};
+    if (options === null) return wiring;
+    if (!(options instanceof RvDict)) rv_stop(w, 'like {"to": "out.txt"}, or {} for none', `${who} needs its options as a dictionary, but got ${rv_brief(options)}.`);
+    for (const [key] of options.map.values())
+        if (typeof key !== "string" || !allowed.includes(key)) {
+            const listed = allowed.map((a) => `"${a}"`);
+            rv_stop(w, `the options are: ${listed.slice(0, -1).join(", ")} and ${listed[listed.length - 1]}.`, `${who} doesn't have an option called ${rv_brief(key)}.`);
+        }
+    for (const name of ["from", "to", "folder"]) {
+        const v = rv_option(options, name);
+        if (v === undefined) continue;
+        if (typeof v !== "string") rv_stop(w, null, `the "${name}" option needs a path as text, but got ${rv_brief(v)}.`);
+        wiring[name] = v;
+    }
+    const errors_to = rv_option(options, "errors_to");
+    if (errors_to !== undefined) {
+        if (typeof errors_to !== "string") rv_stop(w, '"output" sends errors where the output goes; anything else is a file\'s path.', `the "errors_to" option needs text, but got ${rv_brief(errors_to)}.`);
+        if (errors_to === "output") wiring.errors_with_output = true;
+        else wiring.errors_to = errors_to;
+    }
+    for (const name of ["append", "capture"]) {
+        const v = rv_option(options, name);
+        if (v === undefined) continue;
+        if (typeof v !== "boolean") rv_stop(w, null, `the "${name}" option needs true or false, but got ${rv_brief(v)}.`);
+        wiring[name] = v;
+    }
+    if (wiring.capture && wiring.to)
+        rv_stop(w, 'keep "to" to write the output to a file, or "capture" to get it back as text.', 'the "capture" and "to" options can\'t go together.');
+    const env = rv_option(options, "env");
+    if (env !== undefined && env !== null) wiring.env = rv_job_setup(["true"], rv_fields_dict({env}), w).env;
+    return wiring;
+}
+
+function rv_fields_dict(fields) {
+    const d = new RvDict();
+    for (const k in fields) rv_dict_put(d, k, fields[k]);
+    return d;
+}
+
+// The redirects for /bin/sh that wiring asks for.
+function rv_wiring_redirects(wiring, first, last) {
+    let r = "";
+    if (first && wiring.from !== null) r += " <" + rv_sh_quote(wiring.from);
+    if (last && wiring.to !== null) r += (wiring.append ? " >>" : " >") + rv_sh_quote(wiring.to);
+    if (wiring.errors_with_output) r += " 2>&1";
+    else if (wiring.errors_to !== null) r += " 2>>" + rv_sh_quote(wiring.errors_to);
+    return r;
+}
+
+function rv_signal_of_code(code) {
+    if (code <= 128) return null;
+    const signals = require("os").constants.signals;
+    for (const name in signals) if (signals[name] === code - 128) return name;
+    return null;
+}
+
+// Is there a program by this name, on the PATH or at this path?
+function rv_program_found(name, wiring) {
+    const fs = require("fs"), path = require("path");
+    const runnable = (p) => {
+        try {
+            fs.accessSync(p, fs.constants.X_OK);
+            return fs.statSync(p).isFile();
+        } catch (e) {
+            return false;
+        }
+    };
+    if (name.includes("/")) return runnable(path.resolve(wiring.folder || ".", name));
+    const env = wiring.env || process.env;
+    return (env.PATH || "").split(":").some((dir) => runnable(path.join(dir || ".", name)));
+}
+
+const RV_PIPELINE_OPTIONS = ["from", "to", "append", "errors_to", "capture", "folder", "env"];
+
+function rv_system_pipeline(commands, options, w) {
+    rv_system_needs_node("system.pipeline", w);
+    if (!(commands instanceof RvList) || commands.items.length === 0)
+        rv_stop(w, 'like system.pipeline([["ls"], ["grep", "txt"]], {})', `system.pipeline needs a list of commands, but got ${rv_brief(commands)}.`);
+    const words = commands.items.map((c) => rv_command_words(c, w));
+    const wiring = rv_wiring_setup(options, "system.pipeline", RV_PIPELINE_OPTIONS, w);
+    const fs = require("fs"), path = require("path"), os = require("os");
+    if (wiring.errors_to !== null && !wiring.append) fs.writeFileSync(wiring.errors_to, "");
+    const codes_dir = fs.mkdtempSync(path.join(os.tmpdir(), "rove-pipe-"));
+    const n = words.length;
+    // Each program in { }, writing its exit code to a file of its own.
+    // A program that isn't there is reported the way rove run does, and
+    // the rest still run, as in a shell.
+    let problems = "";
+    const parts = words.map((ws, i) => {
+        const code_file = rv_sh_quote(path.join(codes_dir, String(i)));
+        if (!rv_program_found(ws[0], wiring)) {
+            problems += `I couldn't start "${ws[0]}": there's no program with that name\n`;
+            return `{ (exit 127); echo $? >${code_file}; }`;
+        }
+        return `{ ${ws.map(rv_sh_quote).join(" ")}${rv_wiring_redirects(wiring, i === 0, i === n - 1)}; echo $? >${code_file}; }`;
+    });
+    if (problems && !wiring.capture) {
+        rv_flush();
+        process.stderr.write(problems);
+    }
+    rv_flush();
+    const started = rv_now();
+    rv_ask_main({rove_ask: "interrupts", on: true}); // Ctrl-C is for the programs
+    const got = require("child_process").spawnSync("/bin/sh", ["-c", parts.join(" | ")], {
+        cwd: wiring.folder || undefined,
+        env: wiring.env || undefined,
+        maxBuffer: 1 << 30,
+        stdio: ["inherit", wiring.capture ? "pipe" : "inherit", "inherit"],
+    });
+    rv_ask_main({rove_ask: "interrupts", on: false});
+    const codes = [];
+    // A program stopped by a signal took the shell with it, before it
+    // could write its code: then the shell's own ending tells.
+    const fallback = got.signal ? 128 + (require("os").constants.signals[got.signal] || 0) : got.status === null ? 127 : got.status;
+    for (let i = 0; i < n; i++) {
+        let code = fallback;
+        try {
+            code = Number(fs.readFileSync(path.join(codes_dir, String(i)), "utf8").trim());
+        } catch (e) {}
+        codes.push(code);
+    }
+    fs.rmSync(codes_dir, {recursive: true, force: true});
+    const last = codes[n - 1];
+    return rv_fields_dict({
+        code: last,
+        signal: rv_signal_of_code(last),
+        codes: new RvList(codes),
+        output: wiring.capture && got.stdout ? got.stdout.toString("utf8") : "",
+        errors: problems,
+        seconds: rv_dec(rv_round_to(rv_now() - started, 0.001)),
+    });
+}
+
+// Background jobs: each runs under /bin/sh, which writes its exit code to
+// a file when it ends, so system.wait can see it without Node's event loop.
+const rv_background = [];
+const RV_START_OPTIONS = ["from", "to", "append", "errors_to", "folder", "env"];
+
+function rv_system_start(command, options, w) {
+    rv_system_needs_node("system.start", w);
+    const words = rv_command_words(command, w);
+    const wiring = rv_wiring_setup(options, "system.start", RV_START_OPTIONS, w);
+    const fs = require("fs"), path = require("path"), os = require("os");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rove-job-"));
+    const code_file = path.join(dir, "code");
+    const input = wiring.from !== null ? "" : " </dev/null";
+    const script = `${words.map(rv_sh_quote).join(" ")}${input}${rv_wiring_redirects(wiring, true, true)}; echo $? >${rv_sh_quote(code_file + ".part")}; mv ${rv_sh_quote(code_file + ".part")} ${rv_sh_quote(code_file)}`;
+    rv_flush();
+    const child = require("child_process").spawn("/bin/sh", ["-c", script], {
+        cwd: wiring.folder || undefined,
+        env: wiring.env || undefined,
+        detached: true,
+        stdio: ["ignore", "inherit", "inherit"],
+    });
+    child.unref();
+    rv_background.push({pid: child.pid, dir, code_file, started: rv_now(), result: null, command});
+    return rv_background.length;
+}
+
+function rv_background_job(job, who, w) {
+    if (!rv_is_whole(job) || job < 1 || job > rv_background.length)
+        rv_stop(w, "the number system.start gave back.", `${who} needs a job number, but got ${rv_brief(job)}.`);
+    return rv_background[Number(job) - 1];
+}
+
+function rv_background_check(job) {
+    if (job.result) return job.result;
+    const fs = require("fs");
+    let text;
+    try {
+        text = fs.readFileSync(job.code_file, "utf8");
+    } catch (e) {
+        return null;
+    }
+    const code = Number(text.trim());
+    job.result = rv_fields_dict({code, signal: rv_signal_of_code(code), seconds: rv_dec(rv_round_to(rv_now() - job.started, 0.001)), command: job.command});
+    fs.rmSync(job.dir, {recursive: true, force: true});
+    return job.result;
+}
+
+const rv_pause = (seconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
+
+function rv_system_wait(job_number, seconds, w) {
+    const job = rv_background_job(job_number, "system.wait", w);
+    if (!rv_is_number(seconds) || rv_as_double(seconds) < 0)
+        rv_stop(w, "0 waits as long as it takes.", `system.wait needs 0 or more seconds, but got ${rv_brief(seconds)}.`);
+    const limit = rv_as_double(seconds), until = rv_now() + limit;
+    for (;;) {
+        const result = rv_background_check(job);
+        if (result) return result;
+        if (limit > 0 && rv_now() >= until) return null;
+        rv_pause(0.01);
+    }
+}
+
+function rv_system_end(job_number, w) {
+    const job = rv_background_job(job_number, "system.end", w);
+    if (rv_background_check(job)) return job.result;
+    try {
+        process.kill(-job.pid, "SIGTERM");
+    } catch (e) {}
+    const until = rv_now() + 2;
+    while (!rv_background_check(job)) {
+        // The shell around it writes the code once the program has gone.
+        // Node can't collect it while this code runs, so once it's ended it
+        // waits as a "zombie": that counts as gone.
+        let alive = true;
+        try {
+            const stat = require("fs").readFileSync(`/proc/${job.pid}/stat`, "utf8");
+            alive = stat.slice(stat.lastIndexOf(")") + 2)[0] !== "Z";
+        } catch (e) {
+            try {
+                process.kill(-job.pid, 0);
+            } catch (e2) {
+                alive = false;
+            }
+        }
+        if (!alive) {
+            job.result = rv_fields_dict({code: 143, signal: "SIGTERM", seconds: rv_dec(rv_round_to(rv_now() - job.started, 0.001)), command: job.command});
+            require("fs").rmSync(job.dir, {recursive: true, force: true});
+            break;
+        }
+        if (rv_now() >= until) {
+            try {
+                process.kill(-job.pid, "SIGKILL");
+            } catch (e) {}
+        }
+        rv_pause(0.01);
+    }
+    return job.result;
 }
 
 // ------------------------------------------------------------ json
@@ -3345,6 +3700,29 @@ function rv_main(files, program) {
             stdout: false,
             stderr: false,
             stdin: false,
+        });
+        // The few things only the main thread may do, asked for by
+        // rv_ask_main: change folder, and what Ctrl-C does.
+        let ignoring = 0;
+        const no_interrupt = () => {};
+        worker.on("message", (m) => {
+            if (!m || !m.rove_ask) return;
+            const answer = new Int32Array(m.answer);
+            let result = 0;
+            if (m.rove_ask === "chdir") {
+                try {
+                    process.chdir(m.path);
+                } catch (e) {
+                    result = e.code === "ENOENT" ? 1 : e.code === "ENOTDIR" ? 2 : 3;
+                }
+            } else if (m.rove_ask === "interrupts") {
+                // A count, so a pipeline inside ignore_interrupts(true) leaves it on.
+                ignoring += m.on ? 1 : -1;
+                if (ignoring === 1 && m.on) process.on("SIGINT", no_interrupt);
+                if (ignoring === 0) process.removeListener("SIGINT", no_interrupt);
+            }
+            Atomics.store(answer, 0, result + 1);
+            Atomics.notify(answer, 0);
         });
         worker.on("exit", (code) => process.exit(code));
         worker.on("error", (e) => {

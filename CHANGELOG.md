@@ -20,6 +20,18 @@ change the language.
   ```
 
 ### Added
+- Tools for the command line, in `system`: `system.folder()` and
+  `system.change_folder(path)` (like `cd`), `system.set_env(name, value)`,
+  `system.pipeline(commands, options)` (programs joined by pipes, like
+  `a | b | c`, with `"from"`, `"to"`, `"append"`, `"errors_to"` and
+  `"capture"`), `system.start`, `system.wait` and `system.end` (programs
+  in the background), `system.input_ended()` (tells Ctrl-D from an empty
+  line) and `system.ignore_interrupts(on)`. As C and as JavaScript.
+  (`examples/command_line.rv`.)
+- `time.date(seconds) <zone: "Asia/Kolkata">`: a moment as its date, time
+  and weekday, in the computer's own time zone, UTC or any named one.
+- Using a built-in library without `use`, like `math.sqrt(9)`, gets a
+  `Fix:` line that says to put `use math` at the top of the file.
 - A record that goes to the page and back (`page.save` and `page.load`,
   `js.set` and `js.get`) comes back as the same type, not a dictionary,
   when its fields are exactly that type's. So `page.load("todos", [])`
@@ -84,6 +96,7 @@ change the language.
   and your own functions, completion knows each function's settings and
   their choices inside `< >`, and go-to-definition reaches into libraries.
 
+
 ### Changed
 - `spawn`, `await` and `import` are saved for planned parts of Rove and
   can't be used as names; the checker says so, with a `Fix:` line.
@@ -102,6 +115,10 @@ change the language.
   that package.
 
 ### Fixed
+- Ctrl-C while a program started with `system.run` and `"passthrough"`
+  is running now stops that program, not the Rove program too (and not
+  `rove run` either). Programs started by `system.run` no longer inherit
+  an ignored SIGPIPE, so `yes | head` in a shell command ends as it should.
 - In JavaScript, a program stopped by its time limit is no longer always
   called busy (`stopped_while` is `nothing` there, as the docs say).
 - A program built with AddressSanitizer no longer loses memory still in

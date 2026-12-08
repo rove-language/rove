@@ -1,0 +1,7 @@
+Error: I don't know anything called "math".
+  --> missing_use.rv, line 2
+   |
+ 2 | print(math.sqrt(side))
+   |       ^^^^
+
+  Fix: put `use math` at the top of the file, to use the math library (square roots, angles and other number tools).

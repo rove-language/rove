@@ -537,6 +537,20 @@ pub static TIME: &[Builtin] = &[
     tool("now", &[], Returns::Number, "seconds since the program started, as a decimal"),
     tool("sleep", &["seconds"], Returns::Nothing, "wait this many seconds (decimals are fine)"),
     tool("seconds", &[], Returns::Number, "seconds since 1 January 1970, the usual clock time"),
+    Builtin {
+        name: "date",
+        params: &["seconds"],
+        about: "a moment (seconds since 1970, like time.seconds()) as a dictionary: year, month, day, hour, \
+                minute, second, weekday (\"Tuesday\"), month_name, day_of_year, zone (\"IST\") and offset_minutes",
+        settings: &[setting(
+            "zone",
+            SettingKind::Text,
+            "\"local\"",
+            "the time zone: \"local\" (this computer's), \"UTC\", or a name like \"Asia/Kolkata\" or \"America/New_York\"",
+        )],
+        returns: Returns::Dict,
+        tip: Some("let now = time.date(time.seconds()) <zone: \"Asia/Tokyo\"> then \"{now[\"hour\"]}:{now[\"minute\"]}\""),
+    },
 ];
 
 /// The `board` module: the pins of a microcontroller board, for programs
@@ -634,6 +648,61 @@ pub static SYSTEM: &[Builtin] = &[
         &[],
         Returns::Bool,
         "true if what the program prints goes to a terminal, not a file or pipe",
+    ),
+    tool(
+        "input_ended",
+        &[],
+        Returns::Bool,
+        "true once input() has met the end of the input (Ctrl-D, or the end of a file piped in), \
+         to tell that apart from an empty line",
+    ),
+    tool("folder", &[], Returns::Text, "the folder the program is in now, as a full path"),
+    tool(
+        "change_folder",
+        &["path"],
+        Returns::Nothing,
+        "go into another folder, like a shell's cd: files and programs run after it start from there",
+    ),
+    tool(
+        "set_env",
+        &["name", "value"],
+        Returns::Nothing,
+        "set an environment variable for this program and every program it runs; nothing as the value takes it away",
+    ),
+    tool(
+        "ignore_interrupts",
+        &["on"],
+        Returns::Nothing,
+        "true: Ctrl-C no longer ends this program (programs it runs still get it); false: it does again",
+    ),
+    tool(
+        "pipeline",
+        &["commands", "options"],
+        Returns::Dict,
+        "run programs joined by pipes, like a shell's a | b | c: each one's output flows into the next as it's printed. \
+         options is a dictionary of \"from\" (a file for the first one's input), \"to\" (a file for the last one's output), \
+         \"append\", \"errors_to\" (a file, or \"output\"), \"capture\" (true gives the output back instead of printing it), \
+         \"folder\" and \"env\". Gives back a dictionary: code (the last one's), codes, signal, output, errors and seconds",
+    ),
+    tool(
+        "start",
+        &["command", "options"],
+        Returns::Number,
+        "start a program in the background and go on at once; gives back its job number for system.wait and system.end. \
+         options: \"from\", \"to\", \"append\", \"errors_to\", \"folder\" and \"env\", as for system.pipeline",
+    ),
+    tool(
+        "wait",
+        &["job", "seconds"],
+        Returns::Unknown,
+        "wait for a job from system.start to end and give back a dictionary of its code, signal, seconds and command; \
+         nothing if the seconds pass first (0 waits as long as it takes)",
+    ),
+    tool(
+        "end",
+        &["job"],
+        Returns::Dict,
+        "end a job from system.start, and everything it started, and give back what system.wait would",
     ),
 ];
 

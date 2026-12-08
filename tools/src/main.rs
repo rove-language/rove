@@ -87,6 +87,29 @@ fn quiet_when_output_closes() {
 #[cfg(not(unix))]
 fn quiet_when_output_closes() {}
 
+/// While the program runs, Ctrl-C and Ctrl-\ are for it: the terminal
+/// sends them to both of us, and if rove stopped then, the program would be
+/// left running without it. A handler that does nothing (not "ignore",
+/// which the program would inherit) lets rove wait and then report how the
+/// program ended.
+#[cfg(unix)]
+pub fn leave_interrupts_to_the_program() {
+    extern "C" {
+        fn signal(signal: i32, handler: usize) -> usize;
+    }
+    extern "C" fn nothing(_: i32) {}
+    const SIGINT: i32 = 2;
+    const SIGQUIT: i32 = 3;
+    // SAFETY: the handler does nothing, so it's safe whenever it runs.
+    unsafe {
+        signal(SIGINT, nothing as *const () as usize);
+        signal(SIGQUIT, nothing as *const () as usize);
+    }
+}
+
+#[cfg(not(unix))]
+pub fn leave_interrupts_to_the_program() {}
+
 fn rove() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(command) = args.first() else {
@@ -147,6 +170,7 @@ fn run(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure> {
     }
     let source = compile::load(path)?;
     let program = compile::cached_program(&source)?;
+    leave_interrupts_to_the_program();
     let status = Command::new(&program.path)
         .args(program_args)
         .status()
@@ -164,6 +188,7 @@ pub fn run_js(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure>
     std::fs::create_dir_all(&dir).map_err(|e| Failure::Other(format!("Error: couldn't make {}: {e}", dir.display())))?;
     let file = dir.join(format!("{}.cjs", compile::stem(path)));
     std::fs::write(&file, js).map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", file.display())))?;
+    leave_interrupts_to_the_program();
     let status = Command::new(node)
         .arg(&file)
         .args(program_args)

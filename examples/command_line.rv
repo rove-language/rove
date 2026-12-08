@@ -1,0 +1,54 @@
+# What command-line tools need: their folder, environment variables,
+# programs joined by pipes, programs in the background, and dates.
+
+use files
+use system
+use time
+
+# The folder the program is in, and going into another, like cd.
+let home = system.folder()
+let scratch = files.temp_folder()
+system.change_folder(scratch)
+print(system.folder() == files.full_path(scratch))
+files.write("notes.txt", "pears\napples\nfigs\napples\n")
+system.change_folder(home)
+print(files.exists("notes.txt"))
+print(attempt(fn() = system.change_folder("no-such-folder")))
+
+# Environment variables, for this program and the programs it runs.
+system.set_env("GREETING", "hello")
+print(system.env("GREETING"))
+print(system.run("echo $GREETING from the shell", {})["output"].trim())
+system.set_env("GREETING", nothing)
+print(system.env("GREETING"))
+
+# Programs joined by pipes, like: sort notes.txt | uniq -c
+let counted = system.pipeline([["sort"], ["uniq", "-c"]], {"from": "{scratch}/notes.txt", "capture": true})
+for line in counted["output"].lines():
+    print(line.trim())
+print("codes: {counted["codes"]}")
+
+# The last one's output into a file, then more on the end.
+let report = "{scratch}/report.txt"
+system.pipeline([["echo", "first"]], {"to": report})
+system.pipeline([["echo", "second"]], {"to": report, "append": true})
+print(files.lines(report))
+
+# A program that isn't there is reported, and the rest still run.
+let missing = system.pipeline([["no-such-program"], ["cat"]], {"capture": true})
+print(missing["codes"], missing["errors"].trim())
+
+# Programs in the background: start, wait, end.
+let nap = system.start(["sleep", "0.2"], {})
+print(system.wait(nap, 0.01))
+print(system.wait(nap, 0)["code"])
+let long = system.start(["sleep", "30"], {})
+print(system.end(long)["signal"])
+
+# Dates, in any time zone.
+let moon = time.date(-14182940) <zone: "UTC">
+print("{moon["weekday"]} {moon["day"]} {moon["month_name"]} {moon["year"]}, {moon["hour"]}:{moon["minute"]} UTC")
+let tokyo = time.date(-14182940) <zone: "Asia/Tokyo">
+print("{tokyo["weekday"]} {tokyo["hour"]}:{tokyo["minute"]}, {tokyo["offset_minutes"]} minutes ahead")
+print(attempt(fn() = time.date(0) <zone: "Moon/Tranquility">))
+files.delete_folder(scratch)

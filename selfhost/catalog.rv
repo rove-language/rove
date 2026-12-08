@@ -153,7 +153,8 @@ let MODULES = [
     BuiltinModule("time", "clocks and waiting", [
         Builtin("now", [], "seconds since the program started, as a decimal", [], "number", nothing, "time"),
         Builtin("sleep", ["seconds"], "wait this many seconds (decimals are fine)", [], "nothing", nothing, "time"),
-        Builtin("seconds", [], "seconds since 1 January 1970, the usual clock time", [], "number", nothing, "time")
+        Builtin("seconds", [], "seconds since 1 January 1970, the usual clock time", [], "number", nothing, "time"),
+        Builtin("date", ["seconds"], "a moment (seconds since 1970, like time.seconds()) as a dictionary: year, month, day, hour, minute, second, weekday (\"Tuesday\"), month_name, day_of_year, zone (\"IST\") and offset_minutes", [SettingSpec("zone", "text", [], "\"local\"", nothing, "the time zone: \"local\" (this computer's), \"UTC\", or a name like \"Asia/Kolkata\" or \"America/New_York\"")], "dict", "let now = time.date(time.seconds()) <zone: \"Asia/Tokyo\"> then \"\{now[\"hour\"]\}:\{now[\"minute\"]\}\"", "time")
     ], []),
     BuiltinModule("random", "random numbers and choices", [
         Builtin("number", ["low", "high"], "a decimal from low up to (not including) high", [], "number", nothing, "random"),
@@ -180,7 +181,16 @@ let MODULES = [
         Builtin("args", [], "the words typed after the program's name, like rove run app.rv these words", [], "list", nothing, "system"),
         Builtin("env", ["name"], "an environment variable's text, or nothing if it isn't set", [], "unknown", nothing, "system"),
         Builtin("exit", ["code"], "end the program now; 0 means it went fine", [], "nothing", nothing, "system"),
-        Builtin("is_terminal", [], "true if what the program prints goes to a terminal, not a file or pipe", [], "bool", nothing, "system")
+        Builtin("is_terminal", [], "true if what the program prints goes to a terminal, not a file or pipe", [], "bool", nothing, "system"),
+        Builtin("input_ended", [], "true once input() has met the end of the input (Ctrl-D, or the end of a file piped in), to tell that apart from an empty line", [], "bool", nothing, "system"),
+        Builtin("folder", [], "the folder the program is in now, as a full path", [], "text", nothing, "system"),
+        Builtin("change_folder", ["path"], "go into another folder, like a shell's cd: files and programs run after it start from there", [], "nothing", nothing, "system"),
+        Builtin("set_env", ["name", "value"], "set an environment variable for this program and every program it runs; nothing as the value takes it away", [], "nothing", nothing, "system"),
+        Builtin("ignore_interrupts", ["on"], "true: Ctrl-C no longer ends this program (programs it runs still get it); false: it does again", [], "nothing", nothing, "system"),
+        Builtin("pipeline", ["commands", "options"], "run programs joined by pipes, like a shell's a | b | c: each one's output flows into the next as it's printed. options is a dictionary of \"from\" (a file for the first one's input), \"to\" (a file for the last one's output), \"append\", \"errors_to\" (a file, or \"output\"), \"capture\" (true gives the output back instead of printing it), \"folder\" and \"env\". Gives back a dictionary: code (the last one's), codes, signal, output, errors and seconds", [], "dict", nothing, "system"),
+        Builtin("start", ["command", "options"], "start a program in the background and go on at once; gives back its job number for system.wait and system.end. options: \"from\", \"to\", \"append\", \"errors_to\", \"folder\" and \"env\", as for system.pipeline", [], "number", nothing, "system"),
+        Builtin("wait", ["job", "seconds"], "wait for a job from system.start to end and give back a dictionary of its code, signal, seconds and command; nothing if the seconds pass first (0 waits as long as it takes)", [], "unknown", nothing, "system"),
+        Builtin("end", ["job"], "end a job from system.start, and everything it started, and give back what system.wait would", [], "dict", nothing, "system")
     ], []),
     BuiltinModule("json", "reading and writing JSON data", [
         Builtin("parse", ["text"], "the value JSON text holds: objects become dictionaries, arrays lists, null nothing", [], "unknown", nothing, "json"),

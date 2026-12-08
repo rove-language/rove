@@ -195,6 +195,10 @@ impl Checker {
             };
         }
         let err = error(format!("I don't know anything called \"{name}\"."), span);
+        // A built-in library used without `use` first, like math.sqrt.
+        if let Some(module) = rove_library::catalog::builtin_module(name) {
+            return err.with_fix(format!("put `use {name}` at the top of the file, to use the {name} library ({}).", module.about));
+        }
         if let Some(fix) = word_from_other_languages(name, called) {
             return err.with_fix(fix);
         }

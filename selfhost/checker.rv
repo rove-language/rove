@@ -1373,6 +1373,10 @@ fn unknown_name(name, at, called):
             return problems.with_pointer(p, "did you mean {guess}?")
         return problems.with_fix(p, "name a part of the program first, like:\n    {name}:\n        ...\nA section can be used in the block it's in, and the blocks inside that.")
     let p = error("I don't know anything called \"{name}\".", at)
+    # A built-in library used without `use` first, like math.sqrt.
+    let library = catalog.builtin_module(name)
+    if library != nothing:
+        return problems.with_fix(p, "put `use {name}` at the top of the file, to use the {name} library ({library.about}).")
     let fix = word_from_other_languages(name, called)
     if fix != nothing:
         return problems.with_fix(p, fix)
