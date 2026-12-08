@@ -25,6 +25,9 @@ const READER_ERRORS: [&str; 1] = ["missing_colon.rv"];
 /// Programs that use libraries written in Rove, which need the whole
 /// loader: `rove test examples` checks them.
 const USE_ROVE_LIBRARIES: [&str; 1] = ["checker.rv"];
+/// This test gives every program every built-in library, as if each were
+/// used; these are about a missing `use`, so `rove test examples` checks them.
+const NEED_REAL_USES: [&str; 1] = ["missing_use.rv"];
 
 fn examples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples")
@@ -45,7 +48,7 @@ fn examples_check_as_expected() {
     for dir in [examples_dir(), examples_dir().join("errors")] {
         for path in rove_files(&dir) {
             let name = path.file_name().unwrap().to_str().unwrap();
-            if READER_ERRORS.contains(&name) || USE_ROVE_LIBRARIES.contains(&name) {
+            if READER_ERRORS.contains(&name) || USE_ROVE_LIBRARIES.contains(&name) || NEED_REAL_USES.contains(&name) {
                 continue;
             }
             let source = fs::read_to_string(&path).unwrap();
