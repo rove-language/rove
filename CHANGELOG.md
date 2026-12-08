@@ -20,6 +20,10 @@ change the language.
   ```
 
 ### Added
+- The compiler for web pages (`wasm/`, `rove_wasm.wasm`) takes packages
+  from the page with `rove_add_package` before it compiles, so a page
+  like the playground can run programs that `use page`. A missing
+  library's `Fix:` line names the packages it was given.
 - `STABILITY.md`: which parts of Rove are settled, which may still change,
   how Rove is checked, and what can't be checked yet.
 - `tests/memory_check.sh` runs every example, and the programs in any

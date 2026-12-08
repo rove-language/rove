@@ -9,15 +9,27 @@
 //! The page writes the program into memory from `rove_input(len)`, calls
 //! `rove_compile(len)`, and reads the answer at `rove_output()`: its
 //! length, or minus its length for a report of what's wrong. A program can
-//! use the libraries that come with Rove (math, json, cli, ...), but not
-//! files of its own.
+//! use the libraries that come with Rove (math, json, cli, ...), and the
+//! packages the page hands over first with `rove_add_package` (like
+//! `page`, so the playground can run apps), but not files of its own.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use rove_checker::{interface, Import, Imports};
 use rove_reader::ast::StmtKind;
 use rove_reader::{Program, RoveError};
 use rove_translator::Unit;
+
+thread_local! {
+    /// Packages the page has handed over: name to source, like "page" to page.rv.
+    static PACKAGES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+}
+
+/// Make a package's source known, so `use NAME` finds it.
+pub fn add_package(name: &str, source: &str) {
+    PACKAGES.with(|p| p.borrow_mut().insert(name.to_string(), source.to_string()));
+}
 
 /// One file, read, checked and with its settings resolved.
 struct Loaded {
@@ -68,17 +80,36 @@ fn load(done: &mut Vec<Loaded>, filename: &str, text: &str, module: &str) -> Res
             imports.insert(name.text.clone(), Import::Builtin(builtin));
             continue;
         }
-        let Some(standard) = rove_library::standard_library(&name.text) else {
-            return Err(report(
-                RoveError::new(format!("I can't find a library called \"{}\".", name.text), name.span).with_fix(
+        let package = PACKAGES.with(|p| p.borrow().get(&name.text).cloned());
+        let (source, kind) = match (rove_library::standard_library(&name.text), package) {
+            (Some(standard), _) => (standard.to_string(), "standard library"),
+            (None, Some(package)) => (package, "package"),
+            (None, None) => {
+                let known = PACKAGES.with(|p| {
+                    let mut names: Vec<String> = p.borrow().keys().cloned().collect();
+                    names.sort();
+                    names
+                });
+                let fix = if known.is_empty() {
                     "here a program can use the libraries that come with Rove, like math, json and cli; \
-                     for your own libraries and packages, use the rove command.",
-                ),
-            ));
+                     for your own libraries and packages, use the rove command."
+                        .to_string()
+                } else {
+                    format!(
+                        "here a program can use the libraries that come with Rove, like math, json and cli, \
+                         and these packages: {}. For others, use the rove command.",
+                        known.join(", ")
+                    )
+                };
+                return Err(report(
+                    RoveError::new(format!("I can't find a library called \"{}\".", name.text), name.span)
+                        .with_fix(fix),
+                ));
+            }
         };
         let unit = match done.iter().position(|l| l.module == name.text) {
             Some(unit) => unit,
-            None => load(done, &format!("{}.rv (standard library)", name.text), standard, &name.text)?,
+            None => load(done, &format!("{}.rv ({kind})", name.text), &source, &name.text)?,
         };
         imports.insert(name.text.clone(), Import::Rove(interface(&done[unit].program, unit, &name.text)));
         uses.insert(name.text.clone(), unit);
@@ -136,6 +167,22 @@ pub extern "C" fn rove_compile(len: usize) -> isize {
     }
 }
 
+/// Hand over a package: the input is "name\n" then its source. Gives back
+/// 0, or -1 when the input has no name.
+#[no_mangle]
+pub extern "C" fn rove_add_package(len: usize) -> isize {
+    // SAFETY: as above.
+    let input = unsafe { &*std::ptr::addr_of!(INPUT) };
+    let text = String::from_utf8_lossy(&input[..len.min(input.len())]).into_owned();
+    match text.split_once('\n') {
+        Some((name, source)) if !name.trim().is_empty() => {
+            add_package(name.trim(), source);
+            0
+        }
+        _ => -1,
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn rove_output() -> *const u8 {
     // SAFETY: as above.
@@ -154,5 +201,17 @@ mod tests {
         assert!(report.contains("Error:"), "{report}");
         let with_std = compile("main.rv", "use cli\nprint(cli.success(\"ok\"))\n");
         assert!(with_std.is_ok(), "{with_std:?}");
+    }
+
+    #[test]
+    fn packages_handed_over() {
+        let program = "use greet\nprint(greet.hello(\"Ada\"))\n";
+        let missing = compile("main.rv", program).unwrap_err();
+        assert!(missing.contains("can't find a library called \"greet\""), "{missing}");
+        add_package("greet", "fn hello(name):\n    return \"Hello, {name}!\"\n");
+        let js = compile("main.rv", program).unwrap();
+        assert!(js.contains("Hello, "), "{js}");
+        let other = compile("main.rv", "use nope\n").unwrap_err();
+        assert!(other.contains("these packages: greet"), "{other}");
     }
 }
