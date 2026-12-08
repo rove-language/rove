@@ -1,0 +1,103 @@
+# How the Rove compiler works
+
+A Rove program goes through five stages. Each is its own Rust crate, and
+each only talks to the next through plain data, so you can read (and test)
+them one at a time.
+
+## 1. Reader (`reader/`)
+
+Text in, syntax tree out. The lexer turns indentation into `Indent`/`Dedent`
+tokens; the parser is plain recursive descent, one method per precedence
+level. Every node keeps its line and column, so later stages can point at
+the exact spot. See [`reader/README.md`](../reader/README.md).
+
+A `<` is a settings tag only when it's followed by `name:` and a value and
+closes on the same line; otherwise it means "less than".
+
+## 2. Checker (`checker/`)
+
+Walks the whole tree before anything runs, with the same scope rules the
+program will have: every block is a scope, functions can be called above
+where they're written, and a function body sees every name its block makes.
+
+It reports the first mistake it is **sure** about:
+
+- a name that doesn't exist, with "did you mean" (typos and swapped letters)
+- changing something made with `let`
+- an unknown setting, or a choice that isn't one of the setting's choices
+- the wrong number of values for a function
+- type mistakes it can prove, like `"Total: " + 42`, or sorting `[1, "a"]`
+- `return`, `break` and `continue` in the wrong place
+
+Types in Rove are optional, so the checker only knows a type when it is
+certain. A `var` that gets a whole new value somewhere, a parameter, or the
+result of your own function is "unknown", and is checked while the program
+runs instead. The checker never rejects a program that would have worked.
+
+It also records which function every call and `using` line refers to
+(`Checked`), keyed by source position, so later stages don't repeat that.
+
+## 3. Settings resolver (`settings/`)
+
+For every call to a function with settings, and every `{slot}` in text, it
+works out the full list of settings:
+
+1. a tag on the call itself wins,
+2. then the innermost `using` that covers the call (a `using ...:` block, or
+   a `using` line, which lasts to the end of the block it's in, so the rest
+   of the file when it's at the top),
+3. then the function's default.
+
+Each value remembers where it came from, so tools can explain it.
+
+## 4. Translator (`translator/`)
+
+Writes one C file: the runtime, then the program.
+
+- Every value is an `RV`, a 16-byte tagged union (see the runtime).
+- A top-level `let`/`var` is a C global; other variables are C locals.
+- A top-level function is a C function, called directly by name.
+- Functions inside functions and `fn(x) = ...` values are closures. A first
+  pass (`captures.rs`) finds the variables they capture; those live in heap
+  cells so every closure shares them, and each loop round gets a fresh one.
+- A built-in call becomes a direct runtime call with its settings resolved
+  at compile time: `sort(x) <order: high_first>` becomes
+  `rv_sort(x, 1, 0, 0, rv_nothing(), RW(3, 1, 4))`. The last argument is
+  where to point if it fails.
+- C may evaluate arguments in any order, so anything with side effects goes
+  through a temporary to keep Rove's left-to-right order.
+
+## 5. Library and runtime (`library/`)
+
+`catalog.rs` lists every built-in once: its parameters, what it returns,
+and its settings with their kinds, choices and defaults. The checker, the
+resolver, the translator and `rove settings` all read it.
+
+`runtime/rove.c` is the C side: values, arithmetic (whole numbers stop with
+an error instead of overflowing), text (UTF-8, counted in characters),
+lists, closures, the built-ins, and the `Stopped:` reports. Programs run on
+a thread with a 1 GB stack, so runaway recursion stops at 100,000 calls with
+a clear message.
+
+## Errors
+
+Mistakes found before running start with `Error:`; ones hit while running
+start with `Stopped:`. Both point at the line and column, and most suggest a
+fix. Because the checker runs first, a typo on line 50 is reported before
+lines 1 to 49 run.
+
+## Choices worth knowing
+
+- `let` fixes the name, not the contents: `let xs = [1]` then `xs.add(2)` is
+  fine, `xs = [2]` isn't.
+- `xs[-1]` is the last item, as in the toy interpreter.
+- Memory isn't handed back until the program ends. The design's `memory`
+  setting (auto/owned/manual) is the next big piece.
+
+## Adding a built-in
+
+1. Describe it in `library/src/catalog.rs`.
+2. Write `rv_NAME` (and `rvb_NAME`, for using it as a value) in
+   `library/runtime/rove.c`.
+3. Add its call to `builtin_call` in `translator/src/lib.rs`.
+4. Add an example with its `.out` in `examples/`.
