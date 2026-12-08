@@ -6,6 +6,13 @@ change the language.
 
 ## [Unreleased]
 
+### Fixed
+- A setting in a text slot now reaches the call it is written on when
+  that call takes it: `"{round(x) <digits: 2>}"` rounds to 2 places
+  (it used to round to a whole number and then show `3.00`). Settings
+  the call doesn't take still format the result, as before, and a
+  `using text` line no longer formats a setting the call took.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

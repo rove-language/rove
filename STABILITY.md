@@ -77,6 +77,7 @@ want them different. Use them, but expect to update code that uses them.
 | Error and stop messages | they will keep getting clearer; don't read them from a program |
 | What `rove c` and `rove js` show | the C and JavaScript Rove writes are not a format to build on |
 | `math` functions in the browser | `math.cos`, `math.sin` and friends come from the computer's maths library natively and from JavaScript's in a browser; the two can differ in the last bit, which a huge number like `math.cos(7e14)` makes visible. Making them match exactly needs Rove's own versions. |
+| A tag on a call inside `{ }` | a setting the call takes goes to the call, and only the rest format the result (`"{round(x) <digits: 2>}"`); sending it to both, or making it always formatting, are the other ways this could go |
 | Limits | how deep functions can call themselves (100,000 on a computer, 8,000 in a browser, 200 on a board), and how much memory a program may use |
 | Packages (`harbor`, `cellar`, `page`, `robot`, ...) | each has its own version and its own changelog |
 

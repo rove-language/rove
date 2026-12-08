@@ -181,10 +181,19 @@ fn expr(e):
         "TextWithSlots" =>
             for part in e.parts:
                 if kind(part) == "Slot":
-                    expr(part.expr)
+                    let taken = slot_value(part.expr, part.format)
                     for s in part.format:
                         expr(s.value)
-                    let chosen = choose(nothing, map(catalog.FORMAT_SETTINGS, checker.setting_from_builtin), part.format)
+                    let declared = map(catalog.FORMAT_SETTINGS, checker.setting_from_builtin)
+                    # A setting the call took doesn't also format its
+                    # result, and a `using text` line doesn't either.
+                    var chosen = []
+                    for c in choose(nothing, declared, part.format):
+                        if taken.contains(c.name):
+                            let d = default_of(declared, c.name)
+                            chosen.add(Chosen(c.name, SetValue("default", nothing, nothing, d.default), "default"))
+                        else:
+                            chosen.add(c)
                     slots[checker.key(part.expr.span)] = chosen
         "ListValue" =>
             for item in e.items:
@@ -200,12 +209,12 @@ fn expr(e):
         "Range" =>
             expr(e.start)
             expr(e.end)
-        "Call" => call(e, [])
+        "Call" => call(e, [], [])
         "Tagged" =>
             for s in e.settings:
                 expr(s.value)
             if kind(e.expr) == "Call":
-                call(e.expr, e.settings)
+                call(e.expr, e.settings, [])
             else:
                 expr(e.expr)
         "Index" =>
@@ -221,7 +230,37 @@ fn expr(e):
             expr(e.body)
         _ => nothing
 
-fn call(c, tag):
+# The value in a `{slot}`. When it is a call that takes one of the
+# slot's settings itself, like `round` and `digits` in
+# `{round(x) <digits: 2>}`, that setting belongs to the call, not to the
+# text. Gives back the names of the settings the call took.
+fn slot_value(e, format):
+    if kind(e) == "Call":
+        return call(e, [], format)
+    if kind(e) == "Tagged" and kind(e.expr) == "Call":
+        for s in e.settings:
+            expr(s.value)
+        return call(e.expr, e.settings, format)
+    expr(e)
+    return []
+
+# The declared setting called `name`, or nothing.
+fn default_of(declared, name):
+    for d in declared:
+        if d.name == name:
+            return d
+    return nothing
+
+fn written_in(tag, name):
+    for s in tag:
+        if s.name.text == name:
+            return true
+    return false
+
+# `slot` holds a slot's settings when the call is the value in a
+# `{slot}`: each one the function takes is used as if it were in the
+# call's own tag. Gives back the names of those.
+fn call(c, tag, slot):
     expr(c.func)
     for arg in c.args:
         expr(arg)
@@ -229,15 +268,25 @@ fn call(c, tag):
     # library (`robot_sim.follow(path)`).
     let fk = kind(c.func)
     if fk != "Var" and fk != "Field":
-        return
+        return []
     let k = checker.key(c.span)
     let callee = checked_now.calls.get(k, nothing)
     if callee == nothing:
-        return
+        return []
     let declared = settings_of(checked_now, callee)
     if declared.length == 0:
-        return
-    calls[k] = choose(callee, declared, tag)
+        return []
+    var full = []
+    for s in tag:
+        full.add(s)
+    var taken = []
+    for s in slot:
+        let name = s.name.text
+        if default_of(declared, name) != nothing and not written_in(tag, name):
+            full.add(s)
+            taken.add(name)
+    calls[k] = choose(callee, declared, full)
+    return taken
 
 # The final value of each declared setting: the tag, else the innermost
 # `using` for this target, else the default.
@@ -277,6 +326,16 @@ test "a tag wins over using, and using over the default":
     expect word(first[1]) == "quick"
     expect first[2].from == "default"
     expect word(first[2]) == "yes"
+
+test "a slot setting the call takes goes to the call":
+    let program = parser.read("let x = 3.14159\nusing text <digits: 3>\nprint(\"\{round(x) <digits: 2, width: 6>\}\")\n")
+    let checked = checker.check(program, {})
+    let r = resolve(program, checked)
+    let call = call_settings(r, "3:9")
+    expect call[0].from == "tag"
+    let slot = slot_settings(r, "3:9")
+    expect slot[0].from == "default"
+    expect slot[1].from == "tag"
 
 test "using without a block ends with its block":
     let program = parser.read("fn f():\n    using sort <order: high_first>\n    sort([1])\nsort([2])\n")

@@ -12,7 +12,9 @@ use crate::span::Span;
 use crate::token::TokenKind;
 
 /// Settings that change how a value looks in text rather than what a call
-/// does. In `"{round(x) <digits: 1>}"`, `digits` formats the result.
+/// does. They are kept apart here; when the call takes one itself, like
+/// `round` and `digits` in `"{round(x) <digits: 1>}"`, the settings
+/// resolver gives it to the call instead.
 const FORMAT_SETTINGS: [&str; 3] = ["digits", "width", "align"];
 
 impl Parser {

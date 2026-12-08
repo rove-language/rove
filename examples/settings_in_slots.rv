@@ -1,0 +1,25 @@
+# A tag inside { } can be for the call or for the text.
+# A setting the call takes goes to the call; the rest lay out the result.
+
+let price = 9.8765
+
+# round takes digits, so here it rounds to 2 places
+print("Rounded: {round(price) <digits: 2>}")
+
+# take takes from, and width lays out the result
+let marks = [70, 85, 92, 64]
+print("[{take(marks, 2) <from: end, width: 12>}]")
+
+# round takes digits, and width and align lay out the number
+print("[{round(price) <digits: 1, width: 6, align: right>}]")
+
+# Your own functions work the same way
+fn money(amount) <digits: number = 0> = "${round(amount) <digits: settings.digits>}"
+print("{money(price) <digits: 2>} or about {money(price)}")
+
+# A plain value has no call, so the whole tag lays it out
+print("Shown with 2 digits: {price <digits: 2>}")
+
+# using text lays out values, but not a setting the call took
+using text <digits: 3>
+print("{round(price) <digits: 1>} and {price}")

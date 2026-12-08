@@ -202,13 +202,22 @@ impl<'a> Resolver<'a> {
             ExprKind::TextWithSlots(parts) => {
                 for part in parts {
                     if let TextPart::Slot { expr, format } = part {
-                        self.expr(expr);
+                        let taken = self.slot_value(expr, format);
                         for setting in format {
                             self.expr(&setting.value);
                         }
                         let declared: Vec<SettingInfo> =
                             FORMAT_SETTINGS.iter().map(SettingInfo::from_builtin).collect();
-                        let chosen = self.choose(None, &declared, format);
+                        let mut chosen = self.choose(None, &declared, format);
+                        // A setting the call took doesn't also format its
+                        // result, and a `using text` line doesn't either.
+                        for setting in &mut chosen {
+                            if taken.contains(&setting.name) {
+                                let default = declared.iter().find(|d| d.name == setting.name);
+                                setting.value = Value::Default(default.and_then(|d| d.default.clone()));
+                                setting.from = From::Default;
+                            }
+                        }
                         self.out.slots.insert(key(expr.span), chosen);
                     }
                 }
@@ -227,13 +236,17 @@ impl<'a> Resolver<'a> {
                 self.expr(start);
                 self.expr(end);
             }
-            ExprKind::Call { func, args } => self.call(expr, func, args, &[]),
+            ExprKind::Call { func, args } => {
+                self.call(expr, func, args, &[], &[]);
+            }
             ExprKind::Tagged { expr: inner, settings } => {
                 for setting in settings {
                     self.expr(&setting.value);
                 }
                 match &inner.kind {
-                    ExprKind::Call { func, args } => self.call(inner, func, args, settings),
+                    ExprKind::Call { func, args } => {
+                        self.call(inner, func, args, settings, &[]);
+                    }
                     _ => self.expr(inner),
                 }
             }
@@ -254,7 +267,33 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn call(&mut self, call: &'a Expr, func: &'a Expr, args: &'a [Expr], tag: &'a [Setting]) {
+    /// The value in a `{slot}`. When it is a call that takes one of the
+    /// slot's settings itself, like `round` and `digits` in
+    /// `{round(x) <digits: 2>}`, that setting belongs to the call, not to
+    /// the text. Gives back the names of the settings the call took.
+    fn slot_value(&mut self, value: &'a Expr, format: &'a [Setting]) -> Vec<String> {
+        match &value.kind {
+            ExprKind::Call { func, args } => self.call(value, func, args, &[], format),
+            ExprKind::Tagged { expr: inner, settings } if matches!(inner.kind, ExprKind::Call { .. }) => {
+                for setting in settings {
+                    self.expr(&setting.value);
+                }
+                match &inner.kind {
+                    ExprKind::Call { func, args } => self.call(inner, func, args, settings, format),
+                    _ => Vec::new(),
+                }
+            }
+            _ => {
+                self.expr(value);
+                Vec::new()
+            }
+        }
+    }
+
+    /// `slot` holds a slot's settings when the call is the value in a
+    /// `{slot}`: each one the function takes is used as if it were in the
+    /// call's own tag. Gives back the names of those.
+    fn call(&mut self, call: &'a Expr, func: &'a Expr, args: &'a [Expr], tag: &'a [Setting], slot: &[Setting]) -> Vec<String> {
         self.expr(func);
         for arg in args {
             self.expr(arg);
@@ -262,16 +301,26 @@ impl<'a> Resolver<'a> {
         // Your own functions and built-ins (`sort(x)`), or ones from a
         // library (`robot_sim.follow(path)`).
         if !matches!(func.kind, ExprKind::Name(_) | ExprKind::Field { .. }) {
-            return;
+            return Vec::new();
         }
         let k = key(call.span);
-        let Some(callee) = self.checked.calls.get(&k) else { return };
+        let Some(callee) = self.checked.calls.get(&k) else { return Vec::new() };
         let declared = self.checked.settings_of(callee);
         if declared.is_empty() {
-            return;
+            return Vec::new();
         }
-        let chosen = self.choose(Some(callee), &declared, tag);
+        let mut tag = tag.to_vec();
+        let mut taken = Vec::new();
+        for setting in slot {
+            let name = &setting.name.text;
+            if declared.iter().any(|d| &d.name == name) && !tag.iter().any(|s| &s.name.text == name) {
+                tag.push(setting.clone());
+                taken.push(name.clone());
+            }
+        }
+        let chosen = self.choose(Some(callee), &declared, &tag);
         self.out.calls.insert(k, chosen);
+        taken
     }
 
     /// The final value of each declared setting: the tag, else the
