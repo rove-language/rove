@@ -12,6 +12,10 @@ change the language.
   (it used to round to a whole number and then show `3.00`). Settings
   the call doesn't take still format the result, as before, and a
   `using text` line no longer formats a setting the call took.
+- WebAssembly builds (`rove build --web`, `--wasm`) work again: since
+  time zones came in, every one stopped with a C error about `tzset`.
+  In WebAssembly, `time.date` now asks the browser, as a JavaScript
+  build does, so `"local"` is the visitor's own time zone.
 
 ## [0.3.0] - 2026-12-08
 

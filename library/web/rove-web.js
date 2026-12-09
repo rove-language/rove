@@ -351,6 +351,38 @@
         );
         return null;
       },
+      // time.date in WebAssembly: the date and clock time of a moment in a
+      // time zone, worked out as rove.js does. null: a zone it doesn't know.
+      date(seconds, zone) {
+        const ms = Math.floor(Number(seconds)) * 1000;
+        let format;
+        try {
+          format = new Intl.DateTimeFormat("en-US", {
+            timeZone: zone === "local" ? undefined : zone,
+            hourCycle: "h23",
+            year: "numeric", month: "numeric", day: "numeric",
+            hour: "numeric", minute: "numeric", second: "numeric",
+            timeZoneName: "short",
+          });
+        } catch (e) {
+          return null;
+        }
+        const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        const parts = {};
+        for (const p of format.formatToParts(new Date(ms))) parts[p.type] = p.value;
+        const y = Number(parts.year), mo = Number(parts.month), d = Number(parts.day);
+        const h = Number(parts.hour) % 24, mi = Number(parts.minute), s = Number(parts.second);
+        const asUtc = Date.UTC(y, mo - 1, d, h, mi, s);
+        return {
+          year: y, month: mo, day: d, hour: h, minute: mi, second: s,
+          weekday: weekdays[new Date(Date.UTC(y, mo - 1, d)).getUTCDay()],
+          month_name: months[mo - 1],
+          day_of_year: Math.round((Date.UTC(y, mo - 1, d) - Date.UTC(y, 0, 1)) / 86400000) + 1,
+          zone: zone === "UTC" ? "UTC" : parts.timeZoneName || zone,
+          offset_minutes: Math.round((asUtc - ms) / 60000),
+        };
+      },
       free(object) {
         if (handleIds.has(object)) {
           handles.delete(handleIds.get(object));
