@@ -13,6 +13,8 @@ pub enum MadeWith {
     Fn,
     /// The `settings` inside a function that declares some.
     Settings,
+    /// A library brought in with `use`.
+    Module,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -75,6 +77,10 @@ impl Scopes {
 
     pub fn define(&mut self, name: &str, entry: Entry) {
         self.blocks.last_mut().expect("a block is open").insert(name.to_string(), entry);
+    }
+
+    pub fn depth(&self) -> usize {
+        self.blocks.len()
     }
 
     pub fn defined_here(&self, name: &str) -> bool {

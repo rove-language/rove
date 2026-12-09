@@ -135,3 +135,31 @@ fn counts_values_for_functions_held_by_let() {
     assert!(report("print(sort([1]) <by: fn(a, b) = a>)").contains("sort gives the by function one item"));
     ok("var f = fn(x) = x\nf = fn(a, b) = a\nprint(f(1, 2))");
 }
+
+/// Check `source` with the library `lib` (written in Rove) available as `geo`,
+/// and math built in.
+fn with_lib(lib: &str, source: &str) -> CheckResult<Checked> {
+    let lib_program = rove_reader::read(lib).expect("library should read");
+    let mut imports = Imports::new();
+    imports.insert("math".into(), Import::Builtin(rove_library::builtin_module("math").unwrap()));
+    imports.insert("geo".into(), Import::Rove(interface(&lib_program, 0, "geo")));
+    let program = rove_reader::read(source).expect("test code should read");
+    check_with(&program, &imports)
+}
+
+#[test]
+fn libraries() {
+    let lib = "let unit = 1\nfn area(r) = r * r\nfn label(x) <style: short | long = short>:\n    return x\n";
+    assert!(with_lib(lib, "use geo\nuse math\nprint(geo.area(2), geo.unit, math.sqrt(4), math.pi)").is_ok());
+    assert!(with_lib(lib, "use geo\nprint(geo.label(1) <style: long>)").is_ok());
+    assert!(with_lib(lib, "use geo\nlet f = geo.area\nprint(f(3))").is_ok());
+
+    let message = |source: &str| with_lib(lib, source).expect_err("expected a mistake").message;
+    assert!(message("use geo\nprint(geo.aera(1))").contains("doesn't have anything called \"aera\""));
+    assert!(message("use geo\nprint(geo.area(1, 2))").contains("area"));
+    assert!(message("use geo\nprint(geo.label(1) <style: tall>)").contains("tall"));
+    assert!(message("use math\nprint(math.sqroot(1))").contains("sqroot"));
+    assert!(message("use nope\n").contains("can't find a library"));
+    assert!(message("print(geo.area(1))").contains("geo"));
+    assert!(message("if true:\n    use math\n").contains("top of the file"));
+}

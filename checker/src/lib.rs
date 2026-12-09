@@ -30,7 +30,9 @@ use rove_reader::ast::*;
 use rove_reader::error::did_you_mean;
 use rove_reader::{RoveError, Span};
 
-pub use info::{key, Callee, Checked, FnInfo, Key, Kind, SettingInfo};
+pub use info::{
+    interface, key, Callee, Checked, FnInfo, Import, Imports, Key, Kind, ModuleInterface, SettingInfo,
+};
 use scope::{Entry, MadeWith, Scopes};
 pub use types::Ty;
 
@@ -39,7 +41,13 @@ pub type CheckResult<T> = Result<T, RoveError>;
 /// Check a whole program. On success, returns what the checker learned
 /// about calls and functions; on failure, the first mistake it found.
 pub fn check(program: &Program) -> CheckResult<Checked> {
+    check_with(program, &Imports::new())
+}
+
+/// Check a file that may `use` the libraries in `imports`.
+pub fn check_with(program: &Program, imports: &Imports) -> CheckResult<Checked> {
     let mut checker = Checker {
+        imports: imports.clone(),
         scopes: Scopes::default(),
         info: Checked::default(),
         reassigned: HashSet::new(),
@@ -52,6 +60,7 @@ pub fn check(program: &Program) -> CheckResult<Checked> {
 }
 
 struct Checker {
+    imports: Imports,
     scopes: Scopes,
     info: Checked,
     /// Names that get a whole new value somewhere with a plain `=`. A `var`
@@ -233,7 +242,101 @@ impl Checker {
                     None => Ok(()),
                 }
             }
+            StmtKind::Use { module } => {
+                if self.in_function || self.scopes.depth() > 1 {
+                    return Err(error("use goes at the top of the file, not inside a block.", stmt.span)
+                        .with_fix(format!("move it to the top: use {}", module.text)));
+                }
+                if !self.imports.contains_key(&module.text) {
+                    return Err(error(
+                        format!("I can't find a library called \"{}\".", module.text),
+                        module.span,
+                    ));
+                }
+                self.define(module, Entry::value(MadeWith::Module, Ty::Unknown))
+            }
             StmtKind::Expr(expr) => self.expr(expr).map(|_| ()),
+        }
+    }
+
+    fn is_module(&self, name: &str) -> bool {
+        self.scopes.find(name).is_some_and(|e| e.made_with == MadeWith::Module)
+    }
+
+    /// Everything a library offers, for "did you mean".
+    fn module_names(&self, module: &str) -> Vec<String> {
+        match &self.imports[module] {
+            Import::Builtin(m) => m
+                .functions
+                .iter()
+                .map(|f| f.name.to_string())
+                .chain(m.constants.iter().map(|c| c.0.to_string()))
+                .collect(),
+            Import::Rove(i) => i.functions.keys().cloned().chain(i.values.iter().cloned()).collect(),
+        }
+    }
+
+    fn not_in_module(&self, module: &str, name: &Name) -> RoveError {
+        let mut names = self.module_names(module);
+        names.sort();
+        let err = error(format!("{module} doesn't have anything called \"{}\".", name.text), name.span);
+        match did_you_mean(&name.text, names.iter().map(String::as_str)) {
+            Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+            None => err.with_fix(format!("what {module} has: {}", names.join(", "))),
+        }
+    }
+
+    /// The function `module.name`, for a call.
+    fn module_function(&mut self, module: &str, name: &Name) -> CheckResult<Callee> {
+        match &self.imports[module] {
+            Import::Builtin(m) => match m.function(&name.text) {
+                Some(b) => Ok(Callee::Builtin(b)),
+                None if m.constant(&name.text).is_some() => Err(error(
+                    format!("{module}.{} is a number, not a function, so it can't be called.", name.text),
+                    name.span,
+                )),
+                None => Err(self.not_in_module(module, name)),
+            },
+            Import::Rove(i) => match i.functions.get(&name.text) {
+                Some(info) => {
+                    let unit = i.unit;
+                    self.info.imported.insert((unit, name.text.clone()), info.clone());
+                    Ok(Callee::Module { unit, name: name.text.clone() })
+                }
+                None if i.values.contains(&name.text) => Err(error(
+                    format!("{module}.{} is a value, not a function you can call by name.", name.text),
+                    name.span,
+                )
+                .with_fix(format!(
+                    "if it holds a function, keep it in a name first: let f = {module}.{}",
+                    name.text
+                ))),
+                None => Err(self.not_in_module(module, name)),
+            },
+        }
+    }
+
+    /// `module.name` used as a value.
+    fn module_value(&self, module: &str, name: &Name) -> CheckResult<Ty> {
+        match &self.imports[module] {
+            Import::Builtin(m) => {
+                if m.function(&name.text).is_some() {
+                    Ok(Ty::Function)
+                } else if m.constant(&name.text).is_some() {
+                    Ok(Ty::Number)
+                } else {
+                    Err(self.not_in_module(module, name))
+                }
+            }
+            Import::Rove(i) => {
+                if i.functions.contains_key(&name.text) {
+                    Ok(Ty::Function)
+                } else if i.values.contains(&name.text) {
+                    Ok(Ty::Unknown)
+                } else {
+                    Err(self.not_in_module(module, name))
+                }
+            }
         }
     }
 
@@ -337,6 +440,12 @@ impl Checker {
                             target.span,
                         )
                         .with_fix("to keep a value that changes, make one with var."))
+                    }
+                    MadeWith::Module => {
+                        return Err(error(
+                            format!("\"{name}\" is a library, so it can't change."),
+                            target.span,
+                        ))
                     }
                     MadeWith::Settings => {
                         return Err(error("settings can't be changed inside the function.", target.span)
@@ -469,6 +578,12 @@ impl Checker {
 
     fn name(&mut self, name: &str, span: Span) -> CheckResult<Ty> {
         if let Some(entry) = self.scopes.find(name) {
+            if entry.made_with == MadeWith::Module {
+                return Err(error(
+                    format!("{name} is a library. Use something from it, like {name}.something."),
+                    span,
+                ));
+            }
             if entry.made_with == MadeWith::Settings {
                 return Err(error(
                     "settings holds this function's settings. Use one of them, like settings.style.",
@@ -495,6 +610,9 @@ impl Checker {
 
     fn field(&mut self, target: &Expr, name: &Name) -> CheckResult<Ty> {
         if let ExprKind::Name(target_name) = &target.kind {
+            if self.is_module(target_name) {
+                return self.module_value(target_name, name);
+            }
             if let Some(Entry { made_with: MadeWith::Settings, settings_of: Some(k), .. }) =
                 self.scopes.find(target_name)
             {
@@ -616,6 +734,18 @@ impl Checker {
             arg_types.push(self.expr(arg)?);
         }
 
+        // A function from a library, like math.sqrt(2) or robot.follow(path)
+        if let ExprKind::Field { target, name } = &func.kind {
+            if let ExprKind::Name(module) = &target.kind {
+                if self.is_module(module) {
+                    let callee = self.module_function(module, name)?;
+                    let display = format!("{module}.{}", name.text);
+                    let name_span = Span::new(name.span.line, name.span.col, name.text.chars().count());
+                    return self.finish_call(call, callee, &display, name_span, args, &arg_types, tag);
+                }
+            }
+        }
+
         // A method, like scores.add(5) or name.upper()
         if let ExprKind::Field { target, name } = &func.kind {
             let target_ty = self.expr(target)?;
@@ -672,9 +802,24 @@ impl Checker {
                 None => return Err(self.unknown_name(name, func.span)),
             },
         };
-        self.info.calls.insert(key(call.span), callee.clone());
-
         let name_span = Span::new(func.span.line, func.span.col, name.chars().count());
+        self.finish_call(call, callee, name, name_span, args, &arg_types, tag)
+    }
+
+    /// The checks every call to a known function gets: the number of
+    /// values, sure type mistakes, and its settings tag.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_call(
+        &mut self,
+        call: &Expr,
+        callee: Callee,
+        name: &str,
+        name_span: Span,
+        args: &[Expr],
+        arg_types: &[Ty],
+        tag: Option<(&[Setting], Span)>,
+    ) -> CheckResult<Ty> {
+        self.info.calls.insert(key(call.span), callee.clone());
         let returns = match &callee {
             Callee::Builtin(b) => {
                 let max = b.max_args().unwrap_or(usize::MAX);
@@ -690,7 +835,7 @@ impl Checker {
                     )
                     .with_fix(format!("see what it takes with: rove settings {name}")));
                 }
-                self.builtin_arg_types(b.name, &arg_types, args, name_span)?;
+                self.builtin_arg_types(b.name, arg_types, args, name_span)?;
                 match b.returns {
                     Returns::Nothing => Ty::Nothing,
                     Returns::Number => Ty::Number,
@@ -700,8 +845,8 @@ impl Checker {
                     Returns::ItemOfFirst | Returns::Unknown => Ty::Unknown,
                 }
             }
-            Callee::User(k) => {
-                let function = &self.info.functions[k];
+            Callee::User(_) | Callee::Module { .. } => {
+                let function = self.info.function(&callee);
                 let total = function.params.len();
                 if args.len() < function.required || args.len() > total {
                     let wanted = if function.required == total {

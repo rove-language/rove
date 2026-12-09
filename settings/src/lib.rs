@@ -149,7 +149,7 @@ impl<'a> Resolver<'a> {
                     self.expr(value);
                 }
             }
-            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Use { .. } => {}
             StmtKind::Using { settings, body, .. } => {
                 for setting in settings {
                     self.expr(&setting.value);
@@ -234,7 +234,9 @@ impl<'a> Resolver<'a> {
         for arg in args {
             self.expr(arg);
         }
-        if !matches!(func.kind, ExprKind::Name(_)) {
+        // Your own functions and built-ins (`sort(x)`), or ones from a
+        // library (`robot.follow(path)`).
+        if !matches!(func.kind, ExprKind::Name(_) | ExprKind::Field { .. }) {
             return;
         }
         let k = key(call.span);
