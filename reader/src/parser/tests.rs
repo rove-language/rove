@@ -326,3 +326,10 @@ fn a_comment_inside_a_slot() {
     let err = error("print(\"{a # b}\")").message;
     assert!(err.contains("# starts a comment"), "{err}");
 }
+
+#[test]
+fn use_lines() {
+    assert_eq!(shown("use math\nprint(math.sqrt(4))"), "use math\nprint(math.sqrt(4))\n");
+    assert_eq!(error("import math").message, "Rove brings in a library with use.");
+    assert!(error("use").message.starts_with("I expected a name after use"));
+}

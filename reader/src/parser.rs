@@ -148,6 +148,12 @@ impl Parser {
                 "for" => return self.for_statement(),
                 "while" => return self.while_statement(),
                 "using" => return self.using_statement(),
+                "use" => {
+                    self.advance();
+                    let module = self.expect_name("after use, like: use math")?;
+                    self.end_of_statement()?;
+                    return Ok(Stmt { kind: StmtKind::Use { module }, span: start.span });
+                }
                 "return" => {
                     self.advance();
                     let value = if self.peek().ends_statement() { None } else { Some(self.expression()?) };
@@ -219,6 +225,9 @@ impl Parser {
                 ("Rove makes functions with fn.", "fn area(width, height):")
             }
             "const" if next.is_name() => ("Rove uses let for a value that never changes.", "let total = 10"),
+            "import" | "require" | "include" if next.is_name() => {
+                ("Rove brings in a library with use.", "use math")
+            }
             _ => return Ok(()),
         };
         Err(self.error_here(message).with_fix(format!("like this: {example}")))

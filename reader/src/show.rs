@@ -63,6 +63,7 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
                 None => line(depth, &head, out),
             }
         }
+        StmtKind::Use { module } => line(depth, &format!("use {}", module.text), out),
         StmtKind::Expr(expr) => line(depth, &show_expr(expr), out),
     }
 }

@@ -1,9 +1,9 @@
 use crate::span::Span;
 
 /// Words that mean something to Rove and can't be used as names.
-pub const KEYWORDS: [&str; 18] = [
+pub const KEYWORDS: [&str; 19] = [
     "let", "var", "fn", "return", "if", "else", "for", "in", "while", "and", "or", "not", "true", "false",
-    "nothing", "break", "continue", "using",
+    "nothing", "break", "continue", "using", "use",
 ];
 
 #[derive(Debug, Clone, PartialEq)]

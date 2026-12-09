@@ -68,6 +68,11 @@ pub enum StmtKind {
         settings: Vec<Setting>,
         body: Option<Vec<Stmt>>,
     },
+    /// `use robot` brings in a library. Its functions and values are then
+    /// reached through its name: `robot.follow(path)`.
+    Use {
+        module: Name,
+    },
     /// An expression used as a statement, usually a call like `print(x)`.
     Expr(Expr),
 }
