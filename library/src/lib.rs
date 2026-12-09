@@ -11,7 +11,10 @@
 
 pub mod catalog;
 
-pub use catalog::{builtin, Builtin, Method, Returns, SettingKind, SettingSpec, BUILTINS, FORMAT_SETTINGS};
+pub use catalog::{
+    builtin, builtin_module, Builtin, BuiltinModule, Method, Returns, SettingKind, SettingSpec, BUILTINS,
+    FORMAT_SETTINGS, MODULES,
+};
 
 /// The C side of the library, pasted in front of every translated program.
 pub const RUNTIME_C: &str = include_str!("../runtime/rove.c");

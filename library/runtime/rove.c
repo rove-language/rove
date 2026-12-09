@@ -19,6 +19,7 @@
  *   memory section below).
  */
 
+#define _USE_MATH_DEFINES
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -91,10 +92,10 @@ struct RvFunc {
 
 /* Where in the Rove file something happened, for error reports. */
 typedef struct {
-    int line, col, len;
+    int file, line, col, len; /* file is a position in rv_files */
 } RvWhere;
-#define RW(l, c, n) ((RvWhere){(l), (c), (n)})
-static const RvWhere RV_NOWHERE = {0, 0, 0};
+#define RW(f, l, c, n) ((RvWhere){(f), (l), (c), (n)})
+static const RvWhere RV_NOWHERE = {0, 0, 0, 0};
 
 static inline RV rv_nothing(void) { RV v; v.kind = RV_NOTHING; v.as.i = 0; return v; }
 static inline RV rv_bool(bool b) { RV v; v.kind = RV_BOOL; v.as.i = 0; v.as.b = b; return v; }
@@ -462,9 +463,15 @@ static RV *rv_cell(RV v) {
 
 /* ------------------------------------------------------- the source file */
 
-static const char *rv_filename = "program.rv";
-static const char *const *rv_source_lines = NULL;
-static int rv_source_count = 0;
+/* Every .rv file in the program (the program and its libraries), for
+ * error reports. */
+typedef struct {
+    const char *name;
+    const char *const *lines;
+    int count;
+} RvFile;
+static const RvFile *rv_files = NULL;
+static int rv_file_count = 0;
 static int rv_depth = 0;
 #define RV_MAX_DEPTH 100000
 
@@ -473,13 +480,14 @@ static int rv_depth = 0;
 static void rv_report(const char *label, RvWhere w, const char *message, const char *pointer, const char *fix) {
     fflush(stdout);
     fprintf(stderr, "%s: %s\n", label, message);
-    if (w.line > 0) {
-        fprintf(stderr, "  --> %s, line %d\n", rv_filename, w.line);
-        if (w.line <= rv_source_count) {
+    if (w.line > 0 && w.file < rv_file_count) {
+        const RvFile *file = &rv_files[w.file];
+        fprintf(stderr, "  --> %s, line %d\n", file->name, w.line);
+        if (w.line <= file->count) {
             char num[32];
             snprintf(num, sizeof num, "%d", w.line);
             int pad = (int)strlen(num);
-            const char *code = rv_source_lines[w.line - 1];
+            const char *code = file->lines[w.line - 1];
             int end = (int)strlen(code);
             while (end > 0 && (code[end - 1] == ' ' || code[end - 1] == '\t' || code[end - 1] == '\r')) end--;
             fprintf(stderr, " %*s |\n", pad, "");
@@ -1096,6 +1104,9 @@ static int64_t rv_position(RV items, RV index, RvWhere w, int64_t length) {
     else rv_stop(w, NULL, "a position in [ ] must be a whole number, not %s.", rv_brief(index));
     if (i < -length || i >= length) {
         if (length == 0) rv_stop(w, NULL, "there's no item at position %" PRId64 ", because it's empty.", i);
+        if (length == 1)
+            rv_stop(w, "positions start at 0, so the only item is at 0.",
+                    "there's no item at position %" PRId64 ". It has 1 item, at position 0.", i);
         rv_stop(w, "positions start at 0, so the last one is length - 1.",
                 "there's no item at position %" PRId64 ". It has %" PRId64 " items, at positions 0 to %" PRId64 ".", i,
                 length, length - 1);
@@ -1605,12 +1616,57 @@ static RV rv_builtin(RvCode code, const char *name, const char *params, int npar
     return f;
 }
 
+/* ------------------------------------------------------------- math */
+
+static double rv_num(RV v, const char *fn, RvWhere w) {
+    if (!rv_is_number(v)) rv_stop(w, NULL, "math.%s needs a number, but got %s.", fn, rv_type_name(v));
+    return rv_as_double(v);
+}
+
+/* A result that is a whole number stays one, so math.abs(-3) shows 3. */
+static RV rv_number_result(double d) {
+    if (d == floor(d) && fabs(d) < 9e15) return rv_whole((int64_t)d);
+    return rv_decimal(d);
+}
+
+static RV rv_math_sqrt(RV x, RvWhere w) {
+    double d = rv_num(x, "sqrt", w);
+    if (d < 0) rv_stop(w, NULL, "math.sqrt can't take the square root of a negative number (%s).", rv_brief(x));
+    return rv_decimal(sqrt(d));
+}
+static RV rv_math_abs(RV x, RvWhere w) {
+    if (x.kind == RV_WHOLE) return x.as.i < 0 ? rv_neg(x, w) : x;
+    return rv_decimal(fabs(rv_num(x, "abs", w)));
+}
+static RV rv_math_floor(RV x, RvWhere w) { return x.kind == RV_WHOLE ? x : rv_number_result(floor(rv_num(x, "floor", w))); }
+static RV rv_math_ceil(RV x, RvWhere w) { return x.kind == RV_WHOLE ? x : rv_number_result(ceil(rv_num(x, "ceil", w))); }
+static RV rv_math_sin(RV x, RvWhere w) { return rv_decimal(sin(rv_num(x, "sin", w))); }
+static RV rv_math_cos(RV x, RvWhere w) { return rv_decimal(cos(rv_num(x, "cos", w))); }
+static RV rv_math_tan(RV x, RvWhere w) { return rv_decimal(tan(rv_num(x, "tan", w))); }
+static RV rv_math_atan2(RV y, RV x, RvWhere w) { return rv_decimal(atan2(rv_num(y, "atan2", w), rv_num(x, "atan2", w))); }
+static RV rv_math_hypot(RV x, RV y, RvWhere w) { return rv_decimal(hypot(rv_num(x, "hypot", w), rv_num(y, "hypot", w))); }
+static RV rv_math_radians(RV x, RvWhere w) { return rv_decimal(rv_num(x, "radians", w) * (M_PI / 180.0)); }
+static RV rv_math_degrees(RV x, RvWhere w) { return rv_decimal(rv_num(x, "degrees", w) * (180.0 / M_PI)); }
+static RV rv_math_clamp(RV x, RV low, RV high, RvWhere w) {
+    double l = rv_num(low, "clamp", w), h = rv_num(high, "clamp", w);
+    rv_num(x, "clamp", w);
+    if (l > h) rv_stop(w, NULL, "math.clamp needs low to be no bigger than high, but got %s and %s.", rv_brief(low), rv_brief(high));
+    if (rv_as_double(x) < l) return low;
+    if (rv_as_double(x) > h) return high;
+    return x;
+}
+
+#define RV_MATH1(name) static RV rvb_math_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_math_##name(argv[0], RV_NOWHERE); }
+#define RV_MATH2(name) static RV rvb_math_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_math_##name(argv[0], argv[1], RV_NOWHERE); }
+RV_MATH1(sqrt) RV_MATH1(abs) RV_MATH1(floor) RV_MATH1(ceil) RV_MATH1(sin) RV_MATH1(cos) RV_MATH1(tan)
+RV_MATH1(radians) RV_MATH1(degrees) RV_MATH2(atan2) RV_MATH2(hypot)
+static RV rvb_math_clamp(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_math_clamp(argv[0], argv[1], argv[2], RV_NOWHERE); }
+
 /* -------------------------------------------------------------- startup */
 
-static void rv_setup(const char *filename, const char *const *lines, int count) {
-    rv_filename = filename;
-    rv_source_lines = lines;
-    rv_source_count = count;
+static void rv_setup(const RvFile *files, int count) {
+    rv_files = files;
+    rv_file_count = count;
     static char out_buffer[1 << 16];
     setvbuf(stdout, out_buffer, _IOFBF, sizeof out_buffer);
 }

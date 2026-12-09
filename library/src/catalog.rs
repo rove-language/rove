@@ -156,7 +156,7 @@ pub const FORMAT_SETTINGS: &[SettingSpec] = &[
     ),
 ];
 
-pub const BUILTINS: &[Builtin] = &[
+pub static BUILTINS: &[Builtin] = &[
     Builtin {
         name: "print",
         params: &["*values"],
@@ -321,6 +321,62 @@ pub const BUILTINS: &[Builtin] = &[
 /// Look up a built-in by name.
 pub fn builtin(name: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| b.name == name)
+}
+
+const fn math(name: &'static str, params: &'static [&'static str], about: &'static str) -> Builtin {
+    Builtin { name, params, about, settings: &[], returns: Returns::Number, tip: None }
+}
+
+/// The `math` module, built into Rove: `use math`, then `math.sqrt(2)`.
+pub static MATH: &[Builtin] = &[
+    math("sqrt", &["x"], "the square root"),
+    math("abs", &["x"], "the distance from zero: abs(-3) is 3"),
+    math("floor", &["x"], "the whole number at or below x"),
+    math("ceil", &["x"], "the whole number at or above x"),
+    math("sin", &["angle"], "sine of an angle in radians"),
+    math("cos", &["angle"], "cosine of an angle in radians"),
+    math("tan", &["angle"], "tangent of an angle in radians"),
+    math("atan2", &["y", "x"], "the angle (in radians) from the x axis to the point (x, y)"),
+    math("hypot", &["x", "y"], "the length of the line from (0, 0) to (x, y)"),
+    math("clamp", &["x", "low", "high"], "x, kept between low and high"),
+    math("radians", &["degrees"], "turn degrees into radians"),
+    math("degrees", &["radians"], "turn radians into degrees"),
+];
+
+pub const MATH_CONSTANTS: &[(&str, f64, &str)] = &[
+    ("pi", std::f64::consts::PI, "half a turn in radians, 3.14159..."),
+    ("tau", std::f64::consts::TAU, "a whole turn in radians, 6.28318..."),
+    ("e", std::f64::consts::E, "2.71828..."),
+];
+
+/// A module that comes with Rove, rather than from a .rv file.
+#[derive(Debug)]
+pub struct BuiltinModule {
+    pub name: &'static str,
+    pub about: &'static str,
+    pub functions: &'static [Builtin],
+    pub constants: &'static [(&'static str, f64, &'static str)],
+}
+
+pub static MODULES: &[BuiltinModule] = &[BuiltinModule {
+    name: "math",
+    about: "square roots, angles and other number tools",
+    functions: MATH,
+    constants: MATH_CONSTANTS,
+}];
+
+pub fn builtin_module(name: &str) -> Option<&'static BuiltinModule> {
+    MODULES.iter().find(|m| m.name == name)
+}
+
+impl BuiltinModule {
+    pub fn function(&self, name: &str) -> Option<&'static Builtin> {
+        self.functions.iter().find(|b| b.name == name)
+    }
+
+    pub fn constant(&self, name: &str) -> Option<f64> {
+        self.constants.iter().find(|c| c.0 == name).map(|c| c.1)
+    }
 }
 
 #[cfg(test)]
