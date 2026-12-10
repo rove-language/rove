@@ -26,7 +26,7 @@ mod captures;
 use std::collections::HashMap;
 
 use rove_checker::{key, Callee, Checked, Key};
-use rove_library::{SettingKind, SettingSpec, BUILTINS, FORMAT_SETTINGS, RUNTIME_C};
+use rove_library::{SettingKind, SettingSpec, FORMAT_SETTINGS, RUNTIME_C};
 use rove_reader::ast::*;
 use rove_reader::Span;
 use rove_settings::{Chosen, Resolved, Value};
@@ -34,8 +34,22 @@ use rove_settings::{Chosen, Resolved, Value};
 use c::Code;
 use captures::{settings_decl, Captures, DeclId, FnId};
 
-/// Translate a program into C. `filename` and `source` are used in the
-/// reports the program prints if it stops with an error.
+/// One .rv file to translate: the program itself, or a library it uses.
+pub struct Unit<'a> {
+    pub program: &'a Program,
+    pub checked: &'a Checked,
+    pub resolved: &'a Resolved,
+    pub filename: String,
+    pub source: &'a str,
+    /// The library's name, or "" for the program itself.
+    pub module: String,
+    /// The libraries written in Rove this file uses, and their place in the
+    /// list of units.
+    pub uses: HashMap<String, usize>,
+}
+
+/// Translate a single-file program into C. `filename` and `source` are
+/// used in the reports the program prints if it stops with an error.
 pub fn translate(
     program: &Program,
     checked: &Checked,
@@ -43,25 +57,81 @@ pub fn translate(
     filename: &str,
     source: &str,
 ) -> String {
-    let captures = captures::find(program, resolved);
-    let mut gen = Gen {
+    translate_all(&[Unit {
+        program,
         checked,
         resolved,
-        captures: &captures,
-        literals: Vec::new(),
-        literal_index: HashMap::new(),
-        globals: Vec::new(),
-        builtin_values: Vec::new(),
-        prototypes: Vec::new(),
-        functions: Vec::new(),
-        scopes: Vec::new(),
-        bindings: HashMap::new(),
-        contexts: vec![Context { captures: Vec::new() }],
-        counter: 0,
-    };
-    let mut main = Code { indent: 1, ..Code::default() };
-    gen.top_block(&program.statements, &mut main);
-    gen.assemble(main, filename, source)
+        filename: filename.to_string(),
+        source,
+        module: String::new(),
+        uses: HashMap::new(),
+    }])
+}
+
+/// Translate a program and its libraries into one C file. `units` are in
+/// the order their top-level code runs: every library before the files
+/// that use it, and the program itself last.
+pub fn translate_all(units: &[Unit]) -> String {
+    // Each file's C names start with its own tag, so they never clash.
+    let tags: Vec<String> = units
+        .iter()
+        .map(|u| if u.module.is_empty() { String::new() } else { format!("{}__", c::ident(&u.module)) })
+        .collect();
+    let mut parts = Vec::new();
+    for (file_id, unit) in units.iter().enumerate() {
+        let captures = captures::find(unit.program, unit.resolved);
+        let builtin_uses = unit
+            .program
+            .statements
+            .iter()
+            .filter_map(|s| match &s.kind {
+                StmtKind::Use { module } if !unit.uses.contains_key(&module.text) => {
+                    Some(module.text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let mut gen = Gen {
+            checked: unit.checked,
+            resolved: unit.resolved,
+            captures: &captures,
+            tag: tags[file_id].clone(),
+            tags: tags.clone(),
+            file_id,
+            uses: unit.uses.clone(),
+            builtin_uses,
+            literals: Vec::new(),
+            literal_index: HashMap::new(),
+            globals: Vec::new(),
+            builtin_values: Vec::new(),
+            prototypes: Vec::new(),
+            functions: Vec::new(),
+            scopes: Vec::new(),
+            bindings: HashMap::new(),
+            contexts: vec![Context { captures: Vec::new() }],
+            counter: 0,
+        };
+        let mut body = Code { indent: 1, ..Code::default() };
+        gen.top_block(&unit.program.statements, &mut body);
+        parts.push(gen.finish(body));
+    }
+    assemble(units, &tags, parts)
+}
+
+/// One file's share of the C program.
+struct Part {
+    declarations: String,
+    prototypes: String,
+    functions: String,
+    /// Sets up its text and globals, then runs its top-level code.
+    start: String,
+}
+
+/// A library, as seen from the file that uses it.
+#[derive(Clone, Copy)]
+enum Module {
+    Builtin(&'static rove_library::BuiltinModule),
+    Rove(usize),
 }
 
 /// Where a name's value lives in C.
@@ -98,12 +168,21 @@ struct Gen<'a> {
     checked: &'a Checked,
     resolved: &'a Resolved,
     captures: &'a Captures,
+    /// Put in front of this file's C names: "" for the program, "robot__"
+    /// for the robot library.
+    tag: String,
+    /// Every file's tag, by its place in the list.
+    tags: Vec<String>,
+    file_id: usize,
+    uses: HashMap<String, usize>,
+    /// Libraries that come with Rove, like math, that this file uses.
+    builtin_uses: Vec<String>,
     /// Text literals, made once when the program starts.
     literals: Vec<String>,
     literal_index: HashMap<String, usize>,
     globals: Vec<String>,
     /// Built-ins used as values, like `map(xs, text)`.
-    builtin_values: Vec<&'static str>,
+    builtin_values: Vec<(String, String)>,
     prototypes: Vec<String>,
     functions: Vec<String>,
     scopes: Vec<HashMap<String, DeclId>>,
@@ -135,23 +214,23 @@ impl CExpr {
     }
 }
 
-/// `RW(line, col, len)`: where an error should point.
-fn rw(span: Span) -> String {
-    format!("RW({}, {}, {})", span.line, span.col, span.len)
-}
-
-fn rw_len(span: Span, len: usize) -> String {
-    format!("RW({}, {}, {})", span.line, span.col, len)
-}
-
 impl<'a> Gen<'a> {
+    /// `RW(file, line, col, len)`: where an error should point.
+    fn rw(&self, span: Span) -> String {
+        self.rw_len(span, span.len)
+    }
+
+    fn rw_len(&self, span: Span, len: usize) -> String {
+        format!("RW({}, {}, {}, {len})", self.file_id, span.line, span.col)
+    }
+
     fn depth(&self) -> usize {
         self.contexts.len() - 1
     }
 
     fn fresh(&mut self, stem: &str) -> String {
         self.counter += 1;
-        format!("{stem}{}", self.counter)
+        format!("{stem}{}{}", self.tag, self.counter)
     }
 
     fn literal(&mut self, text: &str) -> String {
@@ -163,7 +242,7 @@ impl<'a> Gen<'a> {
                 self.literals.len() - 1
             }
         };
-        format!("L[{index}]")
+        format!("L{}[{index}]", self.tag)
     }
 
     // ---- Names ----
@@ -215,7 +294,7 @@ impl<'a> Gen<'a> {
             _ => binding.depth < self.depth(),
         };
         if may_be_unset {
-            CExpr::simple(format!("rv_read({place}, {}, {})", c::string(name), rw(span)))
+            CExpr::simple(format!("rv_read({place}, {}, {})", c::string(name), self.rw(span)))
         } else {
             CExpr::simple(place)
         }
@@ -224,10 +303,19 @@ impl<'a> Gen<'a> {
     fn builtin_value(&mut self, name: &str) -> String {
         let b = rove_library::builtin(name)
             .unwrap_or_else(|| panic!("translator bug: \"{name}\" isn't a name or a built-in"));
-        if !self.builtin_values.contains(&b.name) {
-            self.builtin_values.push(b.name);
+        let var = format!("B_{}{}", self.tag, b.name);
+        if !self.builtin_values.iter().any(|(v, _)| *v == var) {
+            let max = b.max_args().map_or(-1, |m| m as i64);
+            let init = format!(
+                "rv_builtin(rvb_{}, {}, {}, {max}, {})",
+                b.name,
+                c::string(b.name),
+                c::string(&b.param_names()),
+                b.required_args()
+            );
+            self.builtin_values.push((var.clone(), init));
         }
-        format!("B_{}", b.name)
+        var
     }
 
     /// The pointer to a captured variable's cell, as seen from here, to hand
@@ -252,23 +340,25 @@ impl<'a> Gen<'a> {
         for stmt in statements {
             if let StmtKind::Function(function) = &stmt.kind {
                 let id = c::ident(&function.name.text);
-                let storage = Storage::TopFn { code: format!("fn_{id}"), value: format!("g_{id}") };
-                self.globals.push(format!("static RV g_{id};"));
+                let tag = &self.tag;
+                let storage = Storage::TopFn { code: format!("fn_{tag}{id}"), value: format!("g_{tag}{id}") };
+                self.globals.push(format!("static RV g_{tag}{id};"));
                 self.bind(&function.name.text, key(function.name.span), storage);
                 functions.push(function);
             }
         }
         for function in &functions {
             let id = c::ident(&function.name.text);
-            let make = self.make_function_value(function, &format!("fn_{id}"), key(function.name.span));
-            out.line(format!("g_{id} = {make};"));
+            let tag = self.tag.clone();
+            let make = self.make_function_value(function, &format!("fn_{tag}{id}"), key(function.name.span));
+            out.line(format!("g_{tag}{id} = {make};"));
         }
         for stmt in statements {
             self.statement(stmt, out);
         }
         for function in functions {
             let id = c::ident(&function.name.text);
-            self.function(function, format!("fn_{id}"));
+            self.function(function, format!("fn_{}{id}", self.tag));
         }
         self.scopes.pop();
     }
@@ -345,7 +435,7 @@ impl<'a> Gen<'a> {
                 let value = self.expr(value);
                 let decl = key(name.span);
                 if self.scopes.len() == 1 && self.depth() == 0 {
-                    let global = format!("g_{}", c::ident(&name.text));
+                    let global = format!("g_{}{}", self.tag, c::ident(&name.text));
                     self.globals.push(format!("static RV {global};"));
                     out.line(format!("{global} = {};", value.code));
                     self.bind(&name.text, decl, Storage::Global(global));
@@ -391,6 +481,7 @@ impl<'a> Gen<'a> {
                 };
                 out.line(format!("{{ RV _r = {value}; rv_leave(); return _r; }}"));
             }
+            StmtKind::Use { .. } => {} // libraries start before the file that uses them
             StmtKind::Break => out.line("break;"),
             StmtKind::Continue => out.line("continue;"),
             StmtKind::Using { body, .. } => {
@@ -410,12 +501,13 @@ impl<'a> Gen<'a> {
 
     fn assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, out: &mut Code) {
         let value = self.expr(value);
+        let w = self.rw(target.span);
         let combine = |place: &str, value: &str| match op {
             AssignOp::Set => value.to_string(),
-            AssignOp::Add => format!("rv_add({place}, {value}, {})", rw(target.span)),
-            AssignOp::Subtract => format!("rv_sub({place}, {value}, {})", rw(target.span)),
-            AssignOp::Multiply => format!("rv_mul({place}, {value}, {})", rw(target.span)),
-            AssignOp::Divide => format!("rv_div({place}, {value}, {})", rw(target.span)),
+            AssignOp::Add => format!("rv_add({place}, {value}, {w})"),
+            AssignOp::Subtract => format!("rv_sub({place}, {value}, {w})"),
+            AssignOp::Multiply => format!("rv_mul({place}, {value}, {w})"),
+            AssignOp::Divide => format!("rv_div({place}, {value}, {w})"),
         };
         match &target.kind {
             ExprKind::Name(name) => {
@@ -437,11 +529,11 @@ impl<'a> Gen<'a> {
                 out.line(format!("RV _items = {};", items.code));
                 let index = self.expr(index);
                 out.line(format!("RV _at = {};", index.code));
-                let current = format!("rv_index(_items, _at, {})", rw(target.span));
+                let current = format!("rv_index(_items, _at, {})", self.rw(target.span));
                 out.line(format!(
                     "rv_set_index(_items, _at, {}, {});",
                     combine(&current, "_v"),
-                    rw(target.span)
+                    self.rw(target.span)
                 ));
                 out.close("}");
             }
@@ -475,7 +567,7 @@ impl<'a> Gen<'a> {
             out.line(format!(
                 "uint64_t _n = rv_range_count(_start, {}, {}, &_k, &_step);",
                 end.code,
-                rw_len(items.span, 3)
+                self.rw_len(items.span, 3)
             ));
             out.open("for (; _n > 0; _n--, _k = (int64_t)((uint64_t)_k + (uint64_t)_step)) {");
             self.block(body, out, |gen, out| bind_item(gen, out, "rv_whole(_k)"));
@@ -483,7 +575,7 @@ impl<'a> Gen<'a> {
             let items_code = self.expr(items);
             let list = self.fresh("_list");
             let i = self.fresh("_i");
-            out.line(format!("RvList *{list} = rv_iterate({}, {});", items_code.code, rw(items.span)));
+            out.line(format!("RvList *{list} = rv_iterate({}, {});", items_code.code, self.rw(items.span)));
             out.open(format!("for (int64_t {i} = 0; {i} < {list}->len; {i}++) {{"));
             let item = format!("{list}->items[{i}]");
             self.block(body, out, |gen, out| bind_item(gen, out, &item));
@@ -521,7 +613,7 @@ impl<'a> Gen<'a> {
         self.scopes.push(HashMap::new());
         let mut body = Code { indent: 1, ..Code::default() };
         body.line("(void)self; (void)argc; (void)argv; (void)settings;");
-        body.line(format!("rv_enter({}, {});", rw(function.name.span), c::string(&function.name.text)));
+        body.line(format!("rv_enter({}, {});", self.rw(function.name.span), c::string(&function.name.text)));
         self.params(&function.params, &mut body);
 
         if !function.settings.is_empty() {
@@ -583,7 +675,7 @@ impl<'a> Gen<'a> {
         self.scopes.push(HashMap::new());
         let mut out = Code { indent: 1, ..Code::default() };
         out.line("(void)self; (void)argc; (void)argv; (void)settings;");
-        out.line(format!("rv_enter({}, \"fn\");", rw_len(span, 2)));
+        out.line(format!("rv_enter({}, \"fn\");", self.rw_len(span, 2)));
         self.params(params, &mut out);
         let value = self.expr(body);
         out.line(format!("RV _r = {};", value.code));
@@ -647,14 +739,14 @@ impl<'a> Gen<'a> {
             ExprKind::Unary { op, operand } => {
                 let operand = self.expr(operand);
                 CExpr::complex(match op {
-                    UnaryOp::Negative => format!("rv_neg({}, {})", operand.code, rw(expr.span)),
+                    UnaryOp::Negative => format!("rv_neg({}, {})", operand.code, self.rw(expr.span)),
                     UnaryOp::Not => format!("rv_bool(!rv_truthy({}))", operand.code),
                 })
             }
             ExprKind::Binary { op, left, right } => self.binary(*op, left, right, expr.span),
             ExprKind::Range { start, end } => {
                 let parts = vec![self.expr(start), self.expr(end)];
-                let w = rw_len(expr.span, 3);
+                let w = self.rw_len(expr.span, 3);
                 self.in_order(parts, |c| format!("rv_range({}, {}, {w})", c[0], c[1]))
             }
             ExprKind::Call { func, args } => self.call(expr, func, args),
@@ -665,7 +757,7 @@ impl<'a> Gen<'a> {
             },
             ExprKind::Index { target, index } => {
                 let parts = vec![self.expr(target), self.expr(index)];
-                let w = rw(expr.span);
+                let w = self.rw(expr.span);
                 self.in_order(parts, |c| format!("rv_index({}, {}, {w})", c[0], c[1]))
             }
             ExprKind::Field { target, name } => self.field(target, name),
@@ -674,7 +766,7 @@ impl<'a> Gen<'a> {
     }
 
     fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr, span: Span) -> CExpr {
-        let w = rw_len(span, op.symbol().len());
+        let w = self.rw_len(span, op.symbol().len());
         match op {
             BinaryOp::And | BinaryOp::Or => {
                 let left = self.expr(left);
@@ -715,8 +807,56 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The library a name refers to, if it is one (and isn't hidden by a
+    /// variable with the same name).
+    fn module_named(&self, name: &str) -> Option<Module> {
+        if self.lookup(name).is_some() {
+            return None;
+        }
+        if let Some(&unit) = self.uses.get(name) {
+            return Some(Module::Rove(unit));
+        }
+        if self.builtin_uses.contains(&name.to_string()) {
+            return rove_library::builtin_module(name).map(Module::Builtin);
+        }
+        None
+    }
+
+    fn module_member(&mut self, module: Module, module_name: &str, name: &Name) -> CExpr {
+        match module {
+            Module::Builtin(m) => {
+                if let Some(value) = m.constant(&name.text) {
+                    return CExpr::constant(format!("rv_decimal({})", c::double(value)));
+                }
+                let f = m.function(&name.text).expect("the checker found it");
+                let var = format!("B_{}{}_{}", self.tag, m.name, f.name);
+                if !self.builtin_values.iter().any(|(v, _)| *v == var) {
+                    let init = format!(
+                        "rv_builtin(rvb_{}_{}, {}, {}, {}, {})",
+                        m.name,
+                        f.name,
+                        c::string(&format!("{}.{}", m.name, f.name)),
+                        c::string(&f.param_names()),
+                        f.params.len(),
+                        f.required_args()
+                    );
+                    self.builtin_values.push((var.clone(), init));
+                }
+                CExpr::constant(var)
+            }
+            Module::Rove(unit) => {
+                let global = format!("g_{}{}", self.tags[unit], c::ident(&name.text));
+                let shown = format!("{module_name}.{}", name.text);
+                CExpr::simple(format!("rv_read({global}, {}, {})", c::string(&shown), self.rw(name.span)))
+            }
+        }
+    }
+
     fn field(&mut self, target: &Expr, name: &Name) -> CExpr {
         if let ExprKind::Name(target_name) = &target.kind {
+            if let Some(module) = self.module_named(target_name) {
+                return self.module_member(module, target_name, name);
+            }
             if let Some(decl) = self.lookup(target_name) {
                 if let Storage::Settings { owner, .. } = self.bindings[&decl].storage.clone() {
                     let index = self.checked.functions[&owner]
@@ -734,7 +874,7 @@ impl<'a> Gen<'a> {
             }
         }
         let target = self.expr(target);
-        CExpr::complex(format!("rv_length({}, {})", target.code, rw(name.span)))
+        CExpr::complex(format!("rv_length({}, {})", target.code, self.rw(name.span)))
     }
 
     fn text_with_slots(&mut self, parts: &[TextPart]) -> CExpr {
@@ -759,7 +899,7 @@ impl<'a> Gen<'a> {
                             settings[0],
                             settings[1],
                             settings[2],
-                            rw(expr.span)
+                            self.rw(expr.span)
                         ));
                     }
                 }
@@ -809,22 +949,32 @@ impl<'a> Gen<'a> {
     // ---- Calls ----
 
     fn call(&mut self, call: &Expr, func: &Expr, args: &[Expr]) -> CExpr {
-        if let ExprKind::Field { target, name } = &func.kind {
-            return self.method(target, name, args);
-        }
         let callee = match &func.kind {
-            ExprKind::Name(_) => self.checked.calls.get(&key(call.span)).cloned(),
+            ExprKind::Name(_) | ExprKind::Field { .. } => self.checked.calls.get(&key(call.span)).cloned(),
             _ => None,
         };
-        let name_span = |name: &str| rw_len(func.span, name.chars().count());
+        // Where to point if it fails: the function's name.
+        let (name_span, shown) = match &func.kind {
+            ExprKind::Name(name) => {
+                (Span::new(func.span.line, func.span.col, name.chars().count()), name.clone())
+            }
+            ExprKind::Field { name, .. } => (name.span, name.text.clone()),
+            _ => (func.span, String::new()),
+        };
+        let w = self.rw(name_span);
 
         match callee {
             Some(Callee::Builtin(b)) => {
-                self.builtin_call(b.name, args, key(call.span), func.span, &name_span(b.name))
+                let in_math = rove_library::catalog::MATH.iter().any(|m| std::ptr::eq(m, b));
+                if in_math {
+                    let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+                    let name = b.name;
+                    return self.in_order(parts, |c| format!("rv_math_{name}({}, {w})", c.join(", ")));
+                }
+                self.builtin_call(b.name, args, key(call.span), func.span, &w)
             }
-            Some(Callee::User(k)) => {
-                let ExprKind::Name(name) = &func.kind else { unreachable!() };
-                let info = &self.checked.functions[&k];
+            Some(callee @ (Callee::User(_) | Callee::Module { .. })) => {
+                let info = self.checked.function(&callee);
                 let settings = if info.settings.is_empty() {
                     "NULL".to_string()
                 } else {
@@ -837,15 +987,23 @@ impl<'a> Gen<'a> {
                     let literals: Vec<String> = words.iter().map(|w| self.literal(w)).collect();
                     format!("(RV[]){{{}}}", literals.join(", "))
                 };
-                let decl = self.lookup(name).expect("the checker found this function");
-                let direct = match &self.bindings[&decl].storage {
-                    Storage::TopFn { code, .. } => Some(code.clone()),
-                    _ => None,
+                // Functions at the top of a file are called straight away;
+                // others through the value that holds them.
+                let (direct, target) = match &callee {
+                    Callee::Module { unit, name } => {
+                        (Some(format!("fn_{}{}", self.tags[*unit], c::ident(name))), String::new())
+                    }
+                    _ => {
+                        let decl = self.lookup(&shown).expect("the checker found this function");
+                        let direct = match &self.bindings[&decl].storage {
+                            Storage::TopFn { code, .. } => Some(code.clone()),
+                            _ => None,
+                        };
+                        (direct, self.read_name(&shown, func.span).code)
+                    }
                 };
-                let target = self.read_name(name, func.span).code;
                 let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
                 let n = parts.len();
-                let w = name_span(name);
                 self.in_order(parts, |c| {
                     let argv =
                         if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", c.join(", ")) };
@@ -856,13 +1014,12 @@ impl<'a> Gen<'a> {
                 })
             }
             None => {
+                if let ExprKind::Field { target, name } = &func.kind {
+                    return self.method(target, name, args);
+                }
                 let mut parts = vec![self.expr(func)];
                 parts.extend(args.iter().map(|a| self.expr(a)));
                 let n = args.len();
-                let w = match &func.kind {
-                    ExprKind::Name(name) => name_span(name),
-                    _ => rw(func.span),
-                };
                 self.in_order(parts, |c| {
                     let argv =
                         if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", c[1..].join(", ")) };
@@ -875,7 +1032,7 @@ impl<'a> Gen<'a> {
     fn method(&mut self, target: &Expr, name: &Name, args: &[Expr]) -> CExpr {
         let mut parts = vec![self.expr(target)];
         parts.extend(args.iter().map(|a| self.expr(a)));
-        let w = rw(name.span);
+        let w = self.rw(name.span);
         let method = name.text.clone();
         self.in_order(parts, |c| match method.as_str() {
             "add" => format!("rv_m_add({}, {}, {w})", c[0], c[1]),
@@ -919,69 +1076,87 @@ impl<'a> Gen<'a> {
         })
     }
 
-    // ---- The whole file ----
+    // ---- This file's part ----
 
-    fn assemble(self, main: Code, filename: &str, source: &str) -> String {
-        let mut out = String::new();
-        out.push_str(RUNTIME_C);
-        out.push_str("\n/* ================================================== the program */\n\n");
-
-        let lines: Vec<String> = source.split('\n').map(c::string).collect();
-        out.push_str(&format!(
-            "static const char *const rv_lines[] = {{\n    {},\n}};\n\n",
-            lines.join(",\n    ")
-        ));
-        out.push_str(&format!("static RV L[{}];\n", self.literals.len().max(1)));
-        for name in &self.builtin_values {
-            out.push_str(&format!("static RV B_{name};\n"));
+    fn finish(self, body: Code) -> Part {
+        let tag = &self.tag;
+        let mut declarations = format!("static RV L{tag}[{}];\n", self.literals.len().max(1));
+        for (var, _) in &self.builtin_values {
+            declarations.push_str(&format!("static RV {var};\n"));
         }
         for global in &self.globals {
-            out.push_str(global);
-            out.push('\n');
-        }
-        out.push('\n');
-        for prototype in &self.prototypes {
-            out.push_str(prototype);
-            out.push('\n');
-        }
-        out.push('\n');
-        for function in &self.functions {
-            out.push_str(function);
-            out.push('\n');
+            declarations.push_str(global);
+            declarations.push('\n');
         }
 
-        out.push_str("static void rove_main(void) {\n");
+        let mut start = String::new();
         // The garbage collector looks through these for values in use.
-        out.push_str("    rv_add_root(L, sizeof L);\n");
-        for name in &self.builtin_values {
-            out.push_str(&format!("    rv_add_root(&B_{name}, sizeof(RV));\n"));
+        start.push_str(&format!("    rv_add_root(L{tag}, sizeof L{tag});\n"));
+        for (var, _) in &self.builtin_values {
+            start.push_str(&format!("    rv_add_root(&{var}, sizeof(RV));\n"));
         }
         for global in &self.globals {
             let name = global.trim_start_matches("static RV ").trim_end_matches(';');
-            out.push_str(&format!("    rv_add_root(&{name}, sizeof(RV));\n"));
+            start.push_str(&format!("    rv_add_root(&{name}, sizeof(RV));\n"));
         }
         for (i, text) in self.literals.iter().enumerate() {
-            out.push_str(&format!("    L[{i}] = rv_text_n({}, {});\n", c::string(text), text.len()));
+            start.push_str(&format!("    L{tag}[{i}] = rv_text_n({}, {});\n", c::string(text), text.len()));
         }
-        for name in &self.builtin_values {
-            let b = BUILTINS.iter().find(|b| b.name == *name).unwrap();
-            let max = b.max_args().map_or(-1, |m| m as i64);
-            out.push_str(&format!(
-                "    B_{name} = rv_builtin(rvb_{name}, {}, {}, {max}, {});\n",
-                c::string(name),
-                c::string(&b.param_names()),
-                b.required_args()
-            ));
+        for (var, init) in &self.builtin_values {
+            start.push_str(&format!("    {var} = {init};\n"));
         }
-        out.push_str(&main.text);
-        out.push_str("}\n\n");
-        out.push_str(&format!(
-            "int main(void) {{\n    rv_setup({}, rv_lines, {});\n    return rv_run(rove_main);\n}}\n",
-            c::string(filename),
-            lines.len()
-        ));
-        out
+        start.push_str(&body.text);
+
+        Part {
+            declarations,
+            prototypes: self.prototypes.iter().map(|p| format!("{p}\n")).collect(),
+            functions: self.functions.join("\n"),
+            start,
+        }
     }
+}
+
+fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
+    let mut out = String::new();
+    out.push_str(RUNTIME_C);
+    out.push_str("\n/* ================================================== the program */\n\n");
+
+    let mut files = Vec::new();
+    for (i, unit) in units.iter().enumerate() {
+        let lines: Vec<String> = unit.source.split('\n').map(c::string).collect();
+        out.push_str(&format!(
+            "static const char *const rv_lines{i}[] = {{\n    {},\n}};\n",
+            lines.join(",\n    ")
+        ));
+        files.push(format!("{{{}, rv_lines{i}, {}}}", c::string(&unit.filename), lines.len()));
+    }
+    out.push_str(&format!("static const RvFile rv_all_files[] = {{{}}};\n\n", files.join(", ")));
+
+    for part in &parts {
+        out.push_str(&part.declarations);
+    }
+    out.push('\n');
+    for part in &parts {
+        out.push_str(&part.prototypes);
+    }
+    out.push('\n');
+    for part in &parts {
+        out.push_str(&part.functions);
+        out.push('\n');
+    }
+    for (part, tag) in parts.iter().zip(tags) {
+        out.push_str(&format!("static void start_{tag}(void) {{\n{}}}\n\n", part.start));
+    }
+    out.push_str("static void rove_main(void) {\n");
+    for tag in tags {
+        out.push_str(&format!("    start_{tag}();\n"));
+    }
+    out.push_str("}\n\n");
+    out.push_str(&format!(
+        "int main(void) {{\n    rv_setup(rv_all_files, {});\n    return rv_run(rove_main);\n}}\n",
+        units.len()
+    ));
+    out
 }
 
 fn default_or<'s>(chosen: Option<&'s Chosen>, spec: &'s SettingSpec) -> &'s str {

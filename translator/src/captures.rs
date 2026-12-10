@@ -176,7 +176,7 @@ impl Walker<'_> {
                     self.expr(value);
                 }
             }
-            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Use { .. } => {}
             StmtKind::Using { settings, body, .. } => {
                 for setting in settings {
                     self.expr(&setting.value);
