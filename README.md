@@ -31,6 +31,37 @@ cargo build --release
 | `rove check app.rv` | looks for mistakes without running anything |
 | `rove settings sort` | lists every setting `sort` has, with its choices and default |
 | `rove c app.rv` | shows the C code Rove makes |
+| `rove add robot` | adds a package to this project (`rove add` on its own lists them) |
+
+## Libraries and packages
+
+Rove is a general-purpose language. Like Python, the language stays small and
+special areas come from libraries. `use` brings one in:
+
+```
+use math
+use robot
+
+var bot = robot.new(0, 0)
+let trip = robot.follow(bot, [[4, 1], [6, 4]]) <tuning: fast>
+print("{math.sqrt(2) <digits: 3>}")
+```
+
+- **Built-in libraries** need nothing installed. Today that is `math`
+  (`sqrt`, `sin`, `atan2`, `hypot`, `clamp`, `pi` and more).
+- **Your own files**: `use shapes` reads `shapes.rv` next to your program.
+  Everything at its top level is `shapes.name`.
+- **Packages**: `rove add robot` copies a package into `rove_packages/robot/`
+  in your project; `rove add ../my_lib` adds one from a folder. Rove looks for
+  `rove_packages` in your program's folder and every folder above it, then in
+  the folders listed in `$ROVE_PATH`.
+
+The first package is [`robot`](packages/robot/robot.rv): simulated 2D robots
+that drive to waypoints with a PID controller, tuned with a settings tag
+(`<tuning: smooth | fast | precise>`), logging what you choose
+(`<log: turns | ticks | quiet>`), and drawing their path as a text map. See
+[its example](packages/robot/examples/waypoints.rv) and
+[what it prints](packages/robot/examples/waypoints.out).
 
 ## How it works
 
@@ -49,6 +80,7 @@ cargo build --release
 | [`translator/`](translator/) | writes the C program |
 | [`library/`](library/) | the built-ins: their settings (in Rust) and the C runtime that runs them |
 | [`tools/`](tools/) | the `rove` command |
+| [`packages/`](packages/) | packages that come with Rove, for `rove add` |
 | [`examples/`](examples/) | example programs, each with the exact output it must print |
 | [`docs/`](docs/) | the [language design](docs/design.md) and [how the compiler works](docs/compiler.md) |
 
@@ -59,13 +91,14 @@ decimals), text with `{slots}`, lists, `if`/`else if`/`else`, `for` over
 lists, ranges and text, `while`, `break`/`continue`, functions with default
 values and their own settings, functions with no name that capture the
 values around them, pipelines (`|>`), settings tags on calls and in text, and
-`using` for a block or the rest of a file.
+`using` for a block or the rest of a file, and `use` for libraries and
+packages.
 
 Built-ins: `print`, `sort`, `average`, `sum`, `min`, `max`, `round`,
 `filter`, `map`, `take`, `join`, `text`, `number`, `input`, plus `.length`,
 `.add()`, `.contains()`, `.upper()` and `.lower()`.
 
 Not yet (see the design doc): `match`, `type`, maybe-values (`?`), errors as
-values (`!`), named sections, `set`, `spawn`/`await`, `test` blocks, imports,
+values (`!`), named sections, `set`, `spawn`/`await`, `test` blocks, a package registry on the web,
 and the `owned`/`manual` choices of the `memory` setting. Memory is cleaned
 up automatically by a garbage collector.

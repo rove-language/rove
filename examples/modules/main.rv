@@ -1,0 +1,18 @@
+# use brings in a library: a built-in one like math, or a .rv file of
+# your own. Everything at the top of shapes.rv can be used as shapes.name.
+use math
+use shapes
+
+print(math.sqrt(16), math.floor(2.7), math.clamp(15, 0, 10))
+print("A circle of radius 2 has area {shapes.area(2) <digits: 3>}")
+print(shapes.hyp(3, 4))
+
+# Library functions take settings tags like any other function.
+print(shapes.label(5))
+print(shapes.label(5) <style: long>)
+print(shapes.unit)
+
+# And they are values you can hand around.
+print(map([1, 2, 3], shapes.area))
+let root = math.sqrt
+print(map([4, 9], root))

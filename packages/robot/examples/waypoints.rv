@@ -1,0 +1,28 @@
+# A robot drives a delivery route, three ways.
+# Add the package to your own project first, with:  rove add robot
+use robot
+
+let route = [[4, 1], [6, 4], [2, 5], [0, 2]]
+
+fn report(name, trip):
+    let seconds = (trip.length - 1) * 0.1
+    print("{name}: {seconds <digits: 1>}s, {robot.trip_length(trip) <digits: 2>}m driven")
+
+# The same control loop, tuned three ways with a settings tag.
+var a = robot.new(0, 0)
+report("smooth", robot.follow(a, route) <log: quiet>)
+var b = robot.new(0, 0)
+report("fast", robot.follow(b, route) <tuning: fast, log: quiet>)
+var c = robot.new(0, 0)
+report("precise", robot.follow(c, route) <tuning: precise, log: quiet>)
+
+# Watch one trip, waypoint by waypoint, and draw it.
+print("")
+var bot = robot.new(0, 0)
+let trip = robot.follow(bot, route) <tuning: fast>
+robot.draw(trip, route)
+
+# Or every tick of the loop, for a short hop.
+print("")
+var hopper = robot.new(0, 0, 90)
+robot.follow(hopper, [[1, 1]]) <tuning: precise, log: ticks>

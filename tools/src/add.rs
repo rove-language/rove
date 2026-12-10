@@ -1,0 +1,145 @@
+//! `rove add`: put a package into this project's rove_packages folder.
+//!
+//! ```text
+//! rove add robot            a package that comes with Rove
+//! rove add ../my_lib        a package folder (or one .rv file) on this computer
+//! rove add                  list the packages that come with Rove
+//! ```
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use rove_reader::error::did_you_mean;
+
+use crate::compile::Failure;
+use crate::load::packages_folder;
+
+pub fn add(args: &[String]) -> Result<ExitCode, Failure> {
+    let Some(what) = args.first() else {
+        list();
+        return Ok(ExitCode::SUCCESS);
+    };
+    let (name, from) = locate(what)?;
+    if !is_name(&name) {
+        return Err(Failure::Other(format!(
+            "Error: \"{name}\" can't be a library name. Use letters, digits and _, starting with a letter."
+        )));
+    }
+    let to = Path::new("rove_packages").join(&name);
+    let updating = to.exists();
+    if updating {
+        fs::remove_dir_all(&to).map_err(|e| io_failure(&to, e))?;
+    }
+    fs::create_dir_all(&to).map_err(|e| io_failure(&to, e))?;
+    if from.is_dir() {
+        copy_folder(&from, &to).map_err(|e| io_failure(&to, e))?;
+    } else {
+        let file = to.join(format!("{name}.rv"));
+        fs::copy(&from, &file).map_err(|e| io_failure(&file, e))?;
+    }
+    let verb = if updating { "Updated" } else { "Added" };
+    println!("{verb} {name} in {}.\nUse it in a program with:  use {name}", to.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The package's name and where to copy it from.
+fn locate(what: &str) -> Result<(String, PathBuf), Failure> {
+    let path = Path::new(what);
+    if path.is_dir() {
+        let full = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if !full.join(format!("{name}.rv")).is_file() {
+            return Err(Failure::Other(format!(
+                "Error: the folder {what} has no {name}.rv in it.\n\n  \
+                 Fix: a package folder is named after the package, and holds a .rv file with the same name."
+            )));
+        }
+        return Ok((name, full));
+    }
+    if path.is_file() {
+        let name = crate::compile::stem(path);
+        return Ok((name, path.to_path_buf()));
+    }
+    if what.contains(['/', '\\']) || what.ends_with(".rv") {
+        return Err(Failure::Other(format!("Error: I can't find {what}.")));
+    }
+    let available = available();
+    if let Some((_, folder)) = available.iter().find(|(n, _)| n == what) {
+        return Ok((what.to_string(), folder.clone()));
+    }
+    let hint = did_you_mean(what, available.iter().map(|(n, _)| n.as_str()))
+        .map(|g| format!(" Did you mean \"{g}\"?"))
+        .unwrap_or_default();
+    let names: Vec<&str> = available.iter().map(|(n, _)| n.as_str()).collect();
+    let list = if names.is_empty() { "none were found".to_string() } else { names.join(", ") };
+    Err(Failure::Other(format!(
+        "Error: there's no package called \"{what}\".{hint}\n\n  Packages that come with Rove: {list}"
+    )))
+}
+
+/// The packages that come with Rove, by name.
+fn available() -> Vec<(String, PathBuf)> {
+    let Some(folder) = packages_folder() else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(&folder) else { return Vec::new() };
+    let mut out: Vec<(String, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter_map(|p| {
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            p.join(format!("{name}.rv")).is_file().then_some((name, p))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn list() {
+    let packages = available();
+    if packages.is_empty() {
+        println!("No packages came with this copy of Rove. Add one from a folder with: rove add ../my_lib");
+        return;
+    }
+    println!("Packages that come with Rove (add one with: rove add NAME)\n");
+    for (name, folder) in packages {
+        println!("  {name:<10} {}", about(&folder.join(format!("{name}.rv"))));
+    }
+}
+
+/// The first comment line of a package's main file.
+fn about(file: &Path) -> String {
+    let text = fs::read_to_string(file).unwrap_or_default();
+    text.lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix('#'))
+        .map(|l| l.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(from)? {
+        let path = entry?.path();
+        let name = path.file_name().unwrap_or_default();
+        if name.to_string_lossy().starts_with('.') || name == "rove_packages" || name == "target" {
+            continue;
+        }
+        if path.is_dir() {
+            fs::create_dir_all(to.join(name))?;
+            copy_folder(&path, &to.join(name))?;
+        } else {
+            fs::copy(&path, to.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+fn is_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn io_failure(path: &Path, e: io::Error) -> Failure {
+    Failure::Other(format!("Error: couldn't write {}: {e}", path.display()))
+}

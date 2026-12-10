@@ -7,9 +7,12 @@
 //! rove check hello.rv      look for mistakes without running
 //! rove settings [name]     list the built-ins, or one built-in's settings
 //! rove c hello.rv          show the C code Rove makes
+//! rove add robot           add a package to this project
 //! ```
 
+mod add;
 mod compile;
+mod load;
 mod settings;
 mod test;
 
@@ -26,6 +29,7 @@ const USAGE: &str = "Rove
   rove check FILE.rv           look for mistakes without running anything
   rove settings [NAME]         list the built-ins, or the settings of one, like: rove settings sort
   rove c FILE.rv               show the C code Rove turns a program into
+  rove add NAME or FOLDER      add a package to this project (rove add on its own lists them)
 
   rove FILE.rv                 the same as rove run FILE.rv
 ";
@@ -47,6 +51,7 @@ fn main() -> ExitCode {
         "test" => Ok(test::run_tests(rest)),
         "check" => need_file(rest, "check").and_then(|file| check(&file)),
         "c" => need_file(rest, "c").and_then(|file| show_c(&file)),
+        "add" => add::add(rest),
         "settings" => Ok(settings::show(rest.first().map(String::as_str))),
         file if file.ends_with(".rv") => run(Path::new(file), rest),
         other => Err(Failure::Other(format!("Error: I don't know the command \"{other}\".\n\n{USAGE}"))),

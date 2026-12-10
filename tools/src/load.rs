@@ -1,0 +1,201 @@
+//! Finding, reading and checking the libraries a program uses.
+//!
+//! `use robot` looks for, in this order:
+//!
+//! 1. `robot.rv` in the program's own folder,
+//! 2. `rove_packages/robot/robot.rv` in that folder or any folder above it
+//!    (this is where `rove add robot` puts it),
+//! 3. the package itself, for a program inside a package's own folder (so a
+//!    package's examples can use it),
+//! 4. each folder in $ROVE_PATH, as `robot.rv` or `robot/robot.rv`.
+//!
+//! `math` and the other built-in libraries need no file.
+
+use std::collections::HashMap;
+use std::env;
+use std::path::{Path, PathBuf};
+
+use rove_checker::{interface, Checked, Import, Imports};
+use rove_reader::ast::Name;
+use rove_reader::ast::StmtKind;
+use rove_reader::{Program, RoveError};
+use rove_settings::Resolved;
+
+use crate::compile::{Failure, Source};
+
+/// One file, read, checked and with its settings resolved.
+pub struct Loaded {
+    pub source: Source,
+    /// The library's name, or "" for the program itself.
+    pub module: String,
+    pub program: Program,
+    pub checked: Checked,
+    pub resolved: Resolved,
+    /// The Rove libraries this file uses, and where they are in the list.
+    pub uses: HashMap<String, usize>,
+}
+
+/// The program and every library it needs: libraries first, each after the
+/// libraries it uses, and the program itself last.
+pub fn load_all(main: Source) -> Result<Vec<Loaded>, Failure> {
+    let mut loader = Loader { done: Vec::new(), by_name: HashMap::new(), stack: Vec::new() };
+    loader.load(main, String::new())?;
+    Ok(loader.done)
+}
+
+struct Loader {
+    done: Vec<Loaded>,
+    by_name: HashMap<String, usize>,
+    /// Libraries being loaded right now, to notice a library that uses
+    /// itself by a roundabout way.
+    stack: Vec<String>,
+}
+
+impl Loader {
+    fn load(&mut self, source: Source, module: String) -> Result<usize, Failure> {
+        let report = |err: RoveError| Failure::Rove(err.report(&source.filename, &source.text));
+        let program = rove_reader::read(&source.text).map_err(report)?;
+        self.stack.push(module.clone());
+
+        let mut imports = Imports::new();
+        let mut uses = HashMap::new();
+        for name in uses_of(&program) {
+            if imports.contains_key(&name.text) {
+                continue;
+            }
+            if let Some(builtin) = rove_library::builtin_module(&name.text) {
+                imports.insert(name.text.clone(), Import::Builtin(builtin));
+                continue;
+            }
+            let unit = self.library(&name, &source).map_err(|e| match e {
+                Problem::Rove(err) => report(err),
+                Problem::Failure(f) => f,
+            })?;
+            let lib = &self.done[unit];
+            imports.insert(name.text.clone(), Import::Rove(interface(&lib.program, unit, &name.text)));
+            uses.insert(name.text.clone(), unit);
+        }
+
+        let checked = rove_checker::check_with(&program, &imports).map_err(report)?;
+        let resolved = rove_settings::resolve(&program, &checked);
+        self.stack.pop();
+        self.done.push(Loaded { source, module: module.clone(), program, checked, resolved, uses });
+        let unit = self.done.len() - 1;
+        if !module.is_empty() {
+            self.by_name.insert(module, unit);
+        }
+        Ok(unit)
+    }
+
+    /// The place in the list of the library `name`, loading it if needed.
+    fn library(&mut self, name: &Name, user: &Source) -> Result<usize, Problem> {
+        if let Some(&unit) = self.by_name.get(&name.text) {
+            return Ok(unit);
+        }
+        if self.stack.contains(&name.text) {
+            let mut chain: Vec<&str> =
+                self.stack.iter().skip_while(|m| **m != name.text).map(String::as_str).collect();
+            chain.push(&name.text);
+            return Err(Problem::Rove(
+                RoveError::new(
+                    format!("these libraries use each other in a circle: {}.", chain.join(" uses ")),
+                    name.span,
+                )
+                .with_fix("move what both need into a third library that both can use."),
+            ));
+        }
+        let Some(path) = find(&name.text, &user.path) else {
+            let fix = if packages_folder()
+                .is_some_and(|p| p.join(&name.text).join(format!("{}.rv", name.text)).exists())
+            {
+                format!("it comes with Rove; add it to this project with: rove add {}", name.text)
+            } else {
+                format!("put {0}.rv next to your program, or add a package with: rove add {0}", name.text)
+            };
+            return Err(Problem::Rove(
+                RoveError::new(format!("I can't find a library called \"{}\".", name.text), name.span)
+                    .with_fix(fix),
+            ));
+        };
+        let mut source = crate::compile::load(&path).map_err(Problem::Failure)?;
+        source.filename = shown_path(&path, &user.path);
+        self.load(source, name.text.clone()).map_err(Problem::Failure)
+    }
+}
+
+enum Problem {
+    Rove(RoveError),
+    Failure(Failure),
+}
+
+/// The `use` lines of a file, in order.
+fn uses_of(program: &Program) -> Vec<Name> {
+    program
+        .statements
+        .iter()
+        .filter_map(|s| match &s.kind {
+            StmtKind::Use { module } => Some(module.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where the library `name` is, for a file at `user`.
+pub fn find(name: &str, user: &Path) -> Option<PathBuf> {
+    let file = format!("{name}.rv");
+    let folder = folder_of(user);
+    let next_to = folder.join(&file);
+    if next_to.is_file() && !same_file(&next_to, user) {
+        return Some(next_to);
+    }
+    let folder = folder.canonicalize().unwrap_or(folder);
+    for dir in folder.ancestors() {
+        let installed = dir.join("rove_packages").join(name).join(&file);
+        if installed.is_file() {
+            return Some(installed);
+        }
+        if dir.file_name().is_some_and(|n| n == name) && dir.join(&file).is_file() {
+            return Some(dir.join(&file));
+        }
+    }
+    for dir in env::var_os("ROVE_PATH").iter().flat_map(env::split_paths) {
+        for candidate in [dir.join(&file), dir.join(name).join(&file)] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn folder_of(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// A short name for a library file in reports: relative to the program's
+/// folder when it is inside it.
+fn shown_path(path: &Path, user: &Path) -> String {
+    let base = folder_of(user).canonicalize().ok();
+    let full = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    match base.as_deref().and_then(|b| full.strip_prefix(b).ok()) {
+        Some(rel) => rel.display().to_string(),
+        None => full.display().to_string(),
+    }
+}
+
+/// The packages that come with Rove: $ROVE_HOME/packages, or a `packages`
+/// folder next to the rove command or in a folder above it.
+pub fn packages_folder() -> Option<PathBuf> {
+    if let Some(home) = env::var_os("ROVE_HOME") {
+        return Some(PathBuf::from(home).join("packages"));
+    }
+    let exe = env::current_exe().ok()?.canonicalize().ok()?;
+    exe.ancestors().skip(1).map(|d| d.join("packages")).find(|p| p.is_dir())
+}

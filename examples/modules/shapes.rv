@@ -1,0 +1,15 @@
+# Small geometry helpers.
+use math
+
+let unit = 1
+
+fn area(r):
+    return math.pi * r * r
+
+fn hyp(a, b):
+    return math.hypot(a, b)
+
+fn label(x) <style: short | long = short>:
+    if settings.style == "long":
+        return "value is {x}"
+    return "{x}"

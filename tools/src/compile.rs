@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-use rove_reader::RoveError;
-
 /// How hard the C compiler works. `run` wants a quick start, `build` a
 /// fast program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,13 +36,25 @@ pub fn load(path: &Path) -> Result<Source, Failure> {
     Ok(Source { path: path.to_path_buf(), filename, text })
 }
 
-/// Read, check, resolve settings and translate: the C for a Rove program.
+/// Read, check, resolve settings and translate: the C for a Rove program
+/// and every library it uses.
 pub fn to_c(source: &Source) -> Result<String, Failure> {
-    let report = |err: RoveError| Failure::Rove(err.report(&source.filename, &source.text));
-    let program = rove_reader::read(&source.text).map_err(report)?;
-    let checked = rove_checker::check(&program).map_err(report)?;
-    let resolved = rove_settings::resolve(&program, &checked);
-    Ok(rove_translator::translate(&program, &checked, &resolved, &source.filename, &source.text))
+    let main =
+        Source { path: source.path.clone(), filename: source.filename.clone(), text: source.text.clone() };
+    let loaded = crate::load::load_all(main)?;
+    let units: Vec<rove_translator::Unit> = loaded
+        .iter()
+        .map(|l| rove_translator::Unit {
+            program: &l.program,
+            checked: &l.checked,
+            resolved: &l.resolved,
+            filename: l.source.filename.clone(),
+            source: &l.source.text,
+            module: l.module.clone(),
+            uses: l.uses.clone(),
+        })
+        .collect();
+    Ok(rove_translator::translate_all(&units))
 }
 
 /// The C compiler to use: $ROVE_CC, or the first of cc, clang and gcc.
@@ -75,7 +85,7 @@ pub fn compile_c(c_code: &str, output: &Path, speed: Speed) -> Result<(), Failur
         Speed::Full => "-O2",
     };
     let result = Command::new(&cc)
-        .args([opt, "-w", "-std=gnu11", "-o"])
+        .args([opt, "-w", "-std=gnu11", "-ffp-contract=off", "-o"])
         .arg(output)
         .arg(&c_path)
         .args(["-lm", "-lpthread"])

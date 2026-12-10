@@ -79,6 +79,29 @@ lists, closures, the built-ins, and the `Stopped:` reports. Programs run on
 a thread with a 1 GB stack, so runaway recursion stops at 100,000 calls with
 a clear message.
 
+## Libraries (`tools/src/load.rs`)
+
+`use NAME` is resolved before checking. A built-in library (`math`, listed
+in `catalog.rs` under `MODULES`) needs no file. Otherwise the loader finds
+`NAME.rv`: next to the file that uses it, then in `rove_packages/NAME/` in
+that folder or any folder above, then inside the package's own folder (so a
+package's examples can use it), then in `$ROVE_PATH`.
+
+Each library is read, checked and resolved on its own, after the libraries
+it uses; a circle of libraries is an error. The checker sees a library only
+through its interface (`checker::interface`): its top-level functions, with
+their parameters and settings, and its top-level values. A call like
+`robot.follow(...)` is recorded as `Callee::Module { unit, name }`.
+
+The translator gets every file as a `Unit` and writes one C program. Each
+library's C names start with its own tag (`robot__`), so names never clash;
+each file's top-level code becomes `start_<tag>()`, and `rove_main` calls
+them libraries first. Errors at run time name the right file.
+
+`rove add` (`tools/src/add.rs`) copies a package into `./rove_packages/`,
+from the `packages/` folder that comes with Rove or from a folder given by
+path.
+
 ## Errors
 
 Mistakes found before running start with `Error:`; ones hit while running
