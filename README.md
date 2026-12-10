@@ -52,6 +52,7 @@ print("{math.sqrt(2) <digits: 3>}")
 - **Your own files**: `use shapes` reads `shapes.rv` next to your program.
   Everything at its top level is `shapes.name`.
 - **Packages**: `rove add robot` copies a package into `rove_packages/robot/`
+  (`--update` replaces an existing copy)
   in your project; `rove add ../my_lib` adds one from a folder. Rove looks for
   `rove_packages` in your program's folder and every folder above it, then in
   the folders listed in `$ROVE_PATH`.

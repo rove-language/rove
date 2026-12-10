@@ -331,6 +331,15 @@ impl Parser {
         let keyword = self.advance();
         let example = format!("using sort {TAG_OPEN}method: quick{TAG_CLOSE}");
         let feature = self.expect_name(&format!("after using, like: {example}"))?;
+        if self.peek().is_symbol(".") {
+            let member = match &self.peek_ahead(1).kind {
+                TokenKind::Name(n) => format!("{}.{n}", feature.text),
+                _ => feature.text.clone(),
+            };
+            return Err(self
+                .error_here(format!("using doesn't work on functions from a library, like {member}, yet."))
+                .with_fix("put the settings tag on each call instead, like: robot.follow(bot, route) <tuning: fast>"));
+        }
         if !self.looks_like_tag_start() {
             return Err(self.error_here(format!(
                 "I expected a settings tag after using {}, like: {example}",

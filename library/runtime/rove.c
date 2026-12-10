@@ -740,7 +740,11 @@ static void rv_show_number(RV v, RvBuf *b) {
         return;
     }
     if (fabs(d) >= 1e15) {
-        snprintf(buf, sizeof buf, "%.17g", d);
+        /* The shortest digits that read back as exactly d. */
+        for (int precision = 1; precision <= 17; precision++) {
+            snprintf(buf, sizeof buf, "%.*g", precision, d);
+            if (strtod(buf, NULL) == d) break;
+        }
         rv_buf_cstr(b, buf);
         return;
     }

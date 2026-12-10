@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use rove_checker::{interface, Checked, Import, Imports};
 use rove_reader::ast::Name;
 use rove_reader::ast::StmtKind;
+use rove_reader::error::did_you_mean;
 use rove_reader::{Program, RoveError};
 use rove_settings::Resolved;
 
@@ -38,24 +39,26 @@ pub struct Loaded {
 /// The program and every library it needs: libraries first, each after the
 /// libraries it uses, and the program itself last.
 pub fn load_all(main: Source) -> Result<Vec<Loaded>, Failure> {
-    let mut loader = Loader { done: Vec::new(), by_name: HashMap::new(), stack: Vec::new() };
+    let mut loader = Loader { done: Vec::new(), by_path: HashMap::new(), stack: Vec::new() };
     loader.load(main, String::new())?;
     Ok(loader.done)
 }
 
 struct Loader {
     done: Vec<Loaded>,
-    by_name: HashMap<String, usize>,
-    /// Libraries being loaded right now, to notice a library that uses
-    /// itself by a roundabout way.
-    stack: Vec<String>,
+    /// Libraries already loaded, by their full path: two libraries can
+    /// share a name if they are in different folders.
+    by_path: HashMap<PathBuf, usize>,
+    /// Files being loaded right now (name and full path), to notice a
+    /// library that uses itself by a roundabout way.
+    stack: Vec<(String, PathBuf)>,
 }
 
 impl Loader {
     fn load(&mut self, source: Source, module: String) -> Result<usize, Failure> {
         let report = |err: RoveError| Failure::Rove(err.report(&source.filename, &source.text));
         let program = rove_reader::read(&source.text).map_err(report)?;
-        self.stack.push(module.clone());
+        self.stack.push((module.clone(), full_path(&source.path)));
 
         let mut imports = Imports::new();
         let mut uses = HashMap::new();
@@ -64,6 +67,23 @@ impl Loader {
                 continue;
             }
             if let Some(builtin) = rove_library::builtin_module(&name.text) {
+                let clash = folder_of(&source.path).join(format!("{}.rv", name.text));
+                if clash.is_file() && !same_file(&clash, &source.path) {
+                    return Err(report(
+                        RoveError::new(
+                            format!(
+                                "{0} is a library that comes with Rove, and there's also a file {0}.rv here, \
+                                 so I can't tell which one you mean.",
+                                name.text
+                            ),
+                            name.span,
+                        )
+                        .with_fix(format!(
+                            "rename {0}.rv, like my_{0}.rv, and use it with: use my_{0}",
+                            name.text
+                        )),
+                    ));
+                }
                 imports.insert(name.text.clone(), Import::Builtin(builtin));
                 continue;
             }
@@ -81,29 +101,13 @@ impl Loader {
         self.stack.pop();
         self.done.push(Loaded { source, module: module.clone(), program, checked, resolved, uses });
         let unit = self.done.len() - 1;
-        if !module.is_empty() {
-            self.by_name.insert(module, unit);
-        }
+        let path = full_path(&self.done[unit].source.path);
+        self.by_path.insert(path, unit);
         Ok(unit)
     }
 
     /// The place in the list of the library `name`, loading it if needed.
     fn library(&mut self, name: &Name, user: &Source) -> Result<usize, Problem> {
-        if let Some(&unit) = self.by_name.get(&name.text) {
-            return Ok(unit);
-        }
-        if self.stack.contains(&name.text) {
-            let mut chain: Vec<&str> =
-                self.stack.iter().skip_while(|m| **m != name.text).map(String::as_str).collect();
-            chain.push(&name.text);
-            return Err(Problem::Rove(
-                RoveError::new(
-                    format!("these libraries use each other in a circle: {}.", chain.join(" uses ")),
-                    name.span,
-                )
-                .with_fix("move what both need into a third library that both can use."),
-            ));
-        }
         let Some(path) = find(&name.text, &user.path) else {
             let fix = if packages_folder()
                 .is_some_and(|p| p.join(&name.text).join(format!("{}.rv", name.text)).exists())
@@ -112,11 +116,31 @@ impl Loader {
             } else {
                 format!("put {0}.rv next to your program, or add a package with: rove add {0}", name.text)
             };
-            return Err(Problem::Rove(
-                RoveError::new(format!("I can't find a library called \"{}\".", name.text), name.span)
-                    .with_fix(fix),
-            ));
+            let mut err =
+                RoveError::new(format!("I can't find a library called \"{}\".", name.text), name.span);
+            let nearby = nearby_names(&user.path);
+            if let Some(guess) = did_you_mean(&name.text, nearby.iter().map(String::as_str)) {
+                err = err.with_pointer(format!("did you mean \"{guess}\"?"));
+            }
+            return Err(Problem::Rove(err.with_fix(fix)));
         };
+        let full = full_path(&path);
+        if let Some(&unit) = self.by_path.get(&full) {
+            return Ok(unit);
+        }
+        if let Some(at) = self.stack.iter().position(|(_, p)| *p == full) {
+            let mut chain: Vec<&str> = self.stack[at..].iter().map(|(m, _)| m.as_str()).collect();
+            chain.push(&name.text);
+            let chain = if chain[0].is_empty() {
+                format!("{} uses your program", chain[1..chain.len() - 1].join(" uses "))
+            } else {
+                chain.join(" uses ")
+            };
+            return Err(Problem::Rove(
+                RoveError::new(format!("these libraries use each other in a circle: {chain}."), name.span)
+                    .with_fix("move what both need into a third library that both can use."),
+            ));
+        }
         let mut source = crate::compile::load(&path).map_err(Problem::Failure)?;
         source.filename = shown_path(&path, &user.path);
         self.load(source, name.text.clone()).map_err(Problem::Failure)
@@ -166,6 +190,35 @@ pub fn find(name: &str, user: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Every library name `use` could find from a file at `user`, for
+/// "did you mean".
+fn nearby_names(user: &Path) -> Vec<String> {
+    let mut names: Vec<String> = rove_library::MODULES.iter().map(|m| m.name.to_string()).collect();
+    let stems = |dir: &Path, names: &mut Vec<String>| {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "rv") && !same_file(&path, user) {
+                names.push(crate::compile::stem(&path));
+            }
+        }
+    };
+    let folder = full_path(&folder_of(user));
+    stems(&folder, &mut names);
+    for dir in folder.ancestors() {
+        for entry in std::fs::read_dir(dir.join("rove_packages")).into_iter().flatten().flatten() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    for dir in env::var_os("ROVE_PATH").iter().flat_map(env::split_paths) {
+        stems(&dir, &mut names);
+    }
+    names
+}
+
+fn full_path(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn folder_of(path: &Path) -> PathBuf {

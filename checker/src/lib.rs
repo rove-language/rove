@@ -22,7 +22,7 @@ mod scope;
 mod tags;
 mod types;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rove_library::catalog::{Method, Returns, LIST_METHODS, TEXT_METHODS};
 use rove_library::{builtin, FORMAT_SETTINGS};
@@ -48,6 +48,7 @@ pub fn check(program: &Program) -> CheckResult<Checked> {
 pub fn check_with(program: &Program, imports: &Imports) -> CheckResult<Checked> {
     let mut checker = Checker {
         imports: imports.clone(),
+        use_lines: HashMap::new(),
         scopes: Scopes::default(),
         info: Checked::default(),
         reassigned: HashSet::new(),
@@ -55,12 +56,36 @@ pub fn check_with(program: &Program, imports: &Imports) -> CheckResult<Checked> 
         loop_depth: 0,
     };
     collect_reassigned(&program.statements, &mut checker.reassigned);
+    uses_come_first(&program.statements)?;
     checker.block(&program.statements, None)?;
     Ok(checker.info)
 }
 
+/// `use` lines go before any other code, so a library's own top-level code
+/// never runs in the middle of the file.
+fn uses_come_first(statements: &[Stmt]) -> CheckResult<()> {
+    let mut code = None;
+    for stmt in statements {
+        match &stmt.kind {
+            StmtKind::Use { module } => {
+                if let Some(line) = code {
+                    return Err(error(
+                        format!("use goes at the top of the file, before any other code (like line {line})."),
+                        stmt.span,
+                    )
+                    .with_fix(format!("move it to the top: use {}", module.text)));
+                }
+            }
+            _ => code = code.or(Some(stmt.span.line)),
+        }
+    }
+    Ok(())
+}
+
 struct Checker {
     imports: Imports,
+    /// The line each library's `use` is on.
+    use_lines: HashMap<String, usize>,
     scopes: Scopes,
     info: Checked,
     /// Names that get a whole new value somewhere with a plain `=`. A `var`
@@ -134,6 +159,28 @@ impl Checker {
     }
 
     fn define(&mut self, name: &Name, entry: Entry) -> CheckResult<()> {
+        if let Some(line) = self.use_lines.get(&name.text).filter(|_| self.scopes.depth() == 1) {
+            let message = if matches!(entry.made_with, MadeWith::Module) {
+                format!("{} is already used, on line {line}.", name.text)
+            } else {
+                format!("\"{}\" is already the name of the library used on line {line}.", name.text)
+            };
+            return Err(error(message, name.span).with_fix(if matches!(entry.made_with, MadeWith::Module) {
+                "one use line for each library is enough.".to_string()
+            } else {
+                "pick a different name.".to_string()
+            }));
+        }
+        if self.scopes.defined_here(&name.text) && matches!(entry.made_with, MadeWith::Module) {
+            return Err(error(
+                format!(
+                    "this file already has something called \"{}\", so a library can't use that name.",
+                    name.text
+                ),
+                name.span,
+            )
+            .with_fix("rename the one in this file."));
+        }
         if self.scopes.defined_here(&name.text) {
             return Err(error(
                 format!("there is already something called \"{}\" here.", name.text),
@@ -253,7 +300,9 @@ impl Checker {
                         module.span,
                     ));
                 }
-                self.define(module, Entry::value(MadeWith::Module, Ty::Unknown))
+                self.define(module, Entry::value(MadeWith::Module, Ty::Unknown))?;
+                self.use_lines.insert(module.text.clone(), module.span.line);
+                Ok(())
             }
             StmtKind::Expr(expr) => self.expr(expr).map(|_| ()),
         }

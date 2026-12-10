@@ -162,4 +162,7 @@ fn libraries() {
     assert!(message("use nope\n").contains("can't find a library"));
     assert!(message("print(geo.area(1))").contains("geo"));
     assert!(message("if true:\n    use math\n").contains("top of the file"));
+    assert!(message("print(1)\nuse math\n").contains("before any other code"));
+    assert!(message("use geo\nuse geo\n").contains("already used, on line 1"));
+    assert!(message("use geo\nlet geo = 1\n").contains("library used on line 1"));
 }

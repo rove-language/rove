@@ -3,6 +3,7 @@
 //! ```text
 //! rove add robot            a package that comes with Rove
 //! rove add ../my_lib        a package folder (or one .rv file) on this computer
+//! rove add robot --update   replace it with a fresh copy
 //! rove add                  list the packages that come with Rove
 //! ```
 
@@ -17,7 +18,8 @@ use crate::compile::Failure;
 use crate::load::packages_folder;
 
 pub fn add(args: &[String]) -> Result<ExitCode, Failure> {
-    let Some(what) = args.first() else {
+    let update = args.iter().any(|a| a == "--update");
+    let Some(what) = args.iter().find(|a| *a != "--update") else {
         list();
         return Ok(ExitCode::SUCCESS);
     };
@@ -28,18 +30,32 @@ pub fn add(args: &[String]) -> Result<ExitCode, Failure> {
         )));
     }
     let to = Path::new("rove_packages").join(&name);
-    let updating = to.exists();
-    if updating {
+    let exists = to.exists();
+    if exists && !update {
+        return Err(Failure::Other(format!(
+            "Error: {name} is already in {}.\n\n  \
+             Fix: to replace it with a fresh copy (losing any changes made there), run: rove add {what} --update",
+            to.display()
+        )));
+    }
+    // Copy to a new folder first, so a failed copy leaves the old one alone.
+    let partial = Path::new("rove_packages").join(format!(".partial-{name}-{}", std::process::id()));
+    let copied = fs::create_dir_all(&partial).and_then(|_| {
+        if from.is_dir() {
+            copy_folder(&from, &partial)
+        } else {
+            fs::copy(&from, partial.join(format!("{name}.rv"))).map(|_| ())
+        }
+    });
+    if let Err(e) = copied {
+        let _ = fs::remove_dir_all(&partial);
+        return Err(io_failure(&to, e));
+    }
+    if exists {
         fs::remove_dir_all(&to).map_err(|e| io_failure(&to, e))?;
     }
-    fs::create_dir_all(&to).map_err(|e| io_failure(&to, e))?;
-    if from.is_dir() {
-        copy_folder(&from, &to).map_err(|e| io_failure(&to, e))?;
-    } else {
-        let file = to.join(format!("{name}.rv"));
-        fs::copy(&from, &file).map_err(|e| io_failure(&file, e))?;
-    }
-    let verb = if updating { "Updated" } else { "Added" };
+    fs::rename(&partial, &to).map_err(|e| io_failure(&to, e))?;
+    let verb = if exists { "Updated" } else { "Added" };
     println!("{verb} {name} in {}.\nUse it in a program with:  use {name}", to.display());
     Ok(ExitCode::SUCCESS)
 }
@@ -117,18 +133,24 @@ fn about(file: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Copy the files and folders inside `from` into `to`. Links are skipped,
+/// so a copy never leaves the package or goes round in a loop.
 fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
-        let path = entry?.path();
-        let name = path.file_name().unwrap_or_default();
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
         if name.to_string_lossy().starts_with('.') || name == "rove_packages" || name == "target" {
             continue;
         }
-        if path.is_dir() {
-            fs::create_dir_all(to.join(name))?;
-            copy_folder(&path, &to.join(name))?;
-        } else {
-            fs::copy(&path, to.join(name))?;
+        let kind = fs::symlink_metadata(&path)?.file_type();
+        if kind.is_symlink() {
+            eprintln!("Note: skipped {}, because it's a link.", path.display());
+        } else if kind.is_dir() {
+            fs::create_dir(to.join(&name))?;
+            copy_folder(&path, &to.join(&name))?;
+        } else if kind.is_file() {
+            fs::copy(&path, to.join(&name))?;
         }
     }
     Ok(())

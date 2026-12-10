@@ -73,10 +73,24 @@ pub fn translate(
 /// that use it, and the program itself last.
 pub fn translate_all(units: &[Unit]) -> String {
     // Each file's C names start with its own tag, so they never clash.
-    let tags: Vec<String> = units
-        .iter()
-        .map(|u| if u.module.is_empty() { String::new() } else { format!("{}__", c::ident(&u.module)) })
-        .collect();
+    // Two libraries in different folders can share a name, so a number is
+    // added when a tag is taken.
+    let mut tags: Vec<String> = Vec::new();
+    for u in units {
+        let tag = if u.module.is_empty() {
+            String::new()
+        } else {
+            let base = c::ident(&u.module);
+            let mut tag = format!("{base}__");
+            let mut n = 2;
+            while tags.contains(&tag) {
+                tag = format!("{base}{n}__");
+                n += 1;
+            }
+            tag
+        };
+        tags.push(tag);
+    }
     let mut parts = Vec::new();
     for (file_id, unit) in units.iter().enumerate() {
         let captures = captures::find(unit.program, unit.resolved);

@@ -29,7 +29,7 @@ const USAGE: &str = "Rove
   rove check FILE.rv           look for mistakes without running anything
   rove settings [NAME]         list the built-ins, or the settings of one, like: rove settings sort
   rove c FILE.rv               show the C code Rove turns a program into
-  rove add NAME or FOLDER      add a package to this project (rove add on its own lists them)
+  rove add NAME or FOLDER      add a package to this project (--update to replace it; rove add on its own lists them)
 
   rove FILE.rv                 the same as rove run FILE.rv
 ";

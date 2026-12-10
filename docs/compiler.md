@@ -87,6 +87,11 @@ in `catalog.rs` under `MODULES`) needs no file. Otherwise the loader finds
 that folder or any folder above, then inside the package's own folder (so a
 package's examples can use it), then in `$ROVE_PATH`.
 
+Libraries are told apart by their full path, so two folders can each have
+a `helper.rv`. A file next to a program with the name of a built-in library
+(`math.rv`) is an error rather than a silent choice. `use` lines go before
+any other code.
+
 Each library is read, checked and resolved on its own, after the libraries
 it uses; a circle of libraries is an error. The checker sees a library only
 through its interface (`checker::interface`): its top-level functions, with
