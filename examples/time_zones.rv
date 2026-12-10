@@ -1,0 +1,8 @@
+# A time zone is named by its distance from UTC, the same on every
+# computer and in every browser.
+use time
+
+let landing = -14182940    # 20 July 1969, 20:17 UTC
+for place in ["UTC", "Asia/Kolkata", "America/New_York", "Asia/Tokyo"]:
+    let d = time.date(landing) <zone: place>
+    print("{place}: {d["hour"]}:{d["minute"]} {d["zone"]} ({d["offset_minutes"]} minutes)")

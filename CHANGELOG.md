@@ -6,6 +6,12 @@ change the language.
 
 ## [Unreleased]
 
+### Changed
+- `time.date`'s `"zone"` now names the zone by its distance from UTC,
+  like `"UTC+05:30"` or `"UTC-04:00"` (`"UTC"` when there is none),
+  everywhere. It used to be a short name that depended on where the
+  program ran: `"IST"` natively but `"GMT+5:30"` in a browser.
+
 ### Fixed
 - A setting in a text slot now reaches the call it is written on when
   that call takes it: `"{round(x) <digits: 2>}"` rounds to 2 places

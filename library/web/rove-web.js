@@ -362,7 +362,6 @@
             hourCycle: "h23",
             year: "numeric", month: "numeric", day: "numeric",
             hour: "numeric", minute: "numeric", second: "numeric",
-            timeZoneName: "short",
           });
         } catch (e) {
           return null;
@@ -373,14 +372,17 @@
         for (const p of format.formatToParts(new Date(ms))) parts[p.type] = p.value;
         const y = Number(parts.year), mo = Number(parts.month), d = Number(parts.day);
         const h = Number(parts.hour) % 24, mi = Number(parts.minute), s = Number(parts.second);
-        const asUtc = Date.UTC(y, mo - 1, d, h, mi, s);
+        const offset = Math.round((Date.UTC(y, mo - 1, d, h, mi, s) - ms) / 60000);
+        const whole = Math.abs(offset);
+        const two = (n) => String(n).padStart(2, "0");
         return {
           year: y, month: mo, day: d, hour: h, minute: mi, second: s,
           weekday: weekdays[new Date(Date.UTC(y, mo - 1, d)).getUTCDay()],
           month_name: months[mo - 1],
           day_of_year: Math.round((Date.UTC(y, mo - 1, d) - Date.UTC(y, 0, 1)) / 86400000) + 1,
-          zone: zone === "UTC" ? "UTC" : parts.timeZoneName || zone,
-          offset_minutes: Math.round((asUtc - ms) / 60000),
+          // Named by its distance from UTC, as rove.c and rove.js do.
+          zone: offset === 0 ? "UTC" : `UTC${offset < 0 ? "-" : "+"}${two(Math.floor(whole / 60))}:${two(whole % 60)}`,
+          offset_minutes: offset,
         };
       },
       free(object) {

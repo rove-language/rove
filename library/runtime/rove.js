@@ -2589,6 +2589,15 @@ function rv_time_sleep(seconds, w) {
 const RV_WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const RV_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
+// The zone of a date, named by its distance from UTC: "UTC", "UTC+05:30",
+// "UTC-08:00", the same on every computer and in every browser.
+function rv_zone_text(offset_minutes) {
+    if (offset_minutes === 0) return "UTC";
+    const m = Math.abs(offset_minutes);
+    const two = (n) => String(n).padStart(2, "0");
+    return `UTC${offset_minutes < 0 ? "-" : "+"}${two(Math.floor(m / 60))}:${two(m % 60)}`;
+}
+
 function rv_time_date(seconds, zone, w) {
     if (!rv_is_number(seconds)) rv_stop(w, "like time.date(time.seconds())", `time.date needs a number of seconds since 1970, but got ${rv_brief(seconds)}.`);
     if (typeof zone !== "string") rv_stop(w, 'like <zone: "Asia/Kolkata">, "UTC" or "local"', `the zone setting needs text, but got ${rv_brief(zone)}.`);
@@ -2600,7 +2609,6 @@ function rv_time_date(seconds, zone, w) {
             hourCycle: "h23",
             year: "numeric", month: "numeric", day: "numeric",
             hour: "numeric", minute: "numeric", second: "numeric",
-            timeZoneName: "short",
         });
     } catch (e) {
         rv_stop(w, 'a name from the time zone database, like "Europe/London" or "Asia/Kolkata", or "UTC" or "local".', `I don't know a time zone called "${zone}".`);
@@ -2611,13 +2619,14 @@ function rv_time_date(seconds, zone, w) {
     const h = Number(parts.hour) % 24, mi = Number(parts.minute), s = Number(parts.second);
     const as_utc = Date.UTC(y, mo - 1, d, h, mi, s);
     const day_number = Math.round((Date.UTC(y, mo - 1, d) - Date.UTC(y, 0, 1)) / 86400000) + 1;
+    const offset = Math.round((as_utc - ms) / 60000);
     return rv_fields_dict({
         year: y, month: mo, day: d, hour: h, minute: mi, second: s,
         weekday: RV_WEEKDAYS[new Date(Date.UTC(y, mo - 1, d)).getUTCDay()],
         month_name: RV_MONTHS[mo - 1],
         day_of_year: day_number,
-        zone: zone === "UTC" ? "UTC" : parts.timeZoneName || zone,
-        offset_minutes: Math.round((as_utc - ms) / 60000),
+        zone: rv_zone_text(offset),
+        offset_minutes: offset,
     });
 }
 
