@@ -5,7 +5,7 @@ defaults; when you need more control, you change one setting on one thing,
 right where you use it, with a settings tag:
 
 ```
-let scores = [88, 42, 97, 65]
+var scores = [88, 42, 97, 65]
 sort(scores) <order: high_first, method: merge>
 print("Top score: {scores[0]}, average {average(scores) <digits: 1>}")
 ```

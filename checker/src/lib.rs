@@ -61,6 +61,14 @@ pub fn check_with(program: &Program, imports: &Imports) -> CheckResult<Checked> 
     Ok(checker.info)
 }
 
+/// Where the name at the bottom of `xs[0][1]` is written.
+fn root_span(expr: &Expr) -> Span {
+    match &expr.kind {
+        ExprKind::Index { target, .. } => root_span(target),
+        _ => expr.span,
+    }
+}
+
 /// `use` lines go before any other code, so a library's own top-level code
 /// never runs in the middle of the file.
 fn uses_come_first(statements: &[Stmt]) -> CheckResult<()> {
@@ -304,7 +312,10 @@ impl Checker {
                 self.use_lines.insert(module.text.clone(), module.span.line);
                 Ok(())
             }
-            StmtKind::Expr(expr) => self.expr(expr).map(|_| ()),
+            StmtKind::Expr(expr) => {
+                self.expr(expr)?;
+                self.sort_in_place(expr)
+            }
         }
     }
 
@@ -509,6 +520,10 @@ impl Checker {
                 Ok(())
             }
             ExprKind::Index { target: items, index } => {
+                if let Some(name) = self.locked(items) {
+                    return Err(error(format!("\"{name}\" was made with let, so its items can't change."), root_span(items))
+                        .with_fix(format!("if it needs to change, make it with var instead of let:\n    var {name} = ...")));
+                }
                 let items_ty = self.expr(items)?;
                 let index_ty = self.expr(index)?;
                 self.index_types(items_ty, index_ty, target.span)?;
@@ -523,6 +538,30 @@ impl Checker {
                 target.span,
             )),
         }
+    }
+
+    /// The name of the `let` that `expr` is, or is an item inside of, like
+    /// `xs` for `xs[0][1]`. A list made with let can't change.
+    fn locked(&self, expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Name(name) => {
+                let entry = self.scopes.find(name)?;
+                matches!(entry.made_with, MadeWith::Let).then(|| name.clone())
+            }
+            ExprKind::Index { target, .. } => self.locked(target),
+            _ => None,
+        }
+    }
+
+    /// `sort(xs)` on its own line sorts xs in place, which a let list can't
+    /// allow. (Used as a value, it gives back a sorted copy instead.)
+    fn sort_in_place(&self, expr: &Expr) -> CheckResult<()> {
+        let ExprKind::Call { args, .. } = &expr.kind else { return Ok(()) };
+        let is_sort = matches!(self.info.calls.get(&key(expr.span)), Some(Callee::Builtin(b)) if b.name == "sort");
+        let Some(name) = args.first().filter(|_| is_sort).and_then(|a| self.locked(a)) else { return Ok(()) };
+        Err(error(format!("\"{name}\" was made with let, so sort can't change it in place."), expr.span).with_fix(
+            format!("make it with var, or keep the sorted copy:\n    let sorted = sort({name})"),
+        ))
     }
 
     // ---- Expressions ----
@@ -798,6 +837,15 @@ impl Checker {
         // A method, like scores.add(5) or name.upper()
         if let ExprKind::Field { target, name } = &func.kind {
             let target_ty = self.expr(target)?;
+            if name.text == "add" && matches!(target_ty, Ty::List | Ty::Unknown) {
+                if let Some(locked) = self.locked(target) {
+                    return Err(error(
+                        format!("\"{locked}\" was made with let, so nothing can be added to it."),
+                        target.span,
+                    )
+                    .with_fix(format!("if it needs to change, make it with var instead of let:\n    var {locked} = ...")));
+                }
+            }
             if let Some((_, tag_span)) = tag {
                 return Err(error(format!(".{}() doesn't have any settings.", name.text), tag_span)
                     .with_fix("remove this tag."));

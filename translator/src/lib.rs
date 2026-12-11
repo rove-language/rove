@@ -445,8 +445,15 @@ impl<'a> Gen<'a> {
 
     fn statement_with(&mut self, stmt: &Stmt, out: &mut Code, early: &HashMap<DeclId, String>) {
         match &stmt.kind {
-            StmtKind::Let { name, value, .. } => {
-                let value = self.expr(value);
+            StmtKind::Let { name, value, can_change } => {
+                let shared = matches!(value.kind, ExprKind::Name(_) | ExprKind::Index { .. } | ExprKind::Field { .. });
+                let mut value = self.expr(value);
+                if !*can_change {
+                    // A list read from another name is copied, so that one
+                    // can still change; a new list is locked as it is.
+                    let lock = if shared { "rv_snapshot" } else { "rv_lock" };
+                    value.code = format!("{lock}({})", value.code);
+                }
                 let decl = key(name.span);
                 if self.scopes.len() == 1 && self.depth() == 0 {
                     let global = format!("g_{}{}", self.tag, c::ident(&name.text));

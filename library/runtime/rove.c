@@ -72,6 +72,7 @@ struct RvText {
 struct RvList {
     int64_t len, cap;
     RV *items;
+    bool locked; /* made with let: its items can't change */
 };
 
 /* Every function, written in Rove or built in, is called the same way.
@@ -1134,10 +1135,64 @@ static RV rv_index(RV items, RV index, RvWhere w) {
     return rv_nothing();
 }
 
+#define RV_LOCKED_FIX "if it needs to change, make it with var instead of let."
+
+/* `let` locks a list, and every list inside it, so its items stay the same. */
+static RV rv_lock(RV v) {
+    if (v.kind != RV_LIST || v.as.l->locked) return v;
+    v.as.l->locked = true;
+    for (int64_t i = 0; i < v.as.l->len; i++) rv_lock(v.as.l->items[i]);
+    return v;
+}
+
+/* `let snapshot = xs` takes a locked copy, so xs itself can still change.
+ * Lists inside are copied too, once each, even when a list holds itself. */
+typedef struct { RvList **from, **to; size_t cap, used; } RvCopies;
+
+static RV rv_snapshot_with(RV v, RvCopies *seen) {
+    if (v.kind != RV_LIST || v.as.l->locked) return v;
+    if (seen->used * 2 >= seen->cap) {
+        RvCopies bigger = {rv_alloc(sizeof(RvList *) * seen->cap * 2), rv_alloc(sizeof(RvList *) * seen->cap * 2),
+                           seen->cap * 2, 0};
+        for (size_t i = 0; i < seen->cap; i++)
+            if (seen->from[i]) {
+                size_t h = ((uintptr_t)seen->from[i] >> 4) & (bigger.cap - 1);
+                while (bigger.from[h]) h = (h + 1) & (bigger.cap - 1);
+                bigger.from[h] = seen->from[i];
+                bigger.to[h] = seen->to[i];
+                bigger.used++;
+            }
+        *seen = bigger;
+    }
+    size_t h = ((uintptr_t)v.as.l >> 4) & (seen->cap - 1);
+    while (seen->from[h]) {
+        if (seen->from[h] == v.as.l) {
+            v.as.l = seen->to[h];
+            return v;
+        }
+        h = (h + 1) & (seen->cap - 1);
+    }
+    RvList *old = v.as.l, *copy = rv_list_new(old->len);
+    seen->from[h] = old;
+    seen->to[h] = copy;
+    seen->used++;
+    copy->locked = true;
+    for (int64_t i = 0; i < old->len; i++) rv_list_push(copy, rv_snapshot_with(old->items[i], seen));
+    v.as.l = copy;
+    return v;
+}
+
+static RV rv_snapshot(RV v) {
+    if (v.kind != RV_LIST || v.as.l->locked) return v;
+    RvCopies seen = {rv_alloc(sizeof(RvList *) * 16), rv_alloc(sizeof(RvList *) * 16), 16, 0};
+    return rv_snapshot_with(v, &seen);
+}
+
 static void rv_set_index(RV items, RV index, RV value, RvWhere w) {
     if (items.kind == RV_TEXT)
         rv_stop(w, "build new text instead, with + or {}", "text can't be changed one letter at a time.");
     if (items.kind != RV_LIST) rv_position(items, index, w, 0);
+    if (items.as.l->locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so its items can't change.");
     items.as.l->items[rv_position(items, index, w, items.as.l->len)] = value;
 }
 
@@ -1153,6 +1208,7 @@ static RV rv_length(RV v, RvWhere w) {
 static RV rv_m_add(RV target, RV value, RvWhere w) {
     if (target.kind != RV_LIST)
         rv_stop(w, NULL, "%s doesn't have an action called \".add()\".", rv_type_name(target));
+    if (target.as.l->locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so nothing can be added to it.");
     rv_list_push(target.as.l, value);
     return rv_nothing();
 }
@@ -1359,38 +1415,145 @@ static void rv_quick_sort(RvPair *items, int64_t n, const RvSortHow *how, bool s
     }
 }
 
-/* Radix sort on whole-number keys, 8 bits at a time. Always stable. */
-static void rv_radix_sort(RvPair *items, int64_t n, const RvSortHow *how) {
-    for (int64_t i = 0; i < n; i++)
-        if (items[i].key.kind != RV_WHOLE)
-            rv_stop(how->where, "use method quick or merge for other values.",
-                    "radix sort only works on whole numbers, but the list has %s in it.", rv_brief(items[i].key));
+/* LSD radix sort on 64-bit keys that sort the same way as the values,
+ * 8 bits at a time. Stable. */
+static void rv_radix_u64(RvPair *items, uint64_t *keys, int64_t n, bool high_first) {
     RvPair *scratch = rv_alloc(sizeof(RvPair) * (size_t)(n ? n : 1));
+    uint64_t *kscratch = rv_alloc_atomic(sizeof(uint64_t) * (size_t)(n ? n : 1));
+    if (high_first)
+        for (int64_t i = 0; i < n; i++) keys[i] = ~keys[i];
     for (int shift = 0; shift < 64; shift += 8) {
         int64_t count[257] = {0};
-        for (int64_t i = 0; i < n; i++) {
-            uint64_t k = (uint64_t)items[i].key.as.i ^ (1ULL << 63);
-            if (how->high_first) k = ~k;
-            count[((k >> shift) & 0xFF) + 1]++;
-        }
+        for (int64_t i = 0; i < n; i++) count[((keys[i] >> shift) & 0xFF) + 1]++;
+        if (count[(keys[0] >> shift & 0xFF) + 1] == n) continue; /* every key has the same byte here */
         for (int b = 0; b < 256; b++) count[b + 1] += count[b];
         for (int64_t i = 0; i < n; i++) {
-            uint64_t k = (uint64_t)items[i].key.as.i ^ (1ULL << 63);
-            if (how->high_first) k = ~k;
-            scratch[count[(k >> shift) & 0xFF]++] = items[i];
+            int64_t at = count[(keys[i] >> shift) & 0xFF]++;
+            scratch[at] = items[i];
+            kscratch[at] = keys[i];
         }
         memcpy(items, scratch, sizeof(RvPair) * (size_t)n);
+        memcpy(keys, kscratch, sizeof(uint64_t) * (size_t)n);
     }
     rv_free(scratch);
+    rv_free(kscratch);
+}
+
+/* MSD radix sort on text, one byte at a time from `depth`. Bytes of UTF-8
+ * sort the same way as the letters they stand for. Stable. */
+static void rv_radix_text(RvPair *items, RvPair *scratch, int64_t n, int64_t depth, const RvSortHow *how) {
+    while (n > 1) {
+        if (n <= 32) {
+            rv_insertion_sort(items, n, how);
+            return;
+        }
+        /* Bucket 0 is "the text ends here", which comes first. */
+        int64_t count[258] = {0};
+        for (int64_t i = 0; i < n; i++) {
+            RvText *t = items[i].key.as.t;
+            int b = depth < t->len ? (unsigned char)t->data[depth] + 1 : 0;
+            if (how->high_first) b = 256 - b;
+            count[b + 1]++;
+        }
+        int64_t start[257];
+        start[0] = 0;
+        for (int b = 0; b < 256; b++) start[b + 1] = start[b] + count[b + 1];
+        int64_t at[257];
+        memcpy(at, start, sizeof at);
+        for (int64_t i = 0; i < n; i++) {
+            RvText *t = items[i].key.as.t;
+            int b = depth < t->len ? (unsigned char)t->data[depth] + 1 : 0;
+            if (how->high_first) b = 256 - b;
+            scratch[at[b]++] = items[i];
+        }
+        memcpy(items, scratch, sizeof(RvPair) * (size_t)n);
+        /* Texts that ended are all equal; sort each other bucket by the
+         * next byte. The biggest bucket loops instead of recursing. */
+        int ended = how->high_first ? 256 : 0;
+        int64_t big = -1, big_n = 0;
+        for (int b = 0; b <= 256; b++) {
+            int64_t m = count[b + 1];
+            if (b == ended || m < 2) continue;
+            if (m > big_n) {
+                if (big >= 0) rv_radix_text(items + start[big], scratch, big_n, depth + 1, how);
+                big = b;
+                big_n = m;
+            } else {
+                rv_radix_text(items + start[b], scratch, m, depth + 1, how);
+            }
+        }
+        if (big < 0) return;
+        items += start[big];
+        n = big_n;
+        depth++;
+    }
+}
+
+/* Radix sort: for numbers (whole and decimal) and for text. Always stable. */
+static void rv_radix_sort(RvPair *items, int64_t n, const RvSortHow *how) {
+    if (n < 2) return;
+    bool numbers = true, texts = true, wholes = true;
+    for (int64_t i = 0; i < n; i++) {
+        RV k = items[i].key;
+        if (!rv_is_number(k)) numbers = false;
+        if (k.kind != RV_WHOLE) wholes = false;
+        if (k.kind != RV_TEXT) texts = false;
+        if (!numbers && !texts) {
+            bool ok;
+            rv_order(items[0].key, k, &ok);
+            if (!ok)
+                rv_stop(how->where, NULL, "I can't sort this list, because it mixes kinds of values (like text and numbers).");
+            rv_stop(how->where, "use method merge or quick for other values.",
+                    "radix sort works on numbers and text, but the list has %s in it.", rv_brief(k));
+        }
+    }
+    if (texts) {
+        RvPair *scratch = rv_alloc(sizeof(RvPair) * (size_t)n);
+        rv_radix_text(items, scratch, n, 0, how);
+        rv_free(scratch);
+        return;
+    }
+    uint64_t *keys = rv_alloc_atomic(sizeof(uint64_t) * (size_t)n);
+    for (int64_t i = 0; i < n; i++) {
+        RV k = items[i].key;
+        if (wholes) {
+            keys[i] = (uint64_t)k.as.i ^ (1ULL << 63);
+            continue;
+        }
+        if (k.kind == RV_WHOLE && (k.as.i > (1LL << 53) || k.as.i < -(1LL << 53))) {
+            /* Too big to stand for exactly as a decimal: merge sort keeps
+             * the exact order. */
+            rv_free(keys);
+            RvPair *scratch = rv_alloc(sizeof(RvPair) * (size_t)n);
+            rv_merge_sort(items, scratch, n, how);
+            rv_free(scratch);
+            return;
+        }
+        double d = rv_as_double(k);
+        if (d == 0) d = 0; /* -0 and 0 are the same number */
+        uint64_t bits;
+        memcpy(&bits, &d, sizeof bits);
+        keys[i] = (bits >> 63) ? ~bits : bits ^ (1ULL << 63);
+    }
+    rv_radix_u64(items, keys, n, how->high_first);
+    rv_free(keys);
 }
 
 /* sort. method: 0 auto, 1 quick, 2 merge, 3 insertion, 4 radix.
- * stable: 0 yes, 1 no. Sorts the list in place and gives it back. */
+ * stable: 0 yes, 1 no. Sorts the list in place and gives it back; a let
+ * list is copied first, and the sorted copy given back. */
 static RV rv_sort(RV list, int high_first, int method, int stable, RV by, RvWhere w) {
     rv_need_list(list, "sort", w);
     if (by.kind != RV_NOTHING && by.kind != RV_FUNC)
         rv_stop(w, NULL, "the by setting needs a function, like <by: fn(x) = x * 2>.");
     RvList *l = list.as.l;
+    if (l->locked) {
+        /* A let list stays as it is: sort a copy and give that back. */
+        RvList *copy = rv_list_new(l->len);
+        for (int64_t i = 0; i < l->len; i++) rv_list_push(copy, l->items[i]);
+        l = copy;
+        list.as.l = copy;
+    }
     int64_t n = l->len;
     RvPair *pairs = rv_alloc(sizeof(RvPair) * (size_t)(n ? n : 1));
     for (int64_t i = 0; i < n; i++) {

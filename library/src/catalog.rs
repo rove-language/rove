@@ -185,7 +185,7 @@ pub static BUILTINS: &[Builtin] = &[
                 "method",
                 SettingKind::Choice(&["auto", "quick", "merge", "insertion", "radix"]),
                 "auto",
-                "which sorting method to use (radix only sorts whole numbers)",
+                "which sorting method to use (radix works on numbers and text)",
             ),
             setting(
                 "stable",

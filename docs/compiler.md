@@ -116,9 +116,17 @@ lines 1 to 49 run.
 
 ## Choices worth knowing
 
-- `let` fixes the name, not the contents: `let xs = [1]` then `xs.add(2)` is
-  fine, `xs = [2]` isn't.
-- `xs[-1]` is the last item, as in the toy interpreter.
+- `let` locks the list too: `let xs = [1]` then `xs.add(2)` or `xs[0] = 5`
+  is an error before running. The checker catches the direct cases; at run
+  time a locked list (`RvList.locked`, set by `rv_lock`, lists inside too)
+  stops any change made through another name. `let copy = xs` takes a
+  locked copy (`rv_snapshot`), so a `var` list stays changeable.
+- `sort(xs)` sorts in place and gives the list back. On a let list it gives
+  back a sorted copy and leaves the original alone; `sort(xs)` on its own
+  line, on a let list, is an error, because it would do nothing.
+- `xs[-1]` is the last item, `xs[-2]` the one before, and so on.
+- `sort` is stable unless you say `<stable: no>`. `<method: radix>` works on
+  whole numbers, decimals and text.
 - Memory is cleaned up automatically by a conservative garbage collector
   (the design's `memory: auto`). The `owned` and `manual` choices
   are still to come.
