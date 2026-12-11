@@ -31,10 +31,30 @@ use rove_reader::error::did_you_mean;
 use rove_reader::{RoveError, Span};
 
 pub use info::{
-    interface, key, Callee, Checked, FnInfo, Import, Imports, Key, Kind, ModuleInterface, SettingInfo,
+    interface, key, Callee, Checked, FieldInfo, FnInfo, Import, Imports, Key, Kind, ModuleInterface,
+    SettingInfo, TypeInfo,
 };
 use scope::{Entry, MadeWith, Scopes};
+pub use types::described;
 pub use types::Ty;
+
+/// The kinds a field can be declared with, besides a type's name.
+const FIELD_KINDS: [&str; 6] = ["number", "text", "bool", "list", "function", "any"];
+
+/// A type's name kept for as long as the checker runs, for `Ty::Record`.
+fn leak(name: &str) -> &'static str {
+    Box::leak(name.to_string().into_boxed_str())
+}
+
+/// The number a case's value stands for, like -5 for `-5`.
+fn number_value(e: &Expr) -> Option<f64> {
+    match &e.kind {
+        ExprKind::Whole(n) => Some(*n as f64),
+        ExprKind::Decimal(d) => Some(*d),
+        ExprKind::Unary { op: UnaryOp::Negative, operand } => number_value(operand).map(|v| -v),
+        _ => None,
+    }
+}
 
 pub type CheckResult<T> = Result<T, RoveError>;
 
@@ -64,7 +84,7 @@ pub fn check_with(program: &Program, imports: &Imports) -> CheckResult<Checked> 
 /// Where the name at the bottom of `xs[0][1]` is written.
 fn root_span(expr: &Expr) -> Span {
     match &expr.kind {
-        ExprKind::Index { target, .. } => root_span(target),
+        ExprKind::Index { target, .. } | ExprKind::Field { target, .. } => root_span(target),
         _ => expr.span,
     }
 }
@@ -179,6 +199,19 @@ impl Checker {
         // Functions can be called above where they're written, so define
         // them all first. Their bodies are checked at the end of the block,
         // when every name the block makes is known.
+        for stmt in statements {
+            if let StmtKind::Type(decl) = &stmt.kind {
+                if self.in_function || self.scopes.depth() > 1 {
+                    return Err(error(
+                        "type goes at the top level of the file, not inside a block.",
+                        stmt.span,
+                    ));
+                }
+                let k = key(decl.name.span);
+                self.define(&decl.name, Entry::type_of(k))?;
+                self.info.types.insert(k, TypeInfo::new(decl));
+            }
+        }
         let mut functions = Vec::new();
         for stmt in statements {
             if let StmtKind::Function(function) = &stmt.kind {
@@ -292,6 +325,7 @@ impl Checker {
                 result
             }
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms),
+            StmtKind::Type(decl) => self.type_statement(decl),
             StmtKind::Function(_) => Ok(()), // checked at the end of its block
             StmtKind::Return { value } => {
                 if !self.in_function {
@@ -364,7 +398,13 @@ impl Checker {
                 .map(|f| f.name.to_string())
                 .chain(m.constants.iter().map(|c| c.0.to_string()))
                 .collect(),
-            Import::Rove(i) => i.functions.keys().cloned().chain(i.values.iter().cloned()).collect(),
+            Import::Rove(i) => i
+                .functions
+                .keys()
+                .cloned()
+                .chain(i.values.iter().cloned())
+                .chain(i.types.keys().cloned())
+                .collect(),
         }
     }
 
@@ -421,7 +461,15 @@ impl Checker {
                 }
             }
             Import::Rove(i) => {
-                if i.functions.contains_key(&name.text) {
+                if i.types.contains_key(&name.text) {
+                    Err(error(
+                        format!(
+                            "{module}.{0} is a type. To make one, call it, like {module}.{0}(...).",
+                            name.text
+                        ),
+                        name.span,
+                    ))
+                } else if i.functions.contains_key(&name.text) {
                     Ok(Ty::Function)
                 } else if i.values.contains(&name.text) {
                     Ok(Ty::Unknown)
@@ -504,12 +552,25 @@ impl Checker {
                 )
                 .with_fix("move this case above it, or remove it."));
             }
-            self.pattern_fits(pattern, subject_ty)?;
+            self.check_pattern(pattern, subject_ty)?;
             let names = pattern.names();
             for (i, name) in names.iter().enumerate() {
                 if names[..i].iter().any(|n| n.text == name.text) {
                     return Err(error(format!("{} is used twice in this case.", name.text), name.span)
                         .with_fix("give each part its own name, or use _ for a part you don't need."));
+                }
+            }
+            if let (PatternKind::Bind(name), None) = (&pattern.kind, &arm.guard) {
+                if self.scopes.find(&name.text).is_some() {
+                    return Err(error(
+                        format!(
+                            "\"{0}\" already means something here, but a name on its own as a case fits everything \
+                             and makes a new {0}.",
+                            name.text
+                        ),
+                        name.span,
+                    )
+                    .with_fix(format!("to compare with it, write:  n if n == {} => ...", name.text)));
                 }
             }
             for value in literal_values(pattern) {
@@ -524,6 +585,10 @@ impl Checker {
                 }
             }
             if arm.guard.is_none() && matches!(pattern.kind, PatternKind::Anything | PatternKind::Bind(_)) {
+                catch_all = Some(pattern.span.line);
+            }
+            // true and false together cover every true/false value.
+            if subject_ty == Ty::Bool && ["true", "false"].iter().all(|b| seen.iter().any(|(v, _)| v == b)) {
                 catch_all = Some(pattern.span.line);
             }
             self.scopes.push();
@@ -542,8 +607,9 @@ impl Checker {
         Ok(())
     }
 
-    /// A case that can never fit the value being matched is a mistake.
-    fn pattern_fits(&self, pattern: &Pattern, subject: Ty) -> CheckResult<()> {
+    /// A case that can never fit the value being matched is a mistake, and
+    /// so is one that names a type or field that doesn't exist.
+    fn check_pattern(&mut self, pattern: &Pattern, subject: Ty) -> CheckResult<()> {
         let kind_of = |e: &Expr| match &e.kind {
             ExprKind::Whole(_) | ExprKind::Decimal(_) | ExprKind::Unary { .. } => Ty::Number,
             ExprKind::Text(_) => Ty::Text,
@@ -552,11 +618,53 @@ impl Checker {
         };
         let ty = match &pattern.kind {
             PatternKind::Value(value) => kind_of(value),
-            PatternKind::Range(..) => Ty::Number,
-            PatternKind::List { .. } => Ty::List,
+            PatternKind::Range(low, high) => {
+                if kind_of(low) != Ty::Number || kind_of(high) != Ty::Number {
+                    return Err(error(
+                        "a range in a case only works with numbers, like 1...5.",
+                        pattern.span,
+                    ));
+                }
+                if let (Some(a), Some(b)) = (number_value(low), number_value(high)) {
+                    if a > b {
+                        return Err(error(
+                            "a range in a case goes from the low number to the high one, so this one fits nothing.",
+                            pattern.span,
+                        )
+                        .with_fix(format!(
+                            "write it low to high:  {}...{}",
+                            rove_reader::show::show_expr(high),
+                            rove_reader::show::show_expr(low)
+                        )));
+                    }
+                }
+                Ty::Number
+            }
+            PatternKind::List { items, .. } => {
+                for item in items {
+                    self.check_pattern(item, Ty::Unknown)?;
+                }
+                Ty::List
+            }
+            PatternKind::Record { module, type_name, fields } => {
+                let callee = self.type_named(module.as_ref(), type_name)?;
+                let info = self.info.type_info(&callee).cloned().expect("type_named records it");
+                self.info.patterns.insert(key(pattern.span), callee.clone());
+                for (field, inner) in fields {
+                    let Some(declared) = info.field(&field.text) else {
+                        return Err(self.no_such_field(&info, field));
+                    };
+                    let field_ty = self.kind_ty(declared.kind.as_deref());
+                    self.check_pattern(inner, field_ty)?;
+                }
+                match callee {
+                    Callee::Type(k) => Ty::Record(k, leak(&info.name)),
+                    _ => return Ok(()),
+                }
+            }
             PatternKind::Either(options) => {
                 for option in options {
-                    self.pattern_fits(option, subject)?;
+                    self.check_pattern(option, subject)?;
                 }
                 return Ok(());
             }
@@ -569,6 +677,186 @@ impl Checker {
             format!("this case can never fit: the value being matched is {}, but this is {}.", subject, ty),
             pattern.span,
         ))
+    }
+
+    // ---- Types ----
+
+    /// The type called `name` (or `module.name`).
+    fn type_named(&mut self, module: Option<&Name>, name: &Name) -> CheckResult<Callee> {
+        if let Some(module) = module {
+            if !self.is_module(&module.text) {
+                return Err(error(
+                    format!("there's no library called \"{}\" here.", module.text),
+                    module.span,
+                )
+                .with_fix(format!("bring it in at the top of the file:  use {}", module.text)));
+            }
+            if let Import::Rove(i) = &self.imports[&module.text] {
+                if let Some(info) = i.types.get(&name.text) {
+                    let unit = i.unit;
+                    self.info.imported_types.insert((unit, name.text.clone()), info.clone());
+                    return Ok(Callee::ModuleType { unit, name: name.text.clone() });
+                }
+            }
+            return Err(self.not_in_module(&module.text, name));
+        }
+        if let Some(Entry { type_key: Some(k), .. }) = self.scopes.find(&name.text) {
+            return Ok(Callee::Type(k));
+        }
+        let names = self.scopes.type_names();
+        let err = error(format!("I don't know a type called \"{}\".", name.text), name.span);
+        Err(match did_you_mean(&name.text, names.iter().map(String::as_str)) {
+            Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+            None => {
+                err.with_fix(format!("make it first, like:\n    type {}:\n        name: text", name.text))
+            }
+        })
+    }
+
+    /// Does any type this file can see have a field called `name`?
+    fn any_type_has_field(&self, name: &str) -> bool {
+        self.info.types.values().any(|t| t.field(name).is_some())
+            || self.imports.values().any(|i| match i {
+                Import::Rove(m) => m.types.values().any(|t| t.field(name).is_some()),
+                Import::Builtin(_) => false,
+            })
+    }
+
+    fn no_such_field(&self, info: &TypeInfo, field: &Name) -> RoveError {
+        let names: Vec<&str> = info.fields.iter().map(|f| f.name.as_str()).collect();
+        let err = error(format!("{} doesn't have a field called \"{}\".", info.name, field.text), field.span);
+        match did_you_mean(&field.text, names.iter().copied()) {
+            Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+            None => err.with_fix(format!("the fields of {} are: {}", info.name, names.join(", "))),
+        }
+    }
+
+    /// The type a field of this kind holds, as far as the checker knows.
+    fn kind_ty(&self, kind: Option<&str>) -> Ty {
+        match kind {
+            Some("number") => Ty::Number,
+            Some("text") => Ty::Text,
+            Some("bool") => Ty::Bool,
+            Some("list") => Ty::List,
+            Some("function") => Ty::Function,
+            Some(name) => match self.scopes.find(name) {
+                Some(Entry { type_key: Some(k), .. }) => Ty::Record(k, leak(name)),
+                _ => Ty::Unknown,
+            },
+            None => Ty::Unknown,
+        }
+    }
+
+    /// The fields of a `type` line: their kinds must exist, and defaults
+    /// are checked like any value.
+    fn type_statement(&mut self, decl: &TypeDecl) -> CheckResult<()> {
+        for field in &decl.fields {
+            if let Some(kind) = &field.kind {
+                let known = FIELD_KINDS.contains(&kind.text.as_str())
+                    || matches!(self.scopes.find(&kind.text), Some(Entry { type_key: Some(_), .. }));
+                if !known {
+                    let mut options: Vec<String> = FIELD_KINDS.iter().map(|k| k.to_string()).collect();
+                    options.extend(self.scopes.type_names());
+                    let err = error(format!("I don't know the kind \"{}\".", kind.text), kind.span);
+                    return Err(match did_you_mean(&kind.text, options.iter().map(String::as_str)) {
+                        Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+                        None => {
+                            err.with_fix(format!("a field can hold: {}, or a type", FIELD_KINDS.join(", ")))
+                        }
+                    });
+                }
+            }
+            if let Some(default) = &field.default {
+                let ty = self.expr(default)?;
+                let want = self.kind_ty(field.kind.as_ref().map(|k| k.text.as_str()));
+                if ty.is_known() && want.is_known() && ty != want {
+                    return Err(error(
+                        format!("{} should be {want}, but its default is {ty}.", field.name.text),
+                        default.span,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `Player(name: "Zed")`: every field is given or has a default, no
+    /// field is given twice, and values are the right kind when that's sure.
+    fn construct(
+        &mut self,
+        call: &Expr,
+        callee: Callee,
+        name_span: Span,
+        args: &[Expr],
+        arg_types: &[Ty],
+        tag: Option<(&[Setting], Span)>,
+    ) -> CheckResult<Ty> {
+        let info = self.info.type_info(&callee).cloned().expect("known type");
+        if let Some((_, tag_span)) = tag {
+            return Err(error(
+                format!("making {} doesn't have any settings.", described(&info.name)),
+                tag_span,
+            )
+            .with_fix("remove this tag."));
+        }
+        let mut given: Vec<Option<Span>> = vec![None; info.fields.len()];
+        for (i, arg) in args.iter().enumerate() {
+            let (index, span) = match &arg.kind {
+                ExprKind::Named { name, .. } => match info.fields.iter().position(|f| f.name == name.text) {
+                    Some(index) => (index, name.span),
+                    None => return Err(self.no_such_field(&info, name)),
+                },
+                _ => {
+                    if i >= info.fields.len() {
+                        return Err(error(
+                            format!(
+                                "{} has {} field(s), but got {} values.",
+                                info.name,
+                                info.fields.len(),
+                                args.len()
+                            ),
+                            arg.span,
+                        ));
+                    }
+                    (i, arg.span)
+                }
+            };
+            if given[index].is_some() {
+                return Err(error(format!("{} is given twice.", info.fields[index].name), span));
+            }
+            given[index] = Some(span);
+            let want = self.kind_ty(info.fields[index].kind.as_deref());
+            let ty = arg_types[i];
+            if ty.is_known() && want.is_known() && ty != want {
+                return Err(error(
+                    format!(
+                        "{}'s {} should be {want}, but this is {ty}.",
+                        info.name, info.fields[index].name
+                    ),
+                    span,
+                ));
+            }
+        }
+        let missing: Vec<&str> = info
+            .fields
+            .iter()
+            .zip(&given)
+            .filter(|(f, g)| g.is_none() && !f.has_default)
+            .map(|(f, _)| f.name.as_str())
+            .collect();
+        if !missing.is_empty() {
+            let example: Vec<String> = missing.iter().map(|m| format!("{m}: ...")).collect();
+            return Err(error(
+                format!("making {} needs {}.", described(&info.name), missing.join(" and ")),
+                name_span,
+            )
+            .with_fix(format!("like this: {}({})", info.name, example.join(", "))));
+        }
+        self.info.calls.insert(key(call.span), callee.clone());
+        Ok(match callee {
+            Callee::Type(k) => Ty::Record(k, leak(&info.name)),
+            _ => Ty::Unknown,
+        })
     }
 
     /// Parameters can change, and a default can use the ones before it.
@@ -621,6 +909,9 @@ impl Checker {
                             target.span,
                         ))
                     }
+                    MadeWith::Type => {
+                        return Err(error(format!("\"{name}\" is a type, so it can't change."), target.span))
+                    }
                     MadeWith::Settings => {
                         return Err(error("settings can't be changed inside the function.", target.span)
                             .with_fix(
@@ -652,8 +943,34 @@ impl Checker {
                 }
                 Ok(())
             }
+            ExprKind::Field { target: record, name } => {
+                if let ExprKind::Name(module) = &record.kind {
+                    if self.is_module(module) {
+                        return Err(error(
+                            format!("{module}.{} belongs to the {module} library, so it can't be changed here.", name.text),
+                            target.span,
+                        ));
+                    }
+                }
+                if let Some(locked) = self.locked(record) {
+                    return Err(error(
+                        format!("\"{locked}\" was made with let, so its fields can't change."),
+                        root_span(record),
+                    )
+                    .with_fix(format!(
+                        "if it needs to change, make it with var instead of let:\n    var {locked} = ..."
+                    )));
+                }
+                let field_ty = self.field(record, name)?;
+                if let Some(binary) = op_of(op) {
+                    self.binary_types(binary, field_ty, value_ty, target.span, value)?;
+                } else if field_ty.is_known() && value_ty.is_known() && field_ty != value_ty {
+                    return Err(error(format!("{} should be {field_ty}, but this is {value_ty}.", name.text), value.span));
+                }
+                Ok(())
+            }
             _ => Err(error(
-                "I can only store a value in a name or a list position, like x = 1 or items[0] = 1.",
+                "I can only store a value in a name, a list position or a field, like x = 1, items[0] = 1 or p.score = 1.",
                 target.span,
             )),
         }
@@ -668,6 +985,9 @@ impl Checker {
                 matches!(entry.made_with, MadeWith::Let).then(|| name.clone())
             }
             ExprKind::Index { target, .. } => self.locked(target),
+            ExprKind::Field { target, .. } if !matches!(&target.kind, ExprKind::Name(m) if self.is_module(m)) => {
+                self.locked(target)
+            }
             _ => None,
         }
     }
@@ -769,6 +1089,12 @@ impl Checker {
                 }
             }
             ExprKind::Field { target, name } => self.field(target, name)?,
+            ExprKind::Named { name, .. } => {
+                return Err(error(
+                    format!("only a type's fields can be given by name, like Player({}: ...).", name.text),
+                    name.span,
+                ))
+            }
             ExprKind::Lambda { params, body } => {
                 let saved = (self.in_function, self.loop_depth);
                 self.in_function = true;
@@ -794,6 +1120,12 @@ impl Checker {
             if entry.made_with == MadeWith::Settings {
                 return Err(error(
                     "settings holds this function's settings. Use one of them, like settings.style.",
+                    span,
+                ));
+            }
+            if entry.made_with == MadeWith::Type {
+                return Err(error(
+                    format!("{name} is a type. To make one, call it, like {name}(...)."),
                     span,
                 ));
             }
@@ -844,8 +1176,20 @@ impl Checker {
             }
         }
         let ty = self.expr(target)?;
+        if let Ty::Record(k, _) = ty {
+            let info = self.info.types[&k].clone();
+            return match info.field(&name.text) {
+                Some(field) => Ok(self.kind_ty(field.kind.as_deref())),
+                None => Err(self.no_such_field(&info, name)),
+            };
+        }
         if name.text == "length" && matches!(ty, Ty::List | Ty::Text | Ty::Unknown) {
             return Ok(Ty::Number);
+        }
+        // Any value the checker can't pin down might be made from a type
+        // with this field.
+        if ty == Ty::Unknown && self.any_type_has_field(&name.text) {
+            return Ok(Ty::Unknown);
         }
         let mut err = error(format!("{ty} doesn't have anything called \".{}\".", name.text), name.span);
         if ["len", "size", "count"].contains(&name.text.as_str()) {
@@ -938,7 +1282,45 @@ impl Checker {
     ) -> CheckResult<Ty> {
         let mut arg_types = Vec::with_capacity(args.len());
         for arg in args {
-            arg_types.push(self.expr(arg)?);
+            arg_types.push(match &arg.kind {
+                ExprKind::Named { value, .. } => self.expr(value)?,
+                _ => self.expr(arg)?,
+            });
+        }
+
+        // Making a value of a type, like Player(name: "Zed") or geo.Point(1, 2)
+        let type_call = match &func.kind {
+            ExprKind::Name(name) => match self.scopes.find(name) {
+                Some(Entry { type_key: Some(k), .. }) => Some(Callee::Type(k)),
+                _ => None,
+            },
+            ExprKind::Field { target, name } => match &target.kind {
+                ExprKind::Name(module)
+                    if self.is_module(module)
+                        && matches!(&self.imports[module], Import::Rove(i) if i.types.contains_key(&name.text)) =>
+                {
+                    Some(self.type_named(Some(&Name { text: module.clone(), span: target.span }), name)?)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(callee) = type_call {
+            let name_span = match &func.kind {
+                ExprKind::Field { name, .. } => name.span,
+                _ => func.span,
+            };
+            return self.construct(call, callee, name_span, args, &arg_types, tag);
+        }
+        if let Some(named) = args.iter().find_map(|a| match &a.kind {
+            ExprKind::Named { name, .. } => Some(name),
+            _ => None,
+        }) {
+            return Err(error(
+                format!("only a type's fields can be given by name, but this isn't making a type, so {} can't be named.", named.text),
+                named.span,
+            )
+            .with_fix("give the values in order, without names."));
         }
 
         // A function from a library, like math.sqrt(2) or robot.follow(path)
@@ -1039,6 +1421,7 @@ impl Checker {
     ) -> CheckResult<Ty> {
         self.info.calls.insert(key(call.span), callee.clone());
         let returns = match &callee {
+            Callee::Type(_) | Callee::ModuleType { .. } => unreachable!("types are made in construct"),
             Callee::Builtin(b) => {
                 let max = b.max_args().unwrap_or(usize::MAX);
                 if args.len() < b.required_args() || args.len() > max {

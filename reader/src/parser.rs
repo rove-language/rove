@@ -148,6 +148,7 @@ impl Parser {
                 "for" => return self.for_statement(),
                 "while" => return self.while_statement(),
                 "match" => return self.match_statement(),
+                "type" => return self.type_statement(),
                 "using" => return self.using_statement(),
                 "use" => {
                     self.advance();
@@ -186,9 +187,9 @@ impl Parser {
         };
         if let Some(op) = assign {
             let op_token = self.advance();
-            if !matches!(expr.kind, ExprKind::Name(_) | ExprKind::Index { .. }) {
+            if !matches!(expr.kind, ExprKind::Name(_) | ExprKind::Index { .. } | ExprKind::Field { .. }) {
                 return Err(RoveError::new(
-                    "I can only store a value in a variable or a list item.",
+                    "I can only store a value in a variable, a list item or a field.",
                     op_token.span,
                 ));
             }
@@ -326,6 +327,52 @@ impl Parser {
         Ok(Stmt { kind: StmtKind::While { condition, body }, span: keyword.span })
     }
 
+    /// `type Player:` then one field per line: `name`, `name: kind`,
+    /// `name = default` or `name: kind = default`.
+    fn type_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let name = self.expect_name("after type, like: type Player:")?;
+        if !name.text.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Err(RoveError::new(
+                format!("a type's name starts with a capital letter, like {}.", capitalized(&name.text)),
+                name.span,
+            ));
+        }
+        self.expect_sym(":", "at the end of the type line")?;
+        if !matches!(self.peek().kind, TokenKind::Newline) {
+            return Err(self.error_here("a type's fields go on the lines under it, indented."));
+        }
+        self.advance();
+        if !matches!(self.peek().kind, TokenKind::Indent) {
+            return Err(self
+                .error_here("I expected fields under this type, like:  name: text")
+                .with_fix("indent each field by 4 spaces."));
+        }
+        self.advance();
+        let mut fields: Vec<FieldDecl> = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::End) {
+            let field = self.expect_name("for a field, like:  name: text")?;
+            if fields.iter().any(|f| f.name.text == field.text) {
+                return Err(RoveError::new(
+                    format!("the field \"{}\" is listed twice.", field.text),
+                    field.span,
+                ));
+            }
+            let kind = if self.take_sym(":").is_some() {
+                Some(self.expect_name("for the kind of value, like: number")?)
+            } else {
+                None
+            };
+            let default = if self.take_sym("=").is_some() { Some(self.expression()?) } else { None };
+            self.end_of_statement()?;
+            fields.push(FieldDecl { name: field, kind, default });
+        }
+        if matches!(self.peek().kind, TokenKind::Dedent) {
+            self.advance();
+        }
+        Ok(Stmt { kind: StmtKind::Type(TypeDecl { name, fields }), span: keyword.span })
+    }
+
     /// `match value:` then one case per line: `pattern => what to do`, or
     /// `pattern =>` with the code indented under it.
     fn match_statement(&mut self) -> ParseResult<Stmt> {
@@ -418,8 +465,37 @@ impl Parser {
                 Ok(Pattern { kind: PatternKind::Anything, span })
             }
             TokenKind::Name(_)
-                if !self.peek_ahead(1).is_symbol("(") && !self.peek_ahead(1).is_symbol(".") =>
+                if self.peek_ahead(1).is_symbol("(")
+                    || (self.peek_ahead(1).is_symbol(".") && self.peek_ahead(3).is_symbol("(")) =>
             {
+                let first = self.expect_name("")?;
+                let (module, type_name) = if self.take_sym(".").is_some() {
+                    (Some(first), self.expect_name("")?)
+                } else {
+                    (None, first)
+                };
+                self.advance(); // (
+                let mut fields: Vec<(Name, Pattern)> = Vec::new();
+                while !self.is_sym(")") {
+                    let field = self.expect_name("for a field, like: Player(name: n)")?;
+                    let pattern = if self.take_sym(":").is_some() {
+                        self.pattern()?
+                    } else {
+                        // `Player(name)` is short for `Player(name: name)`.
+                        Pattern { kind: PatternKind::Bind(field.clone()), span: field.span }
+                    };
+                    if fields.iter().any(|(f, _)| f.text == field.text) {
+                        return Err(RoveError::new(format!("{} is listed twice.", field.text), field.span));
+                    }
+                    fields.push((field, pattern));
+                    if self.take_sym(",").is_none() {
+                        break;
+                    }
+                }
+                self.expect_sym(")", "to close the type's fields")?;
+                Ok(Pattern { kind: PatternKind::Record { module, type_name, fields }, span })
+            }
+            TokenKind::Name(_) if !self.peek_ahead(1).is_symbol(".") => {
                 let name = self.expect_name("")?;
                 Ok(Pattern { kind: PatternKind::Bind(name), span })
             }
@@ -759,7 +835,7 @@ impl Parser {
                 let settings = self.settings_tag()?;
                 node = Expr { kind: ExprKind::Tagged { expr: Box::new(node), settings }, span: tag_span };
             } else if self.is_sym("(") {
-                let args = self.comma_list(")", "to close the call")?;
+                let args = self.call_args()?;
                 node = Expr { kind: ExprKind::Call { func: Box::new(node), args }, span };
             } else if let Some(bracket) = self.take_sym("[") {
                 let index = self.outside_tag(|p| p.expression())?;
@@ -776,6 +852,45 @@ impl Parser {
                 return Ok(node);
             }
         }
+    }
+
+    /// The values in a call's brackets. Each can be given a name, like
+    /// `Player(name: "Zed")`.
+    fn call_args(&mut self) -> ParseResult<Vec<Expr>> {
+        self.advance(); // (
+        self.outside_tag(|p| {
+            let mut items: Vec<Expr> = Vec::new();
+            while !p.is_sym(")") {
+                if p.peek().is_name() && p.peek_ahead(1).is_symbol(":") {
+                    let name = p.expect_name("")?;
+                    p.advance(); // :
+                    if items
+                        .iter()
+                        .any(|e| matches!(&e.kind, ExprKind::Named { name: n, .. } if n.text == name.text))
+                    {
+                        return Err(RoveError::new(format!("{} is given twice.", name.text), name.span));
+                    }
+                    let value = p.expression()?;
+                    let span = name.span;
+                    items.push(Expr { kind: ExprKind::Named { name, value: Box::new(value) }, span });
+                } else {
+                    let value = p.expression()?;
+                    if items.iter().any(|e| matches!(e.kind, ExprKind::Named { .. })) {
+                        return Err(RoveError::new(
+                            "a value without a name can't come after one with a name.",
+                            value.span,
+                        )
+                        .with_fix("put the values without names first, or give this one its name too."));
+                    }
+                    items.push(value);
+                }
+                if p.take_sym(",").is_none() {
+                    break;
+                }
+            }
+            p.expect_sym(")", "to close the call")?;
+            Ok(items)
+        })
     }
 
     /// Items between brackets, separated by commas. A trailing comma is fine.
@@ -942,3 +1057,11 @@ fn put_first_argument(target: &mut Expr, value: Expr) -> Result<(), Expr> {
 
 #[cfg(test)]
 mod tests;
+
+fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}

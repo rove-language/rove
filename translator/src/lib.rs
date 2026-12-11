@@ -25,7 +25,7 @@ mod captures;
 
 use std::collections::HashMap;
 
-use rove_checker::{key, Callee, Checked, Key};
+use rove_checker::{key, Callee, Checked, Key, TypeInfo};
 use rove_library::{SettingKind, SettingSpec, FORMAT_SETTINGS, RUNTIME_C};
 use rove_reader::ast::*;
 use rove_reader::Span;
@@ -120,6 +120,8 @@ pub fn translate_all(units: &[Unit]) -> String {
             builtin_values: Vec::new(),
             prototypes: Vec::new(),
             functions: Vec::new(),
+            type_forward: Vec::new(),
+            type_defs: Vec::new(),
             scopes: Vec::new(),
             bindings: HashMap::new(),
             contexts: vec![Context { captures: Vec::new() }],
@@ -199,6 +201,9 @@ struct Gen<'a> {
     builtin_values: Vec<(String, String)>,
     prototypes: Vec<String>,
     functions: Vec<String>,
+    /// The C for each `type`: forward declarations, then definitions.
+    type_forward: Vec<String>,
+    type_defs: Vec<String>,
     scopes: Vec<HashMap<String, DeclId>>,
     bindings: HashMap<DeclId, Binding>,
     contexts: Vec<Context>,
@@ -374,7 +379,56 @@ impl<'a> Gen<'a> {
             let id = c::ident(&function.name.text);
             self.function(function, format!("fn_{}{id}", self.tag));
         }
+        for stmt in statements {
+            if let StmtKind::Type(decl) = &stmt.kind {
+                self.type_decl(decl);
+            }
+        }
         self.scopes.pop();
+    }
+
+    /// A `type`: its description for the runtime, and the function that
+    /// fills in defaults for fields that weren't given.
+    fn type_decl(&mut self, decl: &TypeDecl) {
+        let id = format!("{}{}", self.tag, c::ident(&decl.name.text));
+        let n = decl.fields.len();
+        self.type_forward.push(format!("static RvType T_{id};"));
+        let names: Vec<String> = decl.fields.iter().map(|f| c::string(&f.name.text)).collect();
+        let kinds: Vec<String> = decl
+            .fields
+            .iter()
+            .map(|f| match f.kind.as_ref().map(|k| k.text.as_str()) {
+                Some("number") => "{RVK_NUMBER, NULL}".to_string(),
+                Some("text") => "{RVK_TEXT, NULL}".to_string(),
+                Some("bool") => "{RVK_BOOL, NULL}".to_string(),
+                Some("list") => "{RVK_LIST, NULL}".to_string(),
+                Some("function") => "{RVK_FUNCTION, NULL}".to_string(),
+                Some("any") | None => "{RVK_ANY, NULL}".to_string(),
+                Some(other) => format!("{{RVK_TYPE, &T_{}{}}}", self.tag, c::ident(other)),
+            })
+            .collect();
+        let described = rove_checker::described(&decl.name.text);
+        self.type_defs.push(format!(
+            "static const char *const TF_{id}[] = {{{}}};\nstatic const RvFieldKind TK_{id}[] = {{{}}};\n\
+             static RvType T_{id} = {{{}, {}, {n}, TF_{id}, TK_{id}}};",
+            if n == 0 { "NULL".into() } else { names.join(", ") },
+            if n == 0 { "{RVK_ANY, NULL}".into() } else { kinds.join(", ") },
+            c::string(&decl.name.text),
+            c::string(&described),
+        ));
+        let mut body = Code { indent: 1, ..Code::default() };
+        body.line(format!("RV f[{}];", n.max(1)));
+        for (i, field) in decl.fields.iter().enumerate() {
+            let default = match &field.default {
+                Some(default) => self.expr(default).code,
+                None => "rv_nothing()".into(),
+            };
+            body.line(format!("f[{i}] = argv[{i}].kind == RV_UNSET ? {default} : argv[{i}];"));
+        }
+        body.line(format!("return rv_record_new(&T_{id}, f, w);"));
+        let signature = format!("static RV make_{id}(RV *argv, RvWhere w)");
+        self.prototypes.push(format!("{signature};"));
+        self.functions.push(format!("/* type {} */\n{signature} {{\n{}}}\n", decl.name.text, body.text));
     }
 
     /// A block in a new scope. `setup` declares names first (a loop's variable).
@@ -499,6 +553,7 @@ impl<'a> Gen<'a> {
             }
             StmtKind::For { name, items, body } => self.for_loop(name, items, body, out),
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, stmt.span, out),
+            StmtKind::Type(_) => {}     // described once, at the top of the file
             StmtKind::Function(_) => {} // made at the top of its block
             StmtKind::Return { value } => {
                 let value = match value {
@@ -563,7 +618,18 @@ impl<'a> Gen<'a> {
                 ));
                 out.close("}");
             }
-            _ => unreachable!("the checker only allows names and positions on the left of ="),
+            ExprKind::Field { target: record, name } => {
+                out.open("{");
+                out.line(format!("RV _v = {};", value.code));
+                let record = self.expr(record);
+                out.line(format!("RV _rec = {};", record.code));
+                let field = c::string(&name.text);
+                let w = self.rw(name.span);
+                let current = format!("rv_get_field(_rec, {field}, {w})");
+                out.line(format!("rv_set_field(_rec, {field}, {}, {w});", combine(&current, "_v")));
+                out.close("}");
+            }
+            _ => unreachable!("the checker only allows names, positions and fields on the left of ="),
         }
     }
 
@@ -641,11 +707,32 @@ impl<'a> Gen<'a> {
                 }
                 format!("({})", tests.join(" && "))
             }
+            PatternKind::Record { fields, .. } => {
+                let callee = self.checked.patterns[&key(pattern.span)].clone();
+                let (c_type, info) = self.type_c_name(&callee);
+                let mut tests = vec![format!("rv_is_type({at}, &{c_type})")];
+                for (field, inner) in fields {
+                    let i = info.fields.iter().position(|f| f.name == field.text).expect("checked");
+                    tests.push(self.pattern_test(inner, &format!("{at}.as.r->fields[{i}]"), binds));
+                }
+                format!("({})", tests.join(" && "))
+            }
             PatternKind::Either(options) => {
                 let tests: Vec<String> = options.iter().map(|o| self.pattern_test(o, at, binds)).collect();
                 format!("({})", tests.join(" || "))
             }
         }
+    }
+
+    /// The C name of a type's description, and what the checker knows of it.
+    fn type_c_name(&self, callee: &Callee) -> (String, TypeInfo) {
+        let info = self.checked.type_info(callee).expect("checked").clone();
+        let c_name = match callee {
+            Callee::Type(_) => format!("T_{}{}", self.tag, c::ident(&info.name)),
+            Callee::ModuleType { unit, name } => format!("T_{}{}", self.tags[*unit], c::ident(name)),
+            _ => unreachable!(),
+        };
+        (c_name, info)
     }
 
     fn for_loop(&mut self, name: &Name, items: &Expr, body: &[Stmt], out: &mut Code) {
@@ -868,6 +955,7 @@ impl<'a> Gen<'a> {
                 self.in_order(parts, |c| format!("rv_index({}, {}, {w})", c[0], c[1]))
             }
             ExprKind::Field { target, name } => self.field(target, name),
+            ExprKind::Named { value, .. } => self.expr(value),
             ExprKind::Lambda { params, body } => self.lambda(params, body, expr.span),
         }
     }
@@ -981,7 +1069,15 @@ impl<'a> Gen<'a> {
             }
         }
         let target = self.expr(target);
-        CExpr::complex(format!("rv_length({}, {})", target.code, self.rw(name.span)))
+        if name.text == "length" {
+            return CExpr::complex(format!("rv_length({}, {})", target.code, self.rw(name.span)));
+        }
+        CExpr::complex(format!(
+            "rv_get_field({}, {}, {})",
+            target.code,
+            c::string(&name.text),
+            self.rw(name.span)
+        ))
     }
 
     fn text_with_slots(&mut self, parts: &[TextPart]) -> CExpr {
@@ -1071,6 +1167,30 @@ impl<'a> Gen<'a> {
         let w = self.rw(name_span);
 
         match callee {
+            Some(callee @ (Callee::Type(_) | Callee::ModuleType { .. })) => {
+                let (c_type, info) = self.type_c_name(&callee);
+                let n = info.fields.len();
+                // Which field each value goes in.
+                let slots: Vec<usize> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| match &a.kind {
+                        ExprKind::Named { name, .. } => {
+                            info.fields.iter().position(|f| f.name == name.text).expect("checked")
+                        }
+                        _ => i,
+                    })
+                    .collect();
+                let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+                let make = c_type.replacen("T_", "make_", 1);
+                self.in_order(parts, |c| {
+                    let mut argv = vec!["rv_unset()".to_string(); n.max(1)];
+                    for (value, slot) in c.iter().zip(&slots) {
+                        argv[*slot] = value.clone();
+                    }
+                    format!("{make}((RV[]){{{}}}, {w})", argv.join(", "))
+                })
+            }
             Some(Callee::Builtin(b)) => {
                 let in_math = rove_library::catalog::MATH.iter().any(|m| std::ptr::eq(m, b));
                 if in_math {
@@ -1188,6 +1308,10 @@ impl<'a> Gen<'a> {
     fn finish(self, body: Code) -> Part {
         let tag = &self.tag;
         let mut declarations = format!("static RV L{tag}[{}];\n", self.literals.len().max(1));
+        for line in self.type_forward.iter().chain(&self.type_defs) {
+            declarations.push_str(line);
+            declarations.push('\n');
+        }
         for (var, _) in &self.builtin_values {
             declarations.push_str(&format!("static RV {var};\n"));
         }

@@ -15,6 +15,8 @@ pub enum MadeWith {
     Settings,
     /// A library brought in with `use`.
     Module,
+    /// A `type`.
+    Type,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -31,11 +33,21 @@ pub struct Entry {
     /// For a `let` made from a list written out in full: true when it holds
     /// values that can't be put in order together, like `[1, "a"]`.
     pub mixed_list: bool,
+    /// For a `type`: where its name is written.
+    pub type_key: Option<Key>,
 }
 
 impl Entry {
     pub fn value(made_with: MadeWith, ty: Ty) -> Entry {
-        Entry { made_with, ty, function: None, settings_of: None, arity: None, mixed_list: false }
+        Entry {
+            made_with,
+            ty,
+            function: None,
+            settings_of: None,
+            arity: None,
+            mixed_list: false,
+            type_key: None,
+        }
     }
 
     pub fn function(k: Key) -> Entry {
@@ -46,7 +58,12 @@ impl Entry {
             settings_of: None,
             arity: None,
             mixed_list: false,
+            type_key: None,
         }
+    }
+
+    pub fn type_of(k: Key) -> Entry {
+        Entry { type_key: Some(k), ..Entry::value(MadeWith::Type, Ty::Unknown) }
     }
 
     pub fn settings(k: Key) -> Entry {
@@ -57,6 +74,7 @@ impl Entry {
             settings_of: Some(k),
             arity: None,
             mixed_list: false,
+            type_key: None,
         }
     }
 }
@@ -92,6 +110,16 @@ impl Scopes {
     }
 
     /// The names of every function in sight.
+    pub fn type_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .blocks
+            .iter()
+            .flat_map(|b| b.iter().filter(|(_, e)| e.type_key.is_some()).map(|(n, _)| n.clone()))
+            .collect();
+        out.sort();
+        out
+    }
+
     pub fn function_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .blocks

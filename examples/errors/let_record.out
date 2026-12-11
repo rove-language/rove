@@ -1,0 +1,8 @@
+Light(on: false)
+Stopped: this Light was made with let, so its fields can't change.
+  --> let_record.rv, line 7
+   |
+ 7 |     l.on = true
+   |       ^^
+
+  Fix: if it needs to change, make it with var instead of let.

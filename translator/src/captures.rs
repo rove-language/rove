@@ -170,6 +170,13 @@ impl Walker<'_> {
                 self.expr(condition);
                 self.block(body, |_| {});
             }
+            StmtKind::Type(decl) => {
+                for field in &decl.fields {
+                    if let Some(default) = &field.default {
+                        self.expr(default);
+                    }
+                }
+            }
             StmtKind::Match { subject, arms } => {
                 self.expr(subject);
                 for arm in arms {
@@ -248,6 +255,7 @@ impl Walker<'_> {
                 self.expr(index);
             }
             ExprKind::Field { target, .. } => self.expr(target),
+            ExprKind::Named { value, .. } => self.expr(value),
             ExprKind::Lambda { params, body } => {
                 self.functions.push(key(expr.span));
                 self.scopes.push(HashMap::new());

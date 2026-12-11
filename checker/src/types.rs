@@ -17,6 +17,9 @@ pub enum Ty {
     Nothing,
     List,
     Function,
+    /// A value made from a `type` in this file: where the type's name is
+    /// written, and the name.
+    Record(crate::Key, &'static str),
 }
 
 impl Ty {
@@ -37,6 +40,9 @@ impl Ty {
 /// How Rove talks about a type in messages: "I can't add text and a number."
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Ty::Record(_, name) = self {
+            return write!(f, "{}", described(name));
+        }
         f.write_str(match self {
             Ty::Unknown => "a value",
             Ty::Number => "a number",
@@ -45,6 +51,16 @@ impl fmt::Display for Ty {
             Ty::Nothing => "nothing",
             Ty::List => "a list",
             Ty::Function => "a function",
+            Ty::Record(..) => unreachable!(),
         })
     }
+}
+
+/// "a Player", or "an Apple".
+pub fn described(name: &str) -> String {
+    let vowel = name
+        .trim_start_matches(|c: char| !c.is_alphabetic())
+        .starts_with(['A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u']);
+    let name = name.rsplit('.').next().unwrap_or(name);
+    format!("{} {name}", if vowel { "an" } else { "a" })
 }

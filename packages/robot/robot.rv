@@ -1,12 +1,12 @@
 # Simulated 2D robots that drive to waypoints with a PID controller.
 #
 #   use robot
-#   var bot = robot.new(0, 0)
+#   var bot = robot.Robot(x: 0, y: 0)
 #   let trip = robot.follow(bot, [[4, 0], [4, 3]]) <tuning: precise>
 #   robot.draw(trip, [[4, 0], [4, 3]])
 #
-# A robot is a list: [x, y, heading]. x and y are in meters, and the
-# heading is in degrees: 0 faces along x, 90 faces along y.
+# x and y are in meters, and the heading is in degrees: 0 faces along x,
+# 90 faces along y.
 
 use math
 
@@ -24,12 +24,12 @@ let REACH = 0.1
 # One tick of the control loop, in seconds.
 let DT = 0.1
 
-fn new(x, y, heading = 0):
-    return [x, y, heading]
+type Robot:
+    x: number
+    y: number
+    heading: number = 0
 
-fn x(bot) = bot[0]
-fn y(bot) = bot[1]
-fn heading(bot) = bot[2]
+fn new(x, y, heading = 0) = Robot(x, y, heading)
 
 # A PID controller: give it the error now and the time since the last
 # step, and it gives back how much to correct. It remembers the error over
@@ -57,7 +57,7 @@ fn wrap(angle):
         a += 360
     return a
 
-fn distance(bot, point) = math.hypot(point[0] - bot[0], point[1] - bot[1])
+fn distance(bot, point) = math.hypot(point[0] - bot.x, point[1] - bot.y)
 
 # The settings for one choice of tuning, from TUNINGS.
 fn tuning_for(name):
@@ -75,7 +75,7 @@ fn follow(bot, waypoints, max_seconds = 120) <tuning: smooth | fast | precise = 
     let t = tuning_for(settings.tuning)
     let steer = pid(t[1], t[2], t[3])
     let top_speed = t[4]
-    var trip = [[bot[0], bot[1]]]
+    var trip = [[bot.x, bot.y]]
     var time = 0
     var next = 0
     while next < waypoints.length and time < max_seconds:
@@ -87,19 +87,19 @@ fn follow(bot, waypoints, max_seconds = 120) <tuning: smooth | fast | precise = 
             next += 1
             continue
         # Steer towards the goal: the error is the angle still to turn.
-        let want = math.degrees(math.atan2(goal[1] - bot[1], goal[0] - bot[0]))
-        let error = wrap(want - bot[2])
+        let want = math.degrees(math.atan2(goal[1] - bot.y, goal[0] - bot.x))
+        let error = wrap(want - bot.heading)
         let turn = math.clamp(steer(error, DT), -MAX_TURN, MAX_TURN)
-        bot[2] = wrap(bot[2] + turn * DT)
+        bot.heading = wrap(bot.heading + turn * DT)
         # Slow down near the goal, and while still facing the wrong way.
         let facing = math.cos(math.radians(error))
         let speed = math.clamp(gap * 1.5, 0, top_speed) * math.clamp(facing, 0, 1)
-        bot[0] += speed * math.cos(math.radians(bot[2])) * DT
-        bot[1] += speed * math.sin(math.radians(bot[2])) * DT
+        bot.x += speed * math.cos(math.radians(bot.heading)) * DT
+        bot.y += speed * math.sin(math.radians(bot.heading)) * DT
         time += DT
-        trip.add([bot[0], bot[1]])
+        trip.add([bot.x, bot.y])
         if settings.log == "ticks":
-            print("  {time <digits: 1>}s  x {bot[0] <digits: 2>}  y {bot[1] <digits: 2>}  heading {bot[2] <digits: 0>}")
+            print("  {time <digits: 1>}s  x {bot.x <digits: 2>}  y {bot.y <digits: 2>}  heading {bot.heading <digits: 0>}")
     if next < waypoints.length and settings.log != "quiet":
         print("  stopped after {max_seconds}s, {waypoints.length - next} waypoints left")
     return trip

@@ -70,6 +70,8 @@ pub enum StmtKind {
     },
     /// `use robot` brings in a library. Its functions and values are then
     /// reached through its name: `robot.follow(path)`.
+    /// `type Player:` and its fields.
+    Type(TypeDecl),
     /// `match value:` and its cases, tried from the top.
     Match {
         subject: Expr,
@@ -116,6 +118,21 @@ pub struct Setting {
     pub value: Expr,
 }
 
+/// A shape of data: `type Player:` with a field on each line under it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeDecl {
+    pub name: Name,
+    pub fields: Vec<FieldDecl>,
+}
+
+/// `score: number = 0`. Both the kind and the default are optional.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldDecl {
+    pub name: Name,
+    pub kind: Option<Name>,
+    pub default: Option<Expr>,
+}
+
 /// One case of a `match`: `"rain" | "snow" => print("Take a coat")`, or
 /// `n if n > 10 =>` followed by an indented block.
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +161,9 @@ pub enum PatternKind {
     /// `[first, second]` fits a list of exactly that many items. With
     /// `...rest` (or just `...`) at the end, it fits longer lists too.
     List { items: Vec<Pattern>, rest: Option<Option<Name>> },
+    /// `Player(name: n, score: 0)` fits a Player whose fields fit. Fields
+    /// not listed can be anything. `module` is set for `geo.Point(...)`.
+    Record { module: Option<Name>, type_name: Name, fields: Vec<(Name, Pattern)> },
     /// `"rain" | "snow"` fits if any of them fits.
     Either(Vec<Pattern>),
 }
@@ -161,6 +181,7 @@ impl Pattern {
                 out
             }
             PatternKind::Either(options) => options.iter().flat_map(Pattern::names).collect(),
+            PatternKind::Record { fields, .. } => fields.iter().flat_map(|(_, p)| p.names()).collect(),
             _ => Vec::new(),
         }
     }
@@ -218,6 +239,11 @@ pub enum ExprKind {
     Tagged {
         expr: Box<Expr>,
         settings: Vec<Setting>,
+    },
+    /// `name: "Zed"` inside the brackets of a call, like `Player(name: "Zed")`.
+    Named {
+        name: Name,
+        value: Box<Expr>,
     },
     /// A function with no name: `fn(s) = s > 50`.
     Lambda {

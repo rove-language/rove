@@ -136,6 +136,13 @@ impl<'a> Resolver<'a> {
                 self.expr(condition);
                 self.block(body);
             }
+            StmtKind::Type(decl) => {
+                for field in &decl.fields {
+                    if let Some(default) = &field.default {
+                        self.expr(default);
+                    }
+                }
+            }
             StmtKind::Match { subject, arms } => {
                 self.expr(subject);
                 for arm in arms {
@@ -227,6 +234,7 @@ impl<'a> Resolver<'a> {
                 self.expr(index);
             }
             ExprKind::Field { target, .. } => self.expr(target),
+            ExprKind::Named { value, .. } => self.expr(value),
             ExprKind::Lambda { params, body } => {
                 for param in params {
                     if let Some(default) = &param.default {

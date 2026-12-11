@@ -90,6 +90,21 @@ case, and a name used twice. The translator tries each case with a C test
 the `if`, runs the body and jumps past the rest. If nothing fits, the
 program stops with `rv_no_match`.
 
+## type
+
+`type Player:` lists fields, each with an optional kind (`number`, `text`,
+`bool`, `list`, `function`, `any`, or another type) and default. The checker
+knows the fields of every type in the file (`Checked.types`) and of types
+from libraries (`imported_types`); it checks `Player(...)` calls (named or in
+order, nothing missing or given twice, sure kinds), field names on values it
+knows are Players, and `Player(name: n)` cases in a match. A value whose type
+it can't pin down may use any field some visible type has.
+
+At run time a record is `RV_RECORD`: a pointer to its `RvType` (name, field
+names, kinds) and its field values. `make_<type>` fills in defaults (worked
+out fresh each time, so every Player gets its own list) and checks kinds.
+`let` locks records like lists, and `let` / `var` copies follow the same rules.
+
 ## Libraries (`tools/src/load.rs`)
 
 `use NAME` is resolved before checking. A built-in library (`math`, listed

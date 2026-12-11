@@ -1,0 +1,10 @@
+Player(name: "Zed", score: 0, badges: [])
+Zed has 25 points and 1 badge
+[] ["first win"]
+Trip(start: Point(x: 3, y: 4), finish: Point(x: 0, y: 0))
+It starts 3 along
+at the origin
+on the y axis
+on the diagonal, at 2
+at (5, 1)
+["Lee", "Kim", "Max"]

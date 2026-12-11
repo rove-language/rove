@@ -63,6 +63,19 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
                 None => line(depth, &head, out),
             }
         }
+        StmtKind::Type(decl) => {
+            line(depth, &format!("type {}:", decl.name.text), out);
+            for field in &decl.fields {
+                let mut text = field.name.text.clone();
+                if let Some(kind) = &field.kind {
+                    text.push_str(&format!(": {}", kind.text));
+                }
+                if let Some(default) = &field.default {
+                    text.push_str(&format!(" = {}", show_expr(default)));
+                }
+                line(depth + 1, &text, out);
+            }
+        }
         StmtKind::Match { subject, arms } => {
             line(depth, &format!("match {}:", show_expr(subject)), out);
             for arm in arms {
@@ -90,6 +103,12 @@ pub fn show_pattern(pattern: &Pattern) -> String {
                 None => {}
             }
             format!("[{}]", parts.join(", "))
+        }
+        PatternKind::Record { module, type_name, fields } => {
+            let fields: Vec<String> =
+                fields.iter().map(|(f, p)| format!("{}: {}", f.text, show_pattern(p))).collect();
+            let module = module.as_ref().map(|m| format!("{}.", m.text)).unwrap_or_default();
+            format!("{module}{}({})", type_name.text, fields.join(", "))
         }
         PatternKind::Either(options) => options.iter().map(show_pattern).collect::<Vec<_>>().join(" | "),
     }
@@ -198,6 +217,7 @@ pub fn show_expr(expr: &Expr) -> String {
         ExprKind::Index { target, index } => format!("{}[{}]", show_expr(target), show_expr(index)),
         ExprKind::Field { target, name } => format!("{}.{}", show_expr(target), name.text),
         ExprKind::Tagged { expr, settings } => format!("{} {}", show_expr(expr), show_tag(settings)),
+        ExprKind::Named { name, value } => format!("{}: {}", name.text, show_expr(value)),
         ExprKind::Lambda { params, body } => format!("fn({}) = {}", show_params(params), show_expr(body)),
     }
 }

@@ -29,6 +29,49 @@ pub enum Callee {
         unit: usize,
         name: String,
     },
+    /// Making a value of a `type` in this file, known by its name's position.
+    Type(Key),
+    /// Making a value of a `type` from a library, like `geo.Point(x: 1)`.
+    ModuleType {
+        unit: usize,
+        name: String,
+    },
+}
+
+/// A `type`: its name and fields, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeInfo {
+    pub name: String,
+    pub fields: Vec<FieldInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldInfo {
+    pub name: String,
+    /// `number`, `text`, `bool`, `list`, `function`, `any`, or a type's name.
+    pub kind: Option<String>,
+    pub has_default: bool,
+}
+
+impl TypeInfo {
+    pub fn new(decl: &rove_reader::ast::TypeDecl) -> TypeInfo {
+        TypeInfo {
+            name: decl.name.text.clone(),
+            fields: decl
+                .fields
+                .iter()
+                .map(|f| FieldInfo {
+                    name: f.name.text.clone(),
+                    kind: f.kind.as_ref().map(|k| k.text.clone()),
+                    has_default: f.default.is_some(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn field(&self, name: &str) -> Option<&FieldInfo> {
+        self.fields.iter().find(|f| f.name == name)
+    }
 }
 
 /// A setting as the later stages need it, whoever declared it.
@@ -108,12 +151,20 @@ pub struct Checked {
     pub functions: HashMap<Key, FnInfo>,
     /// Functions from libraries written in Rove that this file calls.
     pub imported: HashMap<(usize, String), FnInfo>,
+    /// Every `type` in this file, keyed by the position of its name.
+    pub types: HashMap<Key, TypeInfo>,
+    /// Types from libraries that this file uses.
+    pub imported_types: HashMap<(usize, String), TypeInfo>,
+    /// The type each `Player(...)` case in a match is about, by the
+    /// position of the case.
+    pub patterns: HashMap<Key, Callee>,
 }
 
 impl Checked {
     pub fn settings_of(&self, callee: &Callee) -> Vec<SettingInfo> {
         match callee {
             Callee::Builtin(b) => b.settings.iter().map(SettingInfo::from_builtin).collect(),
+            Callee::Type(_) | Callee::ModuleType { .. } => Vec::new(),
             _ => self.function(callee).settings.clone(),
         }
     }
@@ -121,6 +172,7 @@ impl Checked {
     pub fn name_of(&self, callee: &Callee) -> String {
         match callee {
             Callee::Builtin(b) => b.name.to_string(),
+            Callee::Type(_) | Callee::ModuleType { .. } => self.type_info(callee).unwrap().name.clone(),
             _ => self.function(callee).name.clone(),
         }
     }
@@ -131,6 +183,16 @@ impl Checked {
             Callee::User(k) => &self.functions[k],
             Callee::Module { unit, name } => &self.imported[&(*unit, name.clone())],
             Callee::Builtin(b) => panic!("{} is a built-in, not written in Rove", b.name),
+            Callee::Type(_) | Callee::ModuleType { .. } => panic!("a type is not a function"),
+        }
+    }
+
+    /// The type a call makes, if it makes one.
+    pub fn type_info(&self, callee: &Callee) -> Option<&TypeInfo> {
+        match callee {
+            Callee::Type(k) => self.types.get(k),
+            Callee::ModuleType { unit, name } => self.imported_types.get(&(*unit, name.clone())),
+            _ => None,
         }
     }
 }
@@ -152,6 +214,7 @@ pub struct ModuleInterface {
     pub unit: usize,
     pub functions: HashMap<String, FnInfo>,
     pub values: Vec<String>,
+    pub types: HashMap<String, TypeInfo>,
 }
 
 /// The libraries a file can use, by name.
@@ -169,6 +232,11 @@ pub fn interface(program: &rove_reader::Program, unit: usize, module: &str) -> M
                 out.functions.insert(function.name.text.clone(), info);
             }
             StmtKind::Let { name, .. } => out.values.push(name.text.clone()),
+            StmtKind::Type(decl) => {
+                let mut info = TypeInfo::new(decl);
+                info.name = format!("{module}.{}", decl.name.text);
+                out.types.insert(decl.name.text.clone(), info);
+            }
             _ => {}
         }
     }

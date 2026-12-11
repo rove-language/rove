@@ -1,0 +1,9 @@
+# A let value can't change, fields included.
+type Light:
+    on: bool = false
+
+let lamp = Light()
+fn switch(l):
+    l.on = true
+print(lamp)
+switch(lamp)

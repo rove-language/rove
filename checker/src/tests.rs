@@ -176,3 +176,26 @@ fn match_mistakes() {
     assert!(report("match [1]:\n    [a, a] => print(a)").contains("used twice"));
     assert!(report("match 1:\n    a => print(1)\nprint(a)").contains("\"a\""));
 }
+
+#[test]
+fn type_mistakes() {
+    let t = "type P:\n    name: text\n    score: number = 0\n";
+    ok(&format!("{t}var p = P(name: \"a\")\np.score += 1\nprint(p.name, P(\"b\", 2))"));
+    assert!(report(&format!("{t}let p = P()")).contains("needs name"));
+    assert!(report(&format!("{t}let p = P(nme: \"a\")")).contains("did you mean \"name\""));
+    assert!(report(&format!("{t}let p = P(name: 5)")).contains("should be text"));
+    assert!(report(&format!("{t}let p = P(name: \"a\")\nprint(p.scroe)")).contains("did you mean \"score\""));
+    assert!(report(&format!("{t}let p = P(name: \"a\")\np.score = 1")).contains("made with let"));
+    assert!(report(&format!("{t}let p = P(\"a\", 1, 2)")).contains("has 2 field(s)"));
+    assert!(report(&format!("{t}let x = P")).contains("is a type"));
+    assert!(report(&format!("{t}print(sum(x: 1))")).contains("only a type's fields"));
+    assert!(report("type Q:\n    pos: Pnt\n").contains("kind \"Pnt\""));
+    assert!(report(&format!("{t}match 1:\n    Q(x: 1) => print(1)")).contains("type called \"Q\""));
+    assert!(report(&format!("{t}match P(name: \"a\"):\n    P(nme: n) => print(n)"))
+        .contains("field called \"nme\""));
+    assert!(report("let limit = 5\nmatch 7:\n    limit => print(1)").contains("already means something"));
+    assert!(report("match 7:\n    5...1 => print(1)").contains("low number to the high"));
+    assert!(report("match \"b\":\n    \"a\"...\"z\" => print(1)").contains("only works with numbers"));
+    assert!(report("match true:\n    true => print(1)\n    false => print(2)\n    _ => print(3)")
+        .contains("never be reached"));
+}

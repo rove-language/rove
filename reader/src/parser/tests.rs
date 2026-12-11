@@ -301,7 +301,7 @@ fn text_problems() {
 
 #[test]
 fn other_problems() {
-    assert_eq!(error("f(1) = 2").message, "I can only store a value in a variable or a list item.");
+    assert_eq!(error("f(1) = 2").message, "I can only store a value in a variable, a list item or a field.");
     assert_eq!(error("x |> 3").message, "after |> I expected a function call, like sort() or take(3).");
     assert_eq!(error("fn f(a, a) = a").message, "the parameter \"a\" is listed twice.");
     assert_eq!(error("print(x) print(y)").message, "I didn't expect \"print\" here.");
@@ -346,6 +346,25 @@ fn match_cases() {
     assert_eq!(shown(&out), out);
     assert!(error("match x:\n    1: print(1)\n").message.contains("=>"));
     assert!(error("match x:\n    a | 1 => print(1)\n").message.contains("can't be one of several"));
-    assert!(error("match x:\n    f(1) => print(1)\n").message.contains("a case can be"));
+    assert!(error("match x:\n    2 + 1 => print(1)\n").message.contains("a case can be"));
     assert!(error("match x:\n    [...rest, a] => print(1)\n").message.contains("has to come last"));
+}
+
+#[test]
+fn types_and_named_values() {
+    let source = "type Player:\n    name: text\n    score: number = 0\n    tags\nlet p = Player(name: \"Zed\")\np.score = 3\n";
+    let out = shown(source);
+    assert_eq!(
+        out,
+        "type Player:\n    name: text\n    score: number = 0\n    tags\nlet p = Player(name: \"Zed\")\np.score = 3\n"
+    );
+    assert_eq!(shown(&out), out);
+    assert_eq!(
+        shown("match p:\n    Player(name: n, score) => print(n)\n"),
+        "match p:\n    Player(name: n, score: score) =>\n        print(n)\n"
+    );
+    assert!(error("type player:\n    name\n").message.contains("capital letter, like Player"));
+    assert!(error("type P:\n    a\n    a\n").message.contains("listed twice"));
+    assert!(error("f(a: 1, 2)").message.contains("without a name can't come after"));
+    assert!(error("f(a: 1, a: 2)").message.contains("given twice"));
 }

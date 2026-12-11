@@ -46,11 +46,14 @@ typedef enum {
     RV_TEXT,
     RV_LIST,
     RV_FUNC,
+    RV_RECORD,
 } RvKind;
 
 typedef struct RvText RvText;
 typedef struct RvList RvList;
 typedef struct RvFunc RvFunc;
+typedef struct RvRecord RvRecord;
+typedef struct RvType RvType;
 
 typedef struct {
     RvKind kind;
@@ -61,6 +64,7 @@ typedef struct {
         RvText *t;
         RvList *l;
         RvFunc *f;
+        RvRecord *r;
     } as;
 } RV;
 
@@ -73,6 +77,29 @@ struct RvList {
     int64_t len, cap;
     RV *items;
     bool locked; /* made with let: its items can't change */
+};
+
+/* What kind of value a field holds, from `score: number`. */
+typedef enum { RVK_ANY, RVK_NUMBER, RVK_TEXT, RVK_BOOL, RVK_LIST, RVK_FUNCTION, RVK_TYPE } RvFieldKindTag;
+typedef struct {
+    RvFieldKindTag tag;
+    const RvType *type; /* for RVK_TYPE */
+} RvFieldKind;
+
+/* A `type` written in Rove. */
+struct RvType {
+    const char *name;
+    const char *described; /* "a Player", for messages */
+    int nfields;
+    const char *const *fields;
+    const RvFieldKind *kinds;
+};
+
+/* A value made from a type, like Player(name: "Zed"). */
+struct RvRecord {
+    const RvType *type;
+    bool locked; /* made with let: its fields can't change */
+    RV fields[];
 };
 
 /* Every function, written in Rove or built in, is called the same way.
@@ -535,6 +562,7 @@ static const char *rv_type_name(RV v) {
     case RV_LIST: return "a list";
     case RV_NOTHING: return "nothing";
     case RV_FUNC: return "a function";
+    case RV_RECORD: return v.as.r->type->described;
     default: return "a value";
     }
 }
@@ -831,6 +859,33 @@ static void rv_show_into(RvBuf *b, RV v, bool inside) {
         depth--;
         break;
     }
+    case RV_RECORD: {
+        const RvType *t = v.as.r->type;
+        static RvRecord **showing_r = NULL;
+        static size_t depth_r = 0, cap_r = 0;
+        for (size_t i = 0; i < depth_r; i++)
+            if (showing_r[i] == v.as.r) {
+                rv_buf_cstr(b, t->name);
+                rv_buf_cstr(b, "(...)");
+                return;
+            }
+        if (depth_r == cap_r) {
+            cap_r = cap_r ? cap_r * 2 : 16;
+            showing_r = rv_malloc_realloc(showing_r, cap_r * sizeof *showing_r);
+        }
+        showing_r[depth_r++] = v.as.r;
+        rv_buf_cstr(b, t->name);
+        rv_buf_cstr(b, "(");
+        for (int i = 0; i < t->nfields; i++) {
+            if (i) rv_buf_cstr(b, ", ");
+            rv_buf_cstr(b, t->fields[i]);
+            rv_buf_cstr(b, ": ");
+            rv_show_into(b, v.as.r->fields[i], true);
+        }
+        rv_buf_cstr(b, ")");
+        depth_r--;
+        break;
+    }
     case RV_FUNC:
         rv_buf_cstr(b, v.as.f->builtin ? "<built-in " : "<fn ");
         rv_buf_cstr(b, v.as.f->name);
@@ -864,7 +919,8 @@ static inline bool rv_truthy(RV v) {
     case RV_DECIMAL: return v.as.d != 0;
     case RV_TEXT: return v.as.t->len != 0;
     case RV_LIST: return v.as.l->len != 0;
-    case RV_FUNC: return true;
+    case RV_FUNC:
+    case RV_RECORD: return true;
     default: return false;
     }
 }
@@ -986,6 +1042,11 @@ static bool rv_equal(RV a, RV b) {
             if (!rv_equal(a.as.l->items[i], b.as.l->items[i])) return false;
         return true;
     case RV_FUNC: return a.as.f == b.as.f;
+    case RV_RECORD:
+        if (a.as.r->type != b.as.r->type) return false;
+        for (int i = 0; i < a.as.r->type->nfields; i++)
+            if (!rv_equal(a.as.r->fields[i], b.as.r->fields[i])) return false;
+        return true;
     default: return true;
     }
 }
@@ -1139,6 +1200,11 @@ static RV rv_index(RV items, RV index, RvWhere w) {
 
 /* `let` locks a list, and every list inside it, so its items stay the same. */
 static RV rv_lock(RV v) {
+    if (v.kind == RV_RECORD && !v.as.r->locked) {
+        v.as.r->locked = true;
+        for (int i = 0; i < v.as.r->type->nfields; i++) rv_lock(v.as.r->fields[i]);
+        return v;
+    }
     if (v.kind != RV_LIST || v.as.l->locked) return v;
     v.as.l->locked = true;
     for (int64_t i = 0; i < v.as.l->len; i++) rv_lock(v.as.l->items[i]);
@@ -1148,12 +1214,15 @@ static RV rv_lock(RV v) {
 /* `let snapshot = xs` takes a locked copy, so xs itself can still change,
  * and `var ys = xs` of a let list takes a copy that can change.
  * Lists inside are copied too, once each, even when a list holds itself. */
-typedef struct { RvList **from, **to; size_t cap, used; } RvCopies;
+typedef struct { void **from, **to; size_t cap, used; } RvCopies;
+
+static bool rv_is_locked(RV v) { return v.kind == RV_LIST ? v.as.l->locked : v.as.r->locked; }
 
 static RV rv_copy_with(RV v, RvCopies *seen, bool lock) {
-    if (v.kind != RV_LIST || v.as.l->locked == lock) return v;
+    if ((v.kind != RV_LIST && v.kind != RV_RECORD) || rv_is_locked(v) == lock) return v;
+    void *old = v.kind == RV_LIST ? (void *)v.as.l : (void *)v.as.r;
     if (seen->used * 2 >= seen->cap) {
-        RvCopies bigger = {rv_alloc(sizeof(RvList *) * seen->cap * 2), rv_alloc(sizeof(RvList *) * seen->cap * 2),
+        RvCopies bigger = {rv_alloc(sizeof(void *) * seen->cap * 2), rv_alloc(sizeof(void *) * seen->cap * 2),
                            seen->cap * 2, 0};
         for (size_t i = 0; i < seen->cap; i++)
             if (seen->from[i]) {
@@ -1165,36 +1234,121 @@ static RV rv_copy_with(RV v, RvCopies *seen, bool lock) {
             }
         *seen = bigger;
     }
-    size_t h = ((uintptr_t)v.as.l >> 4) & (seen->cap - 1);
+    size_t h = ((uintptr_t)old >> 4) & (seen->cap - 1);
     while (seen->from[h]) {
-        if (seen->from[h] == v.as.l) {
-            v.as.l = seen->to[h];
+        if (seen->from[h] == old) {
+            if (v.kind == RV_LIST) v.as.l = seen->to[h];
+            else v.as.r = seen->to[h];
             return v;
         }
         h = (h + 1) & (seen->cap - 1);
     }
-    RvList *old = v.as.l, *copy = rv_list_new(old->len);
     seen->from[h] = old;
-    seen->to[h] = copy;
     seen->used++;
-    copy->locked = lock;
-    for (int64_t i = 0; i < old->len; i++) rv_list_push(copy, rv_copy_with(old->items[i], seen, lock));
-    v.as.l = copy;
+    if (v.kind == RV_LIST) {
+        RvList *from = old, *copy = rv_list_new(from->len);
+        seen->to[h] = copy;
+        copy->locked = lock;
+        for (int64_t i = 0; i < from->len; i++) rv_list_push(copy, rv_copy_with(from->items[i], seen, lock));
+        v.as.l = copy;
+    } else {
+        RvRecord *from = old;
+        int n = from->type->nfields;
+        RvRecord *copy = rv_alloc(sizeof(RvRecord) + sizeof(RV) * (size_t)n);
+        seen->to[h] = copy;
+        copy->type = from->type;
+        copy->locked = lock;
+        for (int i = 0; i < n; i++) copy->fields[i] = rv_copy_with(from->fields[i], seen, lock);
+        v.as.r = copy;
+    }
     return v;
 }
 
 static RV rv_snapshot(RV v) {
-    if (v.kind != RV_LIST || v.as.l->locked) return v;
-    RvCopies seen = {rv_alloc(sizeof(RvList *) * 16), rv_alloc(sizeof(RvList *) * 16), 16, 0};
+    if ((v.kind != RV_LIST && v.kind != RV_RECORD) || rv_is_locked(v)) return v;
+    RvCopies seen = {rv_alloc(sizeof(void *) * 16), rv_alloc(sizeof(void *) * 16), 16, 0};
     return rv_copy_with(v, &seen, true);
 }
 
 /* `var ys = xs` of a let list takes a copy that can change. */
 static RV rv_unlocked(RV v) {
-    if (v.kind != RV_LIST || !v.as.l->locked) return v;
-    RvCopies seen = {rv_alloc(sizeof(RvList *) * 16), rv_alloc(sizeof(RvList *) * 16), 16, 0};
+    if ((v.kind != RV_LIST && v.kind != RV_RECORD) || !rv_is_locked(v)) return v;
+    RvCopies seen = {rv_alloc(sizeof(void *) * 16), rv_alloc(sizeof(void *) * 16), 16, 0};
     return rv_copy_with(v, &seen, false);
 }
+
+/* -------------------------------------------------------------- records */
+
+static const char *rv_kind_word(RvFieldKind k) {
+    switch (k.tag) {
+    case RVK_NUMBER: return "a number";
+    case RVK_TEXT: return "text";
+    case RVK_BOOL: return "a true/false value";
+    case RVK_LIST: return "a list";
+    case RVK_FUNCTION: return "a function";
+    case RVK_TYPE: return k.type->described;
+    default: return "a value";
+    }
+}
+
+static bool rv_fits_kind(RV v, RvFieldKind k) {
+    switch (k.tag) {
+    case RVK_NUMBER: return rv_is_number(v);
+    case RVK_TEXT: return v.kind == RV_TEXT;
+    case RVK_BOOL: return v.kind == RV_BOOL;
+    case RVK_LIST: return v.kind == RV_LIST;
+    case RVK_FUNCTION: return v.kind == RV_FUNC;
+    case RVK_TYPE: return v.kind == RV_RECORD && v.as.r->type == k.type;
+    default: return true;
+    }
+}
+
+/* A new record; every field's value is checked against its kind. */
+static RV rv_record_new(const RvType *t, const RV *values, RvWhere w) {
+    for (int i = 0; i < t->nfields; i++)
+        if (!rv_fits_kind(values[i], t->kinds[i]))
+            rv_stop(w, NULL, "%s's %s should be %s, but it was given %s.", t->name, t->fields[i],
+                    rv_kind_word(t->kinds[i]), rv_brief(values[i]));
+    RvRecord *r = rv_alloc(sizeof(RvRecord) + sizeof(RV) * (size_t)t->nfields);
+    r->type = t;
+    memcpy(r->fields, values, sizeof(RV) * (size_t)t->nfields);
+    return (RV){.kind = RV_RECORD, .as.r = r};
+}
+
+static int rv_field_index(RV v, const char *name) {
+    for (int i = 0; i < v.as.r->type->nfields; i++)
+        if (strcmp(v.as.r->type->fields[i], name) == 0) return i;
+    return -1;
+}
+
+static void rv_no_field(RV v, const char *name, RvWhere w) {
+    if (v.kind == RV_RECORD)
+        rv_stop(w, NULL, "%s doesn't have a field called \"%s\".", v.as.r->type->described, name);
+    rv_stop(w, NULL, "%s doesn't have anything called \".%s\".", rv_type_name(v), name);
+}
+
+/* `p.score` */
+static RV rv_get_field(RV v, const char *name, RvWhere w) {
+    int i = v.kind == RV_RECORD ? rv_field_index(v, name) : -1;
+    if (i < 0) rv_no_field(v, name, w);
+    return v.as.r->fields[i];
+}
+
+/* `p.score = 5` */
+static void rv_set_field(RV v, const char *name, RV value, RvWhere w) {
+    int i = v.kind == RV_RECORD ? rv_field_index(v, name) : -1;
+    if (i < 0) rv_no_field(v, name, w);
+    const RvType *t = v.as.r->type;
+    if (v.as.r->locked)
+        rv_stop(w, "if it needs to change, make it with var instead of let.",
+                "this %s was made with let, so its fields can't change.", t->name);
+    if (!rv_fits_kind(value, t->kinds[i]))
+        rv_stop(w, NULL, "%s's %s should be %s, but it was given %s.", t->name, t->fields[i], rv_kind_word(t->kinds[i]),
+                rv_brief(value));
+    v.as.r->fields[i] = value;
+}
+
+static inline bool rv_is_type(RV v, const RvType *t) { return v.kind == RV_RECORD && v.as.r->type == t; }
 
 /* ---------------------------------------------------------------- match */
 
@@ -1225,7 +1379,10 @@ static void rv_set_index(RV items, RV index, RV value, RvWhere w) {
     items.as.l->items[rv_position(items, index, w, items.as.l->len)] = value;
 }
 
+static RV rv_get_field(RV v, const char *name, RvWhere w);
+
 static RV rv_length(RV v, RvWhere w) {
+    if (v.kind == RV_RECORD) return rv_get_field(v, "length", w);
     if (v.kind == RV_LIST) return rv_whole(v.as.l->len);
     if (v.kind == RV_TEXT) return rv_whole(rv_utf8_count(v.as.t->data, v.as.t->len));
     rv_stop(w, NULL, "%s doesn't have anything called \".length\".", rv_type_name(v));

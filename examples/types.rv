@@ -1,0 +1,44 @@
+# A type groups related values under one name, like a form with fields.
+type Player:
+    name: text
+    score: number = 0
+    badges: list = []
+
+var zed = Player(name: "Zed")
+print(zed)
+zed.score += 25
+zed.badges.add("first win")
+print("{zed.name} has {zed.score} points and {zed.badges.length} badge")
+
+# Values can be given in order, too. Each Player gets its own badges list.
+let ava = Player("Ava", 40)
+print(ava.badges, zed.badges)
+
+# Types can hold other types.
+type Point:
+    x: number
+    y: number
+
+type Trip:
+    start: Point
+    finish: Point = Point(0, 0)
+
+let trip = Trip(start: Point(3, 4))
+print(trip)
+print("It starts {trip.start.x} along")
+
+# match can look inside a type.
+fn where_is(p):
+    match p:
+        Point(x: 0, y: 0)    => return "at the origin"
+        Point(x: 0)          => return "on the y axis"
+        Point(x, y) if x == y => return "on the diagonal, at {x}"
+        Point(x, y)          => return "at ({x}, {y})"
+
+for p in [Point(0, 0), Point(0, 7), Point(2, 2), Point(5, 1)]:
+    print(where_is(p))
+
+# Sorting a list of players by score
+var team = [Player("Kim", 12), Player("Lee", 30), Player("Max", 7)]
+sort(team) <by: fn(p) = p.score, order: high_first>
+print(map(team, fn(p) = p.name))
