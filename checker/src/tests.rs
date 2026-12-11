@@ -131,6 +131,21 @@ fn using_a_function_that_doesnt_exist() {
 }
 
 #[test]
+fn using_a_library_function() {
+    ok("use time\nusing time.date <zone: \"UTC\">\nprint(time.date(0))");
+    ok("use time\nusing time.date <zone: \"UTC\">:\n    print(time.date(0))");
+    let r = report("using time.date <zone: \"UTC\">");
+    assert!(r.contains("using time.date needs the library time, but it isn't brought in."), "{r}");
+    assert!(r.contains("Fix: put `use time` at the top of the file."), "{r}");
+    let r = report("use time\nusing time.dat <zone: \"UTC\">");
+    assert!(r.contains("time doesn't have anything called \"dat\"."), "{r}");
+    assert!(r.contains("did you mean \"date\"?"), "{r}");
+    assert!(report("use time\nusing time.date <zon: \"UTC\">").contains("did you mean \"zone\"?"));
+    assert!(report("use math\nusing math.pi <digits: 2>").contains("math.pi isn't a function"));
+    assert!(report("let t = 1\nusing t.date <zone: \"UTC\">").contains("\"t\" isn't a library"));
+}
+
+#[test]
 fn counts_values_for_functions_held_by_let() {
     assert!(report("let double = fn(x) = x * 2\ndouble(1, 2)").contains("double needs 1 value, but got 2."));
     assert!(

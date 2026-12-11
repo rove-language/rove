@@ -145,3 +145,17 @@ fn a_slot_setting_the_call_takes_goes_to_the_call() {
     assert_eq!(show(resolved.call((3, 9))), "digits=2(tag)");
     assert_eq!(show(resolved.slot((3, 9))), "digits=-(default) width=6(tag) align=left(default)");
 }
+
+#[test]
+fn using_reaches_a_library_function() {
+    let source = "use time\nusing time.date <zone: \"UTC\">\ntime.date(0)\ntime.date(0) <zone: \"local\">";
+    let program = rove_reader::read(source).expect("reads");
+    let imports = rove_library::catalog::MODULES
+        .iter()
+        .map(|m| (m.name.to_string(), rove_checker::Import::Builtin(m)))
+        .collect();
+    let checked = rove_checker::check_with(&program, &imports).expect("checks");
+    let resolved = resolve(&program, &checked);
+    assert_eq!(show(resolved.call((3, 6))), "zone=\"UTC\"(line 2)");
+    assert_eq!(show(resolved.call((4, 6))), "zone=\"local\"(tag)");
+}

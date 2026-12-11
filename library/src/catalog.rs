@@ -541,7 +541,7 @@ pub static TIME: &[Builtin] = &[
         name: "date",
         params: &["seconds"],
         about: "a moment (seconds since 1970, like time.seconds()) as a dictionary: year, month, day, hour, \
-                minute, second, weekday (\"Tuesday\"), month_name, day_of_year, zone (\"IST\") and offset_minutes",
+                minute, second, weekday (\"Tuesday\"), month_name, day_of_year, zone (\"UTC+05:30\") and offset_minutes",
         settings: &[setting(
             "zone",
             SettingKind::Text,

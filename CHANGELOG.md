@@ -6,6 +6,13 @@ change the language.
 
 ## [Unreleased]
 
+### Added
+- `using` works on a library's functions: `using time.date <zone: "UTC">`
+  (after `use time`), or a function from your own file, like
+  `using shapes.label <style: long>`. It used to be refused with "using
+  doesn't work on functions from a library, yet". Without the `use`
+  line, the checker now says which line to add.
+
 ### Changed
 - `time.date`'s `"zone"` now names the zone by its distance from UTC,
   like `"UTC+05:30"` or `"UTC-04:00"` (`"UTC"` when there is none),

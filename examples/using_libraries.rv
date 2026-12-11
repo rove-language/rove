@@ -1,0 +1,14 @@
+# using works on a library's functions too: write the library's name, a
+# dot and the function, like a call without the brackets.
+use time
+
+let landing = -14182940    # 20 July 1969, 20:17 UTC
+using time.date <zone: "UTC">
+let d = time.date(landing)
+print("{d["hour"]}:{d["minute"]} {d["zone"]}")
+
+# The closest one still wins: a tag on the call, then the innermost using.
+using time.date <zone: "Asia/Kolkata">:
+    print(time.date(landing)["zone"])
+    print(time.date(landing) <zone: "Asia/Tokyo">["zone"])
+print(time.date(landing)["zone"])

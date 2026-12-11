@@ -1090,6 +1090,24 @@ fn module_value(module, name):
 # What `using NAME` refers to. `using text` means the settings for values
 # shown inside { }, and gives back nothing.
 fn using_target(feature):
+    if feature.text.contains("."):
+        let parts = feature.text.split(".")
+        let module = parts[0]
+        let at = feature.span
+        let name = parser.Label(parts[1], problems.span(at.line, at.col + module.length + 1, parts[1].length))
+        if is_module(module):
+            let i = imports[module]
+            var value = false
+            if i.kind == "builtin":
+                value = catalog.module_constant(i.module, name.text) != nothing
+            else:
+                value = i.offers.values.contains(name.text)
+            if value:
+                fail_with_fix("{feature.text} isn't a function, so it has no settings to use.", name.span, "using works with functions, like: using time.date <zone: \"UTC\">")
+            return module_function(module, name)
+        if find(module) != nothing:
+            fail_with_fix("\"{module}\" isn't a library, so using {feature.text} has nothing to set.", feature.span, "using works with functions, like: using time.date <zone: \"UTC\">")
+        fail_with_fix("using {feature.text} needs the library {module}, but it isn't brought in.", feature.span, "put `use {module}` at the top of the file.")
     let entry = find(feature.text)
     if entry != nothing:
         if entry.function != nothing:

@@ -861,12 +861,14 @@ fn record_pattern(at):
 fn using_statement():
     let keyword = advance()
     let example = "using sort <method: quick>"
-    let feature = expect_name("after using, like: {example}")
-    if tokens.is_symbol(peek(), "."):
-        var member = feature.text
-        if peek_ahead(1).kind == "name":
-            member = "{feature.text}.{peek_ahead(1).value}"
-        fail(problems.with_fix(error_here("using doesn't work on functions from a library, like {member}, yet."), "put the settings tag on each call instead, like: robot_sim.follow(bot, route) <tuning: fast>"))
+    var feature = expect_name("after using, like: {example}")
+    # `using time.date <zone: "UTC">`: a function from a library. The name
+    # keeps the dot; the checker finds the library and function.
+    if is_sym("."):
+        advance()
+        let member = expect_name("after the dot, for a function in {feature.text}, like: using time.date <zone: \"UTC\">")
+        let at = feature.span
+        feature = Label("{feature.text}.{member.text}", problems.span(at.line, at.col, member.span.col + member.span.len - at.col))
     if not looks_like_tag_start():
         fail(error_here("I expected a settings tag after using {feature.text}, like: {example}"))
     let settings = settings_tag()

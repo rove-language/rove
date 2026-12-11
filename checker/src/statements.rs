@@ -391,6 +391,33 @@ impl Checker {
     /// What `using NAME` refers to. `using text` means the settings for
     /// values shown inside `{ }`.
     pub(super) fn using_target(&mut self, feature: &Name) -> CheckResult<Option<Callee>> {
+        if let Some((module, member)) = feature.text.split_once('.') {
+            let at = feature.span;
+            let span = Span::new(at.line, at.col + module.chars().count() + 1, member.chars().count());
+            let name = Name { text: member.to_string(), span };
+            if self.is_module(module) {
+                if matches!(self.module_value(module, &name), Ok(ty) if ty != Ty::Function) {
+                    return Err(error(
+                        format!("{} isn't a function, so it has no settings to use.", feature.text),
+                        span,
+                    )
+                    .with_fix("using works with functions, like: using time.date <zone: \"UTC\">"));
+                }
+                return self.module_function(module, &name).map(Some);
+            }
+            if self.scopes.find(module).is_some() {
+                return Err(error(
+                    format!("\"{module}\" isn't a library, so using {} has nothing to set.", feature.text),
+                    feature.span,
+                )
+                .with_fix("using works with functions, like: using time.date <zone: \"UTC\">"));
+            }
+            return Err(error(
+                format!("using {} needs the library {module}, but it isn't brought in.", feature.text),
+                feature.span,
+            )
+            .with_fix(format!("put `use {module}` at the top of the file.")));
+        }
         if let Some(entry) = self.scopes.find(&feature.text) {
             if let Some(k) = entry.function {
                 return Ok(Some(Callee::User(k)));

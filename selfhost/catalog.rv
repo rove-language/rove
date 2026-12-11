@@ -154,7 +154,7 @@ let MODULES = [
         Builtin("now", [], "seconds since the program started, as a decimal", [], "number", nothing, "time"),
         Builtin("sleep", ["seconds"], "wait this many seconds (decimals are fine)", [], "nothing", nothing, "time"),
         Builtin("seconds", [], "seconds since 1 January 1970, the usual clock time", [], "number", nothing, "time"),
-        Builtin("date", ["seconds"], "a moment (seconds since 1970, like time.seconds()) as a dictionary: year, month, day, hour, minute, second, weekday (\"Tuesday\"), month_name, day_of_year, zone (\"IST\") and offset_minutes", [SettingSpec("zone", "text", [], "\"local\"", nothing, "the time zone: \"local\" (this computer's), \"UTC\", or a name like \"Asia/Kolkata\" or \"America/New_York\"")], "dict", "let now = time.date(time.seconds()) <zone: \"Asia/Tokyo\"> then \"\{now[\"hour\"]\}:\{now[\"minute\"]\}\"", "time")
+        Builtin("date", ["seconds"], "a moment (seconds since 1970, like time.seconds()) as a dictionary: year, month, day, hour, minute, second, weekday (\"Tuesday\"), month_name, day_of_year, zone (\"UTC+05:30\") and offset_minutes", [SettingSpec("zone", "text", [], "\"local\"", nothing, "the time zone: \"local\" (this computer's), \"UTC\", or a name like \"Asia/Kolkata\" or \"America/New_York\"")], "dict", "let now = time.date(time.seconds()) <zone: \"Asia/Tokyo\"> then \"\{now[\"hour\"]\}:\{now[\"minute\"]\}\"", "time")
     ], []),
     BuiltinModule("random", "random numbers and choices", [
         Builtin("number", ["low", "high"], "a decimal from low up to (not including) high", [], "number", nothing, "random"),

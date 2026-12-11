@@ -510,15 +510,17 @@ impl Parser {
     pub(super) fn using_statement(&mut self) -> ParseResult<Stmt> {
         let keyword = self.advance();
         let example = format!("using sort {TAG_OPEN}method: quick{TAG_CLOSE}");
-        let feature = self.expect_name(&format!("after using, like: {example}"))?;
-        if self.peek().is_symbol(".") {
-            let member = match &self.peek_ahead(1).kind {
-                TokenKind::Name(n) => format!("{}.{n}", feature.text),
-                _ => feature.text.clone(),
-            };
-            return Err(self
-                .error_here(format!("using doesn't work on functions from a library, like {member}, yet."))
-                .with_fix("put the settings tag on each call instead, like: robot_sim.follow(bot, route) <tuning: fast>"));
+        let mut feature = self.expect_name(&format!("after using, like: {example}"))?;
+        // `using math.round <digits: 2>`: a function from a library. The
+        // name keeps the dot; the checker finds the library and function.
+        if self.is_sym(".") {
+            self.advance();
+            let member = self.expect_name(&format!(
+                "after the dot, for a function in {}, like: using time.date {TAG_OPEN}zone: \"UTC\"{TAG_CLOSE}",
+                feature.text
+            ))?;
+            feature.text = format!("{}.{}", feature.text, member.text);
+            feature.span.len = member.span.col + member.span.len - feature.span.col;
         }
         if !self.looks_like_tag_start() {
             return Err(self.error_here(format!(
