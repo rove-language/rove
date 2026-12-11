@@ -446,13 +446,17 @@ impl<'a> Gen<'a> {
     fn statement_with(&mut self, stmt: &Stmt, out: &mut Code, early: &HashMap<DeclId, String>) {
         match &stmt.kind {
             StmtKind::Let { name, value, can_change } => {
-                let shared = matches!(value.kind, ExprKind::Name(_) | ExprKind::Index { .. } | ExprKind::Field { .. });
+                let shared =
+                    matches!(value.kind, ExprKind::Name(_) | ExprKind::Index { .. } | ExprKind::Field { .. });
                 let mut value = self.expr(value);
                 if !*can_change {
                     // A list read from another name is copied, so that one
                     // can still change; a new list is locked as it is.
                     let lock = if shared { "rv_snapshot" } else { "rv_lock" };
                     value.code = format!("{lock}({})", value.code);
+                } else if shared {
+                    // var of a let list: a copy that can change.
+                    value.code = format!("rv_unlocked({})", value.code);
                 }
                 let decl = key(name.span);
                 if self.scopes.len() == 1 && self.depth() == 0 {
@@ -494,6 +498,7 @@ impl<'a> Gen<'a> {
                 out.close("}");
             }
             StmtKind::For { name, items, body } => self.for_loop(name, items, body, out),
+            StmtKind::Match { subject, arms } => self.match_statement(subject, arms, stmt.span, out),
             StmtKind::Function(_) => {} // made at the top of its block
             StmtKind::Return { value } => {
                 let value = match value {
@@ -559,6 +564,87 @@ impl<'a> Gen<'a> {
                 out.close("}");
             }
             _ => unreachable!("the checker only allows names and positions on the left of ="),
+        }
+    }
+
+    /// Each case is tried in turn; the first that fits (and whose `if`
+    /// holds) runs, then the match is over.
+    fn match_statement(&mut self, subject: &Expr, arms: &[MatchArm], span: Span, out: &mut Code) {
+        let value = self.expr(subject);
+        let subj = self.fresh("_m");
+        let done = self.fresh("match_done");
+        out.open("{");
+        out.line(format!("RV {subj} = {};", value.code));
+        for arm in arms {
+            let mut binds = Vec::new();
+            let test = self.pattern_test(&arm.pattern, &subj, &mut binds);
+            out.open(format!("if ({test}) {{"));
+            self.scopes.push(HashMap::new());
+            for (name, code) in binds {
+                let decl = key(name.span);
+                let id = c::ident(&name.text);
+                if self.captures.captured.contains(&decl) {
+                    let cell = self.fresh(&format!("c_{id}_"));
+                    out.line(format!("RV *{cell} = rv_cell({code});"));
+                    self.bind(&name.text, decl, Storage::Cell(cell));
+                } else {
+                    let local = self.fresh(&format!("v_{id}_"));
+                    out.line(format!("RV {local} = {code};"));
+                    self.bind(&name.text, decl, Storage::Local(local));
+                }
+            }
+            let guard = arm.guard.as_ref().map(|g| self.expr(g).code);
+            if let Some(guard) = &guard {
+                out.open(format!("if (rv_truthy({guard})) {{"));
+            }
+            self.block_in_scope(&arm.body, out);
+            out.line(format!("goto {done};"));
+            if guard.is_some() {
+                out.close("}");
+            }
+            self.scopes.pop();
+            out.close("}");
+        }
+        let w = self.rw_len(span, 5);
+        out.line(format!("rv_no_match({subj}, {w});"));
+        out.close("}");
+        out.line(format!("{done}:;"));
+    }
+
+    /// The C test for whether `pattern` fits the value in `at`, and the
+    /// names it holds values in, with the C for each value.
+    fn pattern_test<'p>(
+        &mut self,
+        pattern: &'p Pattern,
+        at: &str,
+        binds: &mut Vec<(&'p Name, String)>,
+    ) -> String {
+        match &pattern.kind {
+            PatternKind::Anything => "1".into(),
+            PatternKind::Bind(name) => {
+                binds.push((name, at.to_string()));
+                "1".into()
+            }
+            PatternKind::Value(value) => format!("rv_equal({at}, {})", self.expr(value).code),
+            PatternKind::Range(low, high) => {
+                format!("rv_in_range({at}, {}, {})", self.expr(low).code, self.expr(high).code)
+            }
+            PatternKind::List { items, rest } => {
+                let n = items.len();
+                let size = if rest.is_some() { format!(">= {n}") } else { format!("== {n}") };
+                let mut tests = vec![format!("{at}.kind == RV_LIST"), format!("{at}.as.l->len {size}")];
+                for (i, item) in items.iter().enumerate() {
+                    tests.push(self.pattern_test(item, &format!("{at}.as.l->items[{i}]"), binds));
+                }
+                if let Some(Some(name)) = rest {
+                    binds.push((name, format!("rv_list_rest({at}, {n})")));
+                }
+                format!("({})", tests.join(" && "))
+            }
+            PatternKind::Either(options) => {
+                let tests: Vec<String> = options.iter().map(|o| self.pattern_test(o, at, binds)).collect();
+                format!("({})", tests.join(" || "))
+            }
         }
     }
 

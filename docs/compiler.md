@@ -79,6 +79,17 @@ lists, closures, the built-ins, and the `Stopped:` reports. Programs run on
 a thread with a 1 GB stack, so runaway recursion stops at 100,000 calls with
 a clear message.
 
+## match
+
+The reader turns each case into a `Pattern`: `_`, a name, a value written
+out, a range, a list (with `...rest`), or several joined with `|`. The
+checker rejects cases that can never fit (a number case when matching
+text), cases after one that fits everything, a value that is already a
+case, and a name used twice. The translator tries each case with a C test
+(`rv_equal`, `rv_in_range`, list length checks), binds the names, checks
+the `if`, runs the body and jumps past the rest. If nothing fits, the
+program stops with `rv_no_match`.
+
 ## Libraries (`tools/src/load.rs`)
 
 `use NAME` is resolved before checking. A built-in library (`math`, listed
@@ -120,7 +131,8 @@ lines 1 to 49 run.
   is an error before running. The checker catches the direct cases; at run
   time a locked list (`RvList.locked`, set by `rv_lock`, lists inside too)
   stops any change made through another name. `let copy = xs` takes a
-  locked copy (`rv_snapshot`), so a `var` list stays changeable.
+  locked copy (`rv_snapshot`), so a `var` list stays changeable, and
+  `var ys = xs` of a let list takes a copy that can change (`rv_unlocked`).
 - `sort(xs)` sorts in place and gives the list back. On a let list it gives
   back a sorted copy and leaves the original alone; `sort(xs)` on its own
   line, on a let list, is an error, because it would do nothing.

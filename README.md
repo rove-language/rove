@@ -92,14 +92,15 @@ decimals), text with `{slots}`, lists, `if`/`else if`/`else`, `for` over
 lists, ranges and text, `while`, `break`/`continue`, functions with default
 values and their own settings, functions with no name that capture the
 values around them, pipelines (`|>`), settings tags on calls and in text, and
-`using` for a block or the rest of a file, and `use` for libraries and
-packages.
+`using` for a block or the rest of a file, `use` for libraries and
+packages, and `match` with values, ranges, lists (`[first, ...rest]`),
+`|` for several choices, names and `if` conditions.
 
 Built-ins: `print`, `sort`, `average`, `sum`, `min`, `max`, `round`,
 `filter`, `map`, `take`, `join`, `text`, `number`, `input`, plus `.length`,
 `.add()`, `.contains()`, `.upper()` and `.lower()`.
 
-Not yet (see the design doc): `match`, `type`, maybe-values (`?`), errors as
+Not yet (see the design doc): `type`, maybe-values (`?`), errors as
 values (`!`), named sections, `set`, `spawn`/`await`, `test` blocks, a package registry on the web,
 and the `owned`/`manual` choices of the `memory` setting. Memory is cleaned
 up automatically by a garbage collector.

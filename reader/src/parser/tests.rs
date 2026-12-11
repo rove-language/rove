@@ -333,3 +333,19 @@ fn use_lines() {
     assert_eq!(error("import math").message, "Rove brings in a library with use.");
     assert!(error("use").message.starts_with("I expected a name after use"));
 }
+
+#[test]
+fn match_cases() {
+    let source = "match x:\n    \"a\" | \"b\" => print(1)\n    1...5 => print(2)\n    [first, ...rest] =>\n        print(first)\n    n if n > 9 => print(n)\n    _ => print(0)\n";
+    let out = shown(source);
+    assert_eq!(
+        out,
+        "match x:\n    \"a\" | \"b\" =>\n        print(1)\n    1...5 =>\n        print(2)\n    [first, ...rest] =>\n        print(first)\n    n if (n > 9) =>\n        print(n)\n    _ =>\n        print(0)\n"
+    );
+    // What it shows reads back the same.
+    assert_eq!(shown(&out), out);
+    assert!(error("match x:\n    1: print(1)\n").message.contains("=>"));
+    assert!(error("match x:\n    a | 1 => print(1)\n").message.contains("can't be one of several"));
+    assert!(error("match x:\n    f(1) => print(1)\n").message.contains("a case can be"));
+    assert!(error("match x:\n    [...rest, a] => print(1)\n").message.contains("has to come last"));
+}

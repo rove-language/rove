@@ -166,3 +166,13 @@ fn libraries() {
     assert!(message("use geo\nuse geo\n").contains("already used, on line 1"));
     assert!(message("use geo\nlet geo = 1\n").contains("library used on line 1"));
 }
+
+#[test]
+fn match_mistakes() {
+    ok("fn f(v):\n    match v:\n        1 | 2 => print(1)\n        n if n > 2 => print(n)\n        [a, ...b] => print(a, b)\n        _ => print(0)");
+    assert!(report("match 1:\n    _ => print(1)\n    2 => print(2)").contains("can never be reached"));
+    assert!(report("match 1:\n    1 => print(1)\n    1 => print(2)").contains("already a case, on line 2"));
+    assert!(report("match \"x\":\n    5 => print(1)").contains("can never fit"));
+    assert!(report("match [1]:\n    [a, a] => print(a)").contains("used twice"));
+    assert!(report("match 1:\n    a => print(1)\nprint(a)").contains("\"a\""));
+}

@@ -1,0 +1,40 @@
+# match checks a value against several cases and runs the first that fits.
+fn advice(weather):
+    match weather:
+        "sun"           => return "Go outside"
+        "rain" | "snow" => return "Take a coat"
+        _               => return "Check the sky"
+
+for w in ["sun", "snow", "fog"]:
+    print("{w}: {advice(w)}")
+
+# Cases can be ranges, and a name holds the value. An if after the case
+# adds a condition.
+fn grade(score):
+    match score:
+        90...100 => return "A"
+        80...89  => return "B"
+        n if n < 0 =>
+            print("  (a score can't be below 0: {n})")
+            return "?"
+        _ => return "keep going"
+
+print(map([95, 85, 40, -3], grade))
+
+# Lists can be taken apart: [first, ...rest] fits a list of one or more.
+fn summary(items):
+    match items:
+        []               => return "nothing"
+        [one]            => return "just {one}"
+        [first, ...rest] => return "{first} and {rest.length} more"
+
+print(summary([]), "|", summary(["tea"]), "|", summary(["tea", "jam", "bread"]))
+
+# FizzBuzz, by matching two remainders at once.
+for i in 1...15:
+    match [i % 3, i % 5]:
+        [0, 0] => print("FizzBuzz") <end: space>
+        [0, _] => print("Fizz") <end: space>
+        [_, 0] => print("Buzz") <end: space>
+        _      => print(i) <end: space>
+print("")

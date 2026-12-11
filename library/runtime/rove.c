@@ -1145,12 +1145,13 @@ static RV rv_lock(RV v) {
     return v;
 }
 
-/* `let snapshot = xs` takes a locked copy, so xs itself can still change.
+/* `let snapshot = xs` takes a locked copy, so xs itself can still change,
+ * and `var ys = xs` of a let list takes a copy that can change.
  * Lists inside are copied too, once each, even when a list holds itself. */
 typedef struct { RvList **from, **to; size_t cap, used; } RvCopies;
 
-static RV rv_snapshot_with(RV v, RvCopies *seen) {
-    if (v.kind != RV_LIST || v.as.l->locked) return v;
+static RV rv_copy_with(RV v, RvCopies *seen, bool lock) {
+    if (v.kind != RV_LIST || v.as.l->locked == lock) return v;
     if (seen->used * 2 >= seen->cap) {
         RvCopies bigger = {rv_alloc(sizeof(RvList *) * seen->cap * 2), rv_alloc(sizeof(RvList *) * seen->cap * 2),
                            seen->cap * 2, 0};
@@ -1176,8 +1177,8 @@ static RV rv_snapshot_with(RV v, RvCopies *seen) {
     seen->from[h] = old;
     seen->to[h] = copy;
     seen->used++;
-    copy->locked = true;
-    for (int64_t i = 0; i < old->len; i++) rv_list_push(copy, rv_snapshot_with(old->items[i], seen));
+    copy->locked = lock;
+    for (int64_t i = 0; i < old->len; i++) rv_list_push(copy, rv_copy_with(old->items[i], seen, lock));
     v.as.l = copy;
     return v;
 }
@@ -1185,7 +1186,35 @@ static RV rv_snapshot_with(RV v, RvCopies *seen) {
 static RV rv_snapshot(RV v) {
     if (v.kind != RV_LIST || v.as.l->locked) return v;
     RvCopies seen = {rv_alloc(sizeof(RvList *) * 16), rv_alloc(sizeof(RvList *) * 16), 16, 0};
-    return rv_snapshot_with(v, &seen);
+    return rv_copy_with(v, &seen, true);
+}
+
+/* `var ys = xs` of a let list takes a copy that can change. */
+static RV rv_unlocked(RV v) {
+    if (v.kind != RV_LIST || !v.as.l->locked) return v;
+    RvCopies seen = {rv_alloc(sizeof(RvList *) * 16), rv_alloc(sizeof(RvList *) * 16), 16, 0};
+    return rv_copy_with(v, &seen, false);
+}
+
+/* ---------------------------------------------------------------- match */
+
+static bool rv_in_range(RV v, RV low, RV high) {
+    if (!rv_is_number(v)) return false;
+    bool ok;
+    return rv_order(low, v, &ok) <= 0 && rv_order(v, high, &ok) <= 0;
+}
+
+/* The items of a list from position k on, for `[first, ...rest]`. */
+static RV rv_list_rest(RV list, int64_t k) {
+    RvList *l = list.as.l, *rest = rv_list_new(l->len - k);
+    for (int64_t i = k; i < l->len; i++) rv_list_push(rest, l->items[i]);
+    rest->locked = l->locked;
+    return (RV){.kind = RV_LIST, .as.l = rest};
+}
+
+static void rv_no_match(RV v, RvWhere w) {
+    rv_stop(w, "add a case for it, or one that fits everything else:  _ => ...", "no case in this match fits %s.",
+            rv_brief(v));
 }
 
 static void rv_set_index(RV items, RV index, RV value, RvWhere w) {

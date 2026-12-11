@@ -1,0 +1,7 @@
+Stopped: no case in this match fits "Sunday".
+  --> no_case.rv, line 3
+   |
+ 3 | match day:
+   | ^^^^^
+
+  Fix: add a case for it, or one that fits everything else:  _ => ...

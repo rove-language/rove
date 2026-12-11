@@ -63,8 +63,35 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
                 None => line(depth, &head, out),
             }
         }
+        StmtKind::Match { subject, arms } => {
+            line(depth, &format!("match {}:", show_expr(subject)), out);
+            for arm in arms {
+                let guard = arm.guard.as_ref().map(|g| format!(" if {}", show_expr(g))).unwrap_or_default();
+                line(depth + 1, &format!("{}{guard} =>", show_pattern(&arm.pattern)), out);
+                show_block(&arm.body, depth + 2, out);
+            }
+        }
         StmtKind::Use { module } => line(depth, &format!("use {}", module.text), out),
         StmtKind::Expr(expr) => line(depth, &show_expr(expr), out),
+    }
+}
+
+pub fn show_pattern(pattern: &Pattern) -> String {
+    match &pattern.kind {
+        PatternKind::Anything => "_".into(),
+        PatternKind::Bind(name) => name.text.clone(),
+        PatternKind::Value(value) => show_expr(value),
+        PatternKind::Range(start, end) => format!("{}...{}", show_expr(start), show_expr(end)),
+        PatternKind::List { items, rest } => {
+            let mut parts: Vec<String> = items.iter().map(show_pattern).collect();
+            match rest {
+                Some(Some(name)) => parts.push(format!("...{}", name.text)),
+                Some(None) => parts.push("...".into()),
+                None => {}
+            }
+            format!("[{}]", parts.join(", "))
+        }
+        PatternKind::Either(options) => options.iter().map(show_pattern).collect::<Vec<_>>().join(" | "),
     }
 }
 

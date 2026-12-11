@@ -70,6 +70,11 @@ pub enum StmtKind {
     },
     /// `use robot` brings in a library. Its functions and values are then
     /// reached through its name: `robot.follow(path)`.
+    /// `match value:` and its cases, tried from the top.
+    Match {
+        subject: Expr,
+        arms: Vec<MatchArm>,
+    },
     Use {
         module: Name,
     },
@@ -109,6 +114,56 @@ pub struct SettingChoices {
 pub struct Setting {
     pub name: Name,
     pub value: Expr,
+}
+
+/// One case of a `match`: `"rain" | "snow" => print("Take a coat")`, or
+/// `n if n > 10 =>` followed by an indented block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub guard: Option<Expr>,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternKind {
+    /// `_` fits anything.
+    Anything,
+    /// A name fits anything, and holds the value inside the case.
+    Bind(Name),
+    /// A value written out: a number, text, true, false or nothing.
+    Value(Expr),
+    /// `1...5` fits a number from 1 to 5.
+    Range(Expr, Expr),
+    /// `[first, second]` fits a list of exactly that many items. With
+    /// `...rest` (or just `...`) at the end, it fits longer lists too.
+    List { items: Vec<Pattern>, rest: Option<Option<Name>> },
+    /// `"rain" | "snow"` fits if any of them fits.
+    Either(Vec<Pattern>),
+}
+
+impl Pattern {
+    /// The names this pattern holds values in, in order.
+    pub fn names(&self) -> Vec<&Name> {
+        match &self.kind {
+            PatternKind::Bind(name) => vec![name],
+            PatternKind::List { items, rest } => {
+                let mut out: Vec<&Name> = items.iter().flat_map(Pattern::names).collect();
+                if let Some(Some(name)) = rest {
+                    out.push(name);
+                }
+                out
+            }
+            PatternKind::Either(options) => options.iter().flat_map(Pattern::names).collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

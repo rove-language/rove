@@ -136,6 +136,15 @@ impl<'a> Resolver<'a> {
                 self.expr(condition);
                 self.block(body);
             }
+            StmtKind::Match { subject, arms } => {
+                self.expr(subject);
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard);
+                    }
+                    self.block(&arm.body);
+                }
+            }
             StmtKind::Function(function) => {
                 for param in &function.params {
                     if let Some(default) = &param.default {

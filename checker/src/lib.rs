@@ -118,10 +118,41 @@ fn collect_reassigned(statements: &[Stmt], names: &mut HashSet<String>) {
                 }
             }
             StmtKind::For { body, .. } | StmtKind::While { body, .. } => collect_reassigned(body, names),
+            StmtKind::Match { arms, .. } => {
+                for arm in arms {
+                    collect_reassigned(&arm.body, names);
+                }
+            }
             StmtKind::Using { body: Some(body), .. } => collect_reassigned(body, names),
             StmtKind::Function(function) => collect_reassigned(&function.body, names),
             _ => {}
         }
+    }
+}
+
+/// The values written out in a case, as text to compare (so 1 and 1.0
+/// are the same), with where each is.
+fn literal_values(pattern: &Pattern) -> Vec<(String, Span)> {
+    match &pattern.kind {
+        PatternKind::Value(value) => {
+            let shown = match &value.kind {
+                ExprKind::Whole(n) => format!("{}", *n as f64),
+                ExprKind::Decimal(d) => format!("{d}"),
+                ExprKind::Unary { operand, .. } => match operand.kind {
+                    ExprKind::Whole(n) => format!("{}", -(n as f64)),
+                    ExprKind::Decimal(d) => format!("{}", -d),
+                    _ => return Vec::new(),
+                },
+                _ => rove_reader::show::show_expr(value),
+            };
+            let shown = match &value.kind {
+                ExprKind::Text(_) | ExprKind::Bool(_) | ExprKind::Nothing => shown,
+                _ => shown.trim_end_matches(".0").to_string(),
+            };
+            vec![(shown, pattern.span)]
+        }
+        PatternKind::Either(options) => options.iter().flat_map(literal_values).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -260,6 +291,7 @@ impl Checker {
                 self.loop_depth -= 1;
                 result
             }
+            StmtKind::Match { subject, arms } => self.match_statement(subject, arms),
             StmtKind::Function(_) => Ok(()), // checked at the end of its block
             StmtKind::Return { value } => {
                 if !self.in_function {
@@ -457,6 +489,88 @@ impl Checker {
         result
     }
 
+    fn match_statement(&mut self, subject: &Expr, arms: &[MatchArm]) -> CheckResult<()> {
+        let subject_ty = self.expr(subject)?;
+        // The line of a case above that fits everything, and the values
+        // cases above already fit.
+        let mut catch_all: Option<usize> = None;
+        let mut seen: Vec<(String, usize)> = Vec::new();
+        for arm in arms {
+            let pattern = &arm.pattern;
+            if let Some(line) = catch_all {
+                return Err(error(
+                    format!("this case can never be reached: the case on line {line} above fits everything."),
+                    pattern.span,
+                )
+                .with_fix("move this case above it, or remove it."));
+            }
+            self.pattern_fits(pattern, subject_ty)?;
+            let names = pattern.names();
+            for (i, name) in names.iter().enumerate() {
+                if names[..i].iter().any(|n| n.text == name.text) {
+                    return Err(error(format!("{} is used twice in this case.", name.text), name.span)
+                        .with_fix("give each part its own name, or use _ for a part you don't need."));
+                }
+            }
+            for value in literal_values(pattern) {
+                if let Some((_, line)) = seen.iter().find(|(v, _)| *v == value.0) {
+                    return Err(error(
+                        format!("{} is already a case, on line {line}, so this one is never used.", value.0),
+                        value.1,
+                    ));
+                }
+                if arm.guard.is_none() {
+                    seen.push((value.0, value.1.line));
+                }
+            }
+            if arm.guard.is_none() && matches!(pattern.kind, PatternKind::Anything | PatternKind::Bind(_)) {
+                catch_all = Some(pattern.span.line);
+            }
+            self.scopes.push();
+            let result = (|| {
+                for name in pattern.names() {
+                    self.define(name, Entry::value(MadeWith::Var, Ty::Unknown))?;
+                }
+                if let Some(guard) = &arm.guard {
+                    self.expr(guard)?;
+                }
+                self.block_in_scope(&arm.body)
+            })();
+            self.scopes.pop();
+            result?;
+        }
+        Ok(())
+    }
+
+    /// A case that can never fit the value being matched is a mistake.
+    fn pattern_fits(&self, pattern: &Pattern, subject: Ty) -> CheckResult<()> {
+        let kind_of = |e: &Expr| match &e.kind {
+            ExprKind::Whole(_) | ExprKind::Decimal(_) | ExprKind::Unary { .. } => Ty::Number,
+            ExprKind::Text(_) => Ty::Text,
+            ExprKind::Bool(_) => Ty::Bool,
+            _ => Ty::Nothing,
+        };
+        let ty = match &pattern.kind {
+            PatternKind::Value(value) => kind_of(value),
+            PatternKind::Range(..) => Ty::Number,
+            PatternKind::List { .. } => Ty::List,
+            PatternKind::Either(options) => {
+                for option in options {
+                    self.pattern_fits(option, subject)?;
+                }
+                return Ok(());
+            }
+            PatternKind::Anything | PatternKind::Bind(_) => return Ok(()),
+        };
+        if subject == Ty::Unknown || ty == subject {
+            return Ok(());
+        }
+        Err(error(
+            format!("this case can never fit: the value being matched is {}, but this is {}.", subject, ty),
+            pattern.span,
+        ))
+    }
+
     /// Parameters can change, and a default can use the ones before it.
     fn params(&mut self, params: &[Param]) -> CheckResult<()> {
         for param in params {
@@ -521,8 +635,13 @@ impl Checker {
             }
             ExprKind::Index { target: items, index } => {
                 if let Some(name) = self.locked(items) {
-                    return Err(error(format!("\"{name}\" was made with let, so its items can't change."), root_span(items))
-                        .with_fix(format!("if it needs to change, make it with var instead of let:\n    var {name} = ...")));
+                    return Err(error(
+                        format!("\"{name}\" was made with let, so its items can't change."),
+                        root_span(items),
+                    )
+                    .with_fix(format!(
+                        "if it needs to change, make it with var instead of let:\n    var {name} = ..."
+                    )));
                 }
                 let items_ty = self.expr(items)?;
                 let index_ty = self.expr(index)?;
@@ -557,11 +676,11 @@ impl Checker {
     /// allow. (Used as a value, it gives back a sorted copy instead.)
     fn sort_in_place(&self, expr: &Expr) -> CheckResult<()> {
         let ExprKind::Call { args, .. } = &expr.kind else { return Ok(()) };
-        let is_sort = matches!(self.info.calls.get(&key(expr.span)), Some(Callee::Builtin(b)) if b.name == "sort");
+        let is_sort =
+            matches!(self.info.calls.get(&key(expr.span)), Some(Callee::Builtin(b)) if b.name == "sort");
         let Some(name) = args.first().filter(|_| is_sort).and_then(|a| self.locked(a)) else { return Ok(()) };
-        Err(error(format!("\"{name}\" was made with let, so sort can't change it in place."), expr.span).with_fix(
-            format!("make it with var, or keep the sorted copy:\n    let sorted = sort({name})"),
-        ))
+        Err(error(format!("\"{name}\" was made with let, so sort can't change it in place."), expr.span)
+            .with_fix(format!("make it with var, or keep the sorted copy:\n    let sorted = sort({name})")))
     }
 
     // ---- Expressions ----
@@ -843,7 +962,9 @@ impl Checker {
                         format!("\"{locked}\" was made with let, so nothing can be added to it."),
                         target.span,
                     )
-                    .with_fix(format!("if it needs to change, make it with var instead of let:\n    var {locked} = ...")));
+                    .with_fix(format!(
+                        "if it needs to change, make it with var instead of let:\n    var {locked} = ..."
+                    )));
                 }
             }
             if let Some((_, tag_span)) = tag {

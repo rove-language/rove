@@ -1,0 +1,7 @@
+sun: Go outside
+snow: Take a coat
+fog: Check the sky
+  (a score can't be below 0: -3)
+["A", "B", "keep going", "?"]
+nothing | just tea | tea and 2 more
+1 2 Fizz 4 Buzz Fizz 7 8 Fizz Buzz 11 Fizz 13 14 FizzBuzz 

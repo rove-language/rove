@@ -147,6 +147,7 @@ impl Parser {
                 "if" => return self.if_statement(),
                 "for" => return self.for_statement(),
                 "while" => return self.while_statement(),
+                "match" => return self.match_statement(),
                 "using" => return self.using_statement(),
                 "use" => {
                     self.advance();
@@ -323,6 +324,152 @@ impl Parser {
         let condition = self.expression()?;
         let body = self.block("while")?;
         Ok(Stmt { kind: StmtKind::While { condition, body }, span: keyword.span })
+    }
+
+    /// `match value:` then one case per line: `pattern => what to do`, or
+    /// `pattern =>` with the code indented under it.
+    fn match_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let subject = self.expression()?;
+        self.expect_sym(":", "at the end of the match line")?;
+        if !matches!(self.peek().kind, TokenKind::Newline) {
+            return Err(self.error_here("the cases of a match go on the lines under it, indented."));
+        }
+        self.advance();
+        if !matches!(self.peek().kind, TokenKind::Indent) {
+            return Err(self
+                .error_here("I expected cases under this match, like:  \"sun\" => print(\"Go outside\")")
+                .with_fix("indent each case by 4 spaces."));
+        }
+        self.advance();
+        let mut arms = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::End) {
+            arms.push(self.match_arm()?);
+        }
+        if matches!(self.peek().kind, TokenKind::Dedent) {
+            self.advance();
+        }
+        Ok(Stmt { kind: StmtKind::Match { subject, arms }, span: keyword.span })
+    }
+
+    fn match_arm(&mut self) -> ParseResult<MatchArm> {
+        let pattern = self.pattern()?;
+        let guard = if self.is_kw("if") {
+            self.advance();
+            Some(self.expression()?)
+        } else {
+            None
+        };
+        if self.is_sym(":") {
+            return Err(self
+                .error_here("a case in a match uses =>, not :.")
+                .with_fix("like this:  \"sun\" => print(\"Go outside\")"));
+        }
+        self.expect_sym("=>", "after the case, like:  \"sun\" => print(\"Go outside\")")?;
+        let body = if matches!(self.peek().kind, TokenKind::Newline) {
+            self.advance();
+            if !matches!(self.peek().kind, TokenKind::Indent) {
+                return Err(self
+                    .error_here("I expected what to do for this case, after => or indented under it.")
+                    .with_fix("like this:  \"sun\" => print(\"Go outside\")"));
+            }
+            self.advance();
+            let mut body = Vec::new();
+            while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::End) {
+                body.push(self.statement()?);
+            }
+            if matches!(self.peek().kind, TokenKind::Dedent) {
+                self.advance();
+            }
+            body
+        } else {
+            vec![self.statement()?]
+        };
+        Ok(MatchArm { pattern, guard, body })
+    }
+
+    /// A pattern, with `|` between choices.
+    fn pattern(&mut self) -> ParseResult<Pattern> {
+        let first = self.one_pattern()?;
+        if !self.is_sym("|") {
+            return Ok(first);
+        }
+        let span = first.span;
+        let mut options = vec![first];
+        while self.take_sym("|").is_some() {
+            options.push(self.one_pattern()?);
+        }
+        if let Some(name) = options.iter().flat_map(Pattern::names).next() {
+            return Err(RoveError::new(
+                format!("a name like {} can't be one of several choices joined with |.", name.text),
+                name.span,
+            )
+            .with_fix("give the name its own case, or use _ for \"anything\"."));
+        }
+        Ok(Pattern { kind: PatternKind::Either(options), span })
+    }
+
+    fn one_pattern(&mut self) -> ParseResult<Pattern> {
+        let start = self.peek().clone();
+        let span = start.span;
+        match &start.kind {
+            TokenKind::Name(n) if n == "_" => {
+                self.advance();
+                Ok(Pattern { kind: PatternKind::Anything, span })
+            }
+            TokenKind::Name(_)
+                if !self.peek_ahead(1).is_symbol("(") && !self.peek_ahead(1).is_symbol(".") =>
+            {
+                let name = self.expect_name("")?;
+                Ok(Pattern { kind: PatternKind::Bind(name), span })
+            }
+            TokenKind::Symbol("[") => {
+                self.advance();
+                let mut items = Vec::new();
+                let mut rest = None;
+                while !self.is_sym("]") {
+                    if self.take_sym("...").is_some() {
+                        rest = Some(if self.peek().is_name() { Some(self.expect_name("")?) } else { None });
+                        if !self.is_sym("]") {
+                            return Err(self
+                                .error_here("... (the rest of the list) has to come last, just before ]."));
+                        }
+                        break;
+                    }
+                    items.push(self.pattern()?);
+                    if self.take_sym(",").is_none() {
+                        break;
+                    }
+                }
+                self.expect_sym("]", "to close the list pattern")?;
+                Ok(Pattern { kind: PatternKind::List { items, rest }, span })
+            }
+            _ => {
+                let value = self.expression()?;
+                let literal = |e: &Expr| {
+                    matches!(
+                        &e.kind,
+                        ExprKind::Whole(_)
+                            | ExprKind::Decimal(_)
+                            | ExprKind::Text(_)
+                            | ExprKind::Bool(_)
+                            | ExprKind::Nothing
+                    ) || matches!(&e.kind, ExprKind::Unary { op: UnaryOp::Negative, operand }
+                        if matches!(operand.kind, ExprKind::Whole(_) | ExprKind::Decimal(_)))
+                };
+                match value.kind {
+                    ExprKind::Range { start, end } if literal(&start) && literal(&end) => {
+                        Ok(Pattern { kind: PatternKind::Range(*start, *end), span })
+                    }
+                    _ if literal(&value) => Ok(Pattern { kind: PatternKind::Value(value), span }),
+                    _ => Err(RoveError::new(
+                        "a case can be a value written out (like 3, \"sun\" or true), a range like 1...5, a list like [a, b], a name, or _.",
+                        value.span,
+                    )
+                    .with_fix("to compare with something worked out, use a name and if:  n if n == limit => ...")),
+                }
+            }
+        }
     }
 
     /// `using sort <method: quick>` for the rest of the file, or with a

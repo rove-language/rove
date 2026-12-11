@@ -1,0 +1,5 @@
+# A match with no case for the value stops with a clear message.
+let day = "Sunday"
+match day:
+    "Saturday" => print("weekend")
+    "Monday" => print("week")

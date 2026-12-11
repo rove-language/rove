@@ -170,6 +170,19 @@ impl Walker<'_> {
                 self.expr(condition);
                 self.block(body, |_| {});
             }
+            StmtKind::Match { subject, arms } => {
+                self.expr(subject);
+                for arm in arms {
+                    self.block(&arm.body, |w| {
+                        for name in arm.pattern.names() {
+                            w.declare(&name.text, key(name.span));
+                        }
+                        if let Some(guard) = &arm.guard {
+                            w.expr(guard);
+                        }
+                    });
+                }
+            }
             StmtKind::Function(_) => {}
             StmtKind::Return { value } => {
                 if let Some(value) = value {
