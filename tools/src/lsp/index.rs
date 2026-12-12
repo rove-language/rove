@@ -347,8 +347,13 @@ impl Walker {
                 }
             }
             StmtKind::Using { feature, settings, body, section } => {
-                let owner =
-                    if feature.text == "text" { Some(Owner::Format) } else { self.owner_named(feature) };
+                let owner = if feature.text == "text" {
+                    Some(Owner::Format)
+                } else if feature.text.contains('.') {
+                    self.owner_dotted(feature)
+                } else {
+                    self.owner_named(feature)
+                };
                 self.settings(settings, owner);
                 if let Some(section) = section {
                     if let Some(at) = self.find(&section.text) {
@@ -486,6 +491,25 @@ impl Walker {
         let builtin = rove_library::builtin(&name.text)?;
         self.mention(name_span(name), Target::Builtin(builtin));
         Some(Owner::Builtin(builtin))
+    }
+
+    /// What `using time.date <...>` or `using shapes.label <...>` names:
+    /// a function in a library from a `use` line, found the way a call is.
+    fn owner_dotted(&mut self, name: &Name) -> Option<Owner> {
+        let (module, member) = name.text.split_once('.')?;
+        if !self.is_module(module) {
+            return None;
+        }
+        let module_span = Span::new(name.span.line, name.span.col, module.chars().count());
+        self.mention(module_span, Target::Module(module.to_string()));
+        let member_col = name.span.col + name.span.len - member.chars().count();
+        let member_span = Span::new(name.span.line, member_col, member.chars().count());
+        self.mention(member_span, Target::Member { module: module.to_string(), name: member.to_string() });
+        let builtin = rove_library::builtin_module(module).and_then(|m| m.function(member));
+        Some(match builtin {
+            Some(b) => Owner::Builtin(b),
+            None => Owner::Member { module: module.to_string(), name: member.to_string() },
+        })
     }
 
     fn is_module(&self, name: &str) -> bool {

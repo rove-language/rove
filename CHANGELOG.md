@@ -20,6 +20,10 @@ change the language.
   program ran: `"IST"` natively but `"GMT+5:30"` in a browser.
 
 ### Fixed
+- In an editor (`rove lsp`), hovering over `time.date` or one of its
+  settings in `using time.date <zone: "UTC">` now shows what it is, and
+  go to definition works on `using shapes.label <...>` for your own
+  files. Before, the editor knew nothing about a dotted `using` name.
 - A setting in a text slot now reaches the call it is written on when
   that call takes it: `"{round(x) <digits: 2>}"` rounds to 2 places
   (it used to round to a whole number and then show `3.00`). Settings

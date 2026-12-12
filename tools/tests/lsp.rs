@@ -161,3 +161,50 @@ print(greet(\"Ava\") <style: formal>)
     assert!(editor.server.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn knows_using_on_a_library_function() {
+    let folder = std::env::temp_dir().join(format!("rove-lsp-using-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("clock.rv");
+    let program = "\
+use time
+
+using time.date <zone: \"UTC\">
+print(time.date(0)[\"zone\"])
+";
+    std::fs::write(&file, program).unwrap();
+    let uri = format!("file://{}", file.display());
+
+    let mut editor = Editor::start();
+    editor.ask("initialize", r#"{"capabilities":{}}"#);
+    editor.tell("initialized", "{}");
+    let open = format!(
+        r#"{{"textDocument":{{"uri":"{uri}","languageId":"rove","version":1,"text":"{}"}}}}"#,
+        quoted(program)
+    );
+    editor.tell("textDocument/didOpen", &open);
+    let none = editor.mistakes();
+    assert!(none.contains(r#""diagnostics":[]"#), "{none}");
+
+    // Hover on the function's name in the using line, and on its setting.
+    let date = editor.ask("textDocument/hover", &at(&uri, 2, 12));
+    assert!(date.contains("time.date"), "{date}");
+    let zone = editor.ask("textDocument/hover", &at(&uri, 2, 18));
+    assert!(zone.contains("A setting of `date`"), "{zone}");
+
+    // Completion inside the tag: time.date's settings.
+    let typing = format!("{program}using time.date <");
+    let change = format!(
+        r#"{{"textDocument":{{"uri":"{uri}","version":2}},"contentChanges":[{{"text":"{}"}}]}}"#,
+        quoted(&typing)
+    );
+    editor.tell("textDocument/didChange", &change);
+    let settings = editor.ask("textDocument/completion", &at(&uri, 4, 17));
+    assert!(settings.contains(r#""label":"zone""#), "{settings}");
+
+    editor.ask("shutdown", "null");
+    editor.tell("exit", "null");
+    assert!(editor.server.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&folder);
+}
