@@ -90,6 +90,18 @@ case, and a name used twice. The translator tries each case with a C test
 the `if`, runs the body and jumps past the rest. If nothing fits, the
 program stops with `rv_no_match`.
 
+## Named sections (`reader/src/lower.rs`)
+
+`<setup>:` is read as a `Section`. Before checking, `lower` turns each one
+into a function called `<setup>` (brackets keep it apart from every other
+name), with `it` as its one parameter if its code uses `it`; its last line,
+if it's a value, is returned. A section without `it` also gets a call right
+where it's written. `<setup>` on its own line and `data |> <setup>` are
+calls. `using X <...> in <setup>` becomes a `using` line at the top of that
+section. The translator gives each section an `RvSection` record: the
+runtime keeps a stack of running sections, so reports say "in <setup>", and
+adds up the time in each for `rove time` (`ROVE_TIME=1`).
+
 ## type
 
 `type Player:` lists fields, each with an optional kind (`number`, `text`,

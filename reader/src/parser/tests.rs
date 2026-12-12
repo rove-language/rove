@@ -368,3 +368,30 @@ fn types_and_named_values() {
     assert!(error("f(a: 1, 2)").message.contains("without a name can't come after"));
     assert!(error("f(a: 1, a: 2)").message.contains("given twice"));
 }
+
+#[test]
+fn sections() {
+    let source = "<setup>:\n    print(1)\n<setup>\nlet top = scores |> <keep> |> take(3)\nusing sort <method: radix> in <reports>\n";
+    let out = shown(source);
+    assert_eq!(
+        out,
+        "<setup>:\n    print(1)\n<setup>\nlet top = take((scores |> <keep>), 3)\nusing sort <method: radix> in <reports>\n"
+    );
+    assert_eq!(shown(&out), out);
+}
+
+#[test]
+fn lowering_sections() {
+    let mut program = read("<setup>:\n    print(1)\n<keep>:\n    filter(it, fn(x) = x > 1)\n").unwrap();
+    crate::lower::lower(&mut program).unwrap();
+    let out = show_program(&program);
+    assert!(out.contains("fn <setup>():"), "{out}");
+    assert!(out.contains("fn <keep>(it = nothing):"), "{out}");
+    assert!(out.contains("return filter(it"), "{out}");
+    // <setup> runs where it is written; <keep> waits for data.
+    assert_eq!(out.matches("\n<setup>\n").count(), 1, "{out}");
+    let mut twice = read("<a>:\n    print(1)\n<a>:\n    print(2)\n").unwrap();
+    assert!(crate::lower::lower(&mut twice).unwrap_err().message.contains("already a section called <a>"));
+    let mut missing = read("<a>:\n    print(1)\nusing sort <order: high_first> in <b>\n").unwrap();
+    assert!(crate::lower::lower(&mut missing).unwrap_err().message.contains("section called <b>"));
+}

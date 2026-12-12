@@ -31,6 +31,7 @@ cargo build --release
 | `rove check app.rv` | looks for mistakes without running anything |
 | `rove settings sort` | lists every setting `sort` has, with its choices and default |
 | `rove c app.rv` | shows the C code Rove makes |
+| `rove time app.rv` | runs it, then shows how long each named section took |
 | `rove add robot` | adds a package to this project (`rove add` on its own lists them) |
 
 ## Libraries and packages
@@ -96,13 +97,16 @@ values around them, pipelines (`|>`), settings tags on calls and in text, and
 packages, `match` with values, ranges, lists (`[first, ...rest]`),
 `|` for several choices, names and `if` conditions, and `type` for records
 (fields with kinds and defaults, made with `Player(name: "Zed")`, matched
-with `Player(name: n)`).
+with `Player(name: n)`), and named sections (`<setup>:` names a part of
+the program; `<setup>` runs it again, `data |> <step>` uses it in a
+pipeline, `using ... in <section>` aims settings at it, and reports and
+`rove time` name it).
 
 Built-ins: `print`, `sort`, `average`, `sum`, `min`, `max`, `round`,
 `filter`, `map`, `take`, `join`, `text`, `number`, `input`, plus `.length`,
 `.add()`, `.contains()`, `.upper()` and `.lower()`.
 
 Not yet (see the design doc): maybe-values (`?`), errors as
-values (`!`), named sections, `set`, `spawn`/`await`, `test` blocks, a package registry on the web,
+values (`!`), `set`, `spawn`/`await`, `test` blocks, a package registry on the web,
 and the `owned`/`manual` choices of the `memory` setting. Memory is cleaned
 up automatically by a garbage collector.

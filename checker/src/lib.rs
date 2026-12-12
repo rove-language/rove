@@ -46,6 +46,15 @@ fn leak(name: &str) -> &'static str {
     Box::leak(name.to_string().into_boxed_str())
 }
 
+/// A value of type `got` can surely not go in a field of kind `want`.
+/// `nothing` fits a field that holds a type, so a Node's `next` can end.
+fn kind_clash(want: Ty, got: Ty) -> bool {
+    want.is_known()
+        && got.is_known()
+        && want != got
+        && !(matches!(want, Ty::Record(..)) && got == Ty::Nothing)
+}
+
 /// The number a case's value stands for, like -5 for `-5`.
 fn number_value(e: &Expr) -> Option<f64> {
     match &e.kind {
@@ -253,6 +262,12 @@ impl Checker {
             )
             .with_fix("rename the one in this file."));
         }
+        if let Some(Entry { type_key: Some((line, _)), .. }) =
+            self.scopes.find(&name.text).filter(|_| self.scopes.defined_here(&name.text))
+        {
+            return Err(error(format!("\"{}\" is already a type, on line {line}.", name.text), name.span)
+                .with_fix("pick a different name."));
+        }
         if self.scopes.defined_here(&name.text) {
             return Err(error(
                 format!("there is already something called \"{}\" here.", name.text),
@@ -325,6 +340,7 @@ impl Checker {
                 result
             }
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms),
+            StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
             StmtKind::Type(decl) => self.type_statement(decl),
             StmtKind::Function(_) => Ok(()), // checked at the end of its block
             StmtKind::Return { value } => {
@@ -343,7 +359,7 @@ impl Checker {
                 }
                 Ok(())
             }
-            StmtKind::Using { feature, settings, body } => {
+            StmtKind::Using { feature, settings, body, .. } => {
                 let callee = self.using_target(feature)?;
                 match &callee {
                     Some(callee) => {
@@ -750,6 +766,14 @@ impl Checker {
     /// The fields of a `type` line: their kinds must exist, and defaults
     /// are checked like any value.
     fn type_statement(&mut self, decl: &TypeDecl) -> CheckResult<()> {
+        // A default can use the fields above it, like `height = width`.
+        self.scopes.push();
+        let result = self.type_fields(decl);
+        self.scopes.pop();
+        result
+    }
+
+    fn type_fields(&mut self, decl: &TypeDecl) -> CheckResult<()> {
         for field in &decl.fields {
             if let Some(kind) = &field.kind {
                 let known = FIELD_KINDS.contains(&kind.text.as_str())
@@ -769,13 +793,15 @@ impl Checker {
             if let Some(default) = &field.default {
                 let ty = self.expr(default)?;
                 let want = self.kind_ty(field.kind.as_ref().map(|k| k.text.as_str()));
-                if ty.is_known() && want.is_known() && ty != want {
+                if kind_clash(want, ty) {
                     return Err(error(
                         format!("{} should be {want}, but its default is {ty}.", field.name.text),
                         default.span,
                     ));
                 }
             }
+            let ty = self.kind_ty(field.kind.as_ref().map(|k| k.text.as_str()));
+            self.define(&field.name, Entry::value(MadeWith::Var, ty))?;
         }
         Ok(())
     }
@@ -827,7 +853,7 @@ impl Checker {
             given[index] = Some(span);
             let want = self.kind_ty(info.fields[index].kind.as_deref());
             let ty = arg_types[i];
-            if ty.is_known() && want.is_known() && ty != want {
+            if kind_clash(want, ty) {
                 return Err(error(
                     format!(
                         "{}'s {} should be {want}, but this is {ty}.",
@@ -964,7 +990,7 @@ impl Checker {
                 let field_ty = self.field(record, name)?;
                 if let Some(binary) = op_of(op) {
                     self.binary_types(binary, field_ty, value_ty, target.span, value)?;
-                } else if field_ty.is_known() && value_ty.is_known() && field_ty != value_ty {
+                } else if kind_clash(field_ty, value_ty) {
                     return Err(error(format!("{} should be {field_ty}, but this is {value_ty}.", name.text), value.span));
                 }
                 Ok(())
@@ -1139,6 +1165,16 @@ impl Checker {
 
     fn unknown_name(&self, name: &str, span: Span) -> RoveError {
         let names = self.scopes.all_names();
+        if name.starts_with('<') {
+            let sections = names.iter().filter(|n| n.starts_with('<')).map(String::as_str);
+            let err = error(format!("I don't know a section called {name} here."), span);
+            return match did_you_mean(name, sections) {
+                Some(guess) => err.with_pointer(format!("did you mean {guess}?")),
+                None => err.with_fix(format!(
+                    "name a part of the program first, like:\n    {name}:\n        ...\nA section can be used in the block it's in, and the blocks inside that."
+                )),
+            };
+        }
         let options = names.iter().map(String::as_str).chain(rove_library::BUILTINS.iter().map(|b| b.name));
         let err = error(format!("I don't know anything called \"{name}\"."), span);
         match did_you_mean(name, options) {
@@ -1352,6 +1388,18 @@ impl Checker {
             if let Some((_, tag_span)) = tag {
                 return Err(error(format!(".{}() doesn't have any settings.", name.text), tag_span)
                     .with_fix("remove this tag."));
+            }
+            // A function kept in a field, like button.on_click(3)
+            if let Ty::Record(k, _) = target_ty {
+                let info = self.info.types[&k].clone();
+                return match info.field(&name.text) {
+                    Some(_) => Ok(Ty::Unknown),
+                    None => Err(self.no_such_field(&info, name)),
+                };
+            }
+            let is_method = LIST_METHODS.iter().chain(TEXT_METHODS).any(|m| m.name == name.text);
+            if target_ty == Ty::Unknown && !is_method && self.any_type_has_field(&name.text) {
+                return Ok(Ty::Unknown);
             }
             return self.method(target_ty, name, args.len());
         }

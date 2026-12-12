@@ -8,6 +8,7 @@
 //! rove settings [name]     list the built-ins, or one built-in's settings
 //! rove c hello.rv          show the C code Rove makes
 //! rove add robot           add a package to this project
+//! rove time hello.rv        run, then show how long each named section took
 //! ```
 
 mod add;
@@ -29,6 +30,7 @@ const USAGE: &str = "Rove
   rove check FILE.rv           look for mistakes without running anything
   rove settings [NAME]         list the built-ins, or the settings of one, like: rove settings sort
   rove c FILE.rv               show the C code Rove turns a program into
+  rove time FILE.rv            run, then show how long each named section like <setup> took
   rove add NAME or FOLDER      add a package to this project (--update to replace it; rove add on its own lists them)
 
   rove FILE.rv                 the same as rove run FILE.rv
@@ -47,6 +49,10 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         "run" => need_file(rest, "run").and_then(|file| run(&file, &rest[1..])),
+        "time" => need_file(rest, "time").and_then(|file| {
+            std::env::set_var("ROVE_TIME", "1");
+            run(&file, &rest[1..])
+        }),
         "build" => build(rest),
         "test" => Ok(test::run_tests(rest)),
         "check" => need_file(rest, "check").and_then(|file| check(&file)),

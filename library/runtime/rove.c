@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifndef _WIN32
 #include <pthread.h>
 #endif
@@ -505,12 +506,90 @@ static int rv_depth = 0;
 
 /* ---------------------------------------------------------------- errors */
 
+/* ------------------------------------------------------------- sections */
+
+/* A named section, like <load_settings>: how long it took, for `rove
+ * time`, and which one is running, for reports. */
+typedef struct RvSection {
+    const char *name;
+    int file, line;
+    double total, started;
+    int64_t calls;
+    int active; /* how many runs of it are going on right now */
+    bool seen;
+    struct RvSection *next;
+} RvSection;
+
+static RvSection *rv_sections_seen = NULL;
+static RvSection **rv_section_stack = NULL;
+static size_t rv_section_depth = 0, rv_section_cap = 0;
+
+static double rv_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+
+static void *rv_malloc_realloc(void *old, size_t size);
+
+static void rv_section_enter(RvSection *s) {
+    if (!s->seen) {
+        s->seen = true;
+        s->next = rv_sections_seen;
+        rv_sections_seen = s;
+    }
+    s->calls++;
+    if (s->active++ == 0) s->started = rv_now();
+    if (rv_section_depth == rv_section_cap) {
+        rv_section_cap = rv_section_cap ? rv_section_cap * 2 : 64;
+        rv_section_stack = rv_malloc_realloc(rv_section_stack, rv_section_cap * sizeof *rv_section_stack);
+    }
+    rv_section_stack[rv_section_depth++] = s;
+}
+
+static void rv_section_leave(RvSection *s) {
+    if (--s->active == 0) s->total += rv_now() - s->started;
+    if (rv_section_depth) rv_section_depth--;
+}
+
+/* `rove time`: how long each section took, slowest first. */
+static void rv_print_times(void) {
+    fflush(stdout);
+    int n = 0;
+    for (RvSection *s = rv_sections_seen; s; s = s->next) {
+        if (s->active) s->total += rv_now() - s->started; /* still running when it stopped */
+        n++;
+    }
+    fprintf(stderr, "\nTime in each section:\n");
+    if (!n) {
+        fprintf(stderr, "  (no sections ran; name a part of the program like <setup>: to time it)\n");
+        return;
+    }
+    RvSection **all = malloc(sizeof *all * (size_t)n);
+    int i = 0;
+    for (RvSection *s = rv_sections_seen; s; s = s->next) all[i++] = s;
+    for (int a = 1; a < n; a++)
+        for (int b = a; b > 0 && all[b]->total > all[b - 1]->total; b--) {
+            RvSection *t = all[b];
+            all[b] = all[b - 1];
+            all[b - 1] = t;
+        }
+    for (i = 0; i < n; i++)
+        fprintf(stderr, "  %-24s %10.3f ms  %8" PRId64 " run%s  (line %d)\n", all[i]->name, all[i]->total * 1000.0,
+                all[i]->calls, all[i]->calls == 1 ? " " : "s", all[i]->line);
+    free(all);
+}
+
 static void rv_report(const char *label, RvWhere w, const char *message, const char *pointer, const char *fix) {
     fflush(stdout);
     fprintf(stderr, "%s: %s\n", label, message);
     if (w.line > 0 && w.file < rv_file_count) {
         const RvFile *file = &rv_files[w.file];
-        fprintf(stderr, "  --> %s, line %d\n", file->name, w.line);
+        if (rv_section_depth)
+            fprintf(stderr, "  --> %s, line %d, in %s\n", file->name, w.line,
+                    rv_section_stack[rv_section_depth - 1]->name);
+        else
+            fprintf(stderr, "  --> %s, line %d\n", file->name, w.line);
         if (w.line <= file->count) {
             char num[32];
             snprintf(num, sizeof num, "%d", w.line);
@@ -1298,7 +1377,7 @@ static bool rv_fits_kind(RV v, RvFieldKind k) {
     case RVK_BOOL: return v.kind == RV_BOOL;
     case RVK_LIST: return v.kind == RV_LIST;
     case RVK_FUNCTION: return v.kind == RV_FUNC;
-    case RVK_TYPE: return v.kind == RV_RECORD && v.as.r->type == k.type;
+    case RVK_TYPE: return v.kind == RV_NOTHING || (v.kind == RV_RECORD && v.as.r->type == k.type);
     default: return true;
     }
 }
@@ -1515,6 +1594,11 @@ typedef struct {
 static int rv_sort_cmp(const RvPair *a, const RvPair *b, const RvSortHow *how) {
     bool ok;
     int c = rv_order(a->key, b->key, &ok);
+    if (!ok && (a->key.kind == RV_RECORD || b->key.kind == RV_RECORD)) {
+        RV r = a->key.kind == RV_RECORD ? a->key : b->key;
+        rv_stop(how->where, "say what to sort by, like <by: fn(p) = p.name>",
+                "I don't know how to put %s values in order.", r.as.r->type->name);
+    }
     if (!ok)
         rv_stop(how->where, NULL, "I can't sort this list, because it mixes kinds of values (like text and numbers).");
     return how->high_first ? -c : c;
@@ -1998,8 +2082,8 @@ static RV rv_math_cos(RV x, RvWhere w) { return rv_decimal(cos(rv_num(x, "cos", 
 static RV rv_math_tan(RV x, RvWhere w) { return rv_decimal(tan(rv_num(x, "tan", w))); }
 static RV rv_math_atan2(RV y, RV x, RvWhere w) { return rv_decimal(atan2(rv_num(y, "atan2", w), rv_num(x, "atan2", w))); }
 static RV rv_math_hypot(RV x, RV y, RvWhere w) { return rv_decimal(hypot(rv_num(x, "hypot", w), rv_num(y, "hypot", w))); }
-static RV rv_math_radians(RV x, RvWhere w) { return rv_decimal(rv_num(x, "radians", w) * (M_PI / 180.0)); }
-static RV rv_math_degrees(RV x, RvWhere w) { return rv_decimal(rv_num(x, "degrees", w) * (180.0 / M_PI)); }
+static RV rv_math_radians(RV x, RvWhere w) { return rv_decimal(rv_num(x, "radians", w) * (3.14159265358979323846 / 180.0)); }
+static RV rv_math_degrees(RV x, RvWhere w) { return rv_decimal(rv_num(x, "degrees", w) * (180.0 / 3.14159265358979323846)); }
 static RV rv_math_clamp(RV x, RV low, RV high, RvWhere w) {
     double l = rv_num(low, "clamp", w), h = rv_num(high, "clamp", w);
     rv_num(x, "clamp", w);
@@ -2022,6 +2106,7 @@ static void rv_setup(const RvFile *files, int count) {
     rv_file_count = count;
     static char out_buffer[1 << 16];
     setvbuf(stdout, out_buffer, _IOFBF, sizeof out_buffer);
+    if (getenv("ROVE_TIME")) atexit(rv_print_times);
 }
 
 static void *rv_thread_main(void *program) {

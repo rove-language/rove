@@ -1,0 +1,34 @@
+# A tag with no settings inside, followed by a colon, names the code under it.
+# A named section runs where it is written, and again wherever its name is.
+var visits = 0
+<welcome>:
+    visits += 1
+    print("Welcome! (visit {visits})")
+
+<welcome>
+
+# A section that uses `it` is a step for a pipeline: the data comes in as
+# `it`, and its last line is passed on.
+<keep_passing>:
+    filter(it, fn(s) = s >= 50)
+
+let scores = [88, 42, 97, 65, 30, 73]
+let art_scores = [55, 12, 99]
+
+let top3 = scores
+    |> <keep_passing>
+    |> sort() <order: high_first>
+    |> take(3)
+print(top3)
+print(art_scores |> <keep_passing>)       # reused, no copy-paste
+
+# A settings tag can be aimed at one section.
+<report>:
+    var ranked = [5, 3, 8, 1]
+    sort(ranked)
+    print("ranked: {ranked}")
+
+using sort <order: high_first> in <report>
+<report>
+
+# Run `rove time sections.rv` to see how long each section took.

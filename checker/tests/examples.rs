@@ -38,7 +38,8 @@ fn examples_check_as_expected() {
                 continue;
             }
             let source = fs::read_to_string(&path).unwrap();
-            let program = read(&source).unwrap();
+            let mut program = read(&source).unwrap();
+            rove_reader::lower::lower(&mut program).unwrap();
             let result = check(&program);
             if CHECKER_ERRORS.contains(&name) {
                 let err = result.expect_err(name);

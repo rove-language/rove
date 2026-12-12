@@ -1,0 +1,9 @@
+3
+5
+Stopped: there's no item at position 2. It has 2 items, at positions 0 to 1.
+  --> in_section.rv, line 5, in <check_sensors>
+   |
+ 5 |         print(readings[i])
+   |                       ^
+
+  Fix: positions start at 0, so the last one is length - 1.

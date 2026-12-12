@@ -179,6 +179,17 @@ impl Parser {
             _ => {}
         }
 
+        // `<setup>:` names the code under it; `<setup>` on its own runs it.
+        if let Some(name) = self.section_name()? {
+            if self.is_sym(":") {
+                let body = self.block("section")?;
+                return Ok(Stmt { kind: StmtKind::Section { name, body }, span: start.span });
+            }
+            self.end_of_statement()?;
+            let call = section_call(name, Vec::new());
+            return Ok(Stmt { span: call.span, kind: StmtKind::Expr(call) });
+        }
+
         let expr = self.expression()?;
 
         let assign = match &self.peek().kind {
@@ -570,13 +581,37 @@ impl Parser {
             )));
         }
         let settings = self.settings_tag()?;
+        if self.is_kw("in") {
+            self.advance();
+            let Some(section) = self.section_name()? else {
+                return Err(self.error_here("after in, I expected a section's name, like <reports>."));
+            };
+            self.end_of_statement()?;
+            return Ok(Stmt {
+                kind: StmtKind::Using { feature, settings, body: None, section: Some(section) },
+                span: keyword.span,
+            });
+        }
         let body = if self.is_sym(":") {
             Some(self.block("using")?)
         } else {
             self.end_of_statement()?;
             None
         };
-        Ok(Stmt { kind: StmtKind::Using { feature, settings, body }, span: keyword.span })
+        Ok(Stmt { kind: StmtKind::Using { feature, settings, body, section: None }, span: keyword.span })
+    }
+
+    /// `<name>`, a section's name, if that comes next. The name is kept
+    /// with its brackets, like "<keep_passing>", which no ordinary name can be.
+    fn section_name(&mut self) -> ParseResult<Option<Name>> {
+        if !(self.is_sym("<") && self.peek_ahead(1).is_name() && self.peek_ahead(2).is_symbol(">")) {
+            return Ok(None);
+        }
+        let open = self.advance();
+        let inner = self.expect_name("")?;
+        self.advance(); // >
+        let text = format!("<{}>", inner.text);
+        Ok(Some(Name { span: Span::new(open.span.line, open.span.col, text.chars().count()), text }))
     }
 
     /// `fn name(params) <settings>:` with a block, or `fn name(params) = expression`.
@@ -712,6 +747,11 @@ impl Parser {
         let mut left = self.or_expr()?;
         while self.is_sym("|>") {
             let arrow = self.advance();
+            if let Some(name) = self.section_name()? {
+                // `data |> <keep_passing>`: the section gets the data as `it`.
+                left = section_call(name, vec![left]);
+                continue;
+            }
             let mut right = self.postfix()?;
             if put_first_argument(&mut right, left).is_err() {
                 return Err(RoveError::new(
@@ -1064,4 +1104,11 @@ fn capitalized(word: &str) -> String {
         Some(c) => c.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// Running a section: a call to it, with the data for `it` if there is some.
+fn section_call(name: Name, args: Vec<Expr>) -> Expr {
+    let span = name.span;
+    let func = Expr { kind: ExprKind::Name(name.text), span };
+    Expr { kind: ExprKind::Call { func: Box::new(func), args }, span }
 }

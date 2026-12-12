@@ -53,8 +53,15 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
         StmtKind::Return { value: None } => line(depth, "return", out),
         StmtKind::Break => line(depth, "break", out),
         StmtKind::Continue => line(depth, "continue", out),
-        StmtKind::Using { feature, settings, body } => {
-            let head = format!("using {} {}", feature.text, show_tag(settings));
+        StmtKind::Section { name, body } => {
+            line(depth, &format!("{}:", name.text), out);
+            show_block(body, depth + 1, out);
+        }
+        StmtKind::Using { feature, settings, body, section } => {
+            let mut head = format!("using {} {}", feature.text, show_tag(settings));
+            if let Some(section) = section {
+                head.push_str(&format!(" in {}", section.text));
+            }
             match body {
                 Some(body) => {
                     line(depth, &format!("{head}:"), out);
@@ -213,7 +220,14 @@ pub fn show_expr(expr: &Expr) -> String {
             format!("({} {} {})", show_expr(left), op.symbol(), show_expr(right))
         }
         ExprKind::Range { start, end } => format!("({}...{})", show_expr(start), show_expr(end)),
-        ExprKind::Call { func, args } => format!("{}({})", show_expr(func), show_list(args)),
+        ExprKind::Call { func, args } => match (&func.kind, args.as_slice()) {
+            // Running a section: `<setup>`, or `data |> <step>`.
+            (ExprKind::Name(name), []) if name.starts_with('<') => name.clone(),
+            (ExprKind::Name(name), [data]) if name.starts_with('<') => {
+                format!("({} |> {name})", show_expr(data))
+            }
+            _ => format!("{}({})", show_expr(func), show_list(args)),
+        },
         ExprKind::Index { target, index } => format!("{}[{}]", show_expr(target), show_expr(index)),
         ExprKind::Field { target, name } => format!("{}.{}", show_expr(target), name.text),
         ExprKind::Tagged { expr, settings } => format!("{} {}", show_expr(expr), show_tag(settings)),

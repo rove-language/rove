@@ -170,12 +170,17 @@ impl Walker<'_> {
                 self.expr(condition);
                 self.block(body, |_| {});
             }
+            StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
             StmtKind::Type(decl) => {
-                for field in &decl.fields {
-                    if let Some(default) = &field.default {
-                        self.expr(default);
+                // A default can use the fields above it.
+                self.block(&[], |w| {
+                    for field in &decl.fields {
+                        if let Some(default) = &field.default {
+                            w.expr(default);
+                        }
+                        w.declare(&field.name.text, key(field.name.span));
                     }
-                }
+                });
             }
             StmtKind::Match { subject, arms } => {
                 self.expr(subject);

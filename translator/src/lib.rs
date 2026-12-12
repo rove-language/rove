@@ -124,7 +124,7 @@ pub fn translate_all(units: &[Unit]) -> String {
             type_defs: Vec::new(),
             scopes: Vec::new(),
             bindings: HashMap::new(),
-            contexts: vec![Context { captures: Vec::new() }],
+            contexts: vec![Context { captures: Vec::new(), section: None }],
             counter: 0,
         };
         let mut body = Code { indent: 1, ..Code::default() };
@@ -178,6 +178,8 @@ struct Binding {
 struct Context {
     /// The cells it was handed, in the order `self->cells` holds them.
     captures: Vec<DeclId>,
+    /// For a named section: the C name of its timing record.
+    section: Option<String>,
 }
 
 struct Gen<'a> {
@@ -418,13 +420,24 @@ impl<'a> Gen<'a> {
         ));
         let mut body = Code { indent: 1, ..Code::default() };
         body.line(format!("RV f[{}];", n.max(1)));
+        // A default can use the fields above it.
+        self.scopes.push(HashMap::new());
         for (i, field) in decl.fields.iter().enumerate() {
             let default = match &field.default {
                 Some(default) => self.expr(default).code,
                 None => "rv_nothing()".into(),
             };
             body.line(format!("f[{i}] = argv[{i}].kind == RV_UNSET ? {default} : argv[{i}];"));
+            let decl_id = key(field.name.span);
+            if self.captures.captured.contains(&decl_id) {
+                let cell = self.fresh("c_field_");
+                body.line(format!("RV *{cell} = rv_cell(f[{i}]);"));
+                self.bind(&field.name.text, decl_id, Storage::Cell(cell));
+            } else {
+                self.bind(&field.name.text, decl_id, Storage::Local(format!("f[{i}]")));
+            }
         }
+        self.scopes.pop();
         body.line(format!("return rv_record_new(&T_{id}, f, w);"));
         let signature = format!("static RV make_{id}(RV *argv, RvWhere w)");
         self.prototypes.push(format!("{signature};"));
@@ -553,6 +566,7 @@ impl<'a> Gen<'a> {
             }
             StmtKind::For { name, items, body } => self.for_loop(name, items, body, out),
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, stmt.span, out),
+            StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
             StmtKind::Type(_) => {}     // described once, at the top of the file
             StmtKind::Function(_) => {} // made at the top of its block
             StmtKind::Return { value } => {
@@ -560,7 +574,7 @@ impl<'a> Gen<'a> {
                     Some(value) => self.expr(value).code,
                     None => "rv_nothing()".into(),
                 };
-                out.line(format!("{{ RV _r = {value}; rv_leave(); return _r; }}"));
+                out.line(format!("{{ RV _r = {value}; {} return _r; }}", self.leave()));
             }
             StmtKind::Use { .. } => {} // libraries start before the file that uses them
             StmtKind::Break => out.line("break;"),
@@ -803,11 +817,24 @@ impl<'a> Gen<'a> {
 
     fn function(&mut self, function: &Function, code: String) {
         let id = key(function.name.span);
-        self.contexts.push(Context { captures: self.captures.of(id).to_vec() });
+        let section = function.name.text.starts_with('<').then(|| {
+            let record = self.fresh("SEC_");
+            self.type_defs.push(format!(
+                "static RvSection {record} = {{{}, {}, {}, 0, 0, 0, 0, false, NULL}};",
+                c::string(&function.name.text),
+                self.file_id,
+                function.name.span.line
+            ));
+            record
+        });
+        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: section.clone() });
         self.scopes.push(HashMap::new());
         let mut body = Code { indent: 1, ..Code::default() };
         body.line("(void)self; (void)argc; (void)argv; (void)settings;");
         body.line(format!("rv_enter({}, {});", self.rw(function.name.span), c::string(&function.name.text)));
+        if let Some(record) = &section {
+            body.line(format!("rv_section_enter(&{record});"));
+        }
         self.params(&function.params, &mut body);
 
         if !function.settings.is_empty() {
@@ -826,7 +853,7 @@ impl<'a> Gen<'a> {
         }
 
         self.block_in_scope(&function.body, &mut body);
-        body.line("rv_leave();");
+        body.line(self.leave());
         body.line("return rv_nothing();");
         self.scopes.pop();
         self.contexts.pop();
@@ -856,6 +883,14 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The C that ends a function: a section also stops its clock.
+    fn leave(&self) -> String {
+        match self.contexts.last().and_then(|c| c.section.as_ref()) {
+            Some(record) => format!("rv_section_leave(&{record}); rv_leave();"),
+            None => "rv_leave();".into(),
+        }
+    }
+
     fn emit_function(&mut self, code: &str, rove_name: &str, body: Code) {
         let signature = format!("static RV {code}(RvFunc *self, int argc, RV *argv, const RV *settings)");
         self.prototypes.push(format!("{signature};"));
@@ -865,7 +900,7 @@ impl<'a> Gen<'a> {
     fn lambda(&mut self, params: &[Param], body: &Expr, span: Span) -> CExpr {
         let id = key(span);
         let code = self.fresh("lambda_");
-        self.contexts.push(Context { captures: self.captures.of(id).to_vec() });
+        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: None });
         self.scopes.push(HashMap::new());
         let mut out = Code { indent: 1, ..Code::default() };
         out.line("(void)self; (void)argc; (void)argv; (void)settings;");
@@ -1266,7 +1301,20 @@ impl<'a> Gen<'a> {
             "contains" => format!("rv_m_contains({}, {}, {w})", c[0], c[1]),
             "upper" => format!("rv_m_upper({}, {w})", c[0]),
             "lower" => format!("rv_m_lower({}, {w})", c[0]),
-            other => unreachable!("the checker only allows known methods, not .{other}()"),
+            // A function kept in a field, like button.on_click(3)
+            field => {
+                let argv = if c.len() == 1 {
+                    "NULL".to_string()
+                } else {
+                    format!("(RV[]){{{}}}", c[1..].join(", "))
+                };
+                format!(
+                    "rv_call(rv_get_field({}, {}, {w}), {}, {argv}, {w})",
+                    c[0],
+                    c::string(field),
+                    c.len() - 1
+                )
+            }
         })
     }
 

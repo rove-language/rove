@@ -57,7 +57,8 @@ struct Loader {
 impl Loader {
     fn load(&mut self, source: Source, module: String) -> Result<usize, Failure> {
         let report = |err: RoveError| Failure::Rove(err.report(&source.filename, &source.text));
-        let program = rove_reader::read(&source.text).map_err(report)?;
+        let mut program = rove_reader::read(&source.text).map_err(report)?;
+        rove_reader::lower::lower(&mut program).map_err(report)?;
         self.stack.push((module.clone(), full_path(&source.path)));
 
         let mut imports = Imports::new();

@@ -136,6 +136,7 @@ impl<'a> Resolver<'a> {
                 self.expr(condition);
                 self.block(body);
             }
+            StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
             StmtKind::Type(decl) => {
                 for field in &decl.fields {
                     if let Some(default) = &field.default {

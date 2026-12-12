@@ -1,0 +1,5 @@
+# When something goes wrong inside a named section, the report says which.
+let readings = [3, 5]
+<check_sensors>:
+    for i in 0...2:
+        print(readings[i])

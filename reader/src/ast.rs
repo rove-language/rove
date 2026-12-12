@@ -67,9 +67,17 @@ pub enum StmtKind {
         feature: Name,
         settings: Vec<Setting>,
         body: Option<Vec<Stmt>>,
+        /// `using sort <method: radix> in <reports>`: only inside that section.
+        section: Option<Name>,
     },
     /// `use robot` brings in a library. Its functions and values are then
     /// reached through its name: `robot.follow(path)`.
+    /// `<keep_passing>:` and the code under it: a named part of the
+    /// program. See `lower.rs` for what it means.
+    Section {
+        name: Name,
+        body: Vec<Stmt>,
+    },
     /// `type Player:` and its fields.
     Type(TypeDecl),
     /// `match value:` and its cases, tried from the top.
