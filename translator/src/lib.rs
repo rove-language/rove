@@ -954,7 +954,7 @@ impl<'a> Gen<'a> {
         } else {
             let value = self.expr(condition);
             out.line(format!("RV _v = {};", value.code));
-            out.line(format!("if (!rv_truthy(_v)) rv_expect_failed({}, _v, {w});", c::string(&shown)));
+            out.line(format!("rv_expect_check({}, _v, {w});", c::string(&shown)));
         }
         out.close("}");
     }

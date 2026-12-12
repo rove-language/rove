@@ -84,6 +84,7 @@ pub fn check_with(program: &Program, imports: &Imports) -> CheckResult<Checked> 
         in_function: false,
         in_section: false,
         in_test: false,
+        test_names: HashMap::new(),
         loop_depth: 0,
     };
     collect_reassigned(&program.statements, &mut checker.reassigned);
@@ -136,6 +137,8 @@ struct Checker {
     in_section: bool,
     /// Inside a `test` block.
     in_test: bool,
+    /// Each test's name and the line it's on, so two can't share a name.
+    test_names: HashMap<String, usize>,
 }
 
 fn collect_reassigned(statements: &[Stmt], names: &mut HashSet<String>) {
@@ -349,9 +352,13 @@ impl Checker {
             }
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms),
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
-            StmtKind::Test { body, .. } => {
+            StmtKind::Test { name, body } => {
                 if self.in_test {
                     return Err(error("a test can't go inside another test.", stmt.span));
+                }
+                if let Some(line) = self.test_names.insert(name.clone(), stmt.span.line) {
+                    return Err(error(format!("there is already a test called \"{name}\", on line {line}."), stmt.span)
+                        .with_fix("give each test its own name, so rove test can find it."));
                 }
                 if self.in_function && !self.in_section {
                     return Err(error(
@@ -372,7 +379,11 @@ impl Checker {
                     return Err(error("expect goes inside a test.", stmt.span)
                         .with_fix("like this:\n    test \"adding works\":\n        expect add(2, 3) == 5"));
                 }
-                self.expr(condition).map(|_| ())
+                match self.expr(condition)? {
+                    Ty::Unknown | Ty::Bool => Ok(()),
+                    ty => Err(error(format!("expect needs true or false, but this is {ty}."), condition.span)
+                        .with_fix("compare it with something, like expect x == 5")),
+                }
             }
             StmtKind::Type(decl) => self.type_statement(decl),
             StmtKind::Function(_) => Ok(()), // checked at the end of its block

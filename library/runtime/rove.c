@@ -714,9 +714,20 @@ static void rv_expect_compare_failed(const char *code, const char *left_text, RV
     rv_test_fail(why, w);
 }
 
-static void rv_expect_failed(const char *code, RV value, RvWhere w) {
+static const char *rv_type_name(RV v);
+
+/* `expect x` where x isn't a comparison: it must be true or false. */
+static void rv_expect_check(const char *code, RV value, RvWhere w) {
     char why[1024];
-    snprintf(why, sizeof why, "expected %s, but it was %s", code, rv_brief(value));
+    if (value.kind != RV_BOOL) {
+        snprintf(why, sizeof why, "expect needs true or false, but %s is %s", code, rv_type_name(value));
+        rv_test_fail(why, w);
+    }
+    if (value.as.b) return;
+    if (strcmp(code, "false") == 0)
+        snprintf(why, sizeof why, "expect false always fails");
+    else
+        snprintf(why, sizeof why, "expected %s, but it was false", code);
     rv_test_fail(why, w);
 }
 

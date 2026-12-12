@@ -19,20 +19,30 @@ use crate::compile::{self, Failure};
 pub fn run_tests(args: &[String]) -> ExitCode {
     let (paths, filters): (Vec<&String>, Vec<&String>) =
         args.iter().partition(|a| Path::new(a.as_str()).exists());
+    // A missing file is a mistake to report, not a name to look for.
+    if let Some(missing) = filters.iter().find(|f| f.ends_with(".rv") || f.contains('/')) {
+        eprintln!("Error: I can't find {missing}");
+        return ExitCode::FAILURE;
+    }
     let only = filters.first().map(|f| f.as_str());
     let roots: Vec<PathBuf> =
         if paths.is_empty() { vec![PathBuf::from(".")] } else { paths.iter().map(PathBuf::from).collect() };
     let mut files = Vec::new();
+    // Files named on the command line are always checked, even with no
+    // tests, so a mistake in one is reported instead of skipped.
+    let mut named = Vec::new();
     for root in &roots {
         if root.is_file() {
-            files.push(root.clone());
+            named.push(root.clone());
         } else if let Err(e) = collect(root, &mut files) {
             eprintln!("Error: couldn't look through {}: {e}", root.display());
             return ExitCode::FAILURE;
         }
     }
     files.retain(|f| (only.is_none() && f.with_extension("out").exists()) || has_test_blocks(f));
+    files.extend(named.iter().cloned());
     files.sort();
+    files.dedup();
     if files.is_empty() {
         println!(
             "No tests found. A test is a .rv file with a .out file next to it, or a block like:\n\n    \
@@ -45,7 +55,7 @@ pub fn run_tests(args: &[String]) -> ExitCode {
     for file in &files {
         if only.is_none() && file.with_extension("out").exists() {
             let expected = fs::read_to_string(file.with_extension("out")).unwrap_or_default();
-            let got = output_of(file, None);
+            let (got, _) = output_of(file, None);
             if got == expected {
                 passed += 1;
                 println!("ok      {}", file.display());
@@ -54,7 +64,8 @@ pub fn run_tests(args: &[String]) -> ExitCode {
                 println!("FAILED  {}\n--- expected ---\n{expected}--- got ---\n{got}", file.display());
             }
         }
-        if has_test_blocks(file) {
+        let has_out = only.is_none() && file.with_extension("out").exists();
+        if has_test_blocks(file) || (!has_out && named.contains(file)) {
             let (p, f) = test_blocks(file, only);
             passed += p;
             failed += f;
@@ -80,7 +91,7 @@ fn has_test_blocks(file: &Path) -> bool {
 /// Run a file's test blocks: how many passed and failed.
 fn test_blocks(file: &Path, only: Option<&str>) -> (usize, usize) {
     println!("{}", file.display());
-    let out = output_of(file, Some(only.unwrap_or("")));
+    let (out, compiled) = output_of(file, Some(only.unwrap_or("")));
     let mut counts = None;
     let mut lines = Vec::new();
     for line in out.lines() {
@@ -97,14 +108,20 @@ fn test_blocks(file: &Path, only: Option<&str>) -> (usize, usize) {
     }
     match counts {
         Some((p, f)) => {
-            if p + f == 0 {
+            if p + f == 0 && !has_test_blocks(file) {
+                println!("  (no tests in this file)");
+            } else if p + f == 0 {
                 println!("  (no tests matched)");
             }
             (p, f)
         }
         // It stopped outside any test, before the tests were done.
+        None if !compiled => {
+            println!("  FAILED  the program has a mistake, so no tests ran");
+            (0, 1)
+        }
         None => {
-            println!("  FAILED  the program stopped before all its tests ran");
+            println!("  FAILED  the program stopped outside a test, so not all its tests ran");
             (0, 1)
         }
     }
@@ -127,14 +144,15 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
 /// What the program prints, then what it reports, as one text.
 /// With `testing`, the program runs its test blocks (only those matching
 /// the text in it, if any).
-fn output_of(file: &Path, testing: Option<&str>) -> String {
+/// The second part is false when it couldn't be compiled.
+fn output_of(file: &Path, testing: Option<&str>) -> (String, bool) {
     let source = match compile::load(file) {
         Ok(source) => source,
-        Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return text + "\n",
+        Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return (text + "\n", false),
     };
     let program = match compile::cached_program(&source) {
         Ok(program) => program,
-        Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return text + "\n",
+        Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return (text + "\n", false),
     };
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut command = Command::new(&program);
@@ -150,8 +168,8 @@ fn output_of(file: &Path, testing: Option<&str>) -> String {
                 text.push_str(&report);
                 text.push('\n');
             }
-            text
+            (text, true)
         }
-        Err(e) => format!("Error: couldn't start the program: {e}\n"),
+        Err(e) => (format!("Error: couldn't start the program: {e}\n"), true),
     }
 }

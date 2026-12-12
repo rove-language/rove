@@ -181,7 +181,16 @@ impl Parser {
                 if word == "test" && matches!(self.peek_ahead(1).kind, TokenKind::Text(_)) =>
             {
                 self.advance();
-                let TokenKind::Text(name) = self.advance().kind else { unreachable!() };
+                let name_token = self.advance();
+                let TokenKind::Text(name) = name_token.kind else { unreachable!() };
+                if name.trim().is_empty() {
+                    return Err(RoveError::new("a test needs a name.", name_token.span)
+                        .with_fix("say what it checks, like test \"adding works\":"));
+                }
+                if name.contains('{') {
+                    return Err(RoveError::new("a test's name is plain text, without {slots}.", name_token.span)
+                        .with_fix("rove test finds tests by their names, so each name is written out in full."));
+                }
                 let body = self.block("test")?;
                 return Ok(Stmt { kind: StmtKind::Test { name, body }, span: start.span });
             }
@@ -630,7 +639,14 @@ impl Parser {
         let next = self.peek_ahead(1);
         match &next.kind {
             TokenKind::Newline | TokenKind::End | TokenKind::Dedent | TokenKind::Indent => false,
-            TokenKind::Symbol(s) => matches!(*s, "-" | "("),
+            TokenKind::Symbol(s) if *s == "-" || *s == "(" => true,
+            // `expect [1, 2] == xs` checks a list; `expect[0]` reads an item
+            // of a list called expect. The space tells them apart.
+            TokenKind::Symbol(s) if *s == "[" => {
+                let word = self.peek().span;
+                next.span.line != word.line || next.span.col > word.col + word.len
+            }
+            TokenKind::Symbol(_) => false,
             _ => true,
         }
     }
@@ -773,7 +789,20 @@ impl Parser {
     // ---- Expressions ----
 
     fn expression(&mut self) -> ParseResult<Expr> {
-        self.pipeline()
+        self.compared_pipelines()
+    }
+
+    /// `xs |> sort() == [1, 2]` compares the pipeline's result, the way it
+    /// reads. Without a pipeline the comparison was already read further down.
+    fn compared_pipelines(&mut self) -> ParseResult<Expr> {
+        let mut left = self.pipeline()?;
+        while self.in_tag == 0 && !self.at_settings_tag() {
+            let Some(op) = self.binary_op(&["==", "!=", "<=", ">=", "<", ">"]) else { break };
+            let op_token = self.advance();
+            let right = self.pipeline()?;
+            left = binary(op, op_token.span, left, right);
+        }
+        Ok(left)
     }
 
     /// `a |> f(b)` means `f(a, b)`.
