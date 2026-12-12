@@ -175,11 +175,34 @@ impl Parser {
                 }
                 _ => {}
             },
+            // `test` and `expect` are only special at the start of a line,
+            // so they can still be used as names.
+            TokenKind::Name(word)
+                if word == "test" && matches!(self.peek_ahead(1).kind, TokenKind::Text(_)) =>
+            {
+                self.advance();
+                let TokenKind::Text(name) = self.advance().kind else { unreachable!() };
+                let body = self.block("test")?;
+                return Ok(Stmt { kind: StmtKind::Test { name, body }, span: start.span });
+            }
+            TokenKind::Name(word) if word == "expect" && self.starts_expect() => {
+                self.advance();
+                let condition = self.expression()?;
+                self.end_of_statement()?;
+                return Ok(Stmt { kind: StmtKind::Expect { condition }, span: start.span });
+            }
             TokenKind::Name(word) => self.words_from_other_languages(word)?,
             _ => {}
         }
 
         // `<setup>:` names the code under it; `<setup>` on its own runs it.
+        if self.is_sym("<") && self.peek_ahead(1).is_name() && self.peek_ahead(2).is_name() {
+            return Err(RoveError::new(
+                "a section's name is one word, like <load_settings>.",
+                self.peek_ahead(2).span,
+            )
+            .with_fix("join the words with _, like <my_section>."));
+        }
         if let Some(name) = self.section_name()? {
             if self.is_sym(":") {
                 let body = self.block("section")?;
@@ -599,6 +622,17 @@ impl Parser {
             None
         };
         Ok(Stmt { kind: StmtKind::Using { feature, settings, body, section: None }, span: keyword.span })
+    }
+
+    /// After `expect`: does a value follow (so it's `expect x == 1`), or
+    /// is `expect` an ordinary name here (like `expect = 3`)?
+    fn starts_expect(&self) -> bool {
+        let next = self.peek_ahead(1);
+        match &next.kind {
+            TokenKind::Newline | TokenKind::End | TokenKind::Dedent | TokenKind::Indent => false,
+            TokenKind::Symbol(s) => matches!(*s, "-" | "("),
+            _ => true,
+        }
     }
 
     /// `<name>`, a section's name, if that comes next. The name is kept
@@ -1039,6 +1073,11 @@ impl Parser {
     fn primary(&mut self) -> ParseResult<Expr> {
         let token = self.peek().clone();
         let span = token.span;
+        if self.is_sym("<") && self.peek_ahead(1).is_name() && self.peek_ahead(2).is_symbol(">") {
+            return Err(self
+                .error_here("a section isn't a value, so it can't go here.")
+                .with_fix("run it on its own line, like <setup>, or hand it data: items |> <step>"));
+        }
         let kind = match &token.kind {
             TokenKind::Whole(n) => ExprKind::Whole(*n),
             TokenKind::Decimal(n) => ExprKind::Decimal(*n),

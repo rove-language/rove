@@ -27,7 +27,7 @@ cargo build --release
 | --- | --- |
 | `rove run app.rv` | compiles and runs (the build is cached, so the second run starts instantly) |
 | `rove build app.rv` | makes a fully optimised program file you can share |
-| `rove test [folder]` | runs every `.rv` that has a `.out` next to it and compares the output |
+| `rove test [folder or file] [filter]` | runs every `test` block, and every `.rv` that has a `.out` next to it (a filter like `adding` or `'<section>'` picks tests) |
 | `rove check app.rv` | looks for mistakes without running anything |
 | `rove settings sort` | lists every setting `sort` has, with its choices and default |
 | `rove c app.rv` | shows the C code Rove makes |
@@ -100,13 +100,14 @@ packages, `match` with values, ranges, lists (`[first, ...rest]`),
 with `Player(name: n)`), and named sections (`<setup>:` names a part of
 the program; `<setup>` runs it again, `data |> <step>` uses it in a
 pipeline, `using ... in <section>` aims settings at it, and reports and
-`rove time` name it).
+`rove time` name it), and tests next to the code (`test "name":` blocks
+with `expect` lines, run by `rove test`).
 
 Built-ins: `print`, `sort`, `average`, `sum`, `min`, `max`, `round`,
 `filter`, `map`, `take`, `join`, `text`, `number`, `input`, plus `.length`,
 `.add()`, `.contains()`, `.upper()` and `.lower()`.
 
 Not yet (see the design doc): maybe-values (`?`), errors as
-values (`!`), `set`, `spawn`/`await`, `test` blocks, a package registry on the web,
+values (`!`), `set`, `spawn`/`await`, a package registry on the web,
 and the `owned`/`manual` choices of the `memory` setting. Memory is cleaned
 up automatically by a garbage collector.

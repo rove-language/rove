@@ -78,6 +78,16 @@ pub enum StmtKind {
         name: Name,
         body: Vec<Stmt>,
     },
+    /// `test "adding works":` and the code under it. Runs only under
+    /// `rove test`.
+    Test {
+        name: String,
+        body: Vec<Stmt>,
+    },
+    /// `expect add(2, 3) == 5`, inside a test.
+    Expect {
+        condition: Expr,
+    },
     /// `type Player:` and its fields.
     Type(TypeDecl),
     /// `match value:` and its cases, tried from the top.

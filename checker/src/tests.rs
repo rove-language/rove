@@ -199,3 +199,12 @@ fn type_mistakes() {
     assert!(report("match true:\n    true => print(1)\n    false => print(2)\n    _ => print(3)")
         .contains("never be reached"));
 }
+
+#[test]
+fn test_block_mistakes() {
+    ok("fn add(a, b) = a + b\ntest \"adds\":\n    expect add(1, 2) == 3");
+    assert!(report("expect 1 == 1").contains("goes inside a test"));
+    assert!(report("fn f():\n    test \"x\":\n        expect true").contains("not inside a function"));
+    assert!(report("test \"x\":\n    return 1").contains("can't be used inside a test"));
+    assert!(report("test \"x\":\n    test \"y\":\n        expect true").contains("inside another test"));
+}

@@ -567,6 +567,16 @@ impl<'a> Gen<'a> {
             StmtKind::For { name, items, body } => self.for_loop(name, items, body, out),
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, stmt.span, out),
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
+            StmtKind::Test { name, body } => {
+                // Only under `rove test`; a failed expect jumps back here.
+                out.open(format!("if (rv_testing && rv_test_begin({})) {{", c::string(name)));
+                out.open("if (setjmp(rv_test_jump) == 0) {");
+                self.block(body, out, |_, _| {});
+                out.line("rv_test_pass();");
+                out.close("}");
+                out.close("}");
+            }
+            StmtKind::Expect { condition } => self.expect(condition, stmt.span, out),
             StmtKind::Type(_) => {}     // described once, at the top of the file
             StmtKind::Function(_) => {} // made at the top of its block
             StmtKind::Return { value } => {
@@ -881,6 +891,72 @@ impl<'a> Gen<'a> {
                 self.bind(&param.name.text, decl, Storage::Local(local));
             }
         }
+    }
+
+    /// `expect condition`. For a comparison, a failure shows both sides.
+    fn expect(&mut self, condition: &Expr, span: Span, out: &mut Code) {
+        let shown = rove_reader::show::show_expr(condition);
+        let shown = shown.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(&shown).to_string();
+        let w = self.rw_len(span, 6);
+        let comparison = matches!(
+            &condition.kind,
+            ExprKind::Binary {
+                op: BinaryOp::Equal
+                    | BinaryOp::NotEqual
+                    | BinaryOp::Less
+                    | BinaryOp::LessOrEqual
+                    | BinaryOp::Greater
+                    | BinaryOp::GreaterOrEqual,
+                ..
+            }
+        );
+        out.open("{");
+        if let (true, ExprKind::Binary { op, left, right }) = (comparison, &condition.kind) {
+            let function = match op {
+                BinaryOp::Equal => "rv_eq",
+                BinaryOp::NotEqual => "rv_not_eq",
+                BinaryOp::Less => "rv_less",
+                BinaryOp::LessOrEqual => "rv_less_eq",
+                BinaryOp::Greater => "rv_greater",
+                _ => "rv_greater_eq",
+            };
+            let compare = if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
+                format!("{function}(_l, _r)")
+            } else {
+                format!("{function}(_l, _r, {})", self.rw(condition.span))
+            };
+            let left_code = self.expr(left);
+            out.line(format!("RV _l = {};", left_code.code));
+            let right_code = self.expr(right);
+            out.line(format!("RV _r = {};", right_code.code));
+            // A value written out explains itself; anything else is shown.
+            let side = |e: &Expr| {
+                let plain = matches!(
+                    &e.kind,
+                    ExprKind::Whole(_)
+                        | ExprKind::Decimal(_)
+                        | ExprKind::Text(_)
+                        | ExprKind::Bool(_)
+                        | ExprKind::Nothing
+                ) || matches!(&e.kind, ExprKind::Unary { op: UnaryOp::Negative, operand } if matches!(operand.kind, ExprKind::Whole(_) | ExprKind::Decimal(_)));
+                if plain {
+                    "NULL".to_string()
+                } else {
+                    c::string(&rove_reader::show::show_expr(e))
+                }
+            };
+            out.line(format!(
+                "if (!rv_truthy({compare})) rv_expect_compare_failed({}, {}, _l, {}, _r, {w});",
+                c::string(&shown),
+                side(left),
+                side(right)
+            ));
+        } else {
+            let value = self.expr(condition);
+            out.line(format!("RV _v = {};", value.code));
+            out.line(format!("if (!rv_truthy(_v)) rv_expect_failed({}, _v, {w});", c::string(&shown)));
+        }
+        out.close("}");
     }
 
     /// The C that ends a function: a section also stops its clock.

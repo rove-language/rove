@@ -617,12 +617,120 @@ static void rv_report(const char *label, RvWhere w, const char *message, const c
 }
 
 /* Stop the program with a report. `fix` may be NULL. */
+/* ---------------------------------------------------------------- tests */
+
+/* `rove test` runs the program with ROVE_TESTING set. Then each `test`
+ * block runs where it is written, what the program prints is held back
+ * (and shown only for a test that fails), and a failed `expect`, or the
+ * program stopping, ends that one test and the rest go on. */
+static bool rv_testing = false;
+static const char *rv_test_only = NULL; /* a test's name (part of it), or a <section> */
+static bool rv_in_test = false;
+static jmp_buf rv_test_jump;
+static int rv_tests_passed = 0, rv_tests_failed = 0;
+static const char *rv_test_name = NULL;
+static char *rv_test_held = NULL; /* what the program printed during this test */
+static size_t rv_test_held_len = 0, rv_test_held_cap = 0;
+static int rv_test_saved_depth;
+static size_t rv_test_saved_sections;
+
+static void rv_test_hold(const char *data, size_t n) {
+    if (!rv_in_test) return; /* printing outside tests is dropped */
+    if (rv_test_held_len + n + 1 > rv_test_held_cap) {
+        rv_test_held_cap = (rv_test_held_len + n + 1) * 2;
+        rv_test_held = rv_malloc_realloc(rv_test_held, rv_test_held_cap);
+    }
+    memcpy(rv_test_held + rv_test_held_len, data, n);
+    rv_test_held_len += n;
+    rv_test_held[rv_test_held_len] = 0;
+}
+
+/* Everything the program writes goes through here. */
+static void rv_out(const char *data, size_t n) {
+    if (rv_testing) rv_test_hold(data, n);
+    else fwrite(data, 1, n, stdout);
+}
+
+/* Should the test called `name` run? */
+static bool rv_test_begin(const char *name) {
+    if (rv_test_only) {
+        if (rv_test_only[0] == '<') {
+            bool inside = false;
+            for (size_t i = 0; i < rv_section_depth; i++)
+                if (strcmp(rv_section_stack[i]->name, rv_test_only) == 0) inside = true;
+            if (!inside) return false;
+        } else if (!strstr(name, rv_test_only)) {
+            return false;
+        }
+    }
+    rv_in_test = true;
+    rv_test_name = name;
+    rv_test_held_len = 0;
+    rv_test_saved_depth = rv_depth;
+    rv_test_saved_sections = rv_section_depth;
+    return true;
+}
+
+static void rv_test_pass(void) {
+    rv_in_test = false;
+    rv_tests_passed++;
+    printf("ok      %s\n", rv_test_name);
+}
+
+/* The test failed: say why, show what it printed, and jump out of it. */
+static void rv_test_fail(const char *why, RvWhere w) {
+    rv_in_test = false;
+    rv_tests_failed++;
+    printf("FAILED  %s\n", rv_test_name);
+    for (const char *p = why; *p; p++) {
+        if (p == why || p[-1] == '\n') fputs("        ", stdout);
+        fputc(*p, stdout);
+    }
+    fputc('\n', stdout);
+    if (w.line > 0 && w.file < rv_file_count) printf("        --> %s, line %d\n", rv_files[w.file].name, w.line);
+    if (rv_test_held_len) {
+        printf("        It printed:\n");
+        for (size_t i = 0; i < rv_test_held_len; i++) {
+            if (i == 0 || rv_test_held[i - 1] == '\n') fputs("          ", stdout);
+            fputc(rv_test_held[i], stdout);
+        }
+        if (rv_test_held[rv_test_held_len - 1] != '\n') fputc('\n', stdout);
+    }
+    rv_depth = rv_test_saved_depth;
+    rv_section_depth = rv_test_saved_sections;
+    longjmp(rv_test_jump, 1);
+}
+
+/* `expect x == y` that didn't hold. `left_text` is NULL when the left
+ * side is a value written out, so showing it again would say nothing new. */
+static const char *rv_brief(RV v);
+static void rv_expect_compare_failed(const char *code, const char *left_text, RV left, const char *right_text, RV right,
+                                     RvWhere w) {
+    char why[1024];
+    int n = snprintf(why, sizeof why, "expected %s", code);
+    if (left_text) n += snprintf(why + n, sizeof why - (size_t)n, "\n  %s is %s", left_text, rv_brief(left));
+    if (right_text && n < (int)sizeof why)
+        snprintf(why + n, sizeof why - (size_t)n, "\n  %s is %s", right_text, rv_brief(right));
+    rv_test_fail(why, w);
+}
+
+static void rv_expect_failed(const char *code, RV value, RvWhere w) {
+    char why[1024];
+    snprintf(why, sizeof why, "expected %s, but it was %s", code, rv_brief(value));
+    rv_test_fail(why, w);
+}
+
 static void rv_stop(RvWhere w, const char *fix, const char *fmt, ...) {
     char message[1024];
     va_list args;
     va_start(args, fmt);
     vsnprintf(message, sizeof message, fmt, args);
     va_end(args);
+    if (rv_in_test) {
+        char why[1100];
+        snprintf(why, sizeof why, "it stopped: %s", message);
+        rv_test_fail(why, w);
+    }
     rv_report("Stopped", w, message, NULL, fix);
     exit(1);
 }
@@ -665,7 +773,8 @@ static inline void rv_enter(RvWhere w, const char *name) {
         else
             snprintf(message, sizeof message, "%s kept calling itself and never stopped.", name);
         rv_report("Stopped", w, message, NULL,
-                  "make sure it has a way to stop, like:\n    if n == 0:\n        return 0");
+                  name[0] == '<' ? "make sure the section doesn't run itself, directly or through code it runs."
+                                 : "make sure it has a way to stop, like:\n    if n == 0:\n        return 0");
         exit(1);
     }
 }
@@ -1563,20 +1672,20 @@ static void rv_need_numbers(RV list, const char *fn, RvWhere w) {
 /* print: end is 0 new_line, 1 space, 2 nothing */
 static RV rv_print(int argc, const RV *argv, int end) {
     for (int i = 0; i < argc; i++) {
-        if (i) fputc(' ', stdout);
+        if (i) rv_out(" ", 1);
         RV v = argv[i];
         if (v.kind == RV_TEXT) {
-            fwrite(v.as.t->data, 1, (size_t)v.as.t->len, stdout);
+            rv_out(v.as.t->data, (size_t)v.as.t->len);
         } else {
             RvBuf b;
             rv_buf_init(&b);
             rv_show_into(&b, v, false);
-            fwrite(b.data, 1, (size_t)b.len, stdout);
+            rv_out(b.data, (size_t)b.len);
             rv_buf_free(&b);
         }
     }
-    if (end == 0) fputc('\n', stdout);
-    else if (end == 1) fputc(' ', stdout);
+    if (end == 0) rv_out("\n", 1);
+    else if (end == 1) rv_out(" ", 1);
     return rv_nothing();
 }
 
@@ -1988,7 +2097,7 @@ static RV rv_to_number(RV v, RvWhere w) {
 static RV rv_input(int argc, RV prompt) {
     if (argc > 0) {
         RV shown = rv_show(prompt, false);
-        fwrite(shown.as.t->data, 1, (size_t)shown.as.t->len, stdout);
+        rv_out(shown.as.t->data, (size_t)shown.as.t->len);
     }
     fflush(stdout);
     RvBuf b;
@@ -2107,6 +2216,11 @@ static void rv_setup(const RvFile *files, int count) {
     static char out_buffer[1 << 16];
     setvbuf(stdout, out_buffer, _IOFBF, sizeof out_buffer);
     if (getenv("ROVE_TIME")) atexit(rv_print_times);
+    if (getenv("ROVE_TESTING")) {
+        rv_testing = true;
+        rv_test_only = getenv("ROVE_TEST_ONLY");
+        if (rv_test_only && !*rv_test_only) rv_test_only = NULL;
+    }
 }
 
 static void *rv_thread_main(void *program) {
@@ -2129,6 +2243,12 @@ static int rv_run(void (*program)(void)) {
 #else
     rv_thread_main((void *)program);
 #endif
+    if (rv_testing) {
+        /* For `rove test`, which adds up every file's tests. */
+        printf("#rove-tests %d %d\n", rv_tests_passed, rv_tests_failed);
+        fflush(stdout);
+        return rv_tests_failed ? 1 : 0;
+    }
     fflush(stdout);
     return 0;
 }

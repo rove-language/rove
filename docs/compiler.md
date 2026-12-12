@@ -102,6 +102,22 @@ section. The translator gives each section an `RvSection` record: the
 runtime keeps a stack of running sections, so reports say "in <setup>", and
 adds up the time in each for `rove time` (`ROVE_TIME=1`).
 
+Settings aimed at a section with `using ... in <name>` apply to the code
+written inside it (they're lexical), while ", in <name>" in a report names
+the section that was running (it's dynamic), even when the problem is in a
+function the section called.
+
+## Tests
+
+`test "name":` blocks and `expect` lines are compiled into every program but
+only run when `ROVE_TESTING` is set, which `rove test` does. Each test runs
+where it's written. While testing, what the program prints is held back and
+shown only under a failing test. A failed `expect` (a comparison shows both
+sides) or a `Stopped` inside a test jumps back to the test with `longjmp`,
+records the failure and lets the program go on. The program ends with a
+`#rove-tests passed failed` line that `rove test` reads. `ROVE_TEST_ONLY`
+picks tests by part of their name, or by the `<section>` they're in.
+
 ## type
 
 `type Player:` lists fields, each with an optional kind (`number`, `text`,

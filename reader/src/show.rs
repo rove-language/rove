@@ -53,6 +53,18 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
         StmtKind::Return { value: None } => line(depth, "return", out),
         StmtKind::Break => line(depth, "break", out),
         StmtKind::Continue => line(depth, "continue", out),
+        StmtKind::Test { name, body } => {
+            line(depth, &format!("test \"{}\":", escape(name)), out);
+            show_block(body, depth + 1, out);
+        }
+        StmtKind::Expect { condition } => {
+            let shown = show_expr(condition);
+            let shown = match &condition.kind {
+                ExprKind::Binary { .. } => shown[1..shown.len() - 1].to_string(),
+                _ => shown,
+            };
+            line(depth, &format!("expect {shown}"), out)
+        }
         StmtKind::Section { name, body } => {
             line(depth, &format!("{}:", name.text), out);
             show_block(body, depth + 1, out);

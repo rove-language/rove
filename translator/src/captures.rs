@@ -171,6 +171,8 @@ impl Walker<'_> {
                 self.block(body, |_| {});
             }
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
+            StmtKind::Test { body, .. } => self.block(body, |_| {}),
+            StmtKind::Expect { condition } => self.expr(condition),
             StmtKind::Type(decl) => {
                 // A default can use the fields above it.
                 self.block(&[], |w| {

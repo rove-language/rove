@@ -1,8 +1,14 @@
-//! `rove test`: run programs and compare what they print with .out files.
+//! `rove test`: check that programs do what they should.
 //!
-//! Every `name.rv` with a `name.out` next to it is a test. The program's
-//! output (what it prints, then any error report) must match the .out file
-//! exactly.
+//! Two kinds of test, and a file can have both:
+//!
+//! - `name.rv` with a `name.out` next to it: what the program prints (then
+//!   any error report) must match the .out file exactly.
+//! - `test "..."` blocks inside a .rv file, each with `expect` lines. The
+//!   program runs with ROVE_TESTING set; see the runtime for what that does.
+//!
+//! `rove test FILE '<section>'` runs only the tests inside that section, and
+//! `rove test FILE adding` only the tests whose names have "adding" in them.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -11,8 +17,11 @@ use std::{fs, io};
 use crate::compile::{self, Failure};
 
 pub fn run_tests(args: &[String]) -> ExitCode {
+    let (paths, filters): (Vec<&String>, Vec<&String>) =
+        args.iter().partition(|a| Path::new(a.as_str()).exists());
+    let only = filters.first().map(|f| f.as_str());
     let roots: Vec<PathBuf> =
-        if args.is_empty() { vec![PathBuf::from(".")] } else { args.iter().map(PathBuf::from).collect() };
+        if paths.is_empty() { vec![PathBuf::from(".")] } else { paths.iter().map(PathBuf::from).collect() };
     let mut files = Vec::new();
     for root in &roots {
         if root.is_file() {
@@ -22,29 +31,82 @@ pub fn run_tests(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    files.retain(|f| f.with_extension("out").exists());
+    files.retain(|f| (only.is_none() && f.with_extension("out").exists()) || has_test_blocks(f));
     files.sort();
     if files.is_empty() {
-        println!("No tests found: a test is a .rv file with a .out file next to it.");
+        println!(
+            "No tests found. A test is a .rv file with a .out file next to it, or a block like:\n\n    \
+             test \"adding works\":\n        expect add(2, 3) == 5"
+        );
         return ExitCode::SUCCESS;
     }
 
-    let mut failed = 0;
+    let (mut passed, mut failed) = (0, 0);
     for file in &files {
-        let expected = fs::read_to_string(file.with_extension("out")).unwrap_or_default();
-        let got = output_of(file);
-        if got == expected {
-            println!("ok      {}", file.display());
-        } else {
-            failed += 1;
-            println!("FAILED  {}\n--- expected ---\n{expected}--- got ---\n{got}", file.display());
+        if only.is_none() && file.with_extension("out").exists() {
+            let expected = fs::read_to_string(file.with_extension("out")).unwrap_or_default();
+            let got = output_of(file, None);
+            if got == expected {
+                passed += 1;
+                println!("ok      {}", file.display());
+            } else {
+                failed += 1;
+                println!("FAILED  {}\n--- expected ---\n{expected}--- got ---\n{got}", file.display());
+            }
+        }
+        if has_test_blocks(file) {
+            let (p, f) = test_blocks(file, only);
+            passed += p;
+            failed += f;
         }
     }
-    println!("\n{} passed, {failed} failed", files.len() - failed);
+    println!("\n{passed} passed, {failed} failed");
     if failed == 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// Does this file have a `test "..."` block?
+fn has_test_blocks(file: &Path) -> bool {
+    fs::read_to_string(file).is_ok_and(|text| {
+        text.lines().any(|l| {
+            l.trim_start().strip_prefix("test").is_some_and(|rest| rest.trim_start().starts_with('"'))
+        })
+    })
+}
+
+/// Run a file's test blocks: how many passed and failed.
+fn test_blocks(file: &Path, only: Option<&str>) -> (usize, usize) {
+    println!("{}", file.display());
+    let out = output_of(file, Some(only.unwrap_or("")));
+    let mut counts = None;
+    let mut lines = Vec::new();
+    for line in out.lines() {
+        match line.strip_prefix("#rove-tests ") {
+            Some(rest) => {
+                let mut n = rest.split(' ').filter_map(|x| x.parse::<usize>().ok());
+                counts = Some((n.next().unwrap_or(0), n.next().unwrap_or(0)));
+            }
+            None => lines.push(line),
+        }
+    }
+    for line in &lines {
+        println!("  {line}");
+    }
+    match counts {
+        Some((p, f)) => {
+            if p + f == 0 {
+                println!("  (no tests matched)");
+            }
+            (p, f)
+        }
+        // It stopped outside any test, before the tests were done.
+        None => {
+            println!("  FAILED  the program stopped before all its tests ran");
+            (0, 1)
+        }
     }
 }
 
@@ -63,7 +125,9 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
 }
 
 /// What the program prints, then what it reports, as one text.
-fn output_of(file: &Path) -> String {
+/// With `testing`, the program runs its test blocks (only those matching
+/// the text in it, if any).
+fn output_of(file: &Path, testing: Option<&str>) -> String {
     let source = match compile::load(file) {
         Ok(source) => source,
         Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return text + "\n",
@@ -73,7 +137,12 @@ fn output_of(file: &Path) -> String {
         Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return text + "\n",
     };
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    match Command::new(&program).current_dir(dir).stdin(Stdio::null()).output() {
+    let mut command = Command::new(&program);
+    command.current_dir(dir).stdin(Stdio::null());
+    if let Some(only) = testing {
+        command.env("ROVE_TESTING", "1").env("ROVE_TEST_ONLY", only);
+    }
+    match command.output() {
         Ok(out) => {
             let mut text =
                 String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);

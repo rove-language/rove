@@ -3,7 +3,7 @@
 //! ```text
 //! rove run hello.rv        run a program
 //! rove build hello.rv      make a fast program file
-//! rove test [folder]       run every .rv that has a .out next to it and compare
+//! rove test [folder]       run test blocks, and every .rv with a .out next to it
 //! rove check hello.rv      look for mistakes without running
 //! rove settings [name]     list the built-ins, or one built-in's settings
 //! rove c hello.rv          show the C code Rove makes
@@ -26,7 +26,8 @@ const USAGE: &str = "Rove
 
   rove run FILE.rv             run a program
   rove build FILE.rv [-o OUT]  make a fast program file you can share
-  rove test [FOLDER or FILE]   run every .rv with a .out next to it, and compare
+  rove test [FOLDER or FILE]   run every test block, and every .rv with a .out next to it
+  rove test FILE.rv NAME       only the tests with NAME in their name, or in a section like '<setup>'
   rove check FILE.rv           look for mistakes without running anything
   rove settings [NAME]         list the built-ins, or the settings of one, like: rove settings sort
   rove c FILE.rv               show the C code Rove turns a program into

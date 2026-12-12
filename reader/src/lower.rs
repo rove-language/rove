@@ -25,6 +25,25 @@ pub fn lower(program: &mut Program) -> Result<(), RoveError> {
     find_sections(&program.statements, &mut sections)?;
     let mut usings = Vec::new();
     take_section_usings(&mut program.statements, &mut usings);
+    // Two lines setting the same thing for the same section can't both win.
+    let mut set: Vec<(String, String, String, usize)> = Vec::new();
+    for using in &usings {
+        let StmtKind::Using { feature, settings, section: Some(section), .. } = &using.kind else { continue };
+        for setting in settings {
+            let k = (section.text.clone(), feature.text.clone(), setting.name.text.clone());
+            if let Some((.., line)) = set.iter().find(|(a, b, c, _)| (a, b, c) == (&k.0, &k.1, &k.2)) {
+                return Err(RoveError::new(
+                    format!(
+                        "{} for {} in {} is already set, on line {line}.",
+                        setting.name.text, feature.text, section.text
+                    ),
+                    setting.name.span,
+                )
+                .with_fix("keep one of the two lines."));
+            }
+            set.push((k.0, k.1, k.2, setting.name.span.line));
+        }
+    }
     for using in usings.into_iter().rev() {
         let StmtKind::Using { section: Some(section), .. } = &using.kind else { unreachable!() };
         let section = section.clone();
@@ -46,7 +65,45 @@ pub fn lower(program: &mut Program) -> Result<(), RoveError> {
             Stmt { kind: StmtKind::Using { feature, settings, body: None, section: None }, span: using.span },
         );
     }
+    let mut steps = Vec::new();
+    find_steps(&program.statements, &mut steps);
+    check_steps_have_data(&program.statements, &steps)?;
     lower_block(&mut program.statements);
+    Ok(())
+}
+
+/// The sections that use `it`: steps for a pipeline.
+fn find_steps(statements: &[Stmt], out: &mut Vec<String>) {
+    for stmt in statements {
+        if let StmtKind::Section { name, body } = &stmt.kind {
+            if body.iter().any(stmt_uses_it) {
+                out.push(name.text.clone());
+            }
+        }
+        for block in blocks(stmt) {
+            find_steps(block, out);
+        }
+    }
+}
+
+/// `<double>` on its own line, when <double> works on `it`, has no data.
+fn check_steps_have_data(statements: &[Stmt], steps: &[String]) -> Result<(), RoveError> {
+    for stmt in statements {
+        if let StmtKind::Expr(Expr { kind: ExprKind::Call { func, args }, span }) = &stmt.kind {
+            if let ExprKind::Name(name) = &func.kind {
+                if args.is_empty() && steps.contains(name) {
+                    return Err(RoveError::new(
+                        format!("{name} works on it, the data handed to it, so it's a step for a pipeline."),
+                        *span,
+                    )
+                    .with_fix(format!("hand it some data, like:  items |> {name}")));
+                }
+            }
+        }
+        for block in blocks(stmt) {
+            check_steps_have_data(block, steps)?;
+        }
+    }
     Ok(())
 }
 
@@ -183,7 +240,8 @@ fn stmt_uses_it(stmt: &Stmt) -> bool {
                 || arms.iter().any(|a| a.guard.as_ref().is_some_and(expr_uses_it))
                 || in_blocks()
         }
-        StmtKind::Expr(expr) => expr_uses_it(expr),
+        StmtKind::Expr(expr) | StmtKind::Expect { condition: expr } => expr_uses_it(expr),
+        StmtKind::Test { .. } => in_blocks(),
         StmtKind::Function(_) | StmtKind::Section { .. } => false,
         StmtKind::Type(_) | StmtKind::Use { .. } | StmtKind::Break | StmtKind::Continue => false,
     }

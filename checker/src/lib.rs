@@ -82,6 +82,8 @@ pub fn check_with(program: &Program, imports: &Imports) -> CheckResult<Checked> 
         info: Checked::default(),
         reassigned: HashSet::new(),
         in_function: false,
+        in_section: false,
+        in_test: false,
         loop_depth: 0,
     };
     collect_reassigned(&program.statements, &mut checker.reassigned);
@@ -130,6 +132,10 @@ struct Checker {
     reassigned: HashSet<String>,
     in_function: bool,
     loop_depth: usize,
+    /// Inside a named section (which is a function by now).
+    in_section: bool,
+    /// Inside a `test` block.
+    in_test: bool,
 }
 
 fn collect_reassigned(statements: &[Stmt], names: &mut HashSet<String>) {
@@ -152,7 +158,9 @@ fn collect_reassigned(statements: &[Stmt], names: &mut HashSet<String>) {
                     collect_reassigned(&arm.body, names);
                 }
             }
-            StmtKind::Using { body: Some(body), .. } => collect_reassigned(body, names),
+            StmtKind::Using { body: Some(body), .. } | StmtKind::Test { body, .. } => {
+                collect_reassigned(body, names)
+            }
             StmtKind::Function(function) => collect_reassigned(&function.body, names),
             _ => {}
         }
@@ -341,9 +349,38 @@ impl Checker {
             }
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms),
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
+            StmtKind::Test { body, .. } => {
+                if self.in_test {
+                    return Err(error("a test can't go inside another test.", stmt.span));
+                }
+                if self.in_function && !self.in_section {
+                    return Err(error(
+                        "a test goes at the top level of the file or inside a named section, not inside a function.",
+                        stmt.span,
+                    )
+                    .with_fix("move it out of the function, under it."));
+                }
+                let saved = (self.in_test, self.loop_depth);
+                self.in_test = true;
+                self.loop_depth = 0;
+                let result = self.block(body, None);
+                (self.in_test, self.loop_depth) = saved;
+                result
+            }
+            StmtKind::Expect { condition } => {
+                if !self.in_test {
+                    return Err(error("expect goes inside a test.", stmt.span)
+                        .with_fix("like this:\n    test \"adding works\":\n        expect add(2, 3) == 5"));
+                }
+                self.expr(condition).map(|_| ())
+            }
             StmtKind::Type(decl) => self.type_statement(decl),
             StmtKind::Function(_) => Ok(()), // checked at the end of its block
             StmtKind::Return { value } => {
+                if self.in_test {
+                    return Err(error("return can't be used inside a test.", stmt.span)
+                        .with_fix("a test ends by itself at its last line."));
+                }
                 if !self.in_function {
                     return Err(error("return can only be used inside a function.", stmt.span));
                 }
@@ -529,13 +566,15 @@ impl Checker {
     }
 
     fn function_body(&mut self, function: &Function) -> CheckResult<()> {
-        let saved = (self.in_function, self.loop_depth);
+        let saved = (self.in_function, self.loop_depth, self.in_section, self.in_test);
         self.in_function = true;
         self.loop_depth = 0;
+        self.in_section = function.name.text.starts_with('<');
+        self.in_test = false;
         self.scopes.push();
         let result = self.function_in_scope(function);
         self.scopes.pop();
-        (self.in_function, self.loop_depth) = saved;
+        (self.in_function, self.loop_depth, self.in_section, self.in_test) = saved;
         result
     }
 

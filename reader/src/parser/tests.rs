@@ -395,3 +395,18 @@ fn lowering_sections() {
     let mut missing = read("<a>:\n    print(1)\nusing sort <order: high_first> in <b>\n").unwrap();
     assert!(crate::lower::lower(&mut missing).unwrap_err().message.contains("section called <b>"));
 }
+
+#[test]
+fn test_blocks() {
+    let out = shown("test \"adding works\":\n    expect add(2, 3) == 5\n");
+    assert_eq!(out, "test \"adding works\":\n    expect add(2, 3) == 5\n");
+    assert_eq!(shown(&out), out);
+    // Still ordinary names elsewhere.
+    assert_eq!(
+        shown("var test = 1\nexpect = 2\nprint(expect)\n"),
+        "var test = 1\nexpect = 2\nprint(expect)\n"
+    );
+    assert_eq!(shown("test \"t\":\n    expect (a or b) and c\n"), "test \"t\":\n    expect (a or b) and c\n");
+    assert!(error("<my step>:\n    print(1)\n").message.contains("one word"));
+    assert!(error("print(<a>)\n").message.contains("isn't a value"));
+}

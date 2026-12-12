@@ -1,0 +1,27 @@
+# Tests live next to the code they check. `rove run` skips them;
+# `rove test testing.rv` runs them and says which pass.
+fn add(a, b) = a + b
+
+fn grade(score):
+    match score:
+        90...100 => return "A"
+        80...89  => return "B"
+        _        => return "keep going"
+
+print("2 + 3 = {add(2, 3)}")
+
+test "adding works":
+    expect add(2, 3) == 5
+    expect add(-1, 1) == 0
+
+test "grades":
+    expect grade(95) == "A"
+    expect grade(85) == "B"
+    expect grade(10) == "keep going"
+
+# Tests inside a named section are that section's tests:
+# rove test testing.rv '<words>' runs only these.
+<words>:
+    fn shout(w) = w.upper() + "!"
+    test "shouting":
+        expect shout("hi") == "HI!"
