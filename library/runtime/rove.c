@@ -27,11 +27,14 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <time.h>
 #ifndef _WIN32
 #include <pthread.h>
@@ -1669,7 +1672,17 @@ static RV rv_length(RV v, RvWhere w) {
 
 /* ------------------------------------------------------------- methods */
 
+/* `thing.name(...)` on a record calls the function kept in its field. */
+static RV rv_call(RV f, int argc, RV *argv, RvWhere w);
+#define RV_FIELD_CALL(target, name, argc, ...)                                                   \
+    if ((target).kind == RV_RECORD) return rv_call(rv_get_field((target), (name), w), (argc), (RV[]){__VA_ARGS__}, w)
+
+static void rv_no_method(RV target, const char *name, RvWhere w) {
+    rv_stop(w, NULL, "%s doesn't have an action called \".%s()\".", rv_type_name(target), name);
+}
+
 static RV rv_m_add(RV target, RV value, RvWhere w) {
+    RV_FIELD_CALL(target, "add", 1, value);
     if (target.kind != RV_LIST)
         rv_stop(w, NULL, "%s doesn't have an action called \".add()\".", rv_type_name(target));
     if (target.as.l->locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so nothing can be added to it.");
@@ -1678,6 +1691,7 @@ static RV rv_m_add(RV target, RV value, RvWhere w) {
 }
 
 static RV rv_m_contains(RV target, RV value, RvWhere w) {
+    RV_FIELD_CALL(target, "contains", 1, value);
     if (target.kind == RV_LIST) {
         for (int64_t i = 0; i < target.as.l->len; i++)
             if (rv_equal(target.as.l->items[i], value)) return rv_bool(true);
@@ -1705,8 +1719,190 @@ static RV rv_m_case(RV target, bool upper, RvWhere w) {
     return out;
 }
 
-static RV rv_m_upper(RV target, RvWhere w) { return rv_m_case(target, true, w); }
-static RV rv_m_lower(RV target, RvWhere w) { return rv_m_case(target, false, w); }
+static RV rv_m_upper(RV target, RvWhere w) {
+    RV_FIELD_CALL(target, "upper", 0, rv_nothing());
+    return rv_m_case(target, true, w);
+}
+static RV rv_m_lower(RV target, RvWhere w) {
+    RV_FIELD_CALL(target, "lower", 0, rv_nothing());
+    return rv_m_case(target, false, w);
+}
+
+static RvList *rv_changeable_list(RV target, const char *name, RvWhere w) {
+    if (target.kind != RV_LIST) rv_no_method(target, name, w);
+    if (target.as.l->locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so it can't change.");
+    return target.as.l;
+}
+
+static RV rv_m_pop(RV target, RvWhere w) {
+    RV_FIELD_CALL(target, "pop", 0, rv_nothing());
+    RvList *l = rv_changeable_list(target, "pop", w);
+    if (l->len == 0) rv_stop(w, "check .length first, or that the list isn't [].", "this list is empty, so .pop() has nothing to take.");
+    return l->items[--l->len];
+}
+
+static RV rv_m_remove(RV target, RV value, RvWhere w) {
+    RV_FIELD_CALL(target, "remove", 1, value);
+    RvList *l = rv_changeable_list(target, "remove", w);
+    for (int64_t i = 0; i < l->len; i++) {
+        if (rv_equal(l->items[i], value)) {
+            memmove(l->items + i, l->items + i + 1, (size_t)(l->len - i - 1) * sizeof(RV));
+            l->len--;
+            return rv_nothing();
+        }
+    }
+    rv_stop(w, "check with .contains() first.", "this list doesn't have %s in it, so it can't be removed.", rv_brief(value));
+    return rv_nothing();
+}
+
+static RV rv_text_arg(RV v, const char *method, RvWhere w) {
+    if (v.kind != RV_TEXT) rv_stop(w, NULL, ".%s() needs text, but got %s.", method, rv_type_name(v));
+    return v;
+}
+
+/* The byte where `part` first appears in `t` at or after byte `from`, or -1. */
+static int64_t rv_text_search(RV t, RV part, int64_t from) {
+    int64_t n = t.as.t->len, m = part.as.t->len;
+    for (int64_t i = from; i + m <= n; i++)
+        if (memcmp(t.as.t->data + i, part.as.t->data, (size_t)m) == 0) return i;
+    return -1;
+}
+
+static RV rv_m_find(RV target, RV value, RvWhere w) {
+    RV_FIELD_CALL(target, "find", 1, value);
+    if (target.kind == RV_LIST) {
+        for (int64_t i = 0; i < target.as.l->len; i++)
+            if (rv_equal(target.as.l->items[i], value)) return rv_whole(i);
+        return rv_nothing();
+    }
+    if (target.kind != RV_TEXT) rv_no_method(target, "find", w);
+    int64_t at = rv_text_search(target, rv_text_arg(value, "find", w), 0);
+    return at < 0 ? rv_nothing() : rv_whole(rv_utf8_count(target.as.t->data, at));
+}
+
+/* A position for slice: negative counts from the end, and anything past
+ * either end stops at that end. */
+static int64_t rv_slice_position(RV index, int64_t count, RvWhere w) {
+    if (index.kind == RV_DECIMAL && index.as.d == (double)(int64_t)index.as.d) index = rv_whole((int64_t)index.as.d);
+    if (index.kind != RV_WHOLE) rv_stop(w, NULL, ".slice() needs whole numbers for positions, but got %s.", rv_brief(index));
+    int64_t i = index.as.i < 0 ? count + index.as.i : index.as.i;
+    return i < 0 ? 0 : i > count ? count : i;
+}
+
+static RV rv_m_slice(RV target, RV from, RV to, RvWhere w) {
+    RV_FIELD_CALL(target, "slice", 2, from, to);
+    if (target.kind == RV_LIST) {
+        int64_t n = target.as.l->len, a = rv_slice_position(from, n, w), b = rv_slice_position(to, n, w);
+        RvList *out = rv_list_new(b > a ? b - a : 0);
+        for (int64_t i = a; i < b; i++) rv_list_push(out, target.as.l->items[i]);
+        return rv_list_value(out);
+    }
+    if (target.kind != RV_TEXT) rv_no_method(target, "slice", w);
+    const char *s = target.as.t->data;
+    int64_t len = target.as.t->len, count = rv_utf8_count(s, len);
+    int64_t a = rv_slice_position(from, count, w), b = rv_slice_position(to, count, w);
+    if (b <= a) return rv_text_n("", 0);
+    int64_t start = rv_utf8_offset(s, len, a), end = rv_utf8_offset(s, len, b);
+    return rv_text_n(s + start, end - start);
+}
+
+static RV rv_m_starts_with(RV target, RV part, RvWhere w) {
+    RV_FIELD_CALL(target, "starts_with", 1, part);
+    if (target.kind != RV_TEXT) rv_no_method(target, "starts_with", w);
+    rv_text_arg(part, "starts_with", w);
+    int64_t m = part.as.t->len;
+    return rv_bool(m <= target.as.t->len && memcmp(target.as.t->data, part.as.t->data, (size_t)m) == 0);
+}
+
+static RV rv_m_ends_with(RV target, RV part, RvWhere w) {
+    RV_FIELD_CALL(target, "ends_with", 1, part);
+    if (target.kind != RV_TEXT) rv_no_method(target, "ends_with", w);
+    rv_text_arg(part, "ends_with", w);
+    int64_t n = target.as.t->len, m = part.as.t->len;
+    return rv_bool(m <= n && memcmp(target.as.t->data + n - m, part.as.t->data, (size_t)m) == 0);
+}
+
+static RV rv_m_replace(RV target, RV old, RV new_text, RvWhere w) {
+    RV_FIELD_CALL(target, "replace", 2, old, new_text);
+    if (target.kind != RV_TEXT) rv_no_method(target, "replace", w);
+    rv_text_arg(old, "replace", w);
+    rv_text_arg(new_text, "replace", w);
+    if (old.as.t->len == 0) rv_stop(w, NULL, ".replace() needs some text to look for, not \"\".");
+    RvBuf b;
+    rv_buf_init(&b);
+    int64_t from = 0, at;
+    while ((at = rv_text_search(target, old, from)) >= 0) {
+        rv_buf_add(&b, target.as.t->data + from, at - from);
+        rv_buf_add(&b, new_text.as.t->data, new_text.as.t->len);
+        from = at + old.as.t->len;
+    }
+    rv_buf_add(&b, target.as.t->data + from, target.as.t->len - from);
+    return rv_buf_done(&b);
+}
+
+static bool rv_is_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+static RV rv_m_trim(RV target, RvWhere w) {
+    RV_FIELD_CALL(target, "trim", 0, rv_nothing());
+    if (target.kind != RV_TEXT) rv_no_method(target, "trim", w);
+    const char *s = target.as.t->data;
+    int64_t a = 0, b = target.as.t->len;
+    while (a < b && rv_is_space(s[a])) a++;
+    while (b > a && rv_is_space(s[b - 1])) b--;
+    return rv_text_n(s + a, b - a);
+}
+
+static RV rv_m_split(RV target, RV sep, RvWhere w) {
+    RV_FIELD_CALL(target, "split", 1, sep);
+    if (target.kind != RV_TEXT) rv_no_method(target, "split", w);
+    rv_text_arg(sep, "split", w);
+    if (sep.as.t->len == 0)
+        rv_stop(w, "to go through each character, use: for c in text", ".split() needs something to split at, not \"\".");
+    RvList *out = rv_list_new(4);
+    int64_t from = 0, at;
+    while ((at = rv_text_search(target, sep, from)) >= 0) {
+        rv_list_push(out, rv_text_n(target.as.t->data + from, at - from));
+        from = at + sep.as.t->len;
+    }
+    rv_list_push(out, rv_text_n(target.as.t->data + from, target.as.t->len - from));
+    return rv_list_value(out);
+}
+
+static RV rv_m_words(RV target, RvWhere w) {
+    RV_FIELD_CALL(target, "words", 0, rv_nothing());
+    if (target.kind != RV_TEXT) rv_no_method(target, "words", w);
+    const char *s = target.as.t->data;
+    int64_t n = target.as.t->len, i = 0;
+    RvList *out = rv_list_new(4);
+    while (i < n) {
+        while (i < n && rv_is_space(s[i])) i++;
+        int64_t start = i;
+        while (i < n && !rv_is_space(s[i])) i++;
+        if (i > start) rv_list_push(out, rv_text_n(s + start, i - start));
+    }
+    return rv_list_value(out);
+}
+
+/* Lines, without their "\n" (or "\r\n"). A last empty line isn't one. */
+static RV rv_lines_of(const char *s, int64_t n) {
+    RvList *out = rv_list_new(8);
+    int64_t start = 0;
+    for (int64_t i = 0; i <= n; i++) {
+        if (i == n || s[i] == '\n') {
+            if (i == n && start == n) break;
+            int64_t end = i > start && s[i - 1] == '\r' ? i - 1 : i;
+            rv_list_push(out, rv_text_n(s + start, end - start));
+            start = i + 1;
+        }
+    }
+    return rv_list_value(out);
+}
+
+static RV rv_m_lines(RV target, RvWhere w) {
+    RV_FIELD_CALL(target, "lines", 0, rv_nothing());
+    if (target.kind != RV_TEXT) rv_no_method(target, "lines", w);
+    return rv_lines_of(target.as.t->data, target.as.t->len);
+}
 
 /* ------------------------------------------------------------ functions */
 
@@ -2298,11 +2494,244 @@ RV_MATH1(sqrt) RV_MATH1(abs) RV_MATH1(floor) RV_MATH1(ceil) RV_MATH1(sin) RV_MAT
 RV_MATH1(radians) RV_MATH1(degrees) RV_MATH2(atan2) RV_MATH2(hypot)
 static RV rvb_math_clamp(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_math_clamp(argv[0], argv[1], argv[2], RV_NOWHERE); }
 
+/* ------------------------------------------------------------- file */
+
+static const char *rv_path(RV path, const char *fn, RvWhere w) {
+    if (path.kind != RV_TEXT) rv_stop(w, NULL, "files.%s needs a path as text, but got %s.", fn, rv_type_name(path));
+    return path.as.t->data;
+}
+
+/* Why a file couldn't be used, in plain words. */
+static const char *rv_file_why(int err) {
+    switch (err) {
+    case ENOENT: return "there's no file or folder with that name";
+    case EACCES: return "this program isn't allowed to use it";
+    case EISDIR: return "it's a folder, not a file";
+    case ENOSPC: return "the disk is full";
+    case ENOTDIR: return "part of the path is a file, not a folder";
+    default: return strerror(err);
+    }
+}
+
+static RV rv_files_read(RV path, RvWhere w) {
+    const char *p = rv_path(path, "read", w);
+    FILE *f = fopen(p, "rb");
+    if (!f) {
+        int err = errno;
+        rv_stop(w, err == ENOENT ? "check the name, or ask first with files.exists(path)." : NULL,
+                "I couldn't read \"%s\": %s.", p, rv_file_why(err));
+    }
+    RvBuf b;
+    rv_buf_init(&b);
+    char chunk[1 << 14];
+    size_t got;
+    while ((got = fread(chunk, 1, sizeof chunk, f)) > 0) rv_buf_add(&b, chunk, (int64_t)got);
+    bool failed = ferror(f);
+    int err = errno;
+    fclose(f);
+    if (failed) rv_stop(w, NULL, "I couldn't read \"%s\": %s.", p, rv_file_why(err));
+    return rv_buf_done(&b);
+}
+
+static RV rv_files_lines(RV path, RvWhere w) {
+    RV text = rv_files_read(path, w);
+    return rv_lines_of(text.as.t->data, text.as.t->len);
+}
+
+static RV rv_file_put(RV path, RV text, const char *fn, const char *mode, RvWhere w) {
+    const char *p = rv_path(path, fn, w);
+    if (text.kind != RV_TEXT)
+        rv_stop(w, "turn it into text first, like text(x).", "files.%s needs text to write, but got %s.", fn,
+                rv_type_name(text));
+    FILE *f = fopen(p, mode);
+    if (!f) rv_stop(w, NULL, "I couldn't write to \"%s\": %s.", p, rv_file_why(errno));
+    size_t put = fwrite(text.as.t->data, 1, (size_t)text.as.t->len, f);
+    int err = errno;
+    if (fclose(f) != 0 || put != (size_t)text.as.t->len)
+        rv_stop(w, NULL, "I couldn't write to \"%s\": %s.", p, rv_file_why(err ? err : errno));
+    return rv_nothing();
+}
+
+static RV rv_files_write(RV path, RV text, RvWhere w) { return rv_file_put(path, text, "write", "wb", w); }
+static RV rv_files_append(RV path, RV text, RvWhere w) { return rv_file_put(path, text, "append", "ab", w); }
+
+static RV rv_files_exists(RV path, RvWhere w) {
+    struct stat info;
+    return rv_bool(stat(rv_path(path, "exists", w), &info) == 0);
+}
+
+static RV rv_files_delete(RV path, RvWhere w) {
+    const char *p = rv_path(path, "delete", w);
+    if (remove(p) != 0) rv_stop(w, NULL, "I couldn't delete \"%s\": %s.", p, rv_file_why(errno));
+    return rv_nothing();
+}
+
+static RV rv_files_is_folder(RV path, RvWhere w) {
+    struct stat info;
+    return rv_bool(stat(rv_path(path, "is_folder", w), &info) == 0 && S_ISDIR(info.st_mode));
+}
+
+static int rv_text_order(const void *a, const void *b);
+
+static RV rv_files_list(RV path, RvWhere w) {
+    const char *p = rv_path(path, "list", w);
+    DIR *d = opendir(p);
+    if (!d) {
+        const char *why = errno == ENOTDIR ? "it's a file, not a folder" : rv_file_why(errno);
+        rv_stop(w, NULL, "I couldn't look in the folder \"%s\": %s.", p, why);
+    }
+    RvList *out = rv_list_new(16);
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        rv_list_push(out, rv_text(e->d_name));
+    }
+    closedir(d);
+    qsort(out->items, (size_t)out->len, sizeof(RV), rv_text_order);
+    return rv_list_value(out);
+}
+
+static int rv_text_order(const void *a, const void *b) {
+    const RvText *x = ((const RV *)a)->as.t, *y = ((const RV *)b)->as.t;
+    int c = memcmp(x->data, y->data, (size_t)(x->len < y->len ? x->len : y->len));
+    return c ? c : (x->len > y->len) - (x->len < y->len);
+}
+
+static RV rv_files_make_folder(RV path, RvWhere w) {
+    const char *p = rv_path(path, "make_folder", w);
+    char partial[4096];
+    size_t n = strlen(p);
+    if (n >= sizeof partial) rv_stop(w, NULL, "this path is too long: \"%s\".", p);
+    memcpy(partial, p, n + 1);
+    for (size_t i = 1; i <= n; i++) {
+        if (partial[i] != '/' && partial[i] != 0) continue;
+        char keep = partial[i];
+        partial[i] = 0;
+        if (mkdir(partial, 0777) != 0 && errno != EEXIST)
+            rv_stop(w, NULL, "I couldn't make the folder \"%s\": %s.", partial, rv_file_why(errno));
+        partial[i] = keep;
+    }
+    struct stat info;
+    if (stat(p, &info) != 0 || !S_ISDIR(info.st_mode))
+        rv_stop(w, NULL, "I couldn't make the folder \"%s\": a file already has that name.", p);
+    return rv_nothing();
+}
+
+/* ------------------------------------------------------------- time */
+
+static double rv_started_at;
+
+static RV rv_time_now(RvWhere w) {
+    (void)w;
+    return rv_decimal(rv_now() - rv_started_at);
+}
+
+static RV rv_time_seconds(RvWhere w) {
+    (void)w;
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return rv_decimal((double)t.tv_sec + (double)t.tv_nsec / 1e9);
+}
+
+static RV rv_time_sleep(RV seconds, RvWhere w) {
+    if (!rv_is_number(seconds)) rv_stop(w, NULL, "time.sleep needs a number of seconds, but got %s.", rv_type_name(seconds));
+    double d = rv_as_double(seconds);
+    if (d < 0) rv_stop(w, NULL, "time.sleep can't wait a negative time (%s seconds).", rv_brief(seconds));
+    fflush(stdout); /* show what was printed before waiting */
+    struct timespec t;
+    t.tv_sec = (time_t)d;
+    t.tv_nsec = (long)((d - (double)t.tv_sec) * 1e9);
+    while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+    return rv_nothing();
+}
+
+/* ------------------------------------------------------------- random */
+
+/* splitmix64: small, fast and good enough for games and simulations (not
+ * for secrets). Seeded from the clock unless random.seed picks a start. */
+static uint64_t rv_random_state;
+static bool rv_random_seeded;
+
+static uint64_t rv_random_next(void) {
+    if (!rv_random_seeded) {
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        rv_random_state = (uint64_t)t.tv_sec * 1000000007u ^ (uint64_t)t.tv_nsec;
+        rv_random_seeded = true;
+    }
+    uint64_t z = (rv_random_state += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+/* A whole number from 0 to n - 1, with every one equally likely. */
+static uint64_t rv_random_below(uint64_t n) {
+    uint64_t limit = UINT64_MAX - UINT64_MAX % n, x;
+    do x = rv_random_next(); while (x >= limit);
+    return x % n;
+}
+
+static RV rv_random_seed(RV n, RvWhere w) {
+    if (n.kind != RV_WHOLE) rv_stop(w, NULL, "random.seed needs a whole number, but got %s.", rv_brief(n));
+    rv_random_state = (uint64_t)n.as.i;
+    rv_random_seeded = true;
+    return rv_nothing();
+}
+
+static RV rv_random_number(RV low, RV high, RvWhere w) {
+    if (!rv_is_number(low) || !rv_is_number(high))
+        rv_stop(w, NULL, "random.number needs two numbers, but got %s and %s.", rv_brief(low), rv_brief(high));
+    double a = rv_as_double(low), b = rv_as_double(high);
+    if (a > b) rv_stop(w, NULL, "random.number needs low to be no bigger than high, but got %s and %s.", rv_brief(low), rv_brief(high));
+    return rv_decimal(a + (b - a) * ((double)(rv_random_next() >> 11) / 9007199254740992.0));
+}
+
+static RV rv_random_whole(RV low, RV high, RvWhere w) {
+    if (low.kind != RV_WHOLE || high.kind != RV_WHOLE)
+        rv_stop(w, NULL, "random.whole needs two whole numbers, but got %s and %s.", rv_brief(low), rv_brief(high));
+    if (low.as.i > high.as.i)
+        rv_stop(w, NULL, "random.whole needs low to be no bigger than high, but got %s and %s.", rv_brief(low), rv_brief(high));
+    uint64_t span = (uint64_t)high.as.i - (uint64_t)low.as.i + 1;
+    if (span == 0) return rv_whole((int64_t)rv_random_next()); /* the whole range */
+    return rv_whole((int64_t)((uint64_t)low.as.i + rv_random_below(span)));
+}
+
+static RV rv_random_pick(RV items, RvWhere w) {
+    if (items.kind != RV_LIST) rv_stop(w, NULL, "random.pick needs a list, but got %s.", rv_type_name(items));
+    if (items.as.l->len == 0) rv_stop(w, NULL, "random.pick can't pick from an empty list.");
+    return items.as.l->items[rv_random_below((uint64_t)items.as.l->len)];
+}
+
+static RV rv_random_shuffle(RV items, RvWhere w) {
+    if (items.kind != RV_LIST) rv_stop(w, NULL, "random.shuffle needs a list, but got %s.", rv_type_name(items));
+    int64_t n = items.as.l->len;
+    RvList *out = rv_list_new(n);
+    for (int64_t i = 0; i < n; i++) rv_list_push(out, items.as.l->items[i]);
+    for (int64_t i = n - 1; i > 0; i--) { /* Fisher-Yates */
+        int64_t j = (int64_t)rv_random_below((uint64_t)i + 1);
+        RV t = out->items[i];
+        out->items[i] = out->items[j];
+        out->items[j] = t;
+    }
+    return rv_list_value(out);
+}
+
+/* The library functions as values, like map(paths, files.read). */
+#define RV_LIB0(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; (void)argv; return rv_##lib##_##name(RV_NOWHERE); }
+#define RV_LIB1(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], RV_NOWHERE); }
+#define RV_LIB2(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], argv[1], RV_NOWHERE); }
+RV_LIB1(files, read) RV_LIB1(files, lines) RV_LIB2(files, write) RV_LIB2(files, append) RV_LIB1(files, exists) RV_LIB1(files, delete)
+RV_LIB1(files, list) RV_LIB1(files, is_folder) RV_LIB1(files, make_folder)
+RV_LIB0(time, now) RV_LIB0(time, seconds) RV_LIB1(time, sleep)
+RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(random, shuffle) RV_LIB1(random, seed)
+
 /* -------------------------------------------------------------- startup */
 
 static void rv_setup(const RvFile *files, int count) {
     rv_files = files;
     rv_file_count = count;
+    rv_started_at = rv_now();
     static char out_buffer[1 << 16];
     setvbuf(stdout, out_buffer, _IOFBF, sizeof out_buffer);
     if (getenv("ROVE_TIME")) atexit(rv_print_times);

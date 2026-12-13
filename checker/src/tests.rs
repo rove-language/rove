@@ -1,8 +1,10 @@
 use super::*;
 
+/// Checked with every built-in library available to `use`, as `rove` does.
 fn checked(source: &str) -> CheckResult<Checked> {
     let program = rove_reader::read(source).expect("test code should read");
-    check(&program)
+    let imports = rove_library::catalog::MODULES.iter().map(|m| (m.name.to_string(), Import::Builtin(m))).collect();
+    check_with(&program, &imports)
 }
 
 /// The report for the first mistake in `source`, from "Error:" on.
@@ -222,4 +224,15 @@ fn calling_c() {
     assert!(report("fn f():\n    c fn abs(n: int) -> int").contains("top level"));
     // What C gives back has the type its c fn line says.
     assert!(report("c fn abs(n: int) -> int\nabs(1) + \"a\"").contains("add"));
+}
+
+#[test]
+fn standard_library() {
+    ok("use files\nprint(files.read(\"a.txt\").split(\",\"))");
+    ok("var xs = [1]\nprint(xs.pop())\nprint(\" a \".trim().slice(0, 1))");
+    assert!(report("use files\nfiles.read(5)").contains("files.read needs text here, but this is a number."));
+    assert!(report("use files\nfiles.write(\"a\", 5)").contains("text(...)"));
+    assert!(report("let xs = [1]\nxs.pop()").contains("so it can't change"));
+    assert!(report("\"a\".split()").contains(".split() needs 1 value(s)"));
+    assert!(report("use random\nrandom.pick(3)").contains("random.pick needs a list"));
 }

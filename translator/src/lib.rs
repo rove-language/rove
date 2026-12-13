@@ -26,6 +26,7 @@ mod captures;
 use std::collections::HashMap;
 
 use rove_checker::{key, Callee, Checked, Key, TypeInfo};
+use rove_library::catalog::{LIST_METHODS, TEXT_METHODS};
 use rove_library::{SettingKind, SettingSpec, FORMAT_SETTINGS, RUNTIME_C};
 use rove_reader::ast::*;
 use rove_reader::Span;
@@ -1306,11 +1307,16 @@ impl<'a> Gen<'a> {
                 })
             }
             Some(Callee::Builtin(b)) => {
-                let in_math = rove_library::catalog::MATH.iter().any(|m| std::ptr::eq(m, b));
-                if in_math {
+                // A function from a built-in library, like math.sqrt or file.read,
+                // is `rv_<library>_<name>` in the runtime.
+                if let Some(m) = rove_library::catalog::module_of(b) {
                     let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
-                    let name = b.name;
-                    return self.in_order(parts, |c| format!("rv_math_{name}({}, {w})", c.join(", ")));
+                    let function = format!("rv_{}_{}", m.name, b.name);
+                    return self.in_order(parts, |c| {
+                        let mut values = c.to_vec();
+                        values.push(w.clone());
+                        format!("{function}({})", values.join(", "))
+                    });
                 }
                 self.builtin_call(b.name, args, key(call.span), func.span, &w)
             }
@@ -1401,11 +1407,14 @@ impl<'a> Gen<'a> {
         parts.extend(args.iter().map(|a| self.expr(a)));
         let w = self.rw(name.span);
         let method = name.text.clone();
+        let known = LIST_METHODS.iter().chain(TEXT_METHODS).any(|m| m.name == method);
         self.in_order(parts, |c| match method.as_str() {
-            "add" => format!("rv_m_add({}, {}, {w})", c[0], c[1]),
-            "contains" => format!("rv_m_contains({}, {}, {w})", c[0], c[1]),
-            "upper" => format!("rv_m_upper({}, {w})", c[0]),
-            "lower" => format!("rv_m_lower({}, {w})", c[0]),
+            // `xs.add(5)` is `rv_m_add(xs, 5, where)` in the runtime.
+            _ if known => {
+                let mut values = c.to_vec();
+                values.push(w.clone());
+                format!("rv_m_{method}({})", values.join(", "))
+            }
             // A function kept in a field, like button.on_click(3)
             field => {
                 let argv = if c.len() == 1 {

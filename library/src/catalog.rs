@@ -121,12 +121,36 @@ pub struct Method {
 pub const LIST_METHODS: &[Method] = &[
     Method { name: "add", args: 1, returns: Returns::Nothing },
     Method { name: "contains", args: 1, returns: Returns::Bool },
+    // Takes the last item off the list and gives it back.
+    Method { name: "pop", args: 0, returns: Returns::Unknown },
+    // Takes the first item equal to this off the list.
+    Method { name: "remove", args: 1, returns: Returns::Nothing },
+    // Where the first equal item is, or nothing.
+    Method { name: "find", args: 1, returns: Returns::Unknown },
+    // The items from one position up to (not including) another.
+    Method { name: "slice", args: 2, returns: Returns::List },
 ];
+
+/// List methods that change the list, so a `let` list can't use them.
+pub const CHANGING_METHODS: &[&str] = &["add", "pop", "remove"];
 
 pub const TEXT_METHODS: &[Method] = &[
     Method { name: "upper", args: 0, returns: Returns::Text },
     Method { name: "lower", args: 0, returns: Returns::Text },
     Method { name: "contains", args: 1, returns: Returns::Bool },
+    Method { name: "starts_with", args: 1, returns: Returns::Bool },
+    Method { name: "ends_with", args: 1, returns: Returns::Bool },
+    // Where the text first appears (counting characters from 0), or nothing.
+    Method { name: "find", args: 1, returns: Returns::Unknown },
+    Method { name: "slice", args: 2, returns: Returns::Text },
+    Method { name: "replace", args: 2, returns: Returns::Text },
+    // Without spaces, tabs and new lines at either end.
+    Method { name: "trim", args: 0, returns: Returns::Text },
+    // Cut into a list of text at each place the separator appears.
+    Method { name: "split", args: 1, returns: Returns::List },
+    // The words, split wherever there are spaces, tabs or new lines.
+    Method { name: "words", args: 0, returns: Returns::List },
+    Method { name: "lines", args: 0, returns: Returns::List },
 ];
 
 const fn setting(
@@ -358,15 +382,64 @@ pub struct BuiltinModule {
     pub constants: &'static [(&'static str, f64, &'static str)],
 }
 
-pub static MODULES: &[BuiltinModule] = &[BuiltinModule {
-    name: "math",
-    about: "square roots, angles and other number tools",
-    functions: MATH,
-    constants: MATH_CONSTANTS,
-}];
+const fn tool(
+    name: &'static str,
+    params: &'static [&'static str],
+    returns: Returns,
+    about: &'static str,
+) -> Builtin {
+    Builtin { name, params, about, settings: &[], returns, tip: None }
+}
+
+/// The `files` module: reading and writing files and folders. Paths are relative to the
+/// folder the program runs in.
+pub static FILES: &[Builtin] = &[
+    tool("read", &["path"], Returns::Text, "all the text in a file"),
+    tool("lines", &["path"], Returns::List, "the lines of a file, as a list of text"),
+    tool("write", &["path", "text"], Returns::Nothing, "make or replace a file holding this text"),
+    tool("append", &["path", "text"], Returns::Nothing, "add text to the end of a file, making it if needed"),
+    tool("exists", &["path"], Returns::Bool, "true if there is a file or folder at this path"),
+    tool("delete", &["path"], Returns::Nothing, "delete a file, or a folder with nothing in it"),
+    tool("list", &["folder"], Returns::List, "the names in a folder, in order (\".\" is the folder it runs in)"),
+    tool("is_folder", &["path"], Returns::Bool, "true if this path is a folder"),
+    tool("make_folder", &["path"], Returns::Nothing, "make a folder, and any folders above it that are missing"),
+];
+
+/// The `time` module: clocks and waiting.
+pub static TIME: &[Builtin] = &[
+    tool("now", &[], Returns::Number, "seconds since the program started, as a decimal"),
+    tool("sleep", &["seconds"], Returns::Nothing, "wait this many seconds (decimals are fine)"),
+    tool("seconds", &[], Returns::Number, "seconds since 1 January 1970, the usual clock time"),
+];
+
+/// The `random` module: random numbers and choices.
+pub static RANDOM: &[Builtin] = &[
+    tool("number", &["low", "high"], Returns::Number, "a decimal from low up to (not including) high"),
+    tool("whole", &["low", "high"], Returns::Number, "a whole number from low to high, both included"),
+    tool("pick", &["items"], Returns::Unknown, "one item of a list, chosen at random"),
+    tool("shuffle", &["items"], Returns::List, "a copy of a list, in a random order"),
+    tool("seed", &["n"], Returns::Nothing, "start the same random numbers every run, for tests"),
+];
+
+pub static MODULES: &[BuiltinModule] = &[
+    BuiltinModule {
+        name: "math",
+        about: "square roots, angles and other number tools",
+        functions: MATH,
+        constants: MATH_CONSTANTS,
+    },
+    BuiltinModule { name: "files", about: "reading and writing files and folders", functions: FILES, constants: &[] },
+    BuiltinModule { name: "time", about: "clocks and waiting", functions: TIME, constants: &[] },
+    BuiltinModule { name: "random", about: "random numbers and choices", functions: RANDOM, constants: &[] },
+];
 
 pub fn builtin_module(name: &str) -> Option<&'static BuiltinModule> {
     MODULES.iter().find(|m| m.name == name)
+}
+
+/// The built-in module a function belongs to, if it belongs to one.
+pub fn module_of(function: &Builtin) -> Option<&'static BuiltinModule> {
+    MODULES.iter().find(|m| m.functions.iter().any(|f| std::ptr::eq(f, function)))
 }
 
 impl BuiltinModule {

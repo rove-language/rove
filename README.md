@@ -48,8 +48,14 @@ let trip = robot.follow(bot, [[4, 1], [6, 4]]) <tuning: fast>
 print("{math.sqrt(2) <digits: 3>}")
 ```
 
-- **Built-in libraries** need nothing installed. Today that is `math`
-  (`sqrt`, `sin`, `atan2`, `hypot`, `clamp`, `pi` and more).
+- **Built-in libraries** need nothing installed:
+  - `math`: `sqrt`, `sin`, `atan2`, `hypot`, `clamp`, `pi` and more
+  - `files`: `read`, `lines`, `write`, `append`, `exists`, `delete`, `list`,
+    `is_folder`, `make_folder`
+  - `time`: `now` (seconds since the program started), `sleep`, `seconds`
+  - `random`: `number`, `whole`, `pick`, `shuffle`, `seed`
+
+  `rove settings files` (or any library's name) lists what it has.
 - **Your own files**: `use shapes` reads `shapes.rv` next to your program.
   Everything at its top level is `shapes.name`.
 - **Packages**: `rove add robot` copies a package into `rove_packages/robot/`
@@ -129,8 +135,15 @@ with `expect` lines, run by `rove test`), and calling C (`use c` and
 `c fn`).
 
 Built-ins: `print`, `sort`, `average`, `sum`, `min`, `max`, `round`,
-`filter`, `map`, `take`, `join`, `text`, `number`, `input`, plus `.length`,
-`.add()`, `.contains()`, `.upper()` and `.lower()`.
+`filter`, `map`, `take`, `join`, `text`, `number`, `input`, plus `.length`.
+
+Text has `.upper()`, `.lower()`, `.contains()`, `.starts_with()`,
+`.ends_with()`, `.find()`, `.slice(from, to)`, `.replace(old, new)`,
+`.trim()`, `.split(separator)`, `.words()` and `.lines()`. Lists have
+`.add()`, `.contains()`, `.pop()`, `.remove()`, `.find()` and `.slice()`.
+`.find()` gives a position counted from 0, or `nothing`; `.slice()` takes
+positions counted from 0 (negative ones count from the end) and stops at
+either end.
 
 Not yet (see the design doc): maybe-values (`?`), errors as
 values (`!`), `set`, `spawn`/`await`, a package registry on the web,

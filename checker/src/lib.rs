@@ -24,7 +24,7 @@ mod types;
 
 use std::collections::{HashMap, HashSet};
 
-use rove_library::catalog::{Method, Returns, LIST_METHODS, TEXT_METHODS};
+use rove_library::catalog::{module_of, Method, Returns, CHANGING_METHODS, LIST_METHODS, TEXT_METHODS};
 use rove_library::{builtin, FORMAT_SETTINGS};
 use rove_reader::ast::*;
 use rove_reader::error::did_you_mean;
@@ -1444,10 +1444,11 @@ impl Checker {
         // A method, like scores.add(5) or name.upper()
         if let ExprKind::Field { target, name } = &func.kind {
             let target_ty = self.expr(target)?;
-            if name.text == "add" && matches!(target_ty, Ty::List | Ty::Unknown) {
+            if CHANGING_METHODS.contains(&name.text.as_str()) && matches!(target_ty, Ty::List | Ty::Unknown) {
                 if let Some(locked) = self.locked(target) {
+                    let what = if name.text == "add" { "nothing can be added to it" } else { "it can't change" };
                     return Err(error(
-                        format!("\"{locked}\" was made with let, so nothing can be added to it."),
+                        format!("\"{locked}\" was made with let, so {what}."),
                         target.span,
                     )
                     .with_fix(format!(
@@ -1555,7 +1556,10 @@ impl Checker {
                     )
                     .with_fix(format!("see what it takes with: rove settings {name}")));
                 }
-                self.builtin_arg_types(b.name, arg_types, args, name_span)?;
+                match module_of(b) {
+                    Some(m) => module_arg_types(m.name, b.name, arg_types, args)?,
+                    None => self.builtin_arg_types(b.name, arg_types, args, name_span)?,
+                }
                 match b.returns {
                     Returns::Nothing => Ty::Nothing,
                     Returns::Number => Ty::Number,
@@ -1677,6 +1681,7 @@ impl Checker {
             Returns::Nothing => Ty::Nothing,
             Returns::Text => Ty::Text,
             Returns::Bool => Ty::Bool,
+            Returns::List => Ty::List,
             _ => Ty::Unknown,
         })
     }
@@ -1716,6 +1721,27 @@ impl Checker {
 
 fn lambda_arity(params: &[Param]) -> (usize, usize) {
     (params.iter().filter(|p| p.default.is_none()).count(), params.len())
+}
+
+/// Sure kind mistakes in calls to the built-in libraries, like files.read(5).
+fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> CheckResult<()> {
+    let wanted: &[Ty] = match (module, name) {
+        ("math", _) => &[Ty::Number, Ty::Number, Ty::Number],
+        ("files", "write" | "append") => &[Ty::Text, Ty::Text],
+        ("files", _) => &[Ty::Text],
+        ("time", _) => &[Ty::Number],
+        ("random", "pick" | "shuffle") => &[Ty::List],
+        ("random", _) => &[Ty::Number, Ty::Number],
+        _ => &[],
+    };
+    for ((ty, arg), want) in types.iter().zip(args).zip(wanted) {
+        if ty.is_known() && ty != want {
+            let fix = if *want == Ty::Text { "turn it into text first with text(...)" } else { "" };
+            let err = error(format!("{module}.{name} needs {want} here, but this is {ty}."), arg.span);
+            return Err(if fix.is_empty() { err } else { err.with_fix(fix) });
+        }
+    }
+    Ok(())
 }
 
 /// The kind of Rove value each C type takes.

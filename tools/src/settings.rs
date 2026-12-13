@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+use rove_library::catalog::MODULES;
 use rove_library::{SettingSpec, BUILTINS, FORMAT_SETTINGS};
 use rove_reader::error::did_you_mean;
 
@@ -15,8 +16,26 @@ pub fn show(name: Option<&str>) -> ExitCode {
         }
         let names: Vec<&str> = FORMAT_SETTINGS.iter().map(|s| s.name).collect();
         println!("\n  {:<9} formatting inside {{ }} in text  <{}>", "text", names.join(", "));
+        println!("\nBuilt-in libraries, for use (try: rove settings files)\n");
+        for m in MODULES {
+            println!("  {:<9} {}", m.name, m.about);
+        }
         return ExitCode::SUCCESS;
     };
+
+    // A built-in library: what's in it.
+    if let Some(m) = rove_library::builtin_module(name) {
+        println!("The {} library: {}\n\n  use {}\n", m.name, m.about, m.name);
+        let shown: Vec<String> = m.functions.iter().map(|f| format!("{}.{}({})", m.name, f.name, f.param_names())).collect();
+        let width = shown.iter().map(|s| s.len()).max().unwrap_or(0);
+        for (f, call) in m.functions.iter().zip(&shown) {
+            println!("  {call:<width$}   {}", f.about);
+        }
+        for (constant, _, about) in m.constants {
+            println!("  {:<width$}   {about}", format!("{}.{constant}", m.name));
+        }
+        return ExitCode::SUCCESS;
+    }
 
     let (title, settings, tip): (String, &[SettingSpec], Option<&str>) = if name == "text" {
         (
@@ -27,7 +46,7 @@ pub fn show(name: Option<&str>) -> ExitCode {
     } else if let Some(b) = rove_library::builtin(name) {
         (format!("Settings for {name}()"), b.settings, b.tip)
     } else {
-        let options = BUILTINS.iter().map(|b| b.name).chain(["text"]);
+        let options = BUILTINS.iter().map(|b| b.name).chain(MODULES.iter().map(|m| m.name)).chain(["text"]);
         let hint = did_you_mean(name, options).map(|g| format!(" Did you mean \"{g}\"?")).unwrap_or_default();
         eprintln!("Error: there's no built-in called \"{name}\".{hint}");
         return ExitCode::FAILURE;
