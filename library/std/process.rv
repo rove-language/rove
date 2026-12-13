@@ -1,0 +1,55 @@
+# process: run other programs, give them input, and read what they print.
+#
+#   use process
+#   let result = process.run(["python3", "hello.py"], "Mia\n")
+#   print(result.output)
+#   if not result.ok:
+#       print("it failed with code {result.code}: {result.errors}")
+#
+# A command is either a list, like ["ls", "-l", "my folder"], which runs
+# the program with exactly those words, or text, like "ls -l | sort",
+# which the shell reads (so pipes and * work, and spaces split words).
+#
+# This file is written in Rove, on top of system.run from the built-in
+# system library.
+
+use system
+
+# What happened when a program ran.
+type Run:
+    command: any
+    # Everything it printed.
+    output: text
+    # What it printed as errors (its "standard error").
+    errors: text
+    # Its exit code: 0 means it went fine. nothing if it was stopped for
+    # taking too long.
+    code: any
+    # True if it ran past its time limit and was stopped.
+    timed_out: bool
+    # True if it ended by itself with exit code 0.
+    ok: bool
+
+# Run a program and wait for it to end. `input` is typed into it, as if
+# someone typed it on the keyboard. `seconds` is the time limit: 0 means
+# no limit.
+fn run(command, input = "", seconds = 0):
+    let got = system.run(command, input, seconds)
+    return Run(command, got[0], got[1], got[2], got[3], got[2] == 0)
+
+# Just what a program prints. If it fails, the program stops and shows
+# why, which is what you want most of the time.
+fn output(command, input = ""):
+    let result = run(command, input)
+    if not result.ok:
+        stop("{shown(command)} failed with exit code {result.code}: {result.errors.trim()}")
+    return result.output
+
+# True if the program ran and ended with exit code 0.
+fn succeeds(command, input = "") = run(command, input).ok
+
+# A command as it would be typed.
+fn shown(command):
+    match command:
+        [..._] => return join(command) <with: " ">
+        _ => return command

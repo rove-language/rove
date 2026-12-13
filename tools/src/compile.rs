@@ -71,7 +71,8 @@ fn c_marks(c_code: &str) -> (Vec<String>, Vec<String>) {
     for line in c_code.lines() {
         if let Some(folder) = line.strip_prefix("/* rove-include: ").and_then(|l| l.strip_suffix(" */")) {
             folders.push(format!("-I{folder}"));
-        } else if let Some(library) = line.strip_prefix("/* rove-link: ").and_then(|l| l.strip_suffix(" */")) {
+        } else if let Some(library) = line.strip_prefix("/* rove-link: ").and_then(|l| l.strip_suffix(" */"))
+        {
             let flag = format!("-l{library}");
             if !links.contains(&flag) {
                 links.push(flag);

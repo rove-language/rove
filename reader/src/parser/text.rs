@@ -29,6 +29,23 @@ impl Parser {
             let here = |len| Span::new(span.line, col, len);
 
             match chars[i] {
+                // `\u{2713}` is the character with that hex number: ✓
+                '\\' if chars.get(i + 1) == Some(&'u') => {
+                    let close = (i + 2..chars.len()).find(|&j| chars[j] == '}');
+                    let hex: Option<String> = close
+                        .filter(|_| chars.get(i + 2) == Some(&'{'))
+                        .map(|c| chars[i + 3..c].iter().collect());
+                    let found =
+                        hex.as_deref().and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32);
+                    let (Some(c), Some(close)) = (found, close) else {
+                        return Err(RoveError::new(
+                            "\\u needs a character's hex number in { }, like \\u{2713}.",
+                            here(2),
+                        ));
+                    };
+                    plain.push(c);
+                    i = close + 1;
+                }
                 '\\' => {
                     let escaped = match chars.get(i + 1) {
                         Some('n') => '\n',
@@ -43,7 +60,7 @@ impl Parser {
                                 format!("\"\\{shown}\" isn't a special character I know."),
                                 here(2),
                             )
-                            .with_fix(r#"use \n for a new line, \" for a quote, \{ for a curly brace."#));
+                            .with_fix(r#"use \n for a new line, \" for a quote, \{ for a curly brace, \u{2713} for a character by its number."#));
                         }
                     };
                     plain.push(escaped);

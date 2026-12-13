@@ -14,6 +14,9 @@ use rove_reader::read;
 const CHECKER_ERRORS: [&str; 5] =
     ["let_cannot_change.rv", "name_typo.rv", "setting_typo.rv", "text_plus_number.rv", "unknown_setting.rv"];
 const READER_ERRORS: [&str; 1] = ["missing_colon.rv"];
+/// Programs that use libraries written in Rove, which need the whole
+/// loader: `rove test examples` checks them.
+const USE_ROVE_LIBRARIES: [&str; 1] = ["checker.rv"];
 
 fn examples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples")
@@ -34,13 +37,16 @@ fn examples_check_as_expected() {
     for dir in [examples_dir(), examples_dir().join("errors")] {
         for path in rove_files(&dir) {
             let name = path.file_name().unwrap().to_str().unwrap();
-            if READER_ERRORS.contains(&name) {
+            if READER_ERRORS.contains(&name) || USE_ROVE_LIBRARIES.contains(&name) {
                 continue;
             }
             let source = fs::read_to_string(&path).unwrap();
             let mut program = read(&source).unwrap();
             rove_reader::lower::lower(&mut program).unwrap();
-            let imports: Imports = rove_library::catalog::MODULES.iter().map(|m| (m.name.to_string(), Import::Builtin(m))).collect();
+            let imports: Imports = rove_library::catalog::MODULES
+                .iter()
+                .map(|m| (m.name.to_string(), Import::Builtin(m)))
+                .collect();
             let result = check_with(&program, &imports);
             if CHECKER_ERRORS.contains(&name) {
                 let err = result.expect_err(name);

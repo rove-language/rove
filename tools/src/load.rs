@@ -67,7 +67,9 @@ impl Loader {
             if imports.contains_key(&name.text) {
                 continue;
             }
-            if let Some(builtin) = rove_library::builtin_module(&name.text) {
+            let builtin = rove_library::builtin_module(&name.text);
+            let standard = rove_library::standard_library(&name.text);
+            if builtin.is_some() || standard.is_some() {
                 let clash = folder_of(&source.path).join(format!("{}.rv", name.text));
                 if clash.is_file() && !same_file(&clash, &source.path) {
                     return Err(report(
@@ -85,13 +87,18 @@ impl Loader {
                         )),
                     ));
                 }
-                imports.insert(name.text.clone(), Import::Builtin(builtin));
-                continue;
+                if let Some(builtin) = builtin {
+                    imports.insert(name.text.clone(), Import::Builtin(builtin));
+                    continue;
+                }
             }
-            let unit = self.library(&name, &source).map_err(|e| match e {
-                Problem::Rove(err) => report(err),
-                Problem::Failure(f) => f,
-            })?;
+            let unit = match standard {
+                Some(text) => self.standard(&name.text, text),
+                None => self.library(&name, &source).map_err(|e| match e {
+                    Problem::Rove(err) => report(err),
+                    Problem::Failure(f) => f,
+                }),
+            }?;
             let lib = &self.done[unit];
             imports.insert(name.text.clone(), Import::Rove(interface(&lib.program, unit, &name.text)));
             uses.insert(name.text.clone(), unit);
@@ -105,6 +112,18 @@ impl Loader {
         let path = full_path(&self.done[unit].source.path);
         self.by_path.insert(path, unit);
         Ok(unit)
+    }
+
+    /// A standard library written in Rove, built into the rove command.
+    /// Its errors name it like "cli.rv (standard library)".
+    fn standard(&mut self, name: &str, text: &str) -> Result<usize, Failure> {
+        let path = PathBuf::from(format!("<standard library>/{name}.rv"));
+        if let Some(&unit) = self.by_path.get(&path) {
+            return Ok(unit);
+        }
+        let source =
+            Source { path, filename: format!("{name}.rv (standard library)"), text: text.to_string() };
+        self.load(source, name.to_string())
     }
 
     /// The place in the list of the library `name`, loading it if needed.

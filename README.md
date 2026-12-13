@@ -55,7 +55,23 @@ print("{math.sqrt(2) <digits: 3>}")
   - `time`: `now` (seconds since the program started), `sleep`, `seconds`
   - `random`: `number`, `whole`, `pick`, `shuffle`, `seed`
 
+  - `system`: `run` another program, `args`, `env`, `exit`, `is_terminal`
+- **The standard library written in Rove**, built into the `rove` command
+  so there's nothing to install, and [readable](library/std/) like any other
+  Rove code:
+  - `process`: `run(command, input, seconds)` gives back what it printed,
+    its errors, its exit code and whether it timed out; `output`, `succeeds`
+  - `cli`: colors and styles (`paint("Done", "bold green")`, named colors,
+    `#ff8800`, 256-color numbers, backgrounds), markup
+    (`show("[bold red]Error:[/] missing file")`), `success`/`failure` lines
+    with ✓ and ✗, `table`, `box`, `rule`, `progress`, `args`. Colors show only
+    in a terminal, and respect `NO_COLOR`.
+  - `compare`: `check(name, expected, actual)` prints ✓, or ✗ with the lines
+    that differ; `diff` and `differences` for your own reports
+
   `rove settings files` (or any library's name) lists what it has.
+  [examples/checker.rv](examples/checker.rv) builds a small program checker
+  from `process`, `compare` and `cli`.
 - **Your own files**: `use shapes` reads `shapes.rv` next to your program.
   Everything at its top level is `shapes.name`.
 - **Packages**: `rove add robot` copies a package into `rove_packages/robot/`
@@ -119,7 +135,7 @@ so the code that uses it never sees C.
 ## What works today
 
 `let`/`var`, numbers (whole numbers that never silently overflow, and
-decimals), text with `{slots}`, lists, `if`/`else if`/`else`, `for` over
+decimals), text with `{slots}` (and `\u{2713}` for any character), lists, `if`/`else if`/`else`, `for` over
 lists, ranges and text, `while`, `break`/`continue`, functions with default
 values and their own settings, functions with no name that capture the
 values around them, pipelines (`|>`), settings tags on calls and in text, and

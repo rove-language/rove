@@ -31,8 +31,8 @@ use rove_reader::error::did_you_mean;
 use rove_reader::{RoveError, Span};
 
 pub use info::{
-    interface, key, CFnInfo, CUse, Callee, Checked, FieldInfo, FnInfo, Import, Imports, Key, Kind, ModuleInterface,
-    SettingInfo, TypeInfo,
+    interface, key, CFnInfo, CUse, Callee, Checked, FieldInfo, FnInfo, Import, Imports, Key, Kind,
+    ModuleInterface, SettingInfo, TypeInfo,
 };
 use scope::{Entry, MadeWith, Scopes};
 pub use types::described;
@@ -236,7 +236,10 @@ impl Checker {
         for stmt in statements {
             if let StmtKind::CFunction(f) = &stmt.kind {
                 if self.in_function || self.scopes.depth() > 1 {
-                    return Err(error("c fn goes at the top level of the file, not inside a block.", stmt.span));
+                    return Err(error(
+                        "c fn goes at the top level of the file, not inside a block.",
+                        stmt.span,
+                    ));
                 }
                 let k = key(f.name.span);
                 self.define(&f.name, Entry::c_function(k))?;
@@ -368,8 +371,11 @@ impl Checker {
                     return Err(error("a test can't go inside another test.", stmt.span));
                 }
                 if let Some(line) = self.test_names.insert(name.clone(), stmt.span.line) {
-                    return Err(error(format!("there is already a test called \"{name}\", on line {line}."), stmt.span)
-                        .with_fix("give each test its own name, so rove test can find it."));
+                    return Err(error(
+                        format!("there is already a test called \"{name}\", on line {line}."),
+                        stmt.span,
+                    )
+                    .with_fix("give each test its own name, so rove test can find it."));
                 }
                 if self.in_function && !self.in_section {
                     return Err(error(
@@ -392,8 +398,10 @@ impl Checker {
                 }
                 match self.expr(condition)? {
                     Ty::Unknown | Ty::Bool => Ok(()),
-                    ty => Err(error(format!("expect needs true or false, but this is {ty}."), condition.span)
-                        .with_fix("compare it with something, like expect x == 5")),
+                    ty => {
+                        Err(error(format!("expect needs true or false, but this is {ty}."), condition.span)
+                            .with_fix("compare it with something, like expect x == 5"))
+                    }
                 }
             }
             StmtKind::Type(decl) => self.type_statement(decl),
@@ -1222,8 +1230,13 @@ impl Checker {
                 ));
             }
             if entry.made_with == MadeWith::CFn {
-                return Err(error(format!("{name} is a C function, so it can only be called, like {name}(...)."), span)
-                    .with_fix(format!("to pass it around, wrap it in a Rove function:\n    fn my_{name}(x) = {name}(x)")));
+                return Err(error(
+                    format!("{name} is a C function, so it can only be called, like {name}(...)."),
+                    span,
+                )
+                .with_fix(format!(
+                    "to pass it around, wrap it in a Rove function:\n    fn my_{name}(x) = {name}(x)"
+                )));
             }
             return Ok(entry.ty);
         }
@@ -1446,14 +1459,12 @@ impl Checker {
             let target_ty = self.expr(target)?;
             if CHANGING_METHODS.contains(&name.text.as_str()) && matches!(target_ty, Ty::List | Ty::Unknown) {
                 if let Some(locked) = self.locked(target) {
-                    let what = if name.text == "add" { "nothing can be added to it" } else { "it can't change" };
-                    return Err(error(
-                        format!("\"{locked}\" was made with let, so {what}."),
-                        target.span,
-                    )
-                    .with_fix(format!(
-                        "if it needs to change, make it with var instead of let:\n    var {locked} = ..."
-                    )));
+                    let what =
+                        if name.text == "add" { "nothing can be added to it" } else { "it can't change" };
+                    return Err(error(format!("\"{locked}\" was made with let, so {what}."), target.span)
+                        .with_fix(format!(
+                            "if it needs to change, make it with var instead of let:\n    var {locked} = ..."
+                        )));
                 }
             }
             if let Some((_, tag_span)) = tag {
@@ -1571,8 +1582,11 @@ impl Checker {
             }
             Callee::C(k) => {
                 if let Some((_, tag_span)) = tag {
-                    return Err(error(format!("{name} is a C function, so it doesn't have settings."), tag_span)
-                        .with_fix("remove this tag."));
+                    return Err(error(
+                        format!("{name} is a C function, so it doesn't have settings."),
+                        tag_span,
+                    )
+                    .with_fix("remove this tag."));
                 }
                 let info = self.info.c_functions[k].clone();
                 self.c_call_types(&info, name_span, args, arg_types)?
@@ -1676,7 +1690,12 @@ impl Checker {
                 name.span,
             ));
         }
-        // On an unknown value, `.contains()` could be either kind's; both give a true/false.
+        // On an unknown value, `.slice()` could be a list's or text's: the
+        // result is only known when both would give back the same kind.
+        let agree = methods.iter().filter(|m| m.name == name.text).all(|m| m.returns == method.returns);
+        if !agree {
+            return Ok(Ty::Unknown);
+        }
         Ok(match method.returns {
             Returns::Nothing => Ty::Nothing,
             Returns::Text => Ty::Text,
@@ -1730,12 +1749,15 @@ fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> Ch
         ("files", "write" | "append") => &[Ty::Text, Ty::Text],
         ("files", _) => &[Ty::Text],
         ("time", _) => &[Ty::Number],
+        ("system", "run") => &[Ty::Unknown, Ty::Text, Ty::Number],
+        ("system", "env") => &[Ty::Text],
+        ("system", "exit") => &[Ty::Number],
         ("random", "pick" | "shuffle") => &[Ty::List],
         ("random", _) => &[Ty::Number, Ty::Number],
         _ => &[],
     };
     for ((ty, arg), want) in types.iter().zip(args).zip(wanted) {
-        if ty.is_known() && ty != want {
+        if ty.is_known() && want.is_known() && ty != want {
             let fix = if *want == Ty::Text { "turn it into text first with text(...)" } else { "" };
             let err = error(format!("{module}.{name} needs {want} here, but this is {ty}."), arg.span);
             return Err(if fix.is_empty() { err } else { err.with_fix(fix) });
@@ -1767,8 +1789,11 @@ impl Checker {
         let mut links = Vec::new();
         for setting in settings {
             if setting.name.text != "link" {
-                let mut err = error(format!("use c doesn't have a setting called \"{}\".", setting.name.text), setting.name.span)
-                    .with_fix("its one setting is link, the C library to link with, like <link: m>.");
+                let mut err = error(
+                    format!("use c doesn't have a setting called \"{}\".", setting.name.text),
+                    setting.name.span,
+                )
+                .with_fix("its one setting is link, the C library to link with, like <link: m>.");
                 if did_you_mean(&setting.name.text, ["link"]).is_some() {
                     err = err.with_pointer("did you mean \"link\"?");
                 }
@@ -1782,7 +1807,10 @@ impl Checker {
                 && library.chars().all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c))
                 && !library.starts_with('-');
             if !fine {
-                return Err(error("link takes a C library's name, like <link: m> or <link: \"pigpio\">.", setting.value.span));
+                return Err(error(
+                    "link takes a C library's name, like <link: m> or <link: \"pigpio\">.",
+                    setting.value.span,
+                ));
             }
             links.push(library);
         }
@@ -1796,24 +1824,41 @@ impl Checker {
 
     /// A call to a `c fn`: the right number of values, and no value of a
     /// kind its C type can't take. Returns what the call gives back.
-    fn c_call_types(&self, info: &CFnInfo, name_span: Span, args: &[Expr], arg_types: &[Ty]) -> CheckResult<Ty> {
+    fn c_call_types(
+        &self,
+        info: &CFnInfo,
+        name_span: Span,
+        args: &[Expr],
+        arg_types: &[Ty],
+    ) -> CheckResult<Ty> {
         if args.len() != info.params.len() {
             let names: Vec<&str> = info.params.iter().map(|(n, _)| n.as_str()).collect();
             return Err(error(
-                format!("{} needs {} value(s) ({}), but got {}.", info.name, names.len(), names.join(", "), args.len()),
+                format!(
+                    "{} needs {} value(s) ({}), but got {}.",
+                    info.name,
+                    names.len(),
+                    names.join(", "),
+                    args.len()
+                ),
                 name_span,
             ));
         }
         for ((param, c_type), (arg, &ty)) in info.params.iter().zip(args.iter().zip(arg_types)) {
             let wanted = c_type_wants(c_type);
             let wrong = match c_type.as_str() {
-                "pointer" => matches!(ty, Ty::Number | Ty::Text | Ty::Bool | Ty::List | Ty::Function | Ty::Record(..)),
+                "pointer" => {
+                    matches!(ty, Ty::Number | Ty::Text | Ty::Bool | Ty::List | Ty::Function | Ty::Record(..))
+                }
                 _ => ty.is_known() && ty != wanted,
             };
             if wrong {
                 let needs = if c_type == "pointer" { "a C pointer".to_string() } else { wanted.to_string() };
                 return Err(error(
-                    format!("{param} in {} is a C {c_type}, so it needs {needs}, but this is {ty}.", info.name),
+                    format!(
+                        "{param} in {} is a C {c_type}, so it needs {needs}, but this is {ty}.",
+                        info.name
+                    ),
                     arg.span,
                 ));
             }

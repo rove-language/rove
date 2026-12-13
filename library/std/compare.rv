@@ -1,0 +1,98 @@
+# compare: is what we got what we expected? And if not, what's different?
+#
+#   use compare
+#   let ok = compare.check("greets by name", "Hello, Mia!\n", got)
+#
+# check prints a line with ✓ or ✗, and for a mismatch the lines that
+# differ, marked - for what was expected and + for what came instead:
+#
+#   ✗ greets by name
+#       Hello, Mia!
+#     - Bye!
+#     + Bye
+#
+# This file is written in Rove. The difference is found the classic way,
+# with a table of the longest run of lines both sides share (the "longest
+# common subsequence"), like the diff tool and Python's difflib.
+
+use cli
+
+# True if the two are equal.
+fn same(expected, actual) = expected == actual
+
+# The differences between two texts, line by line. Each line of the result
+# is a list [mark, line]: mark is " " for a line both have, "-" for one
+# only the expected text has, and "+" for one only the actual text has.
+fn differences(expected, actual):
+    let a = expected.lines()
+    let b = actual.lines()
+    # shared[i][j]: how many lines a[i...] and b[j...] have in common, in order.
+    var shared = []
+    for i in 0...a.length:
+        var row = []
+        for j in 0...b.length:
+            row.add(0)
+        shared.add(row)
+    var i = a.length - 1
+    while i >= 0:
+        var j = b.length - 1
+        while j >= 0:
+            if a[i] == b[j]:
+                shared[i][j] = shared[i + 1][j + 1] + 1
+            else:
+                shared[i][j] = max([shared[i + 1][j], shared[i][j + 1]])
+            j -= 1
+        i -= 1
+    # Walk the table from the top, taking shared lines when we can.
+    var out = []
+    var x = 0
+    var y = 0
+    while x < a.length or y < b.length:
+        if x < a.length and y < b.length and a[x] == b[y]:
+            out.add([" ", a[x]])
+            x += 1
+            y += 1
+        else if y >= b.length or (x < a.length and shared[x + 1][y] >= shared[x][y + 1]):
+            out.add(["-", a[x]])
+            x += 1
+        else:
+            out.add(["+", b[y]])
+            y += 1
+    return out
+
+# The differences as text to show, with - lines in red and + lines in green.
+# Spaces at the end of a line are shown as · so they can be seen.
+fn diff(expected, actual):
+    var shown = []
+    for change in differences(expected, actual):
+        let line = visible(change[1])
+        match change[0]:
+            "-" => shown.add(cli.paint("- {line}", "red"))
+            "+" => shown.add(cli.paint("+ {line}", "green"))
+            _ => shown.add(cli.paint("  {line}", "dim"))
+    if expected.ends_with("\n") != actual.ends_with("\n"):
+        var which = "actual"
+        if expected.ends_with("\n"):
+            which = "expected"
+        shown.add(cli.paint("  (only the {which} text ends with a new line)", "yellow"))
+    return join(shown) <with: "\n">
+
+# Check one thing: print ✓ and the name if they're the same, or ✗, the name
+# and the differences if not. Gives back true or false.
+fn check(name, expected, actual):
+    if same(expected, actual):
+        cli.success(name)
+        return true
+    cli.failure(name)
+    let e = text(expected)
+    let a = text(actual)
+    for line in diff(e, a).lines():
+        print("    {line}")
+    return false
+
+# A line with the spaces at its end made visible.
+fn visible(line):
+    var end = line.length
+    while end > 0 and line.slice(end - 1, end) == " ":
+        end -= 1
+    return line.slice(0, end) + "·".repeat(line.length - end)

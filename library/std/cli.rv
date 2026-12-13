@@ -1,0 +1,273 @@
+# cli: command-line programs that look good.
+#
+#   use cli
+#   cli.print("[bold green]Saved![/] 3 files in [cyan]backup/[/]")
+#   cli.success("tests passed")
+#   cli.table([["Name", "Score"], ["Mia", 91], ["Zed", 78]])
+#
+# Styles are words, in any order:
+#
+#   colors      black red green yellow blue magenta cyan white, the same
+#               with bright_ in front (bright_red), and orange pink purple
+#               violet teal gray brown gold lime navy olive maroon sky coral
+#               mint lavender
+#   exact       #ff8800 (red, green, blue in hex), or a number from 0 to 255
+#               for the terminal's 256 colors
+#   background  on, then a color: "white on blue"
+#   looks       bold dim italic underline strike reverse
+#
+# Colors show only when printing to a terminal. When the output goes to a
+# file or another program they're left out, so the text stays plain. The
+# NO_COLOR environment variable turns them off too, and FORCE_COLOR on.
+#
+# This file is written in Rove: the colors are the terminal's escape codes,
+# text starting with the character \u{1b}.
+
+use system
+
+# ---- Arguments ----
+
+# The words typed after the program's name: rove run app.rv one two
+fn args() = system.args()
+
+# ---- Turning colors on and off ----
+
+fn colors_wanted():
+    if system.env("NO_COLOR") != nothing:
+        return false
+    if system.env("FORCE_COLOR") != nothing:
+        return true
+    return system.is_terminal()
+
+var color = colors_wanted()
+
+# Turn colors on or off for the rest of the program.
+fn colors(on):
+    color = on
+
+# ---- Styles ----
+
+let BASIC = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
+
+# More names, each with its number among the terminal's 256 colors.
+let NAMED = [["orange", 208], ["pink", 211], ["purple", 93], ["violet", 177], ["teal", 30], ["gray", 245], ["grey", 245], ["brown", 130], ["gold", 220], ["lime", 118], ["navy", 18], ["olive", 100], ["maroon", 88], ["sky", 117], ["coral", 209], ["mint", 121], ["lavender", 183]]
+
+let LOOKS = [["bold", 1], ["dim", 2], ["italic", 3], ["underline", 4], ["reverse", 7], ["strike", 9]]
+
+let HEX = "0123456789abcdef"
+
+# The escape code numbers for one color: foreground, or background if
+# `background` is true.
+fn color_codes(word, background):
+    var base = 30
+    if background:
+        base = 40
+    let plain = BASIC.find(word)
+    if plain != nothing:
+        return text(base + plain)
+    if word.starts_with("bright_"):
+        let bright = BASIC.find(word.slice(7, 99))
+        if bright != nothing:
+            return text(base + 60 + bright)
+    for pair in NAMED:
+        if pair[0] == word:
+            return "{base + 8};5;{pair[1]}"
+    if word.starts_with("#") and word.length == 7:
+        let rgb = [hex(word.slice(1, 3)), hex(word.slice(3, 5)), hex(word.slice(5, 7))]
+        if not rgb.contains(nothing):
+            return "{base + 8};2;{rgb[0]};{rgb[1]};{rgb[2]}"
+    if is_digits(word) and number(word) <= 255:
+        return "{base + 8};5;{word}"
+    return nothing
+
+# A two-digit hex number like "ff" as a number (255), or nothing.
+fn hex(digits):
+    let high = HEX.find(digits.slice(0, 1).lower())
+    let low = HEX.find(digits.slice(1, 2).lower())
+    if high == nothing or low == nothing:
+        return nothing
+    return high * 16 + low
+
+fn is_digits(word):
+    if word.length == 0:
+        return false
+    for c in word:
+        if not "0123456789".contains(c):
+            return false
+    return true
+
+# The escape codes for a style like "bold white on blue", joined with ;
+fn codes(style):
+    var out = []
+    var background = false
+    for word in style.lower().words():
+        if word == "on":
+            background = true
+            continue
+        var code = nothing
+        for pair in LOOKS:
+            if pair[0] == word and not background:
+                code = text(pair[1])
+        if code == nothing:
+            code = color_codes(word, background)
+        if code == nothing:
+            stop("cli doesn't know the style \"{word}\". Use a color name like red or bright_blue, a color like #ff8800, or bold, dim, italic, underline, strike or reverse.")
+        out.add(code)
+        background = false
+    return join(out) <with: ";">
+
+let ESC = "\u{1b}["
+
+# The text in a style, like paint("Done", "bold green").
+fn paint(words, style):
+    let shown = text(words)
+    if not color or style.trim() == "":
+        return shown
+    return "{ESC}{codes(style)}m{shown}{ESC}0m"
+
+# Text without its color codes, to measure how wide it looks.
+fn plain(styled):
+    var out = ""
+    var rest = styled
+    while rest.length > 0:
+        let at = rest.find(ESC)
+        if at == nothing:
+            return out + rest
+        out += rest.slice(0, at)
+        rest = rest.slice(at, rest.length)
+        let end = rest.find("m")
+        if end == nothing:
+            return out
+        rest = rest.slice(end + 1, rest.length)
+    return out
+
+# ---- Markup: [style]text[/] ----
+
+# Text with [style] ... [/] marks turned into colors. Marks can be inside
+# each other. Write [[ for a real [.
+fn render(markup):
+    var out = ""
+    var styles = []
+    var rest = markup
+    while rest.length > 0:
+        let open = rest.find("[")
+        if open == nothing:
+            out += paint(rest, join(styles) <with: " ">)
+            break
+        out += paint(rest.slice(0, open), join(styles) <with: " ">)
+        if rest.slice(open, open + 2) == "[[":
+            out += "["
+            rest = rest.slice(open + 2, rest.length)
+            continue
+        let close = rest.slice(open, rest.length).find("]")
+        if close == nothing:
+            stop("this [ in the markup has no ] to close it: {rest}")
+        let mark = rest.slice(open + 1, open + close)
+        if mark == "/":
+            if styles.length > 0:
+                styles.pop()
+        else:
+            codes(mark)
+            styles.add(mark)
+        rest = rest.slice(open + close + 1, rest.length)
+    return out
+
+# Print text with [style] marks: show("[bold]Hi[/] there").
+fn show(markup):
+    print(render(markup))
+
+# ---- Messages ----
+
+fn success(message) = print(paint("✓", "bold green") + " {message}")
+fn failure(message) = print(paint("✗", "bold red") + " {message}")
+fn warning(message) = print(paint("!", "bold yellow") + " {message}")
+fn info(message) = print(paint("•", "bold blue") + " {message}")
+
+# ---- Lines, boxes, tables and bars ----
+
+# How many characters wide the terminal is (80 if it can't tell).
+fn width():
+    let columns = system.env("COLUMNS")
+    if columns != nothing and is_digits(columns):
+        return number(columns)
+    return 80
+
+# A line across the screen, with a title in the middle if there is one.
+fn rule(title = "", style = "dim"):
+    let size = min([width(), 80])
+    if title == "":
+        print(paint("─".repeat(size), style))
+        return
+    let side = max([round((size - title.length - 2) / 2 - 0.5), 2])
+    let left = paint("─".repeat(side), style)
+    let right = paint("─".repeat(max([size - side - title.length - 2, 2])), style)
+    print("{left} {title} {right}")
+
+# Text in a box with round corners. `style` colors the border.
+fn box(message, style = "dim"):
+    let lines = text(message).lines()
+    let inner = max(map(lines, fn(l) = plain(l).length) + [0])
+    let across = "─".repeat(inner + 2)
+    let side = paint("│", style)
+    print(paint("╭{across}╮", style))
+    for line in lines:
+        let space = " ".repeat(inner - plain(line).length)
+        print("{side} {line}{space} {side}")
+    print(paint("╰{across}╯", style))
+
+# A table: the first row is the heading. Numbers line up on the right.
+fn table(rows, style = "dim"):
+    if rows.length == 0:
+        return
+    var widths = []
+    for row in rows:
+        for i in 0...row.length - 1:
+            let size = plain(text(row[i])).length
+            if i >= widths.length:
+                widths.add(size)
+            else if size > widths[i]:
+                widths[i] = size
+    print(paint(border("┌", "┬", "┐", widths), style))
+    for r in 0...rows.length - 1:
+        var cells = []
+        for i in 0...widths.length - 1:
+            var cell = ""
+            if i < rows[r].length:
+                cell = rows[r][i]
+            var shown = pad(text(cell), widths[i], is_number(cell))
+            if r == 0:
+                shown = paint(shown, "bold")
+            cells.add(shown)
+        let bar = paint("│", style)
+        let between = " {bar} "
+        let inside = join(cells) <with: between>
+        print("{bar} {inside} {bar}")
+        if r == 0 and rows.length > 1:
+            print(paint(border("├", "┼", "┤", widths), style))
+    print(paint(border("└", "┴", "┘", widths), style))
+
+fn border(left, middle, right, widths):
+    let pieces = map(widths, fn(w) = "─".repeat(w + 2))
+    return left + join(pieces) <with: middle> + right
+
+fn pad(cell, size, right):
+    let space = " ".repeat(size - plain(cell).length)
+    if right:
+        return space + cell
+    return cell + space
+
+fn is_number(value):
+    match value:
+        _ if text(value) == value => return false
+        _ => return number(text(value)) == value
+
+# A progress bar as text, like ━━━━━━━━━━──────────  50%
+fn progress(done, total, size = 30, style = "green"):
+    var part = 1
+    if total > 0:
+        part = min([max([done / total, 0]), 1])
+    let filled = round(part * size)
+    let percent = round(part * 100)
+    let done_part = paint("━".repeat(filled), style)
+    let left_part = paint("─".repeat(size - filled), "dim")
+    return "{done_part}{left_part} {percent <width: 3, align: right>}%"

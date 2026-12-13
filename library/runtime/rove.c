@@ -34,6 +34,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include <sys/stat.h>
 #include <time.h>
 #ifndef _WIN32
@@ -1898,6 +1905,19 @@ static RV rv_lines_of(const char *s, int64_t n) {
     return rv_list_value(out);
 }
 
+static RV rv_m_repeat(RV target, RV times, RvWhere w) {
+    RV_FIELD_CALL(target, "repeat", 1, times);
+    if (target.kind != RV_TEXT) rv_no_method(target, "repeat", w);
+    if (times.kind != RV_WHOLE || times.as.i < 0)
+        rv_stop(w, NULL, ".repeat() needs a whole number that's 0 or more, but got %s.", rv_brief(times));
+    if (target.as.t->len > 0 && times.as.i > ((int64_t)1 << 32) / target.as.t->len)
+        rv_stop(w, NULL, "that would make text too long to keep (%lld copies).", (long long)times.as.i);
+    RvBuf b;
+    rv_buf_init(&b);
+    for (int64_t i = 0; i < times.as.i; i++) rv_buf_add(&b, target.as.t->data, target.as.t->len);
+    return rv_buf_done(&b);
+}
+
 static RV rv_m_lines(RV target, RvWhere w) {
     RV_FIELD_CALL(target, "lines", 0, rv_nothing());
     if (target.kind != RV_TEXT) rv_no_method(target, "lines", w);
@@ -2440,6 +2460,14 @@ static RV rvb_take(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; r
 static RV rvb_join(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_join(argv[0], rv_text(", "), RV_NOWHERE); }
 static RV rvb_text(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_to_text(argv[0]); }
 static RV rvb_number(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_to_number(argv[0], RV_NOWHERE); }
+/* stop("message"): a program or library stopping on purpose. */
+static RV rv_stop_with(RV message, RvWhere w) {
+    RV shown = rv_show(message, false);
+    rv_stop(w, NULL, "%s", shown.as.t->data);
+    return rv_nothing();
+}
+static RV rvb_stop(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_stop_with(argv[0], RV_NOWHERE); }
+
 static RV rvb_input(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_input(argc, argc ? argv[0] : rv_nothing()); }
 
 static RV rv_builtin(RvCode code, const char *name, const char *params, int nparams, int nrequired) {
@@ -2717,6 +2745,155 @@ static RV rv_random_shuffle(RV items, RvWhere w) {
     return rv_list_value(out);
 }
 
+/* ------------------------------------------------------------- system */
+
+static int rv_argc;
+static char **rv_argv;
+
+static RV rv_system_args(RvWhere w) {
+    (void)w;
+    RvList *out = rv_list_new(rv_argc);
+    for (int i = 1; i < rv_argc; i++) rv_list_push(out, rv_text(rv_argv[i]));
+    return rv_list_value(out);
+}
+
+static RV rv_system_env(RV name, RvWhere w) {
+    if (name.kind != RV_TEXT) rv_stop(w, NULL, "system.env needs a name as text, but got %s.", rv_type_name(name));
+    const char *value = getenv(name.as.t->data);
+    return value ? rv_text(value) : rv_nothing();
+}
+
+static RV rv_system_exit(RV code, RvWhere w) {
+    if (code.kind != RV_WHOLE || code.as.i < 0 || code.as.i > 255)
+        rv_stop(w, "0 means it went fine; 1 to 255 say something went wrong.", "system.exit needs a whole number from 0 to 255, but got %s.", rv_brief(code));
+    fflush(NULL);
+    exit((int)code.as.i);
+    return rv_nothing();
+}
+
+static RV rv_system_is_terminal(RvWhere w) {
+    (void)w;
+#ifdef _WIN32
+    return rv_bool(false);
+#else
+    return rv_bool(isatty(1));
+#endif
+}
+
+#ifndef _WIN32
+/* What to run, as the argument list exec wants: text goes to the shell,
+ * a list is the program and its arguments. */
+static char **rv_command_words(RV command, RvWhere w) {
+    if (command.kind == RV_TEXT) {
+        char **words = rv_alloc(4 * sizeof(char *));
+        words[0] = "/bin/sh";
+        words[1] = "-c";
+        words[2] = command.as.t->data;
+        words[3] = NULL;
+        return words;
+    }
+    if (command.kind != RV_LIST || command.as.l->len == 0)
+        rv_stop(w, "like system.run(\"ls -l\", \"\", 0) or system.run([\"ls\", \"-l\"], \"\", 0)",
+                "system.run needs the command as text or a list of text, but got %s.", rv_brief(command));
+    int64_t n = command.as.l->len;
+    char **words = rv_alloc((size_t)(n + 1) * sizeof(char *));
+    for (int64_t i = 0; i < n; i++) {
+        RV word = command.as.l->items[i];
+        if (word.kind != RV_TEXT) rv_stop(w, NULL, "every part of the command needs to be text, but got %s.", rv_brief(word));
+        words[i] = word.as.t->data;
+    }
+    words[n] = NULL;
+    return words;
+}
+
+/* Run a program, feed it `input`, and collect what it prints. Its input,
+ * output and errors are three pipes, watched together with poll so that a
+ * program printing a lot never gets stuck waiting for us to read. */
+static RV rv_system_run(RV command, RV input, RV timeout, RvWhere w) {
+    char **words = rv_command_words(command, w);
+    if (input.kind != RV_TEXT) rv_stop(w, NULL, "system.run needs its input as text, but got %s.", rv_brief(input));
+    if (!rv_is_number(timeout) || rv_as_double(timeout) < 0)
+        rv_stop(w, NULL, "system.run needs a timeout of 0 or more seconds, but got %s.", rv_brief(timeout));
+    double limit = rv_as_double(timeout);
+
+    int in[2], out[2], err[2], failed[2];
+    if (pipe(in) || pipe(out) || pipe(err) || pipe(failed)) rv_stop(w, NULL, "I couldn't start a program: %s.", strerror(errno));
+    fcntl(failed[1], F_SETFD, FD_CLOEXEC); /* closes by itself if exec works */
+    fflush(NULL); /* or the child would print our unprinted output again */
+    pid_t pid = fork();
+    if (pid < 0) rv_stop(w, NULL, "I couldn't start a program: %s.", strerror(errno));
+    if (pid == 0) {
+        dup2(in[0], 0);
+        dup2(out[1], 1);
+        dup2(err[1], 2);
+        close(in[1]); close(out[0]); close(err[0]); close(failed[0]);
+        execvp(words[0], words);
+        int why = errno;
+        if (write(failed[1], &why, sizeof why) < 0) {}
+        _exit(127);
+    }
+    close(in[0]); close(out[1]); close(err[1]); close(failed[1]);
+    int why = 0;
+    if (read(failed[0], &why, sizeof why) == (ssize_t)sizeof why) {
+        close(failed[0]); close(in[1]); close(out[0]); close(err[0]);
+        waitpid(pid, NULL, 0);
+        rv_stop(w, why == ENOENT ? "check the name, and that the program is installed." : NULL,
+                "I couldn't start \"%s\": %s.", words[0], why == ENOENT ? "there's no program with that name" : strerror(why));
+    }
+    close(failed[0]);
+
+    signal(SIGPIPE, SIG_IGN); /* a program that stops reading early is fine */
+    RvBuf got_out, got_err;
+    rv_buf_init(&got_out);
+    rv_buf_init(&got_err);
+    int64_t sent = 0, to_send = input.as.t->len;
+    if (to_send == 0) { close(in[1]); in[1] = -1; }
+    bool timed_out = false;
+    double started = rv_now();
+    while (out[0] >= 0 || err[0] >= 0) {
+        struct pollfd fds[3] = {{out[0], POLLIN, 0}, {err[0], POLLIN, 0}, {in[1], POLLOUT, 0}};
+        int wait_ms = -1;
+        if (limit > 0) {
+            double left = limit - (rv_now() - started);
+            if (left <= 0) { timed_out = true; kill(pid, SIGKILL); break; }
+            wait_ms = (int)(left * 1000) + 1;
+        }
+        if (poll(fds, 3, wait_ms) < 0 && errno != EINTR) break;
+        char chunk[1 << 14];
+        for (int i = 0; i < 2; i++) {
+            if (fds[i].fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            ssize_t n = read(fds[i].fd, chunk, sizeof chunk);
+            if (n > 0) rv_buf_add(i == 0 ? &got_out : &got_err, chunk, n);
+            else { close(fds[i].fd); if (i == 0) out[0] = -1; else err[0] = -1; }
+        }
+        if (in[1] >= 0 && (fds[2].revents & (POLLOUT | POLLERR | POLLHUP))) {
+            ssize_t n = (fds[2].revents & POLLOUT) ? write(in[1], input.as.t->data + sent, (size_t)(to_send - sent)) : -1;
+            if (n > 0) sent += n;
+            if (n < 0 || sent >= to_send) { close(in[1]); in[1] = -1; }
+        }
+    }
+    if (in[1] >= 0) close(in[1]);
+    if (out[0] >= 0) close(out[0]);
+    if (err[0] >= 0) close(err[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    int64_t code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+
+    RvList *result = rv_list_new(4);
+    rv_list_push(result, rv_buf_done(&got_out));
+    rv_list_push(result, rv_buf_done(&got_err));
+    rv_list_push(result, timed_out ? rv_nothing() : rv_whole(code));
+    rv_list_push(result, rv_bool(timed_out));
+    return rv_list_value(result);
+}
+#else
+static RV rv_system_run(RV command, RV input, RV timeout, RvWhere w) {
+    (void)command; (void)input; (void)timeout;
+    rv_stop(w, NULL, "system.run doesn't work on Windows yet.");
+    return rv_nothing();
+}
+#endif
+
 /* The library functions as values, like map(paths, files.read). */
 #define RV_LIB0(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; (void)argv; return rv_##lib##_##name(RV_NOWHERE); }
 #define RV_LIB1(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], RV_NOWHERE); }
@@ -2724,11 +2901,15 @@ static RV rv_random_shuffle(RV items, RvWhere w) {
 RV_LIB1(files, read) RV_LIB1(files, lines) RV_LIB2(files, write) RV_LIB2(files, append) RV_LIB1(files, exists) RV_LIB1(files, delete)
 RV_LIB1(files, list) RV_LIB1(files, is_folder) RV_LIB1(files, make_folder)
 RV_LIB0(time, now) RV_LIB0(time, seconds) RV_LIB1(time, sleep)
+RV_LIB0(system, args) RV_LIB1(system, env) RV_LIB1(system, exit) RV_LIB0(system, is_terminal)
+static RV rvb_system_run(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_system_run(argv[0], argv[1], argv[2], RV_NOWHERE); }
 RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(random, shuffle) RV_LIB1(random, seed)
 
 /* -------------------------------------------------------------- startup */
 
-static void rv_setup(const RvFile *files, int count) {
+static void rv_setup(const RvFile *files, int count, int argc, char **argv) {
+    rv_argc = argc;
+    rv_argv = argv;
     rv_files = files;
     rv_file_count = count;
     rv_started_at = rv_now();

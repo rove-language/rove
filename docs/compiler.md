@@ -153,6 +153,23 @@ names, kinds) and its field values. `make_<type>` fills in defaults (worked
 out fresh each time, so every Player gets its own list) and checks kinds.
 `let` locks records like lists, and `let` / `var` copies follow the same rules.
 
+## The standard library
+
+Two layers. Built-in libraries (`math`, `files`, `time`, `random`, `system`)
+are C functions in the runtime, listed in `library/src/catalog.rs`; a call
+`files.read(p)` becomes `rv_files_read(p, where)`, and the same function as
+a value is `rvb_files_read`. On top of them, `process`, `cli` and `compare`
+are written in Rove, in `library/std/`, and built into the `rove` command
+with `include_str!` (`STANDARD_LIBRARY`). The loader treats them like any
+library file, named like `cli.rv (standard library)` in reports. A file of
+your own with the same name is an error, so it's always clear which one is
+meant.
+
+`system.run` is the one tricky piece of C: it forks, connects the program's
+input, output and errors to three pipes, and watches them together with
+`poll`, so a program that prints a lot can't get stuck waiting for us. A
+close-on-exec pipe tells us if the program couldn't start at all.
+
 ## Libraries (`tools/src/load.rs`)
 
 `use NAME` is resolved before checking. A built-in library (`math`, listed

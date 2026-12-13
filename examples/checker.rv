@@ -1,0 +1,49 @@
+# A tiny program checker, built only from the standard library: it runs a
+# program, types input into it, and compares what it prints with what it
+# should print. The same idea as tools that grade homework.
+
+use cli
+use compare
+use process
+
+# Each check: a name, what to type in, and what should come out. The
+# program being checked is a small shell script, so this runs anywhere
+# with a shell.
+let program = ["sh", "-c", "read name; echo \"Hello, $name!\"; echo Bye"]
+let checks = [["greets Mia", "Mia\n", "Hello, Mia!\nBye\n"], ["greets Zed", "Zed\n", "Hello, Zed!\nBye!\n"]]
+
+cli.rule("Checking")
+var passed = 0
+for check in checks:
+    let result = process.run(program, check[1], 5)
+    if compare.check(check[0], check[2], result.output):
+        passed += 1
+cli.rule()
+
+let rows = [["Checks", "Passed", "Failed"], [checks.length, passed, checks.length - passed]]
+cli.table(rows)
+cli.box("{passed} of {checks.length} passed\n" + cli.progress(passed, checks.length, 20))
+cli.show("[bold]Done.[/] Styles show only in a terminal; [[like this] stays plain.")
+
+test "process gives back what a program prints":
+    let r = process.run(["sh", "-c", "cat; exit 4"], "typed\n")
+    expect r.output == "typed\n"
+    expect r.code == 4
+    expect not r.ok
+
+test "a time limit stops a program":
+    let r = process.run(["sleep", "5"], "", 0.1)
+    expect r.timed_out
+    expect r.code == nothing
+
+test "compare finds the lines that differ":
+    let d = compare.differences("a\nb\nc", "a\nc\nd")
+    expect d == [[" ", "a"], ["-", "b"], [" ", "c"], ["+", "d"]]
+
+test "cli styles are plain when colors are off":
+    cli.colors(false)
+    expect cli.paint("x", "bold #ff8800 on navy") == "x"
+    cli.colors(true)
+    expect cli.paint("x", "red") == "\u{1b}[31mx\u{1b}[0m"
+    expect cli.render("[green]ok[/]!") == "\u{1b}[32mok\u{1b}[0m!"
+    cli.colors(false)

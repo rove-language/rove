@@ -151,6 +151,8 @@ pub const TEXT_METHODS: &[Method] = &[
     // The words, split wherever there are spaces, tabs or new lines.
     Method { name: "words", args: 0, returns: Returns::List },
     Method { name: "lines", args: 0, returns: Returns::List },
+    // The text this many times over: "ab".repeat(3) is "ababab".
+    Method { name: "repeat", args: 1, returns: Returns::Text },
 ];
 
 const fn setting(
@@ -340,6 +342,16 @@ pub static BUILTINS: &[Builtin] = &[
         returns: Returns::Text,
         tip: None,
     },
+    Builtin {
+        name: "stop",
+        params: &["message"],
+        about: "stop the program with this message, the way Rove stops on a mistake",
+        settings: &[],
+        returns: Returns::Nothing,
+        tip: Some(
+            "a library can use it to say what went wrong: stop(\"the color must be a name or #rrggbb\")",
+        ),
+    },
 ];
 
 /// Look up a built-in by name.
@@ -400,9 +412,19 @@ pub static FILES: &[Builtin] = &[
     tool("append", &["path", "text"], Returns::Nothing, "add text to the end of a file, making it if needed"),
     tool("exists", &["path"], Returns::Bool, "true if there is a file or folder at this path"),
     tool("delete", &["path"], Returns::Nothing, "delete a file, or a folder with nothing in it"),
-    tool("list", &["folder"], Returns::List, "the names in a folder, in order (\".\" is the folder it runs in)"),
+    tool(
+        "list",
+        &["folder"],
+        Returns::List,
+        "the names in a folder, in order (\".\" is the folder it runs in)",
+    ),
     tool("is_folder", &["path"], Returns::Bool, "true if this path is a folder"),
-    tool("make_folder", &["path"], Returns::Nothing, "make a folder, and any folders above it that are missing"),
+    tool(
+        "make_folder",
+        &["path"],
+        Returns::Nothing,
+        "make a folder, and any folders above it that are missing",
+    ),
 ];
 
 /// The `time` module: clocks and waiting.
@@ -421,6 +443,32 @@ pub static RANDOM: &[Builtin] = &[
     tool("seed", &["n"], Returns::Nothing, "start the same random numbers every run, for tests"),
 ];
 
+/// The `system` module: the plain tools the standard library's `process`
+/// and `cli` are built from.
+pub static SYSTEM: &[Builtin] = &[
+    tool(
+        "run",
+        &["command", "input", "timeout"],
+        Returns::List,
+        "run a program and wait: [output, errors, exit code, timed out]. command is text for the shell, \
+         or a list like [\"ls\", \"-l\"]; timeout 0 waits as long as it takes",
+    ),
+    tool(
+        "args",
+        &[],
+        Returns::List,
+        "the words typed after the program's name, like rove run app.rv these words",
+    ),
+    tool("env", &["name"], Returns::Unknown, "an environment variable's text, or nothing if it isn't set"),
+    tool("exit", &["code"], Returns::Nothing, "end the program now; 0 means it went fine"),
+    tool(
+        "is_terminal",
+        &[],
+        Returns::Bool,
+        "true if what the program prints goes to a terminal, not a file or pipe",
+    ),
+];
+
 pub static MODULES: &[BuiltinModule] = &[
     BuiltinModule {
         name: "math",
@@ -428,9 +476,20 @@ pub static MODULES: &[BuiltinModule] = &[
         functions: MATH,
         constants: MATH_CONSTANTS,
     },
-    BuiltinModule { name: "files", about: "reading and writing files and folders", functions: FILES, constants: &[] },
+    BuiltinModule {
+        name: "files",
+        about: "reading and writing files and folders",
+        functions: FILES,
+        constants: &[],
+    },
     BuiltinModule { name: "time", about: "clocks and waiting", functions: TIME, constants: &[] },
     BuiltinModule { name: "random", about: "random numbers and choices", functions: RANDOM, constants: &[] },
+    BuiltinModule {
+        name: "system",
+        about: "running other programs, arguments and the environment",
+        functions: SYSTEM,
+        constants: &[],
+    },
 ];
 
 pub fn builtin_module(name: &str) -> Option<&'static BuiltinModule> {

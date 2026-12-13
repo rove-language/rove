@@ -3,7 +3,8 @@ use super::*;
 /// Checked with every built-in library available to `use`, as `rove` does.
 fn checked(source: &str) -> CheckResult<Checked> {
     let program = rove_reader::read(source).expect("test code should read");
-    let imports = rove_library::catalog::MODULES.iter().map(|m| (m.name.to_string(), Import::Builtin(m))).collect();
+    let imports =
+        rove_library::catalog::MODULES.iter().map(|m| (m.name.to_string(), Import::Builtin(m))).collect();
     check_with(&program, &imports)
 }
 
@@ -215,7 +216,9 @@ fn test_block_mistakes() {
 fn calling_c() {
     ok("use c \"math.h\" <link: m>\nc fn cos(x: double) -> double\nprint(cos(0) + 1)");
     ok("c fn puts(s: text) -> int\nfn say(s) = puts(s)\nsay(\"hi\")");
-    assert!(report("c fn abs(n: int) -> int\nabs(\"x\")").contains("n in abs is a C int, so it needs a number"));
+    assert!(
+        report("c fn abs(n: int) -> int\nabs(\"x\")").contains("n in abs is a C int, so it needs a number")
+    );
     assert!(report("c fn abs(n: int) -> int\nabs(1, 2)").contains("abs needs 1 value(s) (n), but got 2."));
     assert!(report("c fn abs(n: int) -> int\nlet f = abs").contains("so it can only be called"));
     assert!(report("c fn abs(n: int) -> int\nabs(1) <x: 1>").contains("doesn't have settings"));

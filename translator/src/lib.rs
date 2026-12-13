@@ -1457,6 +1457,7 @@ impl<'a> Gen<'a> {
             "join" => format!("rv_join({}, {}, {w})", a[0], s[0]),
             "text" => format!("rv_to_text({})", a[0]),
             "number" => format!("rv_to_number({}, {w})", a[0]),
+            "stop" => format!("rv_stop_with({}, {w})", a[0]),
             "input" => {
                 let prompt = a.first().cloned().unwrap_or_else(|| "rv_nothing()".into());
                 format!("rv_input({n}, {prompt})")
@@ -1591,7 +1592,7 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
     }
     out.push_str("}\n\n");
     out.push_str(&format!(
-        "int main(void) {{\n    rv_setup(rv_all_files, {});\n    return rv_run(rove_main);\n}}\n",
+        "int main(int argc, char **argv) {{\n    rv_setup(rv_all_files, {}, argc, argv);\n    return rv_run(rove_main);\n}}\n",
         units.len()
     ));
     out

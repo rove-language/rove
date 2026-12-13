@@ -161,7 +161,8 @@ impl Parser {
                         }
                         _ => None,
                     };
-                    let settings = if self.looks_like_tag_start() { self.settings_tag()? } else { Vec::new() };
+                    let settings =
+                        if self.looks_like_tag_start() { self.settings_tag()? } else { Vec::new() };
                     self.end_of_statement()?;
                     return Ok(Stmt { kind: StmtKind::UseC { header, settings }, span: start.span });
                 }
@@ -206,8 +207,11 @@ impl Parser {
                         .with_fix("say what it checks, like test \"adding works\":"));
                 }
                 if name.contains('{') {
-                    return Err(RoveError::new("a test's name is plain text, without {slots}.", name_token.span)
-                        .with_fix("rove test finds tests by their names, so each name is written out in full."));
+                    return Err(RoveError::new(
+                        "a test's name is plain text, without {slots}.",
+                        name_token.span,
+                    )
+                    .with_fix("rove test finds tests by their names, so each name is written out in full."));
                 }
                 let body = self.block("test")?;
                 return Ok(Stmt { kind: StmtKind::Test { name, body }, span: start.span });
@@ -669,13 +673,19 @@ impl Parser {
             let param = self.expect_name("for a value the C function takes")?;
             if !self.is_sym(":") {
                 return Err(self
-                    .error_here(format!("a C function's values need their C types, like {}: int.", param.text))
+                    .error_here(format!(
+                        "a C function's values need their C types, like {}: int.",
+                        param.text
+                    ))
                     .with_fix(format!("the C types Rove knows: {}", C_TYPES[..10].join(", "))));
             }
             self.advance();
             let ty = self.c_type()?;
             if ty.text == "void" {
-                return Err(RoveError::new("void only goes after ->, for a function that gives nothing back.", ty.span));
+                return Err(RoveError::new(
+                    "void only goes after ->, for a function that gives nothing back.",
+                    ty.span,
+                ));
             }
             params.push((param, ty));
             if self.take_sym(",").is_none() {

@@ -64,7 +64,8 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
             line(depth, &text, out);
         }
         StmtKind::CFunction(f) => {
-            let params: Vec<String> = f.params.iter().map(|(n, t)| format!("{}: {}", n.text, t.text)).collect();
+            let params: Vec<String> =
+                f.params.iter().map(|(n, t)| format!("{}: {}", n.text, t.text)).collect();
             let returns = f.returns.as_ref().map(|r| format!(" -> {}", r.text)).unwrap_or_default();
             line(depth, &format!("c fn {}({}){returns}", f.name.text, params.join(", ")), out);
         }
@@ -273,6 +274,7 @@ fn escape(text: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
             c => out.push(c),
         }
     }
