@@ -36,6 +36,34 @@ pub enum Callee {
         unit: usize,
         name: String,
     },
+    /// A C function from a `c fn` line, known by the position of its name.
+    C(Key),
+}
+
+/// A `c fn` line: the C function's name, and the C type of each value it
+/// takes and of what it gives back (None when it gives nothing back).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CFnInfo {
+    pub name: String,
+    pub params: Vec<(String, String)>,
+    pub returns: Option<String>,
+}
+
+impl CFnInfo {
+    pub fn new(f: &rove_reader::ast::CFunction) -> CFnInfo {
+        CFnInfo {
+            name: f.name.text.clone(),
+            params: f.params.iter().map(|(n, t)| (n.text.clone(), t.text.clone())).collect(),
+            returns: f.returns.as_ref().map(|r| r.text.clone()),
+        }
+    }
+}
+
+/// A `use c` line: a header to include and libraries to link.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CUse {
+    pub header: Option<String>,
+    pub links: Vec<String>,
 }
 
 /// A `type`: its name and fields, in order.
@@ -158,13 +186,17 @@ pub struct Checked {
     /// The type each `Player(...)` case in a match is about, by the
     /// position of the case.
     pub patterns: HashMap<Key, Callee>,
+    /// Every `c fn` line in this file, keyed by the position of its name.
+    pub c_functions: HashMap<Key, CFnInfo>,
+    /// The `use c` lines, in order.
+    pub c_uses: Vec<CUse>,
 }
 
 impl Checked {
     pub fn settings_of(&self, callee: &Callee) -> Vec<SettingInfo> {
         match callee {
             Callee::Builtin(b) => b.settings.iter().map(SettingInfo::from_builtin).collect(),
-            Callee::Type(_) | Callee::ModuleType { .. } => Vec::new(),
+            Callee::Type(_) | Callee::ModuleType { .. } | Callee::C(_) => Vec::new(),
             _ => self.function(callee).settings.clone(),
         }
     }
@@ -173,6 +205,7 @@ impl Checked {
         match callee {
             Callee::Builtin(b) => b.name.to_string(),
             Callee::Type(_) | Callee::ModuleType { .. } => self.type_info(callee).unwrap().name.clone(),
+            Callee::C(k) => self.c_functions[k].name.clone(),
             _ => self.function(callee).name.clone(),
         }
     }
@@ -184,6 +217,7 @@ impl Checked {
             Callee::Module { unit, name } => &self.imported[&(*unit, name.clone())],
             Callee::Builtin(b) => panic!("{} is a built-in, not written in Rove", b.name),
             Callee::Type(_) | Callee::ModuleType { .. } => panic!("a type is not a function"),
+            Callee::C(_) => panic!("a C function is not written in Rove"),
         }
     }
 

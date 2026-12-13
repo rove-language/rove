@@ -1,0 +1,35 @@
+# Calling C from Rove.
+#
+# A `use c` line says which C header to include, and which C library to
+# link. Each `c fn` line says what a C function takes and gives back, in C
+# types, so Rove can check the values and turn them into C and back.
+
+use c "math.h" <link: m>
+use c "shapes.h"
+
+c fn sqrt(x: double) -> double
+c fn circle_area(r: double) -> double
+c fn clamp_int(x: int, lo: int, hi: int) -> int
+c fn shape_name(sides: int) -> text
+
+# Wrap C functions in Rove ones, so the rest of the program (and anyone
+# using this file as a library) never needs to know C is underneath.
+fn hypotenuse(a, b) = sqrt(a * a + b * b)
+
+fn describe(sides):
+    let name = shape_name(sides)
+    if name == nothing:
+        return "a shape with {sides} sides"
+    return "a {name}"
+
+print(hypotenuse(3, 4))
+print("{circle_area(2) <digits: 2>}")
+print(clamp_int(150, 0, 100))
+for sides in [3, 4, 7]:
+    print(describe(sides))
+
+test "C functions give back Rove values":
+    expect hypotenuse(6, 8) == 10
+    expect clamp_int(-5, 0, 10) == 0
+    expect describe(4) == "a square"
+    expect describe(9) == "a shape with 9 sides"

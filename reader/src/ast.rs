@@ -88,6 +88,14 @@ pub enum StmtKind {
     Expect {
         condition: Expr,
     },
+    /// `use c "pigpio.h" <link: pigpio>`: a C header to include and
+    /// libraries to link, so `c fn` lines can call into C.
+    UseC {
+        header: Option<String>,
+        settings: Vec<Setting>,
+    },
+    /// `c fn gpioWrite(pin: int, level: int) -> int`: a C function Rove can call.
+    CFunction(CFunction),
     /// `type Player:` and its fields.
     Type(TypeDecl),
     /// `match value:` and its cases, tried from the top.
@@ -135,6 +143,19 @@ pub struct Setting {
     pub name: Name,
     pub value: Expr,
 }
+
+/// A C function, with the C type of each value and of what it gives back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CFunction {
+    pub name: Name,
+    pub params: Vec<(Name, Name)>,
+    /// None for `void`, when nothing comes back.
+    pub returns: Option<Name>,
+}
+
+/// The C types a `c fn` line can use.
+pub const C_TYPES: [&str; 11] =
+    ["int", "long", "int64", "uint", "uint8", "double", "float", "bool", "text", "pointer", "void"];
 
 /// A shape of data: `type Player:` with a field on each line under it.
 #[derive(Debug, Clone, PartialEq)]

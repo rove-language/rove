@@ -54,7 +54,31 @@ pub fn to_c(source: &Source) -> Result<String, Failure> {
             uses: l.uses.clone(),
         })
         .collect();
-    Ok(rove_translator::translate_all(&units))
+    // A `use c "helper.h"` header is looked for next to the file that uses it.
+    let mut folders = String::new();
+    for l in loaded.iter().filter(|l| !l.checked.c_uses.is_empty()) {
+        let folder = l.source.path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+        folders.push_str(&format!("/* rove-include: {} */\n", folder.display()));
+    }
+    Ok(folders + &rove_translator::translate_all(&units))
+}
+
+/// What `use c` lines asked for, from the marks the translator leaves in
+/// the C: folders to look for headers in, and libraries to link.
+fn c_marks(c_code: &str) -> (Vec<String>, Vec<String>) {
+    let (mut folders, mut links) = (Vec::new(), Vec::new());
+    for line in c_code.lines() {
+        if let Some(folder) = line.strip_prefix("/* rove-include: ").and_then(|l| l.strip_suffix(" */")) {
+            folders.push(format!("-I{folder}"));
+        } else if let Some(library) = line.strip_prefix("/* rove-link: ").and_then(|l| l.strip_suffix(" */")) {
+            let flag = format!("-l{library}");
+            if !links.contains(&flag) {
+                links.push(flag);
+            }
+        }
+    }
+    (folders, links)
 }
 
 /// The C compiler to use: $ROVE_CC, or the first of cc, clang and gcc.
@@ -84,13 +108,25 @@ pub fn compile_c(c_code: &str, output: &Path, speed: Speed) -> Result<(), Failur
         Speed::Quick => "-O1",
         Speed::Full => "-O2",
     };
+    let (folders, links) = c_marks(c_code);
     let result = Command::new(&cc)
-        .args([opt, "-w", "-std=gnu11", "-ffp-contract=off", "-o"])
+        .args([opt, "-w", "-std=gnu11", "-ffp-contract=off"])
+        .args(&folders)
+        .arg("-o")
         .arg(output)
         .arg(&c_path)
+        .args(&links)
         .args(["-lm", "-lpthread"])
         .output()
         .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
+    if !result.status.success() && (c_code.contains("\n#include \"") || c_code.contains("\nextern ")) {
+        return Err(Failure::Other(format!(
+            "Error: the C compiler couldn't build this program. It calls C with use c and c fn, so check\n\
+             that the header and library names are right and installed, and that each c fn line\n\
+             matches the C function. The C compiler said:\n\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        )));
+    }
     if !result.status.success() {
         return Err(Failure::Other(format!(
             "Error: the C compiler couldn't build this program. That's a bug in Rove, not in your code.\n\

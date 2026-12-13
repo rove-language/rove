@@ -118,6 +118,26 @@ records the failure and lets the program go on. The program ends with a
 `#rove-tests passed failed` line that `rove test` reads. `ROVE_TEST_ONLY`
 picks tests by part of their name, or by the `<section>` they're in.
 
+## Calling C
+
+`use c "h.h" <link: lib>` and `c fn name(p: type) -> type` are read into
+`StmtKind::UseC` and `StmtKind::CFunction`. The checker defines each `c fn`
+as `MadeWith::CFn` (so it can only be called, never used as a value),
+records it in `Checked.c_functions`, and checks calls: the exact number of
+values and sure kind mistakes (an `int` needs a number). Calls resolve to
+`Callee::C`.
+
+The translator writes each file's `#include` lines and `/* rove-link: lib */`
+marks at the top of the C program. A file with no header gets a
+declaration for each `c fn` under its own name, `rv_c_fn_<name>`, joined to
+the real symbol with `RV_C_SYMBOL` (an `__asm__` label), so it can't clash
+with the declarations in the C headers the runtime includes. A call becomes
+`rv_from_c_<kind>(name(rv_c_<type>(value, "p in name", where), ...))`: the
+`rv_c_*` helpers in the runtime check the value and its range, and
+`rv_from_c_*` turn the result back (text is copied; NULL becomes nothing).
+A C pointer is `RV_POINTER`. `tools/src/compile.rs` reads the link marks,
+and adds `-I` for the folder of every file that has a `use c` line.
+
 ## type
 
 `type Player:` lists fields, each with an optional kind (`number`, `text`,

@@ -150,6 +150,21 @@ impl Parser {
                 "match" => return self.match_statement(),
                 "type" => return self.type_statement(),
                 "using" => return self.using_statement(),
+                "use" if self.at_use_c() => {
+                    self.advance();
+                    self.advance(); // c
+                    let header = match &self.peek().kind {
+                        TokenKind::Text(h) => {
+                            let h = h.clone();
+                            self.advance();
+                            Some(h)
+                        }
+                        _ => None,
+                    };
+                    let settings = if self.looks_like_tag_start() { self.settings_tag()? } else { Vec::new() };
+                    self.end_of_statement()?;
+                    return Ok(Stmt { kind: StmtKind::UseC { header, settings }, span: start.span });
+                }
                 "use" => {
                     self.advance();
                     let module = self.expect_name("after use, like: use math")?;
@@ -175,6 +190,9 @@ impl Parser {
                 }
                 _ => {}
             },
+            TokenKind::Name(word) if word == "c" && self.peek_ahead(1).is_keyword("fn") => {
+                return self.c_function();
+            }
             // `test` and `expect` are only special at the start of a line,
             // so they can still be used as names.
             TokenKind::Name(word)
@@ -631,6 +649,61 @@ impl Parser {
             None
         };
         Ok(Stmt { kind: StmtKind::Using { feature, settings, body, section: None }, span: keyword.span })
+    }
+
+    /// `use c "header.h"`, `use c <link: m>` or both: C, not a Rove library.
+    fn at_use_c(&self) -> bool {
+        let after = self.peek_ahead(2);
+        matches!(&self.peek_ahead(1).kind, TokenKind::Name(n) if n == "c")
+            && (matches!(after.kind, TokenKind::Text(_)) || after.is_symbol(TAG_OPEN))
+    }
+
+    /// `c fn name(value: type, ...) -> type`
+    fn c_function(&mut self) -> ParseResult<Stmt> {
+        let start = self.advance(); // c
+        self.advance(); // fn
+        let name = self.expect_name("after c fn")?;
+        self.expect_sym("(", "after the C function's name")?;
+        let mut params: Vec<(Name, Name)> = Vec::new();
+        while !self.is_sym(")") {
+            let param = self.expect_name("for a value the C function takes")?;
+            if !self.is_sym(":") {
+                return Err(self
+                    .error_here(format!("a C function's values need their C types, like {}: int.", param.text))
+                    .with_fix(format!("the C types Rove knows: {}", C_TYPES[..10].join(", "))));
+            }
+            self.advance();
+            let ty = self.c_type()?;
+            if ty.text == "void" {
+                return Err(RoveError::new("void only goes after ->, for a function that gives nothing back.", ty.span));
+            }
+            params.push((param, ty));
+            if self.take_sym(",").is_none() {
+                break;
+            }
+        }
+        self.expect_sym(")", "to close the C function's values")?;
+        let returns = if self.take_sym("->").is_some() {
+            let ty = self.c_type()?;
+            (ty.text != "void").then_some(ty)
+        } else {
+            None
+        };
+        self.end_of_statement()?;
+        Ok(Stmt { kind: StmtKind::CFunction(CFunction { name, params, returns }), span: start.span })
+    }
+
+    fn c_type(&mut self) -> ParseResult<Name> {
+        let ty = self.expect_name("for a C type, like int")?;
+        if !C_TYPES.contains(&ty.text.as_str()) {
+            let mut err = RoveError::new(format!("Rove doesn't know the C type \"{}\".", ty.text), ty.span)
+                .with_fix(format!("the C types Rove knows: {}", C_TYPES.join(", ")));
+            if let Some(guess) = did_you_mean(&ty.text, C_TYPES) {
+                err = err.with_pointer(format!("did you mean \"{guess}\"?"));
+            }
+            return Err(err);
+        }
+        Ok(ty)
     }
 
     /// After `expect`: does a value follow (so it's `expect x == 1`), or

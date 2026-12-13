@@ -204,6 +204,7 @@ impl Walker<'_> {
                 }
             }
             StmtKind::Break | StmtKind::Continue | StmtKind::Use { .. } => {}
+            StmtKind::UseC { .. } | StmtKind::CFunction(_) => {}
             StmtKind::Using { settings, body, .. } => {
                 for setting in settings {
                     self.expr(&setting.value);

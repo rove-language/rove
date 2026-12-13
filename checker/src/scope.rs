@@ -17,6 +17,8 @@ pub enum MadeWith {
     Module,
     /// A `type`.
     Type,
+    /// A `c fn` line.
+    CFn,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -60,6 +62,10 @@ impl Entry {
             mixed_list: false,
             type_key: None,
         }
+    }
+
+    pub fn c_function(k: Key) -> Entry {
+        Entry { made_with: MadeWith::CFn, ..Entry::function(k) }
     }
 
     pub fn type_of(k: Key) -> Entry {

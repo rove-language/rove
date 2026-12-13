@@ -1,0 +1,6 @@
+# A C int holds whole numbers up to 2147483647. Rove checks before the
+# value goes into C, instead of letting it quietly wrap around.
+c fn abs(n: int) -> int
+
+print(abs(-7))
+print(abs(5000000000))

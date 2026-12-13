@@ -1,0 +1,6 @@
+7
+Stopped: n in abs is a C int, which holds -2147483648 to 2147483647, but got 5000000000.
+  --> c_value_too_big.rv, line 6
+   |
+ 6 | print(abs(5000000000))
+   |           ^^^^^^^^^^

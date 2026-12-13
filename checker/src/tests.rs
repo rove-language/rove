@@ -208,3 +208,18 @@ fn test_block_mistakes() {
     assert!(report("test \"x\":\n    return 1").contains("can't be used inside a test"));
     assert!(report("test \"x\":\n    test \"y\":\n        expect true").contains("inside another test"));
 }
+
+#[test]
+fn calling_c() {
+    ok("use c \"math.h\" <link: m>\nc fn cos(x: double) -> double\nprint(cos(0) + 1)");
+    ok("c fn puts(s: text) -> int\nfn say(s) = puts(s)\nsay(\"hi\")");
+    assert!(report("c fn abs(n: int) -> int\nabs(\"x\")").contains("n in abs is a C int, so it needs a number"));
+    assert!(report("c fn abs(n: int) -> int\nabs(1, 2)").contains("abs needs 1 value(s) (n), but got 2."));
+    assert!(report("c fn abs(n: int) -> int\nlet f = abs").contains("so it can only be called"));
+    assert!(report("c fn abs(n: int) -> int\nabs(1) <x: 1>").contains("doesn't have settings"));
+    assert!(report("use c <lnk: m>").contains("did you mean \"link\"?"));
+    assert!(report("use c \"m.h\" <link: \"-o x\">").contains("link takes a C library's name"));
+    assert!(report("fn f():\n    c fn abs(n: int) -> int").contains("top level"));
+    // What C gives back has the type its c fn line says.
+    assert!(report("c fn abs(n: int) -> int\nabs(1) + \"a\"").contains("add"));
+}

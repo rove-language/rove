@@ -53,6 +53,21 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
         StmtKind::Return { value: None } => line(depth, "return", out),
         StmtKind::Break => line(depth, "break", out),
         StmtKind::Continue => line(depth, "continue", out),
+        StmtKind::UseC { header, settings } => {
+            let mut text = "use c".to_string();
+            if let Some(header) = header {
+                text.push_str(&format!(" \"{}\"", escape(header)));
+            }
+            if !settings.is_empty() {
+                text.push_str(&format!(" {}", show_tag(settings)));
+            }
+            line(depth, &text, out);
+        }
+        StmtKind::CFunction(f) => {
+            let params: Vec<String> = f.params.iter().map(|(n, t)| format!("{}: {}", n.text, t.text)).collect();
+            let returns = f.returns.as_ref().map(|r| format!(" -> {}", r.text)).unwrap_or_default();
+            line(depth, &format!("c fn {}({}){returns}", f.name.text, params.join(", ")), out);
+        }
         StmtKind::Test { name, body } => {
             line(depth, &format!("test \"{}\":", escape(name)), out);
             show_block(body, depth + 1, out);

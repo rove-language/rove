@@ -27,6 +27,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +49,7 @@ typedef enum {
     RV_LIST,
     RV_FUNC,
     RV_RECORD,
+    RV_POINTER, /* something a C function gave back, kept for passing to C again */
 } RvKind;
 
 typedef struct RvText RvText;
@@ -66,6 +68,7 @@ typedef struct {
         RvList *l;
         RvFunc *f;
         RvRecord *r;
+        void *p;
     } as;
 } RV;
 
@@ -761,6 +764,7 @@ static const char *rv_type_name(RV v) {
     case RV_NOTHING: return "nothing";
     case RV_FUNC: return "a function";
     case RV_RECORD: return v.as.r->type->described;
+    case RV_POINTER: return "a C pointer";
     default: return "a value";
     }
 }
@@ -1090,6 +1094,12 @@ static void rv_show_into(RvBuf *b, RV v, bool inside) {
         rv_buf_cstr(b, v.as.f->name);
         rv_buf_cstr(b, ">");
         break;
+    case RV_POINTER: {
+        char at[40];
+        snprintf(at, sizeof at, "<C pointer %p>", v.as.p);
+        rv_buf_cstr(b, at);
+        break;
+    }
     }
 }
 
@@ -1109,6 +1119,73 @@ static const char *rv_brief(RV v) {
     return t.as.t->data;
 }
 
+/* ------------------------------------------------------------- calling C */
+
+/* A `c fn` line says which C type each value is. These turn a Rove value
+ * into that C type, stopping with a clear message when it doesn't fit,
+ * and turn what C gives back into a Rove value. `what` names the value,
+ * like "pin in gpioWrite", for the message. */
+
+/* `extern int rv_c_fn_abs(int) RV_C_SYMBOL(abs);` declares C's abs under
+ * another name, so it can't clash with a declaration in a C header. */
+#define RV_STRING2(x) #x
+#define RV_STRING(x) RV_STRING2(x)
+#define RV_C_SYMBOL(name) __asm__(RV_STRING(__USER_LABEL_PREFIX__) #name)
+
+static int64_t rv_c_whole(RV v, int64_t lo, int64_t hi, const char *c_type, const char *what, RvWhere w) {
+    if (v.kind == RV_DECIMAL && v.as.d == (double)(int64_t)v.as.d) v = rv_whole((int64_t)v.as.d);
+    if (v.kind != RV_WHOLE)
+        rv_stop(w, NULL, "%s is a C %s, which needs a whole number, but got %s.", what, c_type, rv_brief(v));
+    if (v.as.i < lo || v.as.i > hi)
+        rv_stop(w, NULL, "%s is a C %s, which holds %lld to %lld, but got %lld.", what, c_type, (long long)lo,
+                (long long)hi, (long long)v.as.i);
+    return v.as.i;
+}
+
+/* uint holds up to 4294967295, which an int64 holds too. */
+#define rv_c_int(v, what, w) ((int)rv_c_whole((v), INT32_MIN, INT32_MAX, "int", (what), (w)))
+#define rv_c_long(v, what, w) ((long)rv_c_whole((v), LONG_MIN, LONG_MAX, "long", (what), (w)))
+#define rv_c_int64(v, what, w) ((int64_t)rv_c_whole((v), INT64_MIN, INT64_MAX, "int64", (what), (w)))
+#define rv_c_uint(v, what, w) ((unsigned)rv_c_whole((v), 0, UINT32_MAX, "uint", (what), (w)))
+#define rv_c_uint8(v, what, w) ((uint8_t)rv_c_whole((v), 0, 255, "uint8", (what), (w)))
+
+static double rv_c_double(RV v, const char *what, RvWhere w) {
+    if (v.kind == RV_WHOLE) return (double)v.as.i;
+    if (v.kind != RV_DECIMAL) rv_stop(w, NULL, "%s needs a number, but got %s.", what, rv_brief(v));
+    return v.as.d;
+}
+#define rv_c_float(v, what, w) ((float)rv_c_double((v), (what), (w)))
+
+static bool rv_c_bool(RV v, const char *what, RvWhere w) {
+    if (v.kind != RV_BOOL) rv_stop(w, NULL, "%s needs true or false, but got %s.", what, rv_brief(v));
+    return v.as.b;
+}
+
+/* The C function only reads the text; it must not keep it. */
+static const char *rv_c_text(RV v, const char *what, RvWhere w) {
+    if (v.kind != RV_TEXT) rv_stop(w, NULL, "%s needs text, but got %s.", what, rv_brief(v));
+    return v.as.t->data;
+}
+
+static void *rv_c_pointer(RV v, const char *what, RvWhere w) {
+    if (v.kind == RV_NOTHING) return NULL;
+    if (v.kind != RV_POINTER)
+        rv_stop(w, NULL, "%s needs a C pointer (something a C function gave back), but got %s.", what, rv_brief(v));
+    return v.as.p;
+}
+
+static inline RV rv_from_c_whole(int64_t i) { return rv_whole(i); }
+static inline RV rv_from_c_double(double d) { return rv_decimal(d); }
+static inline RV rv_from_c_bool(bool b) { return rv_bool(b); }
+static inline RV rv_from_c_text(const char *s) { return s ? rv_text(s) : rv_nothing(); }
+static inline RV rv_from_c_pointer(void *p) {
+    if (!p) return rv_nothing();
+    RV v;
+    v.kind = RV_POINTER;
+    v.as.p = p;
+    return v;
+}
+
 /* ------------------------------------------------------------ arithmetic */
 
 static inline bool rv_truthy(RV v) {
@@ -1120,6 +1197,7 @@ static inline bool rv_truthy(RV v) {
     case RV_LIST: return v.as.l->len != 0;
     case RV_FUNC:
     case RV_RECORD: return true;
+    case RV_POINTER: return v.as.p != NULL;
     default: return false;
     }
 }
@@ -1241,6 +1319,7 @@ static bool rv_equal(RV a, RV b) {
             if (!rv_equal(a.as.l->items[i], b.as.l->items[i])) return false;
         return true;
     case RV_FUNC: return a.as.f == b.as.f;
+    case RV_POINTER: return a.as.p == b.as.p;
     case RV_RECORD:
         if (a.as.r->type != b.as.r->type) return false;
         for (int i = 0; i < a.as.r->type->nfields; i++)

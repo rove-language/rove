@@ -136,6 +136,8 @@ pub fn translate_all(units: &[Unit]) -> String {
 
 /// One file's share of the C program.
 struct Part {
+    /// `#include` lines and declarations for the C functions it calls.
+    c_lines: String,
     declarations: String,
     prototypes: String,
     functions: String,
@@ -587,6 +589,7 @@ impl<'a> Gen<'a> {
                 out.line(format!("{{ RV _r = {value}; {} return _r; }}", self.leave()));
             }
             StmtKind::Use { .. } => {} // libraries start before the file that uses them
+            StmtKind::UseC { .. } | StmtKind::CFunction(_) => {} // written at the top of the C file
             StmtKind::Break => out.line("break;"),
             StmtKind::Continue => out.line("continue;"),
             StmtKind::Using { body, .. } => {
@@ -1311,6 +1314,32 @@ impl<'a> Gen<'a> {
                 }
                 self.builtin_call(b.name, args, key(call.span), func.span, &w)
             }
+            Some(Callee::C(k)) => {
+                let info = self.checked.c_functions[&k].clone();
+                let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+                let wheres: Vec<String> = args.iter().map(|a| self.rw(a.span)).collect();
+                let c_name = self.c_function_name(&info.name);
+                self.in_order(parts, |c| {
+                    let converted: Vec<String> = c
+                        .iter()
+                        .zip(&info.params)
+                        .zip(&wheres)
+                        .map(|((value, (param, c_type)), w)| {
+                            let what = c::string(&format!("{param} in {}", info.name));
+                            format!("rv_c_{c_type}({value}, {what}, {w})")
+                        })
+                        .collect();
+                    let call = format!("{c_name}({})", converted.join(", "));
+                    match info.returns.as_deref() {
+                        None => format!("({call}, rv_nothing())"),
+                        Some("double" | "float") => format!("rv_from_c_double({call})"),
+                        Some("bool") => format!("rv_from_c_bool({call})"),
+                        Some("text") => format!("rv_from_c_text({call})"),
+                        Some("pointer") => format!("rv_from_c_pointer({call})"),
+                        Some(_) => format!("rv_from_c_whole((int64_t){call})"),
+                    }
+                })
+            }
             Some(callee @ (Callee::User(_) | Callee::Module { .. })) => {
                 let info = self.checked.function(&callee);
                 let settings = if info.settings.is_empty() {
@@ -1427,6 +1456,24 @@ impl<'a> Gen<'a> {
         })
     }
 
+    // ---- Calling C ----
+
+    fn has_c_header(&self) -> bool {
+        self.checked.c_uses.iter().any(|u| u.header.is_some())
+    }
+
+    /// The name C code calls a `c fn` by. With a header, that's its own
+    /// name. Without one, Rove declares it from the `c fn` line under a name
+    /// of its own, linked to the real one, so the declaration can't clash
+    /// with one in the C headers Rove itself uses (like strlen's).
+    fn c_function_name(&self, name: &str) -> String {
+        if self.has_c_header() {
+            name.to_string()
+        } else {
+            format!("rv_c_fn_{name}")
+        }
+    }
+
     // ---- This file's part ----
 
     fn finish(self, body: Code) -> Part {
@@ -1442,6 +1489,29 @@ impl<'a> Gen<'a> {
         for global in &self.globals {
             declarations.push_str(global);
             declarations.push('\n');
+        }
+
+        // `use c` and `c fn` lines. Without a header, each C function gets a
+        // declaration made from its `c fn` line.
+        let mut c_lines = String::new();
+        for c_use in &self.checked.c_uses {
+            if let Some(header) = &c_use.header {
+                c_lines.push_str(&format!("#include \"{header}\"\n"));
+            }
+            for library in &c_use.links {
+                c_lines.push_str(&format!("/* rove-link: {library} */\n"));
+            }
+        }
+        if !self.has_c_header() {
+            let mut functions: Vec<_> = self.checked.c_functions.iter().collect();
+            functions.sort_by_key(|(k, _)| **k);
+            for (_, f) in functions {
+                let params: Vec<&str> = f.params.iter().map(|(_, t)| c_type(t)).collect();
+                let params = if params.is_empty() { "void".to_string() } else { params.join(", ") };
+                let returns = c_type(f.returns.as_deref().unwrap_or("void"));
+                let c_name = self.c_function_name(&f.name);
+                c_lines.push_str(&format!("extern {returns} {c_name}({params}) RV_C_SYMBOL({});\n", f.name));
+            }
         }
 
         let mut start = String::new();
@@ -1463,6 +1533,7 @@ impl<'a> Gen<'a> {
         start.push_str(&body.text);
 
         Part {
+            c_lines,
             declarations,
             prototypes: self.prototypes.iter().map(|p| format!("{p}\n")).collect(),
             functions: self.functions.join("\n"),
@@ -1488,6 +1559,9 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
     out.push_str(&format!("static const RvFile rv_all_files[] = {{{}}};\n\n", files.join(", ")));
 
     for part in &parts {
+        out.push_str(&part.c_lines);
+    }
+    for part in &parts {
         out.push_str(&part.declarations);
     }
     out.push('\n');
@@ -1512,6 +1586,23 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
         units.len()
     ));
     out
+}
+
+/// The C spelling of a type from a `c fn` line.
+fn c_type(rove_c_type: &str) -> &'static str {
+    match rove_c_type {
+        "int" => "int",
+        "long" => "long",
+        "int64" => "int64_t",
+        "uint" => "unsigned",
+        "uint8" => "uint8_t",
+        "double" => "double",
+        "float" => "float",
+        "bool" => "bool",
+        "text" => "const char *",
+        "pointer" => "void *",
+        _ => "void",
+    }
 }
 
 fn default_or<'s>(chosen: Option<&'s Chosen>, spec: &'s SettingSpec) -> &'s str {

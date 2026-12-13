@@ -31,7 +31,7 @@ use rove_reader::error::did_you_mean;
 use rove_reader::{RoveError, Span};
 
 pub use info::{
-    interface, key, Callee, Checked, FieldInfo, FnInfo, Import, Imports, Key, Kind, ModuleInterface,
+    interface, key, CFnInfo, CUse, Callee, Checked, FieldInfo, FnInfo, Import, Imports, Key, Kind, ModuleInterface,
     SettingInfo, TypeInfo,
 };
 use scope::{Entry, MadeWith, Scopes};
@@ -107,6 +107,7 @@ fn uses_come_first(statements: &[Stmt]) -> CheckResult<()> {
     let mut code = None;
     for stmt in statements {
         match &stmt.kind {
+            StmtKind::UseC { .. } | StmtKind::CFunction(_) => {}
             StmtKind::Use { module } => {
                 if let Some(line) = code {
                     return Err(error(
@@ -230,6 +231,16 @@ impl Checker {
                 let k = key(decl.name.span);
                 self.define(&decl.name, Entry::type_of(k))?;
                 self.info.types.insert(k, TypeInfo::new(decl));
+            }
+        }
+        for stmt in statements {
+            if let StmtKind::CFunction(f) = &stmt.kind {
+                if self.in_function || self.scopes.depth() > 1 {
+                    return Err(error("c fn goes at the top level of the file, not inside a block.", stmt.span));
+                }
+                let k = key(f.name.span);
+                self.define(&f.name, Entry::c_function(k))?;
+                self.info.c_functions.insert(k, CFnInfo::new(f));
             }
         }
         let mut functions = Vec::new();
@@ -386,6 +397,8 @@ impl Checker {
                 }
             }
             StmtKind::Type(decl) => self.type_statement(decl),
+            StmtKind::CFunction(_) => Ok(()), // defined at the start of its block
+            StmtKind::UseC { header, settings } => self.use_c(stmt.span, header, settings),
             StmtKind::Function(_) => Ok(()), // checked at the end of its block
             StmtKind::Return { value } => {
                 if self.in_test {
@@ -988,6 +1001,9 @@ impl Checker {
                     MadeWith::Type => {
                         return Err(error(format!("\"{name}\" is a type, so it can't change."), target.span))
                     }
+                    MadeWith::CFn => {
+                        return Err(error(format!("\"{name}\" is a C function, so it can't change."), target.span))
+                    }
                     MadeWith::Settings => {
                         return Err(error("settings can't be changed inside the function.", target.span)
                             .with_fix(
@@ -1204,6 +1220,10 @@ impl Checker {
                     format!("{name} is a type. To make one, call it, like {name}(...)."),
                     span,
                 ));
+            }
+            if entry.made_with == MadeWith::CFn {
+                return Err(error(format!("{name} is a C function, so it can only be called, like {name}(...)."), span)
+                    .with_fix(format!("to pass it around, wrap it in a Rove function:\n    fn my_{name}(x) = {name}(x)")));
             }
             return Ok(entry.ty);
         }
@@ -1473,6 +1493,7 @@ impl Checker {
         };
 
         let callee = match self.scopes.find(name) {
+            Some(Entry { made_with: MadeWith::CFn, function: Some(k), .. }) => Callee::C(k),
             Some(Entry { function: Some(k), .. }) => Callee::User(k),
             Some(entry) => {
                 if entry.ty.is_known() && entry.ty != Ty::Function {
@@ -1543,6 +1564,14 @@ impl Checker {
                     Returns::List | Returns::SameList => Ty::List,
                     Returns::ItemOfFirst | Returns::Unknown => Ty::Unknown,
                 }
+            }
+            Callee::C(k) => {
+                if let Some((_, tag_span)) = tag {
+                    return Err(error(format!("{name} is a C function, so it doesn't have settings."), tag_span)
+                        .with_fix("remove this tag."));
+                }
+                let info = self.info.c_functions[k].clone();
+                self.c_call_types(&info, name_span, args, arg_types)?
             }
             Callee::User(_) | Callee::Module { .. } => {
                 let function = self.info.function(&callee);
@@ -1687,6 +1716,88 @@ impl Checker {
 
 fn lambda_arity(params: &[Param]) -> (usize, usize) {
     (params.iter().filter(|p| p.default.is_none()).count(), params.len())
+}
+
+/// The kind of Rove value each C type takes.
+fn c_type_wants(c_type: &str) -> Ty {
+    match c_type {
+        "text" => Ty::Text,
+        "bool" => Ty::Bool,
+        "pointer" => Ty::Unknown,
+        _ => Ty::Number,
+    }
+}
+
+impl Checker {
+    /// `use c "header.h" <link: name>`: only at the top of a file, and
+    /// `link` is its only setting.
+    fn use_c(&mut self, span: Span, header: &Option<String>, settings: &[Setting]) -> CheckResult<()> {
+        if self.in_function || self.scopes.depth() > 1 {
+            return Err(error("use c goes at the top level of the file.", span));
+        }
+        if header.as_deref().is_some_and(|h| h.trim().is_empty() || h.contains(['"', '<', '>', '\n'])) {
+            return Err(error("use c needs the header's file name, like use c \"math.h\".", span));
+        }
+        let mut links = Vec::new();
+        for setting in settings {
+            if setting.name.text != "link" {
+                let mut err = error(format!("use c doesn't have a setting called \"{}\".", setting.name.text), setting.name.span)
+                    .with_fix("its one setting is link, the C library to link with, like <link: m>.");
+                if did_you_mean(&setting.name.text, ["link"]).is_some() {
+                    err = err.with_pointer("did you mean \"link\"?");
+                }
+                return Err(err);
+            }
+            let library = match &setting.value.kind {
+                ExprKind::Word(n) | ExprKind::Name(n) | ExprKind::Text(n) => n.clone(),
+                _ => String::new(),
+            };
+            let fine = !library.is_empty()
+                && library.chars().all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c))
+                && !library.starts_with('-');
+            if !fine {
+                return Err(error("link takes a C library's name, like <link: m> or <link: \"pigpio\">.", setting.value.span));
+            }
+            links.push(library);
+        }
+        if header.is_none() && links.is_empty() {
+            return Err(error("use c needs a header, a library to link, or both.", span)
+                .with_fix("like this:\n    use c \"math.h\" <link: m>"));
+        }
+        self.info.c_uses.push(CUse { header: header.clone(), links });
+        Ok(())
+    }
+
+    /// A call to a `c fn`: the right number of values, and no value of a
+    /// kind its C type can't take. Returns what the call gives back.
+    fn c_call_types(&self, info: &CFnInfo, name_span: Span, args: &[Expr], arg_types: &[Ty]) -> CheckResult<Ty> {
+        if args.len() != info.params.len() {
+            let names: Vec<&str> = info.params.iter().map(|(n, _)| n.as_str()).collect();
+            return Err(error(
+                format!("{} needs {} value(s) ({}), but got {}.", info.name, names.len(), names.join(", "), args.len()),
+                name_span,
+            ));
+        }
+        for ((param, c_type), (arg, &ty)) in info.params.iter().zip(args.iter().zip(arg_types)) {
+            let wanted = c_type_wants(c_type);
+            let wrong = match c_type.as_str() {
+                "pointer" => matches!(ty, Ty::Number | Ty::Text | Ty::Bool | Ty::List | Ty::Function | Ty::Record(..)),
+                _ => ty.is_known() && ty != wanted,
+            };
+            if wrong {
+                let needs = if c_type == "pointer" { "a C pointer".to_string() } else { wanted.to_string() };
+                return Err(error(
+                    format!("{param} in {} is a C {c_type}, so it needs {needs}, but this is {ty}.", info.name),
+                    arg.span,
+                ));
+            }
+        }
+        Ok(match info.returns.as_deref() {
+            None => Ty::Nothing,
+            Some("text") | Some("pointer") => Ty::Unknown, // can be nothing
+            Some(c_type) => c_type_wants(c_type),
+        })
+    }
 }
 
 fn wrong_count(name: &str, required: usize, total: usize, got: usize, span: Span) -> RoveError {

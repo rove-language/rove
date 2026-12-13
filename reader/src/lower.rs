@@ -244,6 +244,7 @@ fn stmt_uses_it(stmt: &Stmt) -> bool {
         StmtKind::Test { .. } => in_blocks(),
         StmtKind::Function(_) | StmtKind::Section { .. } => false,
         StmtKind::Type(_) | StmtKind::Use { .. } | StmtKind::Break | StmtKind::Continue => false,
+        StmtKind::UseC { .. } | StmtKind::CFunction(_) => false,
     }
 }
 

@@ -65,6 +65,30 @@ that drive to waypoints with a PID controller, tuned with a settings tag
 [its example](packages/robot/examples/waypoints.rv) and
 [what it prints](packages/robot/examples/waypoints.out).
 
+## Calling C
+
+Any C library can be used from Rove, which is how packages reach hardware,
+graphics or anything else written in C:
+
+```
+use c "math.h" <link: m>
+c fn cbrt(x: double) -> double
+
+print(cbrt(27))
+```
+
+`use c` names a header (looked for next to your file first) and the
+libraries to link. Each `c fn` line gives the C types (`int`, `long`,
+`int64`, `uint`, `uint8`, `double`, `float`, `bool`, `text`, `pointer`), so
+Rove can check every value on the way in: a number too big for an `int`
+stops with a clear message instead of wrapping around. A C `pointer` comes
+back as a value you can only pass to C again; a NULL pointer or text comes
+back as `nothing`. Without a header, Rove declares the function itself from
+its `c fn` line. See [the example](examples/calling_c/main.rv).
+
+The usual shape is a small Rove file that wraps the C functions in Rove ones,
+so the code that uses it never sees C.
+
 ## How it works
 
 ```
@@ -101,7 +125,8 @@ with `Player(name: n)`), and named sections (`<setup>:` names a part of
 the program; `<setup>` runs it again, `data |> <step>` uses it in a
 pipeline, `using ... in <section>` aims settings at it, and reports and
 `rove time` name it), and tests next to the code (`test "name":` blocks
-with `expect` lines, run by `rove test`).
+with `expect` lines, run by `rove test`), and calling C (`use c` and
+`c fn`).
 
 Built-ins: `print`, `sort`, `average`, `sum`, `min`, `max`, `round`,
 `filter`, `map`, `take`, `join`, `text`, `number`, `input`, plus `.length`,
