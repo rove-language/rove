@@ -41,12 +41,19 @@ if [ "$1" != "--check" ]; then
 fi
 
 # Every example that doesn't need files or other programs (a board has
-# neither) must print the same on the board as on a computer.
+# neither) must print the same on the board as on a computer. Time zones
+# by name need the computer's zone database, which a board doesn't have
+# either (only "UTC" and "local" work there), so those are listed as
+# skipped with the reason.
 failed=0
 for file in "$ROOT"/examples/*.rv "$ROOT"/examples/*/main.rv; do
     out="${file%.rv}.out"
     [ -f "$out" ] || continue
     grep -qE '^use (files|process|system|net|http|cli|js)|files\.|process\.' "$file" && continue
+    if grep -qP 'zone: *(?!"(UTC|local)")' "$file"; then
+        echo "skip    ${file#$ROOT/} (time zones by name: a board has no zone database)"
+        continue
+    fi
     got=$(run_one "$file" 2>&1 | grep -Ev '^\[(pin|heap|stopped)')
     if [ "$got" == "$(cat "$out")" ]; then
         echo "ok      ${file#$ROOT/}"

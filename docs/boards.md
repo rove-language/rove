@@ -111,6 +111,9 @@ On a board:
 - `print` goes out of the serial port (115200 baud), and so do `Stopped:`
   reports. After a stop, the board's light blinks fast.
 - `time.now()` counts from when the board started; `time.sleep` waits.
+- `time.date` knows only the zones `"UTC"` and `"local"` (which is UTC
+  too): a board has no time zone database, so a zone by name, like
+  `"Asia/Kolkata"`, stops with a clear report.
 - There are no files, folders, other programs, terminal or network
   sockets: `files`, `process`, `system.run` and `net` stop with a clear
   report. Text patterns (`.matches`, `.find_all`) aren't there yet.
