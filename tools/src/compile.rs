@@ -120,12 +120,13 @@ pub fn compile_c(c_code: &str, output: &Path, speed: Speed) -> Result<(), Failur
         .args(["-lm", "-lpthread"])
         .output()
         .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
-    if !result.status.success() && (c_code.contains("\n#include \"") || c_code.contains("\nextern ")) {
+    if !result.status.success() && calls_c(c_code) {
+        let said = String::from_utf8_lossy(&result.stderr);
         return Err(Failure::Other(format!(
             "Error: the C compiler couldn't build this program. It calls C with use c and c fn, so check\n\
              that the header and library names are right and installed, and that each c fn line\n\
-             matches the C function. The C compiler said:\n\n{}",
-            String::from_utf8_lossy(&result.stderr)
+             matches the C function.{}\n\nThe C compiler said:\n\n{said}",
+            c_lines_named(c_code, &said)
         )));
     }
     if !result.status.success() {
@@ -139,8 +140,39 @@ pub fn compile_c(c_code: &str, output: &Path, speed: Speed) -> Result<(), Failur
     Ok(())
 }
 
+/// The `c fn` lines whose functions the C compiler's complaint names.
+fn c_lines_named(c_code: &str, said: &str) -> String {
+    let mut out = String::new();
+    for line in c_code.lines() {
+        let Some(mark) = line.strip_prefix("/* rove-cfn: ").and_then(|l| l.strip_suffix(" */")) else { continue };
+        let mut parts = mark.splitn(3, ' ');
+        let (Some(name), Some(at), Some(file)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        // gcc and clang quote names in different ways; Rove's own name for
+        // it, rv_c_fn_<name>, may appear too.
+        let quoted = ["'", "`", "\u{2018}", "\u{201c}", "\""];
+        let named = quoted.iter().any(|q| said.contains(&format!("{q}{name}")))
+            || said.contains(&format!("rv_c_fn_{name}"));
+        if named {
+            out.push_str(&format!("\n\n  It's about the c fn line for {name}: {file}, line {at}."));
+        }
+    }
+    out
+}
+
+/// Does this program call C functions, with `c fn` lines?
+fn calls_c(c_code: &str) -> bool {
+    c_code.contains("\n/* rove-calls-c */\n")
+}
+
+/// A built program, ready to run.
+pub struct Built {
+    pub path: PathBuf,
+    /// It calls C, so a crash may be in that C code rather than in Rove.
+    pub calls_c: bool,
+}
+
 /// Compile for `rove run`, reusing an earlier build of the same program.
-pub fn cached_program(source: &Source) -> Result<PathBuf, Failure> {
+pub fn cached_program(source: &Source) -> Result<Built, Failure> {
     let c_code = to_c(source)?;
     let mut hasher = DefaultHasher::new();
     c_code.hash(&mut hasher);
@@ -166,7 +198,7 @@ pub fn cached_program(source: &Source) -> Result<PathBuf, Failure> {
             .map_err(|e| Failure::Other(format!("Error: couldn't save the program: {e}")))?;
         let _ = fs::remove_file(partial.with_extension("c"));
     }
-    Ok(program)
+    Ok(Built { path: program, calls_c: calls_c(&c_code) })
 }
 
 /// Where `rove run` keeps built programs: one folder per person, so people

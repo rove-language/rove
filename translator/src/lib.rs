@@ -113,6 +113,7 @@ pub fn translate_all(units: &[Unit]) -> String {
             tag: tags[file_id].clone(),
             tags: tags.clone(),
             file_id,
+            filename: unit.filename.clone(),
             uses: unit.uses.clone(),
             builtin_uses,
             literals: Vec::new(),
@@ -195,6 +196,8 @@ struct Gen<'a> {
     /// Every file's tag, by its place in the list.
     tags: Vec<String>,
     file_id: usize,
+    /// The file's name, as reports show it.
+    filename: String,
     uses: HashMap<String, usize>,
     /// Libraries that come with Rove, like math, that this file uses.
     builtin_uses: Vec<String>,
@@ -516,12 +519,26 @@ impl<'a> Gen<'a> {
     fn statement_with(&mut self, stmt: &Stmt, out: &mut Code, early: &HashMap<DeclId, String>) {
         match &stmt.kind {
             StmtKind::Let { name, value, can_change } => {
-                let shared =
-                    matches!(value.kind, ExprKind::Name(_) | ExprKind::Index { .. } | ExprKind::Field { .. });
+                // A value that might also be held somewhere else: read from
+                // a name, or given back by a call (`sort(xs)` gives back xs).
+                // Only values made right here are certainly new.
+                let shared = !matches!(
+                    value.kind,
+                    ExprKind::List(_)
+                        | ExprKind::Whole(_)
+                        | ExprKind::Decimal(_)
+                        | ExprKind::Text(_)
+                        | ExprKind::TextWithSlots(_)
+                        | ExprKind::Bool(_)
+                        | ExprKind::Nothing
+                        | ExprKind::Binary { .. }
+                        | ExprKind::Unary { .. }
+                        | ExprKind::Lambda { .. }
+                );
                 let mut value = self.expr(value);
                 if !*can_change {
-                    // A list read from another name is copied, so that one
-                    // can still change; a new list is locked as it is.
+                    // A list that may be held elsewhere is copied, so the other
+                    // holder can still change it; a new list is locked as it is.
                     let lock = if shared { "rv_snapshot" } else { "rv_lock" };
                     value.code = format!("{lock}({})", value.code);
                 } else if shared {
@@ -1331,11 +1348,13 @@ impl<'a> Gen<'a> {
                         .zip(&info.params)
                         .zip(&wheres)
                         .map(|((value, (param, c_type)), w)| {
-                            let what = c::string(&format!("{param} in {}", info.name));
+                            let what = c::string(&format!("{param} in {}", info.rove_name));
                             format!("rv_c_{c_type}({value}, {what}, {w})")
                         })
                         .collect();
-                    let call = format!("{c_name}({})", converted.join(", "));
+                    // What was printed so far is sent out before C runs, so
+                    // it isn't lost if the C code crashes.
+                    let call = format!("(fflush(stdout), {c_name}({}))", converted.join(", "));
                     match info.returns.as_deref() {
                         None => format!("({call}, rv_nothing())"),
                         Some("double" | "float") => format!("rv_from_c_double({call})"),
@@ -1377,10 +1396,16 @@ impl<'a> Gen<'a> {
                 };
                 let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
                 let n = parts.len();
+                let into_library = matches!(callee, Callee::Module { .. });
                 self.in_order(parts, |c| {
                     let argv =
                         if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", c.join(", ")) };
                     match &direct {
+                        // A call into a library remembers where it was made,
+                        // so a report from inside the library can say.
+                        Some(code) if into_library => format!(
+                            "({{ rv_library_call({w}); RV _r = {code}(NULL, {n}, {argv}, {settings}); rv_library_return(); _r; }})"
+                        ),
                         Some(code) => format!("{code}(NULL, {n}, {argv}, {settings})"),
                         None => format!("rv_call_with({target}, {n}, {argv}, {settings}, {w})"),
                     }
@@ -1512,6 +1537,12 @@ impl<'a> Gen<'a> {
                 c_lines.push_str(&format!("/* rove-link: {library} */\n"));
             }
         }
+        // Where each c fn line is, for reports when the C compiler objects.
+        let mut lines: Vec<_> = self.checked.c_functions.iter().collect();
+        lines.sort_by_key(|(k, _)| **k);
+        for ((line, _), f) in lines {
+            c_lines.push_str(&format!("/* rove-cfn: {} {line} {} */\n", f.name, self.filename));
+        }
         if !self.has_c_header() {
             let mut functions: Vec<_> = self.checked.c_functions.iter().collect();
             functions.sort_by_key(|(k, _)| **k);
@@ -1568,6 +1599,10 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
     }
     out.push_str(&format!("static const RvFile rv_all_files[] = {{{}}};\n\n", files.join(", ")));
 
+    // The rove command reads this mark to word its reports.
+    if parts.iter().any(|p| !p.c_lines.is_empty()) {
+        out.push_str("/* rove-calls-c */\n");
+    }
     for part in &parts {
         out.push_str(&part.c_lines);
     }

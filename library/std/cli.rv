@@ -5,6 +5,10 @@
 #   cli.success("tests passed")
 #   cli.table([["Name", "Score"], ["Mia", 91], ["Zed", 78]])
 #
+# Functions that show something (show, success, table, box, rule) print it.
+# Functions that make text (paint, render, progress) give it back, for you
+# to print or use in other text.
+#
 # Styles are words, in any order:
 #
 #   colors      black red green yellow blue magenta cyan white, the same
@@ -111,19 +115,56 @@ fn codes(style):
         if code == nothing:
             code = color_codes(word, background)
         if code == nothing:
-            stop("cli doesn't know the style \"{word}\". Use a color name like red or bright_blue, a color like #ff8800, or bold, dim, italic, underline, strike or reverse.")
+            stop(unknown_style(word))
         out.add(code)
         background = false
     return join(out) <with: ";">
+
+# What to say about a style word cli doesn't know, with a guess at what
+# was meant.
+fn unknown_style(word):
+    let names = map(LOOKS, fn(l) = l[0]) + BASIC + map(BASIC, fn(c) = "bright_" + c) + map(NAMED, fn(n) = n[0])
+    var best = nothing
+    var best_distance = 3
+    for name in names:
+        let d = edits(word, name)
+        if d < best_distance:
+            best = name
+            best_distance = d
+    var message = "cli doesn't know the style \"{word}\"."
+    if best != nothing:
+        message += " Did you mean \"{best}\"?"
+    return message + " Styles are color names like red or bright_blue, #rrggbb, a number up to 255, on (for the background), and bold, dim, italic, underline, strike or reverse."
+
+# How many letters must be added, removed or changed to turn a into b
+# (the Levenshtein distance), worked out one row of the table at a time.
+fn edits(a, b):
+    var above = []
+    for j in 0...b.length:
+        above.add(j)
+    var i = 1
+    for ca in a:
+        var row = [i]
+        var j = 1
+        for cb in b:
+            var cost = 1
+            if ca == cb:
+                cost = 0
+            row.add(min([above[j] + 1, row[j - 1] + 1, above[j - 1] + cost]))
+            j += 1
+        above = row
+        i += 1
+    return above[b.length]
 
 let ESC = "\u{1b}["
 
 # The text in a style, like paint("Done", "bold green").
 fn paint(words, style):
     let shown = text(words)
-    if not color or style.trim() == "":
+    let found = codes(style)  # checked even with colors off, so typos show up
+    if not color or found == "":
         return shown
-    return "{ESC}{codes(style)}m{shown}{ESC}0m"
+    return "{ESC}{found}m{shown}{ESC}0m"
 
 # Text without its color codes, to measure how wide it looks.
 fn plain(styled):

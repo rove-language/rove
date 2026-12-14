@@ -82,16 +82,17 @@ fn need_file(args: &[String], command: &str) -> Result<PathBuf, Failure> {
 fn run(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure> {
     let source = compile::load(path)?;
     let program = compile::cached_program(&source)?;
-    let status = Command::new(&program)
+    let status = Command::new(&program.path)
         .args(program_args)
         .status()
         .map_err(|e| Failure::Other(format!("Error: couldn't start the program: {e}")))?;
-    Ok(exit_code(status))
+    Ok(exit_code(status, program.calls_c))
 }
 
 /// What to say when the program was stopped by the system rather than
 /// ending by itself, like a crash. `None` if it ended normally.
-pub fn crash_report(status: std::process::ExitStatus) -> Option<String> {
+/// `calls_c`: the program calls C code, which may be where it crashed.
+pub fn crash_report(status: std::process::ExitStatus, calls_c: bool) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -105,10 +106,14 @@ pub fn crash_report(status: std::process::ExitStatus) -> Option<String> {
             2 => return Some("\nStopped: you pressed Ctrl+C.".into()),
             n => format!("it was stopped by signal {n}"),
         };
-        Some(format!(
-            "Stopped: the program ended without a message: {what}.\n\n  \
-             Fix: this is a bug in Rove, not in your program. Please report it, with the program."
-        ))
+        let fix = if calls_c {
+            "this program calls C (with c fn lines), so the crash is most likely in C: a value the\n  \
+             C code didn't expect, a c fn line that doesn't match the C function, or memory used\n  \
+             after it was freed. If not, it's a bug in Rove: please report it, with the program."
+        } else {
+            "this is a bug in Rove, not in your program. Please report it, with the program."
+        };
+        Some(format!("Stopped: the program ended without a message: {what}.\n\n  Fix: {fix}"))
     }
     #[cfg(not(unix))]
     {
@@ -117,8 +122,8 @@ pub fn crash_report(status: std::process::ExitStatus) -> Option<String> {
     }
 }
 
-pub fn exit_code(status: std::process::ExitStatus) -> ExitCode {
-    if let Some(report) = crash_report(status) {
+pub fn exit_code(status: std::process::ExitStatus, calls_c: bool) -> ExitCode {
+    if let Some(report) = crash_report(status, calls_c) {
         eprintln!("{report}");
         return ExitCode::FAILURE;
     }

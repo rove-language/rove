@@ -44,7 +44,10 @@ pub enum Callee {
 /// takes and of what it gives back (None when it gives nothing back).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CFnInfo {
+    /// Its name in C.
     pub name: String,
+    /// The name Rove code calls it by: the same, unless `as` gave another.
+    pub rove_name: String,
     pub params: Vec<(String, String)>,
     pub returns: Option<String>,
 }
@@ -53,6 +56,7 @@ impl CFnInfo {
     pub fn new(f: &rove_reader::ast::CFunction) -> CFnInfo {
         CFnInfo {
             name: f.name.text.clone(),
+            rove_name: f.rove_name.as_ref().unwrap_or(&f.name).text.clone(),
             params: f.params.iter().map(|(n, t)| (n.text.clone(), t.text.clone())).collect(),
             returns: f.returns.as_ref().map(|r| r.text.clone()),
         }
@@ -205,7 +209,7 @@ impl Checked {
         match callee {
             Callee::Builtin(b) => b.name.to_string(),
             Callee::Type(_) | Callee::ModuleType { .. } => self.type_info(callee).unwrap().name.clone(),
-            Callee::C(k) => self.c_functions[k].name.clone(),
+            Callee::C(k) => self.c_functions[k].rove_name.clone(),
             _ => self.function(callee).name.clone(),
         }
     }

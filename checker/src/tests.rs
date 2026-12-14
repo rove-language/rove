@@ -239,3 +239,11 @@ fn standard_library() {
     assert!(report("\"a\".split()").contains(".split() needs 1 value(s)"));
     assert!(report("use random\nrandom.pick(3)").contains("random.pick needs a list"));
 }
+
+#[test]
+fn review_fixes() {
+    assert!(report("c fn int(x: int) -> int").contains("can't be the name of a C function"));
+    assert!(report("c fn round(x: double) -> double").contains("as c_round"));
+    ok("c fn round(x: double) -> double as c_round\nprint(c_round(2.5))");
+    assert!(report("use random\nlet xs = [1, 2]\nrandom.shuffle(xs)").contains("let shuffled = random.shuffle(xs)"));
+}

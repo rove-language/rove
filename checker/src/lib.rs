@@ -241,8 +241,10 @@ impl Checker {
                         stmt.span,
                     ));
                 }
-                let k = key(f.name.span);
-                self.define(&f.name, Entry::c_function(k))?;
+                c_function_name(f)?;
+                let rove_name = f.rove_name.as_ref().unwrap_or(&f.name);
+                let k = key(rove_name.span);
+                self.define(rove_name, Entry::c_function(k))?;
                 self.info.c_functions.insert(k, CFnInfo::new(f));
             }
         }
@@ -1096,11 +1098,15 @@ impl Checker {
     /// allow. (Used as a value, it gives back a sorted copy instead.)
     fn sort_in_place(&self, expr: &Expr) -> CheckResult<()> {
         let ExprKind::Call { args, .. } = &expr.kind else { return Ok(()) };
-        let is_sort =
-            matches!(self.info.calls.get(&key(expr.span)), Some(Callee::Builtin(b)) if b.name == "sort");
-        let Some(name) = args.first().filter(|_| is_sort).and_then(|a| self.locked(a)) else { return Ok(()) };
-        Err(error(format!("\"{name}\" was made with let, so sort can't change it in place."), expr.span)
-            .with_fix(format!("make it with var, or keep the sorted copy:\n    let sorted = sort({name})")))
+        // random.shuffle works the same way.
+        let (shown, copy) = match self.info.calls.get(&key(expr.span)) {
+            Some(Callee::Builtin(b)) if b.name == "sort" && module_of(b).is_none() => ("sort", "sorted"),
+            Some(Callee::Builtin(b)) if b.name == "shuffle" => ("random.shuffle", "shuffled"),
+            _ => return Ok(()),
+        };
+        let Some(name) = args.first().and_then(|a| self.locked(a)) else { return Ok(()) };
+        Err(error(format!("\"{name}\" was made with let, so {shown} can't change it in place."), expr.span)
+            .with_fix(format!("make it with var, or keep the {copy} copy:\n    let {copy} = {shown}({name})")))
     }
 
     // ---- Expressions ----
@@ -1766,6 +1772,36 @@ fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> Ch
     Ok(())
 }
 
+/// Words C keeps for itself, which can't be a C function's name.
+const C_KEYWORDS: [&str; 44] = [
+    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
+    "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
+    "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "_Bool",
+    "_Complex", "_Imaginary", "bool", "true", "false", "main", "exit", "abort", "NULL",
+];
+
+/// A `c fn` line's names: the C name must be a real C function's, and the
+/// name Rove calls it by mustn't hide one of Rove's own.
+fn c_function_name(f: &CFunction) -> CheckResult<()> {
+    let name = &f.name;
+    if C_KEYWORDS.contains(&name.text.as_str()) || name.text.starts_with("rv_") || name.text.starts_with("RV") {
+        return Err(error(format!("\"{}\" can't be the name of a C function to call from Rove.", name.text), name.span)
+            .with_fix("use the name of the C function you want, as its header spells it."));
+    }
+    let rove_name = f.rove_name.as_ref().unwrap_or(name);
+    if builtin(&rove_name.text).is_some() {
+        let mut err = error(format!("{} is already one of Rove's own functions.", rove_name.text), rove_name.span);
+        if f.rove_name.is_none() {
+            err = err.with_fix(format!(
+                "give the C one another name to call it by in Rove, with as:\n    c fn {}(...) -> ... as c_{}",
+                name.text, name.text
+            ));
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
 /// The kind of Rove value each C type takes.
 fn c_type_wants(c_type: &str) -> Ty {
     match c_type {
@@ -1836,7 +1872,7 @@ impl Checker {
             return Err(error(
                 format!(
                     "{} needs {} value(s) ({}), but got {}.",
-                    info.name,
+                    info.rove_name,
                     names.len(),
                     names.join(", "),
                     args.len()
@@ -1857,7 +1893,7 @@ impl Checker {
                 return Err(error(
                     format!(
                         "{param} in {} is a C {c_type}, so it needs {needs}, but this is {ty}.",
-                        info.name
+                        info.rove_name
                     ),
                     arg.span,
                 ));

@@ -148,6 +148,9 @@ pub struct Setting {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CFunction {
     pub name: Name,
+    /// `c fn round(x: double) -> double as c_round`: the name Rove code
+    /// calls it by, when that's not the C name.
+    pub rove_name: Option<Name>,
     pub params: Vec<(Name, Name)>,
     /// None for `void`, when nothing comes back.
     pub returns: Option<Name>,

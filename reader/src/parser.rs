@@ -699,8 +699,14 @@ impl Parser {
         } else {
             None
         };
+        let rove_name = if matches!(&self.peek().kind, TokenKind::Name(n) if n == "as") {
+            self.advance();
+            Some(self.expect_name("after as, for the name to call it by in Rove")?)
+        } else {
+            None
+        };
         self.end_of_statement()?;
-        Ok(Stmt { kind: StmtKind::CFunction(CFunction { name, params, returns }), span: start.span })
+        Ok(Stmt { kind: StmtKind::CFunction(CFunction { name, rove_name, params, returns }), span: start.span })
     }
 
     fn c_type(&mut self) -> ParseResult<Name> {

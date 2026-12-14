@@ -187,7 +187,9 @@ fn average_of(w, reading):
 # reading can't move it, so it's good against glitches.
 fn median_of(w, reading):
     remember(w, reading)
-    let sorted = sort(w.readings)
+    # A copy: sort puts a var list itself in order, and the readings must
+    # stay oldest first.
+    let sorted = sort(w.readings.slice(0, w.readings.length))
     let middle = math.floor(sorted.length / 2)
     if sorted.length % 2 == 1:
         return sorted[middle]

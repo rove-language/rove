@@ -155,7 +155,7 @@ fn output_of(file: &Path, testing: Option<&str>) -> (String, bool) {
         Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return (text + "\n", false),
     };
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut command = Command::new(&program);
+    let mut command = Command::new(&program.path);
     command.current_dir(dir).stdin(Stdio::null());
     if let Some(only) = testing {
         command.env("ROVE_TESTING", "1").env("ROVE_TEST_ONLY", only);
@@ -164,7 +164,7 @@ fn output_of(file: &Path, testing: Option<&str>) -> (String, bool) {
         Ok(out) => {
             let mut text =
                 String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-            if let Some(report) = crate::crash_report(out.status) {
+            if let Some(report) = crate::crash_report(out.status, program.calls_c) {
                 text.push_str(&report);
                 text.push('\n');
             }

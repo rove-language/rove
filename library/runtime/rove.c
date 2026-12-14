@@ -593,9 +593,36 @@ static void rv_print_times(void) {
     free(all);
 }
 
+/* Where each call into a library was made, innermost last. */
+#define RV_MAX_LIBRARY_CALLS 256
+static RvWhere rv_library_calls[RV_MAX_LIBRARY_CALLS];
+static int rv_library_depth = 0;
+
+static inline void rv_library_call(RvWhere w) {
+    if (rv_library_depth < RV_MAX_LIBRARY_CALLS) rv_library_calls[rv_library_depth] = w;
+    rv_library_depth++;
+}
+static inline void rv_library_return(void) { rv_library_depth--; }
+
+static bool rv_is_standard(RvWhere w) {
+    return w.line > 0 && w.file < rv_file_count && strstr(rv_files[w.file].name, "(standard library)") != NULL;
+}
+
+/* A report about something inside the standard library points at the line
+ * of your program that called it, which is the line you can change. */
+static RvWhere rv_your_line(RvWhere w) {
+    if (!rv_is_standard(w)) return w;
+    int top = rv_library_depth < RV_MAX_LIBRARY_CALLS ? rv_library_depth : RV_MAX_LIBRARY_CALLS;
+    for (int i = top - 1; i >= 0; i--)
+        if (!rv_is_standard(rv_library_calls[i])) return rv_library_calls[i];
+    return w;
+}
+
 static void rv_report(const char *label, RvWhere w, const char *message, const char *pointer, const char *fix) {
     fflush(stdout);
     fprintf(stderr, "%s: %s\n", label, message);
+    RvWhere inside = w;
+    w = rv_your_line(w);
     if (w.line > 0 && w.file < rv_file_count) {
         const RvFile *file = &rv_files[w.file];
         if (rv_section_depth)
@@ -616,6 +643,17 @@ static void rv_report(const char *label, RvWhere w, const char *message, const c
             for (int i = 0; i < (w.len > 0 ? w.len : 1); i++) fputc('^', stderr);
             if (pointer) fprintf(stderr, " %s", pointer);
             fputc('\n', stderr);
+        }
+        if (inside.file != w.file || inside.line != w.line) {
+            fprintf(stderr, "  (it stopped inside %s, line %d)\n", rv_files[inside.file].name, inside.line);
+        } else if (rv_library_depth > 0 && !rv_is_standard(w)) {
+            /* Inside a library of your own: where it was called from. */
+            int top = rv_library_depth < RV_MAX_LIBRARY_CALLS ? rv_library_depth : RV_MAX_LIBRARY_CALLS;
+            for (int i = top - 1; i >= 0 && i >= top - 5; i--) {
+                RvWhere from = rv_library_calls[i];
+                if (!rv_is_standard(from) && from.file < rv_file_count)
+                    fprintf(stderr, "  called from %s, line %d\n", rv_files[from.file].name, from.line);
+            }
         }
     }
     if (fix) {
@@ -646,6 +684,7 @@ static char *rv_test_held = NULL; /* what the program printed during this test *
 static size_t rv_test_held_len = 0, rv_test_held_cap = 0;
 static int rv_test_saved_depth;
 static size_t rv_test_saved_sections;
+static int rv_test_saved_library_depth;
 
 static void rv_test_hold(const char *data, size_t n) {
     if (!rv_in_test) return; /* printing outside tests is dropped */
@@ -681,6 +720,7 @@ static bool rv_test_begin(const char *name) {
     rv_test_held_len = 0;
     rv_test_saved_depth = rv_depth;
     rv_test_saved_sections = rv_section_depth;
+    rv_test_saved_library_depth = rv_library_depth;
     return true;
 }
 
@@ -700,6 +740,7 @@ static void rv_test_fail(const char *why, RvWhere w) {
         fputc(*p, stdout);
     }
     fputc('\n', stdout);
+    w = rv_your_line(w);
     if (w.line > 0 && w.file < rv_file_count) printf("        --> %s, line %d\n", rv_files[w.file].name, w.line);
     if (rv_test_held_len) {
         printf("        It printed:\n");
@@ -711,6 +752,7 @@ static void rv_test_fail(const char *why, RvWhere w) {
     }
     rv_depth = rv_test_saved_depth;
     rv_section_depth = rv_test_saved_sections;
+    rv_library_depth = rv_test_saved_library_depth;
     longjmp(rv_test_jump, 1);
 }
 
@@ -2733,9 +2775,13 @@ static RV rv_random_pick(RV items, RvWhere w) {
 
 static RV rv_random_shuffle(RV items, RvWhere w) {
     if (items.kind != RV_LIST) rv_stop(w, NULL, "random.shuffle needs a list, but got %s.", rv_type_name(items));
+    /* Like sort: a var list is shuffled itself, a let list gives a copy. */
     int64_t n = items.as.l->len;
-    RvList *out = rv_list_new(n);
-    for (int64_t i = 0; i < n; i++) rv_list_push(out, items.as.l->items[i]);
+    RvList *out = items.as.l;
+    if (out->locked) {
+        out = rv_list_new(n);
+        for (int64_t i = 0; i < n; i++) rv_list_push(out, items.as.l->items[i]);
+    }
     for (int64_t i = n - 1; i > 0; i--) { /* Fisher-Yates */
         int64_t j = (int64_t)rv_random_below((uint64_t)i + 1);
         RV t = out->items[i];
@@ -2823,6 +2869,7 @@ static RV rv_system_run(RV command, RV input, RV timeout, RvWhere w) {
     pid_t pid = fork();
     if (pid < 0) rv_stop(w, NULL, "I couldn't start a program: %s.", strerror(errno));
     if (pid == 0) {
+        setpgid(0, 0); /* its own process group, so a timeout can stop all it started */
         dup2(in[0], 0);
         dup2(out[1], 1);
         dup2(err[1], 2);
@@ -2835,10 +2882,19 @@ static RV rv_system_run(RV command, RV input, RV timeout, RvWhere w) {
     close(in[0]); close(out[1]); close(err[1]); close(failed[1]);
     int why = 0;
     if (read(failed[0], &why, sizeof why) == (ssize_t)sizeof why) {
+        /* It couldn't start: say so in the result, the way a shell does,
+         * with exit code 127. */
         close(failed[0]); close(in[1]); close(out[0]); close(err[0]);
         waitpid(pid, NULL, 0);
-        rv_stop(w, why == ENOENT ? "check the name, and that the program is installed." : NULL,
-                "I couldn't start \"%s\": %s.", words[0], why == ENOENT ? "there's no program with that name" : strerror(why));
+        char message[512];
+        snprintf(message, sizeof message, "I couldn't start \"%s\": %s.\n", words[0],
+                 why == ENOENT ? "there's no program with that name" : strerror(why));
+        RvList *result = rv_list_new(4);
+        rv_list_push(result, rv_text(""));
+        rv_list_push(result, rv_text(message));
+        rv_list_push(result, rv_whole(127));
+        rv_list_push(result, rv_bool(false));
+        return rv_list_value(result);
     }
     close(failed[0]);
 
@@ -2848,17 +2904,24 @@ static RV rv_system_run(RV command, RV input, RV timeout, RvWhere w) {
     rv_buf_init(&got_err);
     int64_t sent = 0, to_send = input.as.t->len;
     if (to_send == 0) { close(in[1]); in[1] = -1; }
-    bool timed_out = false;
+    bool timed_out = false, ended = false;
+    int status = 0;
     double started = rv_now();
-    while (out[0] >= 0 || err[0] >= 0) {
-        struct pollfd fds[3] = {{out[0], POLLIN, 0}, {err[0], POLLIN, 0}, {in[1], POLLOUT, 0}};
-        int wait_ms = -1;
-        if (limit > 0) {
-            double left = limit - (rv_now() - started);
-            if (left <= 0) { timed_out = true; kill(pid, SIGKILL); break; }
-            wait_ms = (int)(left * 1000) + 1;
+    /* Until the program ends and its output pipes close. A program can end
+     * while something it started keeps the pipes open; then the time limit
+     * (if there is one) still applies, but it counts as having ended. */
+    while (!ended || out[0] >= 0 || err[0] >= 0) {
+        if (!ended && waitpid(pid, &status, WNOHANG) == pid) ended = true;
+        if (limit > 0 && rv_now() - started >= limit) {
+            if (!ended) timed_out = true;
+            kill(-pid, SIGKILL); /* the program and everything it started */
+            break;
         }
-        if (poll(fds, 3, wait_ms) < 0 && errno != EINTR) break;
+        struct pollfd fds[3] = {{out[0], POLLIN, 0}, {err[0], POLLIN, 0}, {in[1], POLLOUT, 0}};
+        if (out[0] < 0 && err[0] < 0 && in[1] < 0 && ended) break;
+        /* Short waits, so the program ending is noticed even with the
+         * pipes still open. */
+        if (poll(fds, 3, 20) < 0 && errno != EINTR) break;
         char chunk[1 << 14];
         for (int i = 0; i < 2; i++) {
             if (fds[i].fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
@@ -2871,12 +2934,12 @@ static RV rv_system_run(RV command, RV input, RV timeout, RvWhere w) {
             if (n > 0) sent += n;
             if (n < 0 || sent >= to_send) { close(in[1]); in[1] = -1; }
         }
+        if (ended && limit == 0 && out[0] < 0 && err[0] < 0) break;
     }
     if (in[1] >= 0) close(in[1]);
     if (out[0] >= 0) close(out[0]);
     if (err[0] >= 0) close(err[0]);
-    int status = 0;
-    waitpid(pid, &status, 0);
+    if (!ended) waitpid(pid, &status, 0);
     int64_t code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 
     RvList *result = rv_list_new(4);

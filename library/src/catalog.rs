@@ -439,7 +439,7 @@ pub static RANDOM: &[Builtin] = &[
     tool("number", &["low", "high"], Returns::Number, "a decimal from low up to (not including) high"),
     tool("whole", &["low", "high"], Returns::Number, "a whole number from low to high, both included"),
     tool("pick", &["items"], Returns::Unknown, "one item of a list, chosen at random"),
-    tool("shuffle", &["items"], Returns::List, "a copy of a list, in a random order"),
+    tool("shuffle", &["items"], Returns::List, "put a list in a random order (a let list gives back a shuffled copy)"),
     tool("seed", &["n"], Returns::Nothing, "start the same random numbers every run, for tests"),
 ];
 

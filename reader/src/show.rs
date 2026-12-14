@@ -67,7 +67,8 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
             let params: Vec<String> =
                 f.params.iter().map(|(n, t)| format!("{}: {}", n.text, t.text)).collect();
             let returns = f.returns.as_ref().map(|r| format!(" -> {}", r.text)).unwrap_or_default();
-            line(depth, &format!("c fn {}({}){returns}", f.name.text, params.join(", ")), out);
+            let alias = f.rove_name.as_ref().map(|n| format!(" as {}", n.text)).unwrap_or_default();
+            line(depth, &format!("c fn {}({}){returns}{alias}", f.name.text, params.join(", ")), out);
         }
         StmtKind::Test { name, body } => {
             line(depth, &format!("test \"{}\":", escape(name)), out);
@@ -270,6 +271,7 @@ fn escape(text: &str) -> String {
         match c {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
             '"' | '\\' | '{' | '}' => {
                 out.push('\\');
                 out.push(c);

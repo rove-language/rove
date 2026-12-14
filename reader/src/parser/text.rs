@@ -50,6 +50,7 @@ impl Parser {
                     let escaped = match chars.get(i + 1) {
                         Some('n') => '\n',
                         Some('t') => '\t',
+                        Some('r') => '\r',
                         Some('"') => '"',
                         Some('\\') => '\\',
                         Some('{') => '{',
@@ -60,7 +61,7 @@ impl Parser {
                                 format!("\"\\{shown}\" isn't a special character I know."),
                                 here(2),
                             )
-                            .with_fix(r#"use \n for a new line, \" for a quote, \{ for a curly brace, \u{2713} for a character by its number."#));
+                            .with_fix(r#"use \n for a new line, \t for a tab, \" for a quote, \{ for a curly brace, \u{2713} for a character by its number."#));
                         }
                     };
                     plain.push(escaped);

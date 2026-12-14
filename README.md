@@ -117,7 +117,9 @@ Rove can check every value on the way in: a number too big for an `int`
 stops with a clear message instead of wrapping around. A C `pointer` comes
 back as a value you can only pass to C again; a NULL pointer or text comes
 back as `nothing`. Without a header, Rove declares the function itself from
-its `c fn` line. See [the example](examples/calling_c/main.rv).
+its `c fn` line. A C function whose name Rove already uses gets another
+name with `as`: `c fn round(x: double) -> double as c_round`. See
+[the example](examples/calling_c/main.rv).
 
 The usual shape is a small Rove file that wraps the C functions in Rove ones,
 so the code that uses it never sees C.
