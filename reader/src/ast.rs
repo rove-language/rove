@@ -71,7 +71,7 @@ pub enum StmtKind {
         section: Option<Name>,
     },
     /// `use robot` brings in a library. Its functions and values are then
-    /// reached through its name: `robot.follow(path)`.
+    /// reached through its name: `robot_sim.follow(path)`.
     /// `<keep_passing>:` and the code under it: a named part of the
     /// program. See `lower.rs` for what it means.
     Section {

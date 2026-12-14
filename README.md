@@ -43,9 +43,9 @@ special areas come from libraries. `use` brings one in:
 use math
 use robot
 
-var bot = robot.new(0, 0)
-let trip = robot.follow(bot, [[4, 1], [6, 4]]) <tuning: fast>
-print("{math.sqrt(2) <digits: 3>}")
+var steer = robot.pid(2.0, 0.1, 0.4)
+let turn = robot.update(steer, robot.turn_to(90, 135), 0.1)
+print("{math.sqrt(2) <digits: 3>}, turn {turn <digits: 1>}")
 ```
 
 - **Built-in libraries** need nothing installed:
@@ -80,12 +80,23 @@ print("{math.sqrt(2) <digits: 3>}")
   `rove_packages` in your program's folder and every folder above it, then in
   the folders listed in `$ROVE_PATH`.
 
-The first package is [`robot`](packages/robot/robot.rv): simulated 2D robots
-that drive to waypoints with a PID controller, tuned with a settings tag
-(`<tuning: smooth | fast | precise>`), logging what you choose
-(`<log: turns | ticks | quiet>`), and drawing their path as a text map. See
-[its example](packages/robot/examples/waypoints.rv) and
-[what it prints](packages/robot/examples/waypoints.out).
+Two packages come with Rove:
+
+- [`robot`](packages/robot/robot.rv): building blocks for robot programs,
+  not a ready-made robot. Vectors and angles, a PID controller, shaping
+  (`deadband`, `ramp`, `map_range`), sensor smoothing (`smoother`, moving
+  average and median windows), timing (`timer`, `every` for a fixed-rate
+  control loop) and paths (`path_length`, `point_along`, `route` and
+  `next_goal`). [Its example](packages/robot/examples/altitude.rv) builds a
+  drone's height controller from them.
+- [`robot_sim`](packages/robot_sim/robot_sim.rv): a simulated 2D robot built
+  on `robot`, to try control code without hardware. It drives to waypoints,
+  tuned with a settings tag (`<tuning: smooth | fast | precise>`), and draws
+  its path as a text map ([example](packages/robot_sim/examples/waypoints.rv)).
+  `rove add robot_sim` adds `robot` too.
+
+Hardware (pins, motors, a Raspberry Pi) will come as packages built on
+calling C, below.
 
 ## Calling C
 

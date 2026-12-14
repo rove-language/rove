@@ -57,6 +57,13 @@ pub fn add(args: &[String]) -> Result<ExitCode, Failure> {
     fs::rename(&partial, &to).map_err(|e| io_failure(&to, e))?;
     let verb = if exists { "Updated" } else { "Added" };
     println!("{verb} {name} in {}.\nUse it in a program with:  use {name}", to.display());
+    // Packages that come with Rove and that this one uses come along too.
+    for needed in packages_used(&to.join(format!("{name}.rv"))) {
+        if !Path::new("rove_packages").join(&needed).exists() && available().iter().any(|(n, _)| *n == needed) {
+            println!("{name} uses {needed}, so:");
+            add(&[needed])?;
+        }
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -93,6 +100,16 @@ fn locate(what: &str) -> Result<(String, PathBuf), Failure> {
     Err(Failure::Other(format!(
         "Error: there's no package called \"{what}\".{hint}\n\n  Packages that come with Rove: {list}"
     )))
+}
+
+/// The libraries a package's main file uses, by name.
+fn packages_used(file: &Path) -> Vec<String> {
+    let text = fs::read_to_string(file).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| l.strip_prefix("use "))
+        .map(|rest| rest.trim().to_string())
+        .filter(|name| is_name(name) && name != "c")
+        .collect()
 }
 
 /// The packages that come with Rove, by name.

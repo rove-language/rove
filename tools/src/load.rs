@@ -193,6 +193,14 @@ pub fn find(name: &str, user: &Path) -> Option<PathBuf> {
         return Some(next_to);
     }
     let folder = folder.canonicalize().unwrap_or(folder);
+    // A package (a folder named like its .rv file) can use the packages
+    // next to it, as robot_sim uses robot.
+    let is_package = folder.file_name().is_some_and(|n| *n == *crate::compile::stem(user));
+    if let Some(beside) = folder.parent().map(|p| p.join(name).join(&file)).filter(|_| is_package) {
+        if beside.is_file() {
+            return Some(beside);
+        }
+    }
     for dir in folder.ancestors() {
         let installed = dir.join("rove_packages").join(name).join(&file);
         if installed.is_file() {

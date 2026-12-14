@@ -626,7 +626,7 @@ impl Parser {
             };
             return Err(self
                 .error_here(format!("using doesn't work on functions from a library, like {member}, yet."))
-                .with_fix("put the settings tag on each call instead, like: robot.follow(bot, route) <tuning: fast>"));
+                .with_fix("put the settings tag on each call instead, like: robot_sim.follow(bot, route) <tuning: fast>"));
         }
         if !self.looks_like_tag_start() {
             return Err(self.error_here(format!(

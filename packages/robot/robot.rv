@@ -1,54 +1,76 @@
-# Simulated 2D robots that drive to waypoints with a PID controller.
+# robot: building blocks for robot programs.
+#
+# Not a ready-made robot: the pieces most robot code needs, so you can build
+# your own drone, rover or arm on top of them.
+#
+#   vectors      Vec, vec, plus, minus, times, length, distance, unit, dot,
+#                rotate, heading, from_heading, lerp
+#   angles       wrap, turn_to
+#   control      Pid, pid, update, reset
+#   shaping      clamp, deadband, ramp, map_range
+#   smoothing    Smoother, smoother, smooth, Window, window, average_of,
+#                median_of
+#   timing       Timer, timer, elapsed, restart, every
+#   paths        path_length, point_along, closest, Route, route, next_goal
 #
 #   use robot
-#   var bot = robot.Robot(x: 0, y: 0)
-#   let trip = robot.follow(bot, [[4, 0], [4, 3]]) <tuning: precise>
-#   robot.draw(trip, [[4, 0], [4, 3]])
+#   var steer = robot.pid(2.0, 0.1, 0.4)
+#   let turn = robot.update(steer, robot.turn_to(heading, goal_heading), 0.1)
 #
-# x and y are in meters, and the heading is in degrees: 0 faces along x,
-# 90 faces along y.
+# Angles are in degrees: 0 points along x, 90 along y. Distances are in
+# whatever unit you use (meters, say). Things that remember (Pid, Smoother,
+# Window, Timer, Route) change as they work, so make them with var.
 
 use math
+use time
 
-# How the controller is tuned, for each choice of <tuning: ...>:
-# [how hard it steers (kp), how it makes up for drift (ki), how it damps (kd),
-#  top speed in m/s]
-let TUNINGS = [["smooth", 2.0, 0.0, 0.25, 0.8], ["fast", 4.0, 0.05, 0.4, 1.6], ["precise", 3.0, 0.1, 0.6, 0.5]]
+# ---------------------------------------------------------------- vectors
 
-# The fastest a robot can turn, in degrees per second.
-let MAX_TURN = 180
+# A point or a direction in 2D.
+type Vec:
+    x: number = 0
+    y: number = 0
 
-# Close enough to a waypoint to count as there, in meters.
-let REACH = 0.1
+fn vec(x, y) = Vec(x, y)
 
-# One tick of the control loop, in seconds.
-let DT = 0.1
+fn plus(a, b) = Vec(a.x + b.x, a.y + b.y)
+fn minus(a, b) = Vec(a.x - b.x, a.y - b.y)
+fn times(v, k) = Vec(v.x * k, v.y * k)
+fn dot(a, b) = a.x * b.x + a.y * b.y
 
-type Robot:
-    x: number
-    y: number
-    heading: number = 0
+# How long the arrow is.
+fn length(v) = math.hypot(v.x, v.y)
 
-fn new(x, y, heading = 0) = Robot(x, y, heading)
+fn distance(a, b) = length(minus(b, a))
 
-# A PID controller: give it the error now and the time since the last
-# step, and it gives back how much to correct. It remembers the error over
-# time (for the I part) and the last error (for the D part).
-fn pid(kp, ki, kd):
-    var total = 0
-    var last = 0
-    var started = false
-    fn step(error, dt):
-        total += error * dt
-        var change = 0
-        if started:
-            change = (error - last) / dt
-        started = true
-        last = error
-        return kp * error + ki * total + kd * change
-    return step
+# The same direction, length 1. A zero vector stays zero.
+fn unit(v):
+    let size = length(v)
+    if size == 0:
+        return Vec(0, 0)
+    return times(v, 1 / size)
 
-# An angle moved into -180 to 180, so the robot always turns the short way.
+# Turned by an angle, counterclockwise.
+fn rotate(v, degrees):
+    let r = math.radians(degrees)
+    let c = math.cos(r)
+    let s = math.sin(r)
+    return Vec(v.x * c - v.y * s, v.x * s + v.y * c)
+
+# The direction it points, in degrees.
+fn heading(v) = math.degrees(math.atan2(v.y, v.x))
+
+# An arrow pointing at `degrees`, this long.
+fn from_heading(degrees, size = 1):
+    let r = math.radians(degrees)
+    return Vec(math.cos(r) * size, math.sin(r) * size)
+
+# Part of the way from a to b: 0 is a, 1 is b, 0.5 halfway.
+fn lerp(a, b, part) = plus(a, times(minus(b, a), part))
+
+# ----------------------------------------------------------------- angles
+
+# The same angle moved into -180 to 180.
 fn wrap(angle):
     var a = angle
     while a > 180:
@@ -57,90 +79,230 @@ fn wrap(angle):
         a += 360
     return a
 
-fn distance(bot, point) = math.hypot(point[0] - bot.x, point[1] - bot.y)
+# The shortest turn from one heading to another: positive turns left.
+fn turn_to(from, to) = wrap(to - from)
 
-# The settings for one choice of tuning, from TUNINGS.
-fn tuning_for(name):
-    for t in TUNINGS:
-        if t[0] == name:
-            return t
-    return TUNINGS[0]
+# ---------------------------------------------------------------- control
 
-# Drive `bot` through each point in `waypoints`, in order. Changes `bot`
-# as it goes, and gives back the trip: one [x, y] for every tick.
-#
-#   <tuning: smooth | fast | precise>  how the controller is tuned
-#   <log: turns | ticks | quiet>       what to print on the way
-fn follow(bot, waypoints, max_seconds = 120) <tuning: smooth | fast | precise = smooth, log: turns | ticks | quiet = turns>:
-    let t = tuning_for(settings.tuning)
-    let steer = pid(t[1], t[2], t[3])
-    let top_speed = t[4]
-    var trip = [[bot.x, bot.y]]
-    var time = 0
-    var next = 0
-    while next < waypoints.length and time < max_seconds:
-        let goal = waypoints[next]
-        let gap = distance(bot, goal)
-        if gap < REACH:
-            if settings.log != "quiet":
-                print("  reached ({goal[0]}, {goal[1]}) at {time <digits: 1>}s")
-            next += 1
-            continue
-        # Steer towards the goal: the error is the angle still to turn.
-        let want = math.degrees(math.atan2(goal[1] - bot.y, goal[0] - bot.x))
-        let error = wrap(want - bot.heading)
-        let turn = math.clamp(steer(error, DT), -MAX_TURN, MAX_TURN)
-        bot.heading = wrap(bot.heading + turn * DT)
-        # Slow down near the goal, and while still facing the wrong way.
-        let facing = math.cos(math.radians(error))
-        let speed = math.clamp(gap * 1.5, 0, top_speed) * math.clamp(facing, 0, 1)
-        bot.x += speed * math.cos(math.radians(bot.heading)) * DT
-        bot.y += speed * math.sin(math.radians(bot.heading)) * DT
-        time += DT
-        trip.add([bot.x, bot.y])
-        if settings.log == "ticks":
-            print("  {time <digits: 1>}s  x {bot.x <digits: 2>}  y {bot.y <digits: 2>}  heading {bot.heading <digits: 0>}")
-    if next < waypoints.length and settings.log != "quiet":
-        print("  stopped after {max_seconds}s, {waypoints.length - next} waypoints left")
-    return trip
+# A PID controller. Give it the error (how far off you are) at each step;
+# it gives back how hard to correct:
+#   p: the error now, times kp
+#   i: the error added up over time, times ki (fixes a steady drift)
+#   d: how fast the error is changing, times kd (damps overshoot)
+# `limit` caps the output, and stops the i part growing past it.
+type Pid:
+    kp: number
+    ki: number = 0
+    kd: number = 0
+    limit: any = nothing
+    total: number = 0
+    last: any = nothing
 
-# How long a trip is, in meters.
-fn trip_length(trip):
+fn pid(kp, ki = 0, kd = 0, limit = nothing) = Pid(kp, ki, kd, limit)
+
+# One step: the error now, and the seconds since the last step.
+fn update(controller, error, dt):
+    if dt <= 0:
+        stop("robot.update needs dt above 0, but got {dt}.")
+    controller.total += error * dt
+    if controller.limit != nothing and controller.ki != 0:
+        let most = controller.limit / math.abs(controller.ki)
+        controller.total = math.clamp(controller.total, -most, most)
+    var change = 0
+    if controller.last != nothing:
+        change = (error - controller.last) / dt
+    controller.last = error
+    let out = controller.kp * error + controller.ki * controller.total + controller.kd * change
+    return clamp(out, controller.limit)
+
+# Forget the past, as when starting a new move.
+fn reset(controller):
+    controller.total = 0
+    controller.last = nothing
+
+# ---------------------------------------------------------------- shaping
+
+# x kept between -limit and limit. nothing means no limit.
+fn clamp(x, limit):
+    if limit == nothing:
+        return x
+    return math.clamp(x, -limit, limit)
+
+# Small values count as zero, like a joystick resting near the middle.
+fn deadband(x, band):
+    if math.abs(x) < band:
+        return 0
+    return x
+
+# Move from `current` toward `target`, but by no more than `step`. Use it
+# every tick to speed up or slow down smoothly.
+fn ramp(current, target, step):
+    return current + math.clamp(target - current, -step, step)
+
+# A value from one range moved to another: map_range(512, 0, 1023, 0, 100)
+# is about 50.
+fn map_range(x, in_low, in_high, out_low, out_high):
+    if in_high == in_low:
+        stop("robot.map_range needs two different ends for the first range.")
+    return out_low + (x - in_low) * (out_high - out_low) / (in_high - in_low)
+
+# -------------------------------------------------------------- smoothing
+
+# Smooths jumpy sensor readings: each new reading moves the value only part
+# of the way (`weight`, from 0 to 1). Small weights are smoother but slower.
+type Smoother:
+    weight: number
+    value: any = nothing
+
+fn smoother(weight):
+    if weight <= 0 or weight > 1:
+        stop("robot.smoother needs a weight above 0 and up to 1, but got {weight}.")
+    return Smoother(weight)
+
+fn smooth(s, reading):
+    if s.value == nothing:
+        s.value = reading
+    else:
+        s.value += s.weight * (reading - s.value)
+    return s.value
+
+# The last few readings, for averages that ignore older ones.
+type Window:
+    size: number
+    readings: list = []
+
+fn window(size) = Window(size)
+
+fn remember(w, reading):
+    w.readings.add(reading)
+    if w.readings.length > w.size:
+        w.readings = w.readings.slice(1, w.readings.length)
+
+# The average of the last few readings, after adding this one.
+fn average_of(w, reading):
+    remember(w, reading)
+    return average(w.readings)
+
+# The middle of the last few readings, after adding this one. One wild
+# reading can't move it, so it's good against glitches.
+fn median_of(w, reading):
+    remember(w, reading)
+    let sorted = sort(w.readings)
+    let middle = math.floor(sorted.length / 2)
+    if sorted.length % 2 == 1:
+        return sorted[middle]
+    return (sorted[middle - 1] + sorted[middle]) / 2
+
+# ----------------------------------------------------------------- timing
+
+# A stopwatch.
+type Timer:
+    started: number
+
+fn timer() = Timer(time.now())
+
+# Seconds since it started.
+fn elapsed(t) = time.now() - t.started
+
+fn restart(t):
+    t.started = time.now()
+
+# A control loop: call step(dt) every `seconds`, keeping to that pace,
+# until step gives back false or `limit` seconds have passed (0: no limit).
+# dt is the real time since the last step. Gives back how many steps ran.
+fn every(seconds, step, limit = 0):
+    if seconds <= 0:
+        stop("robot.every needs seconds above 0, but got {seconds}.")
+    let clock = timer()
+    var steps = 0
+    var last = 0
+    var next = seconds
+    while limit == 0 or elapsed(clock) < limit:
+        let wait = next - elapsed(clock)
+        if wait > 0:
+            time.sleep(wait)
+        let now = elapsed(clock)
+        steps += 1
+        if step(now - last) == false:
+            break
+        last = now
+        next += seconds
+    return steps
+
+# ------------------------------------------------------------------ paths
+
+# How far it is along a path of points.
+fn path_length(points):
     var total = 0
-    for i in 1...trip.length - 1:
-        total += math.hypot(trip[i][0] - trip[i - 1][0], trip[i][1] - trip[i - 1][1])
+    for i in 1...points.length - 1:
+        total += distance(points[i - 1], points[i])
     return total
 
-# Draw a trip as a map made of text: . for the path, o for a waypoint, and
-# S where it started. Each character is `scale` meters wide, and each line
-# twice that tall, since letters are about twice as tall as they are wide.
-fn draw(trip, waypoints, scale = 0.25):
-    var low_x = trip[0][0]
-    var high_x = low_x
-    var low_y = trip[0][1]
-    var high_y = low_y
-    for p in trip + waypoints:
-        low_x = min([low_x, p[0]])
-        high_x = max([high_x, p[0]])
-        low_y = min([low_y, p[1]])
-        high_y = max([high_y, p[1]])
-    let width = math.floor((high_x - low_x) / scale) + 1
-    let height = math.floor((high_y - low_y) / (scale * 2)) + 1
-    var rows = []
-    for r in 1...height:
-        var row = []
-        for c in 1...width:
-            row.add(" ")
-        rows.add(row)
-    fn mark(p, letter):
-        let c = math.floor((p[0] - low_x) / scale + 0.5)
-        let r = math.floor((high_y - p[1]) / (scale * 2) + 0.5)
-        if r >= 0 and r < height and c >= 0 and c < width:
-            rows[r][c] = letter
-    for p in trip:
-        mark(p, ".")
-    for w in waypoints:
-        mark(w, "o")
-    mark(trip[0], "S")
-    for row in rows:
-        print("|" + join(row) <with: "">)
+# The point `far` along a path from its start. Past the end it's the end.
+fn point_along(points, far):
+    var left = far
+    for i in 1...points.length - 1:
+        let piece = distance(points[i - 1], points[i])
+        if left <= piece and piece > 0:
+            return lerp(points[i - 1], points[i], left / piece)
+        left -= piece
+    return points[points.length - 1]
+
+# Where the point of a list closest to `p` is.
+fn closest(points, p):
+    var best = 0
+    for i in 0...points.length - 1:
+        if distance(points[i], p) < distance(points[best], p):
+            best = i
+    return best
+
+# Waypoints to visit in order, and which one is next.
+type Route:
+    points: list
+    # Close enough to a waypoint to count as reached.
+    reach: number = 0.1
+    next: number = 0
+
+fn route(points, reach = 0.1) = Route(points, reach)
+
+# The waypoint to head for from `position`, moving on past any already
+# reached. nothing once the route is done.
+fn next_goal(r, position):
+    while r.next < r.points.length and distance(position, r.points[r.next]) < r.reach:
+        r.next += 1
+    if r.next >= r.points.length:
+        return nothing
+    return r.points[r.next]
+
+test "vectors":
+    expect plus(vec(1, 2), vec(3, 4)) == vec(4, 6)
+    expect length(vec(3, 4)) == 5
+    expect math.abs(heading(rotate(vec(1, 0), 90)) - 90) < 0.000001
+    expect lerp(vec(0, 0), vec(10, 0), 0.25) == vec(2.5, 0)
+
+test "angles turn the short way":
+    expect turn_to(170, -170) == 20
+    expect wrap(540) == 180
+
+test "a pid pushes back against the error":
+    var p = pid(2, 0, 0, 3)
+    expect update(p, 1, 0.1) == 2
+    expect update(p, 5, 0.1) == 3
+
+test "smoothing and windows":
+    var s = smoother(0.5)
+    expect smooth(s, 10) == 10
+    expect smooth(s, 20) == 15
+    var w = window(3)
+    average_of(w, 1)
+    average_of(w, 2)
+    average_of(w, 3)
+    expect average_of(w, 10) == 5
+    expect median_of(w, 100) == 10
+
+test "paths":
+    let path = [vec(0, 0), vec(3, 0), vec(3, 4)]
+    expect path_length(path) == 7
+    expect point_along(path, 5) == vec(3, 2)
+    var r = route(path, 0.5)
+    expect next_goal(r, vec(0, 0.1)) == vec(3, 0)

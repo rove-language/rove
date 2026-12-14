@@ -1442,7 +1442,7 @@ impl Checker {
             .with_fix("give the values in order, without names."));
         }
 
-        // A function from a library, like math.sqrt(2) or robot.follow(path)
+        // A function from a library, like math.sqrt(2) or robot_sim.follow(path)
         if let ExprKind::Field { target, name } = &func.kind {
             if let ExprKind::Name(module) = &target.kind {
                 if self.is_module(module) {

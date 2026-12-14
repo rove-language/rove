@@ -241,7 +241,7 @@ pub enum Import {
 }
 
 /// What a library written in Rove offers: everything at the top of its
-/// file. Function names are shown as `robot.follow`.
+/// file. Function names are shown as `robot_sim.follow`.
 #[derive(Debug, Clone, Default)]
 pub struct ModuleInterface {
     /// Its place in the list of files being compiled.

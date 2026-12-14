@@ -187,7 +187,7 @@ Each library is read, checked and resolved on its own, after the libraries
 it uses; a circle of libraries is an error. The checker sees a library only
 through its interface (`checker::interface`): its top-level functions, with
 their parameters and settings, and its top-level values. A call like
-`robot.follow(...)` is recorded as `Callee::Module { unit, name }`.
+`robot_sim.follow(...)` is recorded as `Callee::Module { unit, name }`.
 
 The translator gets every file as a `Unit` and writes one C program. Each
 library's C names start with its own tag (`robot__`), so names never clash;

@@ -256,7 +256,7 @@ impl<'a> Resolver<'a> {
             self.expr(arg);
         }
         // Your own functions and built-ins (`sort(x)`), or ones from a
-        // library (`robot.follow(path)`).
+        // library (`robot_sim.follow(path)`).
         if !matches!(func.kind, ExprKind::Name(_) | ExprKind::Field { .. }) {
             return;
         }
