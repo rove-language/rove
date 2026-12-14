@@ -4,6 +4,31 @@ A Rove program goes through five stages. Each is its own Rust crate, and
 each only talks to the next through plain data, so you can read (and test)
 them one at a time.
 
+## Where to start reading
+
+About 13,000 lines in all. A good order, each step building on the last:
+
+1. **Write Rove first.** Run the files in `examples/` and change them.
+   `library/std/` and `packages/` are Rove too, and show bigger programs.
+2. **`reader/src/token.rs` and `lexer.rs`**: text into words and symbols.
+   Small, and nothing else needs to be known first.
+3. **`reader/src/ast.rs`**: the shapes a program is made of. Skim it, then
+   `rove c` and `show.rs` (which prints a tree back as Rove) make it real.
+4. **`reader/src/parser.rs`**: how the words become that tree. Each kind of
+   statement has its own function, so read the ones you're curious about.
+5. **`library/runtime/rove.c`**: the C every program runs on. Run
+   `rove c examples/hello.rv` and read the end of the output next to it.
+6. **`translator/src/lib.rs`**: how each kind of statement becomes C.
+7. **`checker/`**, then **`settings/`**: the mistakes caught before running,
+   and how each call's settings are worked out.
+8. **`tools/src/`**: the `rove` command that ties it together.
+
+To add something small, like a text method, follow one that exists from
+`library/src/catalog.rs` to the runtime. `starts_with` is one line in the
+catalog and one function, `rv_m_starts_with`, in `rove.c`; the checker and
+translator handle every method the catalog lists. Then add a test, and run `cargo test`,
+`rove test examples` and `rove test packages`.
+
 ## 1. Reader (`reader/`)
 
 Text in, syntax tree out. The lexer turns indentation into `Indent`/`Dedent`
