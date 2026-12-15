@@ -167,6 +167,8 @@ pub const TEXT_METHODS: &[Method] = &[
     Method { name: "lines", args: 0, returns: Returns::List },
     // The text this many times over: "ab".repeat(3) is "ababab".
     Method { name: "repeat", args: 1, returns: Returns::Text },
+    // A one-character text's number (its Unicode code point): "A".code() is 65.
+    Method { name: "code", args: 0, returns: Returns::Number },
 ];
 
 const fn setting(
@@ -346,6 +348,14 @@ pub static BUILTINS: &[Builtin] = &[
         about: "turn text like \"42\" into a number",
         settings: &[],
         returns: Returns::Number,
+        tip: None,
+    },
+    Builtin {
+        name: "character",
+        params: &["code"],
+        about: "the character with this number: character(65) is \"A\" (the other way is \"A\".code())",
+        settings: &[],
+        returns: Returns::Text,
         tip: None,
     },
     Builtin {

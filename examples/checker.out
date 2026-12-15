@@ -4,6 +4,7 @@
       Hello, Zed!
     - Bye!
     + Bye
+    the first difference is on line 2, at column 4.
 ────────────────────────────────────────────────────────────────────────────────
 ┌────────┬────────┬────────┐
 │ Checks │ Passed │ Failed │

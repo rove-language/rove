@@ -1495,6 +1495,7 @@ impl<'a> Gen<'a> {
             "join" => format!("rv_join({}, {}, {w})", a[0], s[0]),
             "text" => format!("rv_to_text({})", a[0]),
             "number" => format!("rv_to_number({}, {w})", a[0]),
+            "character" => format!("rv_character({}, {w})", a[0]),
             "stop" => format!("rv_stop_with({}, {w})", a[0]),
             "input" => {
                 let prompt = a.first().cloned().unwrap_or_else(|| "rv_nothing()".into());

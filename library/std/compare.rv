@@ -16,6 +16,7 @@
 # common subsequence"), like the diff tool and Python's difflib.
 
 use cli
+use math
 
 # True if the two are equal.
 fn same(expected, actual) = expected == actual
@@ -24,8 +25,8 @@ fn same(expected, actual) = expected == actual
 # is a list [mark, line]: mark is " " for a line both have, "-" for one
 # only the expected text has, and "+" for one only the actual text has.
 fn differences(expected, actual):
-    let a = expected.lines()
-    let b = actual.lines()
+    let a = lines_of(expected)
+    let b = lines_of(actual)
     # shared[i][j]: how many lines a[i...] and b[j...] have in common, in order.
     var shared = []
     for i in 0...a.length:
@@ -60,12 +61,20 @@ fn differences(expected, actual):
             y += 1
     return out
 
+# The lines of a text, keeping any \r so it can be shown.
+fn lines_of(text):
+    var lines = text.split("\n")
+    if text.ends_with("\n"):
+        lines.pop()
+    return lines
+
 # The differences as text to show, with - lines in red and + lines in green.
-# Spaces at the end of a line are shown as · so they can be seen.
+# Characters that can't be seen are shown with visible, so a tab or a
+# space at the end of a line stands out. Every line is shown, however long.
 fn diff(expected, actual):
     var shown = []
     for change in differences(expected, actual):
-        let line = visible(change[1])
+        let line = visible_line(change[1])
         match change[0]:
             "-" => shown.add(cli.paint("- {line}", "red"))
             "+" => shown.add(cli.paint("+ {line}", "green"))
@@ -77,8 +86,8 @@ fn diff(expected, actual):
         shown.add(cli.paint("  (only the {which} text ends with a new line)", "yellow"))
     return join(shown) <with: "\n">
 
-# Check one thing: print ✓ and the name if they're the same, or ✗, the name
-# and the differences if not. Gives back true or false.
+# Check one thing: print ✓ and the name if they're the same, or ✗, the name,
+# the differences and why they differ if not. Gives back true or false.
 fn check(name, expected, actual):
     if same(expected, actual):
         cli.success(name)
@@ -88,11 +97,194 @@ fn check(name, expected, actual):
     let a = text(actual)
     for line in diff(e, a).lines():
         print("    {line}")
+    for reason in explain(e, a):
+        print("    " + cli.paint(reason, "yellow"))
     return false
 
-# A line with the spaces at its end made visible.
-fn visible(line):
+# Text with the characters that can't be seen made visible: a tab is \t, a
+# carriage return is \r, other control characters and invisible spaces are
+# \u{...}, and spaces at the end of a line are ·. New lines stay new lines.
+fn visible(text):
+    var lines = []
+    for line in text.split("\n"):
+        lines.add(visible_line(line))
+    return join(lines) <with: "\n">
+
+fn visible_line(line):
     var end = line.length
-    while end > 0 and line.slice(end - 1, end) == " ":
+    while end > 0 and line[end - 1] == " ":
         end -= 1
-    return line.slice(0, end) + "·".repeat(line.length - end)
+    var out = ""
+    for c in line.slice(0, end):
+        out += visible_character(c)
+    return out + "·".repeat(line.length - end)
+
+fn visible_character(c):
+    if c == "\t":
+        return "\\t"
+    if c == "\r":
+        return "\\r"
+    let code = c.code()
+    if code < 32 or code == 127 or [160, 8203, 8204, 8205, 8288, 65279].contains(code):
+        return "\\u\{" + hex(code) + "\}"
+    return c
+
+fn hex(n):
+    let digits = "0123456789abcdef"
+    var out = digits[n % 16]
+    var left = math.floor(n / 16)
+    while left > 0:
+        out = digits[left % 16] + out
+        left = math.floor(left / 16)
+    return out
+
+# Where two texts first differ, or nothing if they're the same. Gives back
+# a dictionary: "line" and "column" (counted from 1), the "expected" and
+# "actual" lines there (nothing for a line one side doesn't have), and a
+# "pointer": spaces and a ^ that sit under the column when it's printed
+# below visible(line).
+fn first_difference(expected, actual):
+    if expected == actual:
+        return nothing
+    let a = expected.split("\n")
+    let b = actual.split("\n")
+    var i = 0
+    while i < a.length and i < b.length and a[i] == b[i]:
+        i += 1
+    if i >= a.length or i >= b.length:
+        # One text has more lines. Its first extra line is the difference.
+        let e = if_there(a, i)
+        let g = if_there(b, i)
+        return {"line": i + 1, "column": 1, "expected": e, "actual": g, "pointer": "^"}
+    let e = a[i]
+    let g = b[i]
+    var column = 0
+    while column < e.length and column < g.length and e[column] == g[column]:
+        column += 1
+    let before = visible_line(e.slice(0, column))
+    return {"line": i + 1, "column": column + 1, "expected": e, "actual": g, "pointer": " ".repeat(before.length) + "^"}
+
+fn if_there(lines, i):
+    if i < lines.length:
+        return lines[i]
+    return nothing
+
+# Why two texts differ, in plain words: a list of reasons, empty if they're
+# the same. Differences that are easy to miss come first, like a missing
+# new line at the end, Windows line endings, spaces at the end of a line,
+# tabs instead of spaces, or upper and lower case.
+fn explain(expected, actual):
+    var reasons = []
+    if expected == actual:
+        return reasons
+    var e = expected
+    var a = actual
+    # Windows line endings.
+    if e.contains("\r\n") != a.contains("\r\n"):
+        if a.contains("\r\n"):
+            reasons.add("the output ends its lines with \\r\\n (Windows line endings), but \\n was expected.")
+        else:
+            reasons.add("the output ends its lines with \\n, but \\r\\n (Windows line endings) was expected.")
+    e = e.replace("\r\n", "\n")
+    a = a.replace("\r\n", "\n")
+    if e == a:
+        return reasons
+    # New lines at the very end.
+    let e_end = trailing(e, "\n")
+    let a_end = trailing(a, "\n")
+    if e_end != a_end:
+        reasons.add(new_line_reason(e_end, a_end))
+        e = e.slice(0, e.length - e_end)
+        a = a.slice(0, a.length - a_end)
+        if e == a:
+            return reasons
+    # Spaces at the ends of lines.
+    let e_trimmed = without_end_spaces(e)
+    let a_trimmed = without_end_spaces(a)
+    if e_trimmed != e or a_trimmed != a:
+        if e_trimmed == a_trimmed:
+            reasons.add(end_spaces_reason(e, a))
+            return reasons
+    # Tabs and spaces, or other spacing.
+    let e_words = spaced(e_trimmed)
+    let a_words = spaced(a_trimmed)
+    if e_words == a_words:
+        if e_trimmed.contains("\t") != a_trimmed.contains("\t"):
+            if a_trimmed.contains("\t"):
+                reasons.add("the output has tabs where spaces were expected.")
+            else:
+                reasons.add("the output has spaces where tabs were expected.")
+        else:
+            reasons.add("only the spacing between words is different.")
+        return reasons
+    # Upper and lower case.
+    if e_words.lower() == a_words.lower():
+        reasons.add("only upper and lower case are different.")
+        return reasons
+    # Something else: say where, and how the line counts compare.
+    let e_lines = lines_of(e).length
+    let a_lines = lines_of(a).length
+    if e_lines != a_lines:
+        let lines = plural(e_lines, "line")
+        reasons.add("{e_lines} {lines} were expected, but the output has {a_lines}.")
+    let at = first_difference(e, a)
+    let line = at["line"]
+    let column = at["column"]
+    reasons.add("the first difference is on line {line}, at column {column}.")
+    return reasons
+
+fn plural(n, word):
+    if n == 1:
+        return word
+    return word + "s"
+
+# How many times `part` repeats at the very end of `text`.
+fn trailing(text, part):
+    var n = 0
+    var end = text.length
+    while end > 0 and text.slice(end - part.length, end) == part:
+        n += 1
+        end -= part.length
+    return n
+
+fn new_line_reason(expected_count, actual_count):
+    if actual_count == 0:
+        return "the output is missing the new line at the end."
+    if expected_count == 0:
+        return "the output has a new line at the end that wasn't expected."
+    let extra = actual_count - expected_count
+    if extra == 1:
+        return "the output has an extra new line at the end."
+    if extra > 1:
+        return "the output has {extra} extra new lines at the end."
+    let missing = expected_count - actual_count
+    if missing == 1:
+        return "the output is missing a new line at the end."
+    return "the output is missing {missing} new lines at the end."
+
+fn without_end_spaces(text):
+    var lines = []
+    for line in text.split("\n"):
+        var end = line.length
+        while end > 0 and (line[end - 1] == " " or line[end - 1] == "\t"):
+            end -= 1
+        lines.add(line.slice(0, end))
+    return join(lines) <with: "\n">
+
+fn end_spaces_reason(expected, actual):
+    let e = expected.split("\n")
+    let a = actual.split("\n")
+    for i in 0...e.length - 1:
+        if i < a.length and e[i] != a[i]:
+            let n = i + 1
+            if a[i].length > e[i].length:
+                return "line {n} of the output has spaces at the end that weren't expected."
+            return "line {n} of the output is missing spaces at the end."
+    return "some lines have different spaces at the end."
+
+# Each line with its runs of spaces and tabs made one space.
+fn spaced(text):
+    var lines = []
+    for line in text.split("\n"):
+        lines.add(join(line.words()) <with: " ">)
+    return join(lines) <with: "\n">

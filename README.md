@@ -72,7 +72,11 @@ print("{math.sqrt(2) <digits: 3>}, turn {turn <digits: 1>}")
     with ✓ and ✗, `table`, `box`, `rule`, `progress`, `args`. Colors show only
     in a terminal, and respect `NO_COLOR`.
   - `compare`: `check(name, expected, actual)` prints ✓, or ✗ with the lines
-    that differ; `diff` and `differences` for your own reports
+    that differ and why; `explain` gives the reasons in plain words (a
+    missing new line at the end, Windows line endings, spaces at the end,
+    tabs, case); `first_difference` gives the line, column and a ^ pointer;
+    `visible` shows tabs, `\r` and other invisible characters; `diff` and
+    `differences` for your own reports
 
   `rove settings files` (or any library's name) lists what it has.
   [examples/checker.rv](examples/checker.rv) builds a small program checker
@@ -170,11 +174,13 @@ with `expect` lines, run by `rove test`), and calling C (`use c` and
 `c fn`).
 
 Built-ins: `print`, `sort`, `average`, `sum`, `min`, `max`, `round`,
-`filter`, `map`, `take`, `join`, `text`, `number`, `input`, plus `.length`.
+`filter`, `map`, `take`, `join`, `text`, `number`, `character`, `input`,
+`stop`, plus `.length`.
 
 Text has `.upper()`, `.lower()`, `.contains()`, `.starts_with()`,
 `.ends_with()`, `.find()`, `.slice(from, to)`, `.replace(old, new)`,
-`.trim()`, `.split(separator)`, `.words()` and `.lines()`. Lists have
+`.trim()`, `.split(separator)`, `.words()`, `.lines()`, `.repeat(n)` and
+`.code()` (a character's number; `character(n)` goes the other way). Lists have
 `.add()`, `.contains()`, `.pop()`, `.remove()`, `.find()` and `.slice()`.
 `.find()` gives a position counted from 0, or `nothing`; `.slice()` takes
 positions counted from 0 (negative ones count from the end) and stops at

@@ -2214,6 +2214,20 @@ static RV rv_m_repeat(RV target, RV times, RvWhere w) {
     return rv_buf_done(&b);
 }
 
+/* A character's number (its Unicode code point): "A".code() is 65. */
+static RV rv_m_code(RV target, RvWhere w) {
+    RV_FIELD_CALL(target, "code", 0, rv_nothing());
+    if (target.kind != RV_TEXT) rv_no_method(target, "code", w);
+    const unsigned char *s = (const unsigned char *)target.as.t->data;
+    int64_t n = target.as.t->len;
+    if (rv_utf8_count((const char *)s, n) != 1)
+        rv_stop(w, "take one character first, like word[0].code()", ".code() needs exactly one character, but got %s.",
+                rv_brief(target));
+    int64_t code = n == 1 ? s[0] : n == 2 ? s[0] & 0x1F : n == 3 ? s[0] & 0x0F : s[0] & 0x07;
+    for (int64_t i = 1; i < n; i++) code = (code << 6) | (s[i] & 0x3F);
+    return rv_whole(code);
+}
+
 static RV rv_m_lines(RV target, RvWhere w) {
     RV_FIELD_CALL(target, "lines", 0, rv_nothing());
     if (target.kind != RV_TEXT) rv_no_method(target, "lines", w);
@@ -2755,6 +2769,21 @@ static RV rvb_map(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; re
 static RV rvb_take(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_take(argv[0], argv[1], 0, RV_NOWHERE); }
 static RV rvb_join(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_join(argv[0], rv_text(", "), RV_NOWHERE); }
 static RV rvb_text(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_to_text(argv[0]); }
+/* The character with this number: character(65) is "A". */
+static RV rv_character(RV code, RvWhere w) {
+    if (code.kind == RV_DECIMAL && code.as.d == floor(code.as.d)) code = rv_whole((int64_t)code.as.d);
+    if (code.kind != RV_WHOLE || code.as.i < 0 || code.as.i > 0x10FFFF || (code.as.i >= 0xD800 && code.as.i <= 0xDFFF))
+        rv_stop(w, NULL, "character needs a character's number, 0 to 1114111, but got %s.", rv_brief(code));
+    uint32_t c = (uint32_t)code.as.i;
+    char out[4];
+    int n;
+    if (c < 0x80) { out[0] = (char)c; n = 1; }
+    else if (c < 0x800) { out[0] = (char)(0xC0 | c >> 6); out[1] = (char)(0x80 | (c & 0x3F)); n = 2; }
+    else if (c < 0x10000) { out[0] = (char)(0xE0 | c >> 12); out[1] = (char)(0x80 | ((c >> 6) & 0x3F)); out[2] = (char)(0x80 | (c & 0x3F)); n = 3; }
+    else { out[0] = (char)(0xF0 | c >> 18); out[1] = (char)(0x80 | ((c >> 12) & 0x3F)); out[2] = (char)(0x80 | ((c >> 6) & 0x3F)); out[3] = (char)(0x80 | (c & 0x3F)); n = 4; }
+    return rv_text_n(out, n);
+}
+static RV rvb_character(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_character(argv[0], RV_NOWHERE); }
 static RV rvb_number(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_to_number(argv[0], RV_NOWHERE); }
 /* stop("message"): a program or library stopping on purpose. */
 static RV rv_stop_with(RV message, RvWhere w) {
