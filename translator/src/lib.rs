@@ -29,7 +29,7 @@ mod expressions;
 mod functions;
 mod js;
 
-pub use js::{js_string, translate_all_js, Problem as JsProblem};
+pub use js::{js_string, translate_all_js, translate_all_js_mapped, Problem as JsProblem};
 
 use std::collections::HashMap;
 

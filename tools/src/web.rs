@@ -7,6 +7,7 @@
 //! app-web/
 //!   index.html      the page (or your own app.html, if there's one)
 //!   app.js          the program
+//!   app.js.map      its source map, leading browser tools back to the .rv lines
 //!   rove-web.js     runs it, and draws what the page package describes
 //! ```
 //!
@@ -210,11 +211,16 @@ fn build_into(file: &Path, folder: &Path, live: bool, wasm: bool) -> Result<Stri
     if wasm {
         let c_code = compile::to_c(&source)?;
         make_folder(folder)?;
+        // A source map left from a JavaScript build would be for an old file.
+        let _ = fs::remove_file(folder.join(format!("{stem}.js.map")));
         compile_wasm(&c_code, &partial)?;
     } else {
-        let js = compile::to_js(&source)?;
+        // The source map leads a browser's developer tools from a line of
+        // the JavaScript back to the .rv line it came from.
+        let (js, map) = compile::to_js_mapped(&source, &program)?;
         make_folder(folder)?;
-        fs::write(&partial, js)
+        fs::write(&partial, format!("{js}//# sourceMappingURL={program}.map\n"))
+            .and_then(|_| fs::write(folder.join(format!("{program}.map")), map))
             .map_err(|e| Failure::Other(format!("Error: couldn't write into {}: {e}", folder.display())))?;
     }
     fs::rename(&partial, folder.join(&program))
@@ -371,7 +377,7 @@ fn content_type(path: &Path) -> &'static str {
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "wasm" => "application/wasm",
         "css" => "text/css; charset=utf-8",
-        "json" => "application/json",
+        "json" | "map" => "application/json",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",

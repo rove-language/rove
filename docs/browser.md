@@ -151,7 +151,10 @@ does).
 ## 5. Putting it online
 
 `rove build app.rv --web` makes `app-web/`, holding `index.html`,
-`app.js` and `rove-web.js`. Any static host serves it as it is: GitHub
+`app.js`, `app.js.map` and `rove-web.js`. The `.map` file is a source
+map, so a browser's developer tools show the .rv file and its lines in a
+stack and can stop on a line of Rove; the page works without it. Any
+static host serves it as it is: GitHub
 Pages, Netlify, a harbor app, or any web server. For your own page around
 the program, put `app.html` next to `app.rv`, with a `<div id="app">`
 where it goes.
@@ -164,6 +167,12 @@ same messages) followed by the program, translated by the translator's
 `js.rs` the way `lib.rs` translates it into C. `rove run --js app.rv`
 runs that JavaScript with node, and `rove test --js` runs every test
 that way, which is how the two are kept the same.
+
+For the source map, js.rs puts a note of the .rv file, line and column
+before the code of each statement and function. The notes are taken out
+before the JavaScript is given back, so the code is the same as without
+them, and where they were becomes the map (`translate_all_js_mapped`).
+Only `rove build --web` and `rove web` write the map.
 
 `library/web/rove-web.js` loads the program and answers its requests,
 including the ones the page and wire packages make. Rove and the page

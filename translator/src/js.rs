@@ -40,6 +40,14 @@ pub struct Problem {
 /// Translate a program and its libraries into one JavaScript file. Under
 /// node it runs straight away; in a page, rove-web.js starts it.
 pub fn translate_all_js(units: &[Unit]) -> Result<String, Problem> {
+    Ok(translate_all_js_mapped(units, "")?.0)
+}
+
+/// The same, with a source map (version 3) that leads each line of the
+/// program back to the .rv line it came from, so a browser's developer
+/// tools show Rove lines in an error's stack and can stop on them.
+/// `file` is the JavaScript file's name, written into the map.
+pub fn translate_all_js_mapped(units: &[Unit], file: &str) -> Result<(String, String), Problem> {
     let mut tags: Vec<String> = Vec::new();
     for u in units {
         let tag = if u.module.is_empty() {
@@ -92,7 +100,9 @@ pub fn translate_all_js(units: &[Unit]) -> Result<String, Problem> {
         }
         parts.push(gen.finish(top));
     }
-    Ok(assemble(units, &tags, parts))
+    let marked = assemble(units, &tags, parts);
+    let sources: Vec<(&str, &str)> = units.iter().map(|u| (u.filename.as_str(), u.source)).collect();
+    Ok(source_map(&marked, &sources, file))
 }
 
 struct Part {
@@ -251,6 +261,12 @@ impl<'a> Gen<'a> {
         var
     }
 
+    /// Note where the lines that follow came from, for the source map.
+    /// The note is taken out again before the JavaScript is given back.
+    fn mark(&self, span: Span, out: &mut Code) {
+        out.line(format!("{MARK_START}{},{},{}{MARK_END}", self.file_id, span.line, span.col));
+    }
+
     // ---- Blocks ----
 
     fn top_block(&mut self, statements: &[Stmt]) -> String {
@@ -391,6 +407,7 @@ impl<'a> Gen<'a> {
     }
 
     fn statement_with(&mut self, stmt: &Stmt, out: &mut Code, early: &HashMap<DeclId, String>) {
+        self.mark(stmt.span, out);
         match &stmt.kind {
             StmtKind::Let { name, value, can_change } => {
                 let shared = !certainly_new(value);
@@ -721,6 +738,7 @@ impl<'a> Gen<'a> {
         body.line("return null;");
         self.scopes.pop();
         let context = self.contexts.pop().unwrap();
+        self.mark(function.name.span, out);
         out.line(format!("// fn {}", function.name.text));
         out.open(format!("function {code}(argv, settings) {{"));
         out.line(enter);
@@ -1294,10 +1312,11 @@ impl<'a> Gen<'a> {
             self.wheres.iter().map(|(line, col, len)| format!("[{}, {line}, {col}, {len}]", self.file_id)).collect();
         let mut declarations = format!("const W_{tag} = [{}];\n", wheres.join(", "));
         for line in self.types.iter().chain(&self.type_kinds).chain(&self.declarations) {
+            declarations.push_str(&unmapped());
             declarations.push_str(line);
             declarations.push('\n');
         }
-        let start = format!("function start_{tag}() {{\n{top}}}\n");
+        let start = format!("{}function start_{tag}() {{\n{top}{}}}\n", unmapped(), unmapped());
         Part { declarations, start }
     }
 }
@@ -1320,6 +1339,7 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
         out.push_str(&part.start);
         out.push('\n');
     }
+    out.push_str(&unmapped());
     out.push_str("function rove_main() {\n");
     for tag in tags {
         out.push_str(&format!("    start_{tag}();\n"));
@@ -1336,6 +1356,113 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
          };\n",
     );
     out.push_str("})();\n");
+    out
+}
+
+// A note of where code came from looks like "\u{1}file,line,col\u{2}". No
+// JavaScript the translator writes holds those two characters (js_string
+// writes them as \x01 and \x02), so the notes can't be mistaken.
+const MARK_START: char = '\u{1}';
+const MARK_END: char = '\u{2}';
+
+/// A note that the lines after it come from no line of Rove (the runtime,
+/// and the code that holds the program's parts together).
+fn unmapped() -> String {
+    format!("{MARK_START}-{MARK_END}\n")
+}
+
+/// Take the notes out of the marked JavaScript, and make the source map
+/// from where they were. A line holding only notes is dropped; a note
+/// counts from its own line if code follows it there, else from the next.
+fn source_map(marked: &str, files: &[(&str, &str)], file: &str) -> (String, String) {
+    let mut js = String::with_capacity(marked.len());
+    let mut mappings = String::new();
+    let mut at: Option<(usize, usize, usize)> = None;
+    let mut last = (0i64, 0i64, 0i64);
+    let mut first_line = true;
+    let mut any = false;
+    for line in marked.split_inclusive('\n') {
+        let mut text = String::with_capacity(line.len());
+        let mut rest = line;
+        let mut had_mark = false;
+        while let Some(start) = rest.find(MARK_START) {
+            let Some(len) = rest[start..].find(MARK_END) else { break };
+            text.push_str(&rest[..start]);
+            let note: Vec<usize> = rest[start + 1..start + len].split(',').filter_map(|n| n.parse().ok()).collect();
+            at = match note[..] {
+                [f, l, c] => Some((f, l, c)),
+                _ => None,
+            };
+            had_mark = true;
+            rest = &rest[start + len + 1..];
+        }
+        text.push_str(rest);
+        if had_mark && text.trim().is_empty() {
+            continue;
+        }
+        if !first_line {
+            mappings.push(';');
+        }
+        first_line = false;
+        if let Some((f, l, c)) = at {
+            let column = text.len() - text.trim_start().len();
+            let now = (f as i64, l.saturating_sub(1) as i64, c.saturating_sub(1) as i64);
+            for n in [column as i64, now.0 - last.0, now.1 - last.1, now.2 - last.2] {
+                vlq(n, &mut mappings);
+            }
+            last = now;
+            any = true;
+        } else if any {
+            // Says outright that this line has no Rove line, or tools
+            // would lead it to the last one that had.
+            vlq(0, &mut mappings);
+        }
+        js.push_str(&text);
+    }
+    let sources: Vec<String> = files.iter().map(|(name, _)| json_string(name)).collect();
+    let contents: Vec<String> = files.iter().map(|(_, text)| json_string(text)).collect();
+    let map = format!(
+        "{{\"version\":3,\"file\":{},\"sources\":[{}],\"sourcesContent\":[{}],\"names\":[],\"mappings\":\"{mappings}\"}}\n",
+        json_string(file),
+        sources.join(","),
+        contents.join(",")
+    );
+    (js, map)
+}
+
+/// A number as source-map base 64 VLQ.
+fn vlq(n: i64, out: &mut String) {
+    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut v = if n < 0 { ((-n) << 1) | 1 } else { n << 1 } as u64;
+    loop {
+        let mut digit = (v & 31) as usize;
+        v >>= 5;
+        if v > 0 {
+            digit |= 32;
+        }
+        out.push(DIGITS[digit] as char);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+/// A JSON string holding exactly this text.
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
     out
 }
 
@@ -1436,5 +1563,36 @@ fn default_or<'s>(chosen: Option<&'s Chosen>, spec: &'s SettingSpec) -> &'s str 
     match chosen.map(|c| &c.value) {
         Some(Value::Default(Some(default))) => default,
         _ => spec.default.unwrap_or(""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vlq_numbers() {
+        let mut out = String::new();
+        for n in [0, 1, -1, 15, 16, -16, 1000] {
+            vlq(n, &mut out);
+            out.push(',');
+        }
+        assert_eq!(out, "A,C,D,e,gB,hB,w+B,");
+    }
+
+    #[test]
+    fn notes_come_out_and_lead_back() {
+        let marked = format!(
+            "runtime();\n{}  {MARK_START}0,3,5{MARK_END}\n  a();\n  b();\n{}c();\n",
+            unmapped(),
+            unmapped()
+        );
+        let (js, map) = source_map(&marked, &[("app.rv", "x\ny\nz\n")], "app.js");
+        assert_eq!(js, "runtime();\n  a();\n  b();\nc();\n");
+        // Line 1 nothing; lines 2 and 3 from app.rv line 3 column 5; line 4
+        // said outright to have none.
+        assert!(map.contains("\"mappings\":\";EAEI;EAAA;A\""), "{map}");
+        assert!(map.contains("\"sources\":[\"app.rv\"]"));
+        assert!(map.contains("\"sourcesContent\":[\"x\\ny\\nz\\n\"]"));
     }
 }

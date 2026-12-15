@@ -97,6 +97,12 @@ pub fn to_c(source: &Source) -> Result<String, Failure> {
 /// Read, check, resolve settings and translate to JavaScript: the program
 /// and every library it uses, as one file that runs under node or in a page.
 pub fn to_js(source: &Source) -> Result<String, Failure> {
+    Ok(to_js_mapped(source, "")?.0)
+}
+
+/// The same, with its source map (see the translator's js.rs): the map
+/// names the JavaScript file as `file`.
+pub fn to_js_mapped(source: &Source, file: &str) -> Result<(String, String), Failure> {
     let main =
         Source { path: source.path.clone(), filename: source.filename.clone(), text: source.text.clone() };
     let loaded = crate::load::load_all(main)?;
@@ -112,7 +118,7 @@ pub fn to_js(source: &Source) -> Result<String, Failure> {
             uses: l.uses.clone(),
         })
         .collect();
-    rove_translator::translate_all_js(&units).map_err(|p| {
+    rove_translator::translate_all_js_mapped(&units, file).map_err(|p| {
         let file = &loaded[p.file].source;
         let error = rove_reader::RoveError::new(p.message, p.span).with_fix(p.fix);
         Failure::Rove(error.report(&file.filename, &file.text))

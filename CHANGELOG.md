@@ -7,6 +7,10 @@ change the language.
 ## [Unreleased]
 
 ### Added
+- `rove build --web` and `rove web` now write a source map next to the
+  program (`app.js.map`), so a browser's developer tools show the .rv
+  file and its line in an error's stack, and can stop on a line of
+  Rove. The JavaScript itself is unchanged.
 - `using` works on a library's functions: `using time.date <zone: "UTC">`
   (after `use time`), or a function from your own file, like
   `using shapes.label <style: long>`. It used to be refused with "using
