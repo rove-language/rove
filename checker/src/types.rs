@@ -16,6 +16,7 @@ pub enum Ty {
     Bool,
     Nothing,
     List,
+    Dict,
     Function,
     /// A value made from a `type` in this file: where the type's name is
     /// written, and the name.
@@ -50,6 +51,7 @@ impl fmt::Display for Ty {
             Ty::Bool => "a true/false value",
             Ty::Nothing => "nothing",
             Ty::List => "a list",
+            Ty::Dict => "a dictionary",
             Ty::Function => "a function",
             Ty::Record(..) => unreachable!(),
         })

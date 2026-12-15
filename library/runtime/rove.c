@@ -57,6 +57,7 @@ typedef enum {
     RV_DECIMAL,
     RV_TEXT,
     RV_LIST,
+    RV_DICT,
     RV_FUNC,
     RV_RECORD,
     RV_POINTER, /* something a C function gave back, kept for passing to C again */
@@ -64,6 +65,7 @@ typedef enum {
 
 typedef struct RvText RvText;
 typedef struct RvList RvList;
+typedef struct RvDict RvDict;
 typedef struct RvFunc RvFunc;
 typedef struct RvRecord RvRecord;
 typedef struct RvType RvType;
@@ -76,6 +78,7 @@ typedef struct {
         double d;
         RvText *t;
         RvList *l;
+        RvDict *dict;
         RvFunc *f;
         RvRecord *r;
         void *p;
@@ -93,8 +96,18 @@ struct RvList {
     bool locked; /* made with let: its items can't change */
 };
 
+/* A dictionary: keys and their values, kept in the order they were added.
+ * `slots` finds a key quickly: each slot holds a position in keys/values
+ * plus one, or 0 for an empty slot. */
+struct RvDict {
+    int64_t len, cap;
+    RV *keys, *values;
+    int64_t *slots, nslots; /* nslots is a power of two, at least 2 * cap */
+    bool locked;            /* made with let: it can't change */
+};
+
 /* What kind of value a field holds, from `score: number`. */
-typedef enum { RVK_ANY, RVK_NUMBER, RVK_TEXT, RVK_BOOL, RVK_LIST, RVK_FUNCTION, RVK_TYPE } RvFieldKindTag;
+typedef enum { RVK_ANY, RVK_NUMBER, RVK_TEXT, RVK_BOOL, RVK_LIST, RVK_DICT, RVK_FUNCTION, RVK_TYPE } RvFieldKindTag;
 typedef struct {
     RvFieldKindTag tag;
     const RvType *type; /* for RVK_TYPE */
@@ -813,6 +826,7 @@ static const char *rv_type_name(RV v) {
     case RV_DECIMAL: return "a number";
     case RV_TEXT: return "text";
     case RV_LIST: return "a list";
+    case RV_DICT: return "a dictionary";
     case RV_NOTHING: return "nothing";
     case RV_FUNC: return "a function";
     case RV_RECORD: return v.as.r->type->described;
@@ -1077,6 +1091,141 @@ static RV rv_list_of(int64_t n, const RV *items) {
 
 static inline RV rv_list_at(RV list, int64_t i) { return list.as.l->items[i]; }
 
+/* --------------------------------------------------------- dictionaries */
+
+#define RV_LOCKED_FIX "if it needs to change, make it with var instead of let."
+
+static bool rv_equal(RV a, RV b);
+static inline RV rv_dict_value(RvDict *d) { RV v; v.kind = RV_DICT; v.as.dict = d; return v; }
+
+/* Keys are values that can't change, so a key always finds its way back. */
+static void rv_check_key(RV key, RvWhere w) {
+    if (key.kind == RV_TEXT || rv_is_number(key) || key.kind == RV_BOOL || key.kind == RV_NOTHING) return;
+    rv_stop(w, "use text or a number as the key.", "a dictionary's key can't be %s.", rv_type_name(key));
+}
+
+/* Equal keys hash the same, so 1 and 1.0 are one key, as 1 == 1.0. */
+static uint64_t rv_key_hash(RV key) {
+    uint64_t h = 1469598103934665603ULL; /* FNV-1a */
+    if (key.kind == RV_TEXT) {
+        for (int64_t i = 0; i < key.as.t->len; i++) h = (h ^ (unsigned char)key.as.t->data[i]) * 1099511628211ULL;
+        return h;
+    }
+    uint64_t bits = 0;
+    if (key.kind == RV_DECIMAL && key.as.d == floor(key.as.d) && fabs(key.as.d) < 9.2e18) key = rv_whole((int64_t)key.as.d);
+    if (key.kind == RV_WHOLE) bits = (uint64_t)key.as.i;
+    else if (key.kind == RV_DECIMAL) memcpy(&bits, &key.as.d, sizeof bits);
+    else if (key.kind == RV_BOOL) bits = key.as.b ? 2 : 1;
+    return (bits ^ (bits >> 31)) * 0x9E3779B97F4A7C15ULL;
+}
+
+static RvDict *rv_dict_new(int64_t cap) {
+    RvDict *d = rv_alloc(sizeof(RvDict));
+    d->len = 0;
+    d->cap = cap < 4 ? 4 : cap;
+    d->keys = rv_alloc(sizeof(RV) * (size_t)d->cap);
+    d->values = rv_alloc(sizeof(RV) * (size_t)d->cap);
+    d->nslots = 8;
+    while (d->nslots < d->cap * 2) d->nslots *= 2;
+    d->slots = rv_alloc_atomic(sizeof(int64_t) * (size_t)d->nslots);
+    memset(d->slots, 0, sizeof(int64_t) * (size_t)d->nslots);
+    return d;
+}
+
+/* The slot for this key: the one holding it, or the empty one where it would go. */
+static int64_t rv_dict_slot(const RvDict *d, RV key) {
+    int64_t mask = d->nslots - 1, h = (int64_t)(rv_key_hash(key) & (uint64_t)mask);
+    while (d->slots[h] && !rv_equal(d->keys[d->slots[h] - 1], key)) h = (h + 1) & mask;
+    return h;
+}
+
+/* Fill the slots again from the keys, after the dictionary grows or loses a key. */
+static void rv_dict_reslot(RvDict *d) {
+    memset(d->slots, 0, sizeof(int64_t) * (size_t)d->nslots);
+    for (int64_t i = 0; i < d->len; i++) d->slots[rv_dict_slot(d, d->keys[i])] = i + 1;
+}
+
+/* Where this key is in keys/values, or -1. */
+static int64_t rv_dict_find(const RvDict *d, RV key) {
+    int64_t at = d->slots[rv_dict_slot(d, key)];
+    return at - 1;
+}
+
+static void rv_dict_put(RvDict *d, RV key, RV value) {
+    int64_t slot = rv_dict_slot(d, key);
+    if (d->slots[slot]) {
+        d->values[d->slots[slot] - 1] = value;
+        return;
+    }
+    if (d->len == d->cap) {
+        RV *old_keys = d->keys, *old_values = d->values;
+        int64_t *old_slots = d->slots;
+        d->cap *= 2;
+        d->keys = rv_realloc(old_keys, sizeof(RV) * (size_t)d->cap);
+        d->values = rv_realloc(old_values, sizeof(RV) * (size_t)d->cap);
+        d->nslots *= 2;
+        d->slots = rv_alloc_atomic(sizeof(int64_t) * (size_t)d->nslots);
+        rv_free(old_keys); /* only the dictionary points at these */
+        rv_free(old_values);
+        rv_free(old_slots);
+        rv_dict_reslot(d);
+        slot = rv_dict_slot(d, key);
+    }
+    d->keys[d->len] = key;
+    d->values[d->len] = value;
+    d->slots[slot] = ++d->len;
+}
+
+/* `{"a": 1, "b": 2}`: keys and values side by side. A key written twice
+ * keeps the last value, as it would if each were set in turn. */
+static RV rv_dict_of(int64_t n, const RV *pairs, RvWhere w) {
+    RvDict *d = rv_dict_new(n);
+    for (int64_t i = 0; i < n; i++) {
+        rv_check_key(pairs[2 * i], w);
+        rv_dict_put(d, pairs[2 * i], pairs[2 * i + 1]);
+    }
+    return rv_dict_value(d);
+}
+
+static RvDict *rv_changeable_dict(RV target, RvWhere w) {
+    if (target.as.dict->locked) rv_stop(w, RV_LOCKED_FIX, "this dictionary was made with let, so it can't change.");
+    return target.as.dict;
+}
+
+/* A missing key stops the program, saying which keys there are. */
+static void rv_no_key(const RvDict *d, RV key, RvWhere w) {
+    if (d->len == 0) rv_stop(w, "use .get(key, default) when a key might be missing.",
+                             "there's no key %s, because the dictionary is empty.", rv_brief(key));
+    RvBuf b;
+    rv_buf_init(&b);
+    rv_buf_cstr(&b, "use .get(key, default) when a key might be missing. The keys are: ");
+    for (int64_t i = 0; i < d->len && i < 8; i++) {
+        if (i) rv_buf_cstr(&b, ", ");
+        rv_buf_cstr(&b, rv_brief(d->keys[i]));
+    }
+    if (d->len > 8) rv_buf_cstr(&b, ", ...");
+    rv_stop(w, rv_buf_done(&b).as.t->data, "there's no key %s in this dictionary.", rv_brief(key));
+}
+
+static RV rv_dict_get(RV dict, RV key, RvWhere w) {
+    rv_check_key(key, w);
+    int64_t at = rv_dict_find(dict.as.dict, key);
+    if (at < 0) rv_no_key(dict.as.dict, key, w);
+    return dict.as.dict->values[at];
+}
+
+static RV rv_dict_remove(RV dict, RV key, RvWhere w) {
+    RvDict *d = rv_changeable_dict(dict, w);
+    rv_check_key(key, w);
+    int64_t at = rv_dict_find(d, key);
+    if (at < 0) rv_no_key(d, key, w);
+    memmove(d->keys + at, d->keys + at + 1, (size_t)(d->len - at - 1) * sizeof(RV));
+    memmove(d->values + at, d->values + at + 1, (size_t)(d->len - at - 1) * sizeof(RV));
+    d->len--;
+    rv_dict_reslot(d);
+    return rv_nothing();
+}
+
 /* ---------------------------------------------------------------- showing */
 
 static void rv_show_into(RvBuf *b, RV v, bool inside) {
@@ -1112,6 +1261,31 @@ static void rv_show_into(RvBuf *b, RV v, bool inside) {
         }
         rv_buf_cstr(b, "]");
         depth--;
+        break;
+    }
+    case RV_DICT: {
+        /* Like a list, a dictionary that holds itself is shown as {...}. */
+        static RvDict **showing_d = NULL;
+        static size_t depth_d = 0, cap_d = 0;
+        for (size_t i = 0; i < depth_d; i++)
+            if (showing_d[i] == v.as.dict) {
+                rv_buf_cstr(b, "{...}");
+                return;
+            }
+        if (depth_d == cap_d) {
+            cap_d = cap_d ? cap_d * 2 : 16;
+            showing_d = rv_malloc_realloc(showing_d, cap_d * sizeof *showing_d);
+        }
+        showing_d[depth_d++] = v.as.dict;
+        rv_buf_cstr(b, "{");
+        for (int64_t i = 0; i < v.as.dict->len; i++) {
+            if (i) rv_buf_cstr(b, ", ");
+            rv_show_into(b, v.as.dict->keys[i], true);
+            rv_buf_cstr(b, ": ");
+            rv_show_into(b, v.as.dict->values[i], true);
+        }
+        rv_buf_cstr(b, "}");
+        depth_d--;
         break;
     }
     case RV_RECORD: {
@@ -1247,6 +1421,7 @@ static inline bool rv_truthy(RV v) {
     case RV_DECIMAL: return v.as.d != 0;
     case RV_TEXT: return v.as.t->len != 0;
     case RV_LIST: return v.as.l->len != 0;
+    case RV_DICT: return v.as.dict->len != 0;
     case RV_FUNC:
     case RV_RECORD: return true;
     case RV_POINTER: return v.as.p != NULL;
@@ -1370,6 +1545,13 @@ static bool rv_equal(RV a, RV b) {
         for (int64_t i = 0; i < a.as.l->len; i++)
             if (!rv_equal(a.as.l->items[i], b.as.l->items[i])) return false;
         return true;
+    case RV_DICT:
+        if (a.as.dict->len != b.as.dict->len) return false;
+        for (int64_t i = 0; i < a.as.dict->len; i++) {
+            int64_t at = rv_dict_find(b.as.dict, a.as.dict->keys[i]);
+            if (at < 0 || !rv_equal(a.as.dict->values[i], b.as.dict->values[at])) return false;
+        }
+        return true;
     case RV_FUNC: return a.as.f == b.as.f;
     case RV_POINTER: return a.as.p == b.as.p;
     case RV_RECORD:
@@ -1483,17 +1665,19 @@ static RV rv_text_chars(RV t) {
 }
 
 /* What `for x in items` walks through: a copy of a list, so changing the
- * list inside the loop doesn't trip it up, or the letters of some text. */
+ * list inside the loop doesn't trip it up, the letters of some text, or a
+ * dictionary's keys. */
 static RvList *rv_iterate(RV items, RvWhere w) {
     if (items.kind == RV_LIST) return rv_list_of(items.as.l->len, items.as.l->items).as.l;
     if (items.kind == RV_TEXT) return rv_text_chars(items).as.l;
-    rv_stop(w, NULL, "for can only walk through a list, a range or text, not %s.", rv_type_name(items));
+    if (items.kind == RV_DICT) return rv_list_of(items.as.dict->len, items.as.dict->keys).as.l;
+    rv_stop(w, NULL, "for can only walk through a list, a range, text or a dictionary, not %s.", rv_type_name(items));
     return NULL;
 }
 
 static int64_t rv_position(RV items, RV index, RvWhere w, int64_t length) {
     if (items.kind != RV_LIST && items.kind != RV_TEXT)
-        rv_stop(w, NULL, "only lists and text have positions [ ], but this is %s.", rv_type_name(items));
+        rv_stop(w, NULL, "only lists, text and dictionaries can be looked into with [ ], but this is %s.", rv_type_name(items));
     int64_t i = 0;
     if (index.kind == RV_WHOLE) i = index.as.i;
     else if (index.kind == RV_DECIMAL && index.as.d == floor(index.as.d) && fabs(index.as.d) < 9.2e18) i = (int64_t)index.as.d;
@@ -1522,17 +1706,21 @@ static RV rv_index(RV items, RV index, RvWhere w) {
         int64_t start = rv_utf8_offset(s, n, i), end = rv_utf8_offset(s, n, i + 1);
         return rv_text_n(s + start, end - start);
     }
+    if (items.kind == RV_DICT) return rv_dict_get(items, index, w);
     rv_position(items, index, w, 0);
     return rv_nothing();
 }
-
-#define RV_LOCKED_FIX "if it needs to change, make it with var instead of let."
 
 /* `let` locks a list, and every list inside it, so its items stay the same. */
 static RV rv_lock(RV v) {
     if (v.kind == RV_RECORD && !v.as.r->locked) {
         v.as.r->locked = true;
         for (int i = 0; i < v.as.r->type->nfields; i++) rv_lock(v.as.r->fields[i]);
+        return v;
+    }
+    if (v.kind == RV_DICT && !v.as.dict->locked) {
+        v.as.dict->locked = true;
+        for (int64_t i = 0; i < v.as.dict->len; i++) rv_lock(v.as.dict->values[i]);
         return v;
     }
     if (v.kind != RV_LIST || v.as.l->locked) return v;
@@ -1546,11 +1734,20 @@ static RV rv_lock(RV v) {
  * Lists inside are copied too, once each, even when a list holds itself. */
 typedef struct { void **from, **to; size_t cap, used; } RvCopies;
 
-static bool rv_is_locked(RV v) { return v.kind == RV_LIST ? v.as.l->locked : v.as.r->locked; }
+/* Lists, dictionaries and records are the values that can change. */
+static bool rv_can_change(RV v) { return v.kind == RV_LIST || v.kind == RV_DICT || v.kind == RV_RECORD; }
+
+static bool rv_is_locked(RV v) {
+    return v.kind == RV_LIST ? v.as.l->locked : v.kind == RV_DICT ? v.as.dict->locked : v.as.r->locked;
+}
+
+static void *rv_object(RV v) {
+    return v.kind == RV_LIST ? (void *)v.as.l : v.kind == RV_DICT ? (void *)v.as.dict : (void *)v.as.r;
+}
 
 static RV rv_copy_with(RV v, RvCopies *seen, bool lock) {
-    if ((v.kind != RV_LIST && v.kind != RV_RECORD) || rv_is_locked(v) == lock) return v;
-    void *old = v.kind == RV_LIST ? (void *)v.as.l : (void *)v.as.r;
+    if (!rv_can_change(v) || rv_is_locked(v) == lock) return v;
+    void *old = rv_object(v);
     if (seen->used * 2 >= seen->cap) {
         RvCopies bigger = {rv_alloc(sizeof(void *) * seen->cap * 2), rv_alloc(sizeof(void *) * seen->cap * 2),
                            seen->cap * 2, 0};
@@ -1568,6 +1765,7 @@ static RV rv_copy_with(RV v, RvCopies *seen, bool lock) {
     while (seen->from[h]) {
         if (seen->from[h] == old) {
             if (v.kind == RV_LIST) v.as.l = seen->to[h];
+            else if (v.kind == RV_DICT) v.as.dict = seen->to[h];
             else v.as.r = seen->to[h];
             return v;
         }
@@ -1581,6 +1779,12 @@ static RV rv_copy_with(RV v, RvCopies *seen, bool lock) {
         copy->locked = lock;
         for (int64_t i = 0; i < from->len; i++) rv_list_push(copy, rv_copy_with(from->items[i], seen, lock));
         v.as.l = copy;
+    } else if (v.kind == RV_DICT) {
+        RvDict *from = old, *copy = rv_dict_new(from->len);
+        seen->to[h] = copy;
+        for (int64_t i = 0; i < from->len; i++) rv_dict_put(copy, from->keys[i], rv_copy_with(from->values[i], seen, lock));
+        copy->locked = lock;
+        v.as.dict = copy;
     } else {
         RvRecord *from = old;
         int n = from->type->nfields;
@@ -1595,14 +1799,14 @@ static RV rv_copy_with(RV v, RvCopies *seen, bool lock) {
 }
 
 static RV rv_snapshot(RV v) {
-    if ((v.kind != RV_LIST && v.kind != RV_RECORD) || rv_is_locked(v)) return v;
+    if (!rv_can_change(v) || rv_is_locked(v)) return v;
     RvCopies seen = {rv_alloc(sizeof(void *) * 16), rv_alloc(sizeof(void *) * 16), 16, 0};
     return rv_copy_with(v, &seen, true);
 }
 
 /* `var ys = xs` of a let list takes a copy that can change. */
 static RV rv_unlocked(RV v) {
-    if ((v.kind != RV_LIST && v.kind != RV_RECORD) || !rv_is_locked(v)) return v;
+    if (!rv_can_change(v) || !rv_is_locked(v)) return v;
     RvCopies seen = {rv_alloc(sizeof(void *) * 16), rv_alloc(sizeof(void *) * 16), 16, 0};
     return rv_copy_with(v, &seen, false);
 }
@@ -1615,6 +1819,7 @@ static const char *rv_kind_word(RvFieldKind k) {
     case RVK_TEXT: return "text";
     case RVK_BOOL: return "a true/false value";
     case RVK_LIST: return "a list";
+    case RVK_DICT: return "a dictionary";
     case RVK_FUNCTION: return "a function";
     case RVK_TYPE: return k.type->described;
     default: return "a value";
@@ -1627,6 +1832,7 @@ static bool rv_fits_kind(RV v, RvFieldKind k) {
     case RVK_TEXT: return v.kind == RV_TEXT;
     case RVK_BOOL: return v.kind == RV_BOOL;
     case RVK_LIST: return v.kind == RV_LIST;
+    case RVK_DICT: return v.kind == RV_DICT;
     case RVK_FUNCTION: return v.kind == RV_FUNC;
     case RVK_TYPE: return v.kind == RV_NOTHING || (v.kind == RV_RECORD && v.as.r->type == k.type);
     default: return true;
@@ -1704,6 +1910,11 @@ static void rv_no_match(RV v, RvWhere w) {
 static void rv_set_index(RV items, RV index, RV value, RvWhere w) {
     if (items.kind == RV_TEXT)
         rv_stop(w, "build new text instead, with + or {}", "text can't be changed one letter at a time.");
+    if (items.kind == RV_DICT) {
+        rv_check_key(index, w);
+        rv_dict_put(rv_changeable_dict(items, w), index, value);
+        return;
+    }
     if (items.kind != RV_LIST) rv_position(items, index, w, 0);
     if (items.as.l->locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so its items can't change.");
     items.as.l->items[rv_position(items, index, w, items.as.l->len)] = value;
@@ -1714,6 +1925,7 @@ static RV rv_get_field(RV v, const char *name, RvWhere w);
 static RV rv_length(RV v, RvWhere w) {
     if (v.kind == RV_RECORD) return rv_get_field(v, "length", w);
     if (v.kind == RV_LIST) return rv_whole(v.as.l->len);
+    if (v.kind == RV_DICT) return rv_whole(v.as.dict->len);
     if (v.kind == RV_TEXT) return rv_whole(rv_utf8_count(v.as.t->data, v.as.t->len));
     rv_stop(w, NULL, "%s doesn't have anything called \".length\".", rv_type_name(v));
     return rv_nothing();
@@ -1745,6 +1957,10 @@ static RV rv_m_contains(RV target, RV value, RvWhere w) {
         for (int64_t i = 0; i < target.as.l->len; i++)
             if (rv_equal(target.as.l->items[i], value)) return rv_bool(true);
         return rv_bool(false);
+    }
+    if (target.kind == RV_DICT) {
+        rv_check_key(value, w);
+        return rv_bool(rv_dict_find(target.as.dict, value) >= 0);
     }
     if (target.kind == RV_TEXT) {
         if (value.kind != RV_TEXT) rv_stop(w, NULL, "text can only contain other text.");
@@ -1792,6 +2008,7 @@ static RV rv_m_pop(RV target, RvWhere w) {
 
 static RV rv_m_remove(RV target, RV value, RvWhere w) {
     RV_FIELD_CALL(target, "remove", 1, value);
+    if (target.kind == RV_DICT) return rv_dict_remove(target, value, w);
     RvList *l = rv_changeable_list(target, "remove", w);
     for (int64_t i = 0; i < l->len; i++) {
         if (rv_equal(l->items[i], value)) {
@@ -1802,6 +2019,41 @@ static RV rv_m_remove(RV target, RV value, RvWhere w) {
     }
     rv_stop(w, "check with .contains() first.", "this list doesn't have %s in it, so it can't be removed.", rv_brief(value));
     return rv_nothing();
+}
+
+static RvDict *rv_dict_target(RV target, const char *name, RvWhere w) {
+    if (target.kind != RV_DICT) rv_no_method(target, name, w);
+    return target.as.dict;
+}
+
+/* The value for a key, or `otherwise` when the key isn't there. */
+static RV rv_m_get(RV target, RV key, RV otherwise, RvWhere w) {
+    RV_FIELD_CALL(target, "get", 2, key, otherwise);
+    RvDict *d = rv_dict_target(target, "get", w);
+    rv_check_key(key, w);
+    int64_t at = rv_dict_find(d, key);
+    return at < 0 ? otherwise : d->values[at];
+}
+
+static RV rv_m_keys(RV target, RvWhere w) {
+    RV_FIELD_CALL(target, "keys", 0, rv_nothing());
+    RvDict *d = rv_dict_target(target, "keys", w);
+    return rv_list_of(d->len, d->keys);
+}
+
+static RV rv_m_values(RV target, RvWhere w) {
+    RV_FIELD_CALL(target, "values", 0, rv_nothing());
+    RvDict *d = rv_dict_target(target, "values", w);
+    return rv_list_of(d->len, d->values);
+}
+
+/* Each key with its value, as [key, value], so they can be sorted or matched. */
+static RV rv_m_items(RV target, RvWhere w) {
+    RV_FIELD_CALL(target, "items", 0, rv_nothing());
+    RvDict *d = rv_dict_target(target, "items", w);
+    RvList *out = rv_list_new(d->len);
+    for (int64_t i = 0; i < d->len; i++) rv_list_push(out, rv_list_of(2, (RV[]){d->keys[i], d->values[i]}));
+    return rv_list_value(out);
 }
 
 static RV rv_text_arg(RV v, const char *method, RvWhere w) {

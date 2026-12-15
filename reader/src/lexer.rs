@@ -11,9 +11,9 @@ use crate::span::Span;
 use crate::tags::{TAG_CLOSE, TAG_OPEN};
 use crate::token::{Token, TokenKind, KEYWORDS};
 
-const SYMBOLS: [&str; 28] = [
+const SYMBOLS: [&str; 30] = [
     "...", "|>", "=>", "->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "+", "-", "*", "/", "%", "<",
-    ">", "=", "(", ")", "[", "]", ",", ":", ".", "|",
+    ">", "=", "(", ")", "[", "]", "{", "}", ",", ":", ".", "|",
 ];
 
 /// Every symbol the lexer knows, longest first, so that `...` wins over `.`
@@ -31,10 +31,10 @@ fn symbol_table() -> Vec<&'static str> {
 }
 
 fn closer_for(opener: &str) -> &'static str {
-    if opener == "(" {
-        ")"
-    } else {
-        "]"
+    match opener {
+        "(" => ")",
+        "[" => "]",
+        _ => "}",
     }
 }
 
@@ -220,9 +220,13 @@ impl Lexer {
         let span = Span::new(line_no, col, sym.chars().count());
 
         match sym {
-            "(" | "[" => self.open_brackets.push((sym, span)),
-            ")" | "]" => {
-                let opener = if sym == ")" { "(" } else { "[" };
+            "(" | "[" | "{" => self.open_brackets.push((sym, span)),
+            ")" | "]" | "}" => {
+                let opener = match sym {
+                    ")" => "(",
+                    "]" => "[",
+                    _ => "{",
+                };
                 match self.open_brackets.pop() {
                     None => {
                         return Err(RoveError::new(

@@ -59,7 +59,8 @@ pub fn add(args: &[String]) -> Result<ExitCode, Failure> {
     println!("{verb} {name} in {}.\nUse it in a program with:  use {name}", to.display());
     // Packages that come with Rove and that this one uses come along too.
     for needed in packages_used(&to.join(format!("{name}.rv"))) {
-        if !Path::new("rove_packages").join(&needed).exists() && available().iter().any(|(n, _)| *n == needed) {
+        if !Path::new("rove_packages").join(&needed).exists() && available().iter().any(|(n, _)| *n == needed)
+        {
             println!("{name} uses {needed}, so:");
             add(&[needed])?;
         }

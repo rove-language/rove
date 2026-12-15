@@ -26,7 +26,7 @@ mod captures;
 use std::collections::HashMap;
 
 use rove_checker::{key, Callee, Checked, Key, TypeInfo};
-use rove_library::catalog::{LIST_METHODS, TEXT_METHODS};
+use rove_library::catalog::{DICT_METHODS, LIST_METHODS, TEXT_METHODS};
 use rove_library::{SettingKind, SettingSpec, FORMAT_SETTINGS, RUNTIME_C};
 use rove_reader::ast::*;
 use rove_reader::Span;
@@ -410,6 +410,7 @@ impl<'a> Gen<'a> {
                 Some("text") => "{RVK_TEXT, NULL}".to_string(),
                 Some("bool") => "{RVK_BOOL, NULL}".to_string(),
                 Some("list") => "{RVK_LIST, NULL}".to_string(),
+                Some("dict") => "{RVK_DICT, NULL}".to_string(),
                 Some("function") => "{RVK_FUNCTION, NULL}".to_string(),
                 Some("any") | None => "{RVK_ANY, NULL}".to_string(),
                 Some(other) => format!("{{RVK_TYPE, &T_{}{}}}", self.tag, c::ident(other)),
@@ -525,6 +526,7 @@ impl<'a> Gen<'a> {
                 let shared = !matches!(
                     value.kind,
                     ExprKind::List(_)
+                        | ExprKind::Dict(_)
                         | ExprKind::Whole(_)
                         | ExprKind::Decimal(_)
                         | ExprKind::Text(_)
@@ -1062,6 +1064,17 @@ impl<'a> Gen<'a> {
                 let n = parts.len();
                 self.in_order(parts, |codes| format!("rv_list_of({n}, (RV[]){{{}}})", codes.join(", ")))
             }
+            ExprKind::Dict(pairs) => {
+                let w = self.rw(expr.span);
+                if pairs.is_empty() {
+                    return CExpr::complex(format!("rv_dict_of(0, NULL, {w})"));
+                }
+                // Keys and values side by side: key, value, key, value...
+                let parts: Vec<CExpr> =
+                    pairs.iter().flat_map(|(key, value)| [self.expr(key), self.expr(value)]).collect();
+                let n = pairs.len();
+                self.in_order(parts, |codes| format!("rv_dict_of({n}, (RV[]){{{}}}, {w})", codes.join(", ")))
+            }
             ExprKind::Unary { op, operand } => {
                 let operand = self.expr(operand);
                 CExpr::complex(match op {
@@ -1432,7 +1445,7 @@ impl<'a> Gen<'a> {
         parts.extend(args.iter().map(|a| self.expr(a)));
         let w = self.rw(name.span);
         let method = name.text.clone();
-        let known = LIST_METHODS.iter().chain(TEXT_METHODS).any(|m| m.name == method);
+        let known = LIST_METHODS.iter().chain(TEXT_METHODS).chain(DICT_METHODS).any(|m| m.name == method);
         self.in_order(parts, |c| match method.as_str() {
             // `xs.add(5)` is `rv_m_add(xs, 5, where)` in the runtime.
             _ if known => {

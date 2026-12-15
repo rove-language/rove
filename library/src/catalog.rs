@@ -131,7 +131,20 @@ pub const LIST_METHODS: &[Method] = &[
     Method { name: "slice", args: 2, returns: Returns::List },
 ];
 
-/// List methods that change the list, so a `let` list can't use them.
+/// Methods on a dictionary, like `ages.get("Mia", 0)`.
+pub const DICT_METHODS: &[Method] = &[
+    Method { name: "contains", args: 1, returns: Returns::Bool },
+    // The value for a key, or the second value when the key isn't there.
+    Method { name: "get", args: 2, returns: Returns::Unknown },
+    Method { name: "keys", args: 0, returns: Returns::List },
+    Method { name: "values", args: 0, returns: Returns::List },
+    // Each key and its value, as [key, value] lists.
+    Method { name: "items", args: 0, returns: Returns::List },
+    // Takes the key and its value out.
+    Method { name: "remove", args: 1, returns: Returns::Nothing },
+];
+
+/// Methods that change a list or dictionary, so a `let` one can't use them.
 pub const CHANGING_METHODS: &[&str] = &["add", "pop", "remove"];
 
 pub const TEXT_METHODS: &[Method] = &[
@@ -439,7 +452,12 @@ pub static RANDOM: &[Builtin] = &[
     tool("number", &["low", "high"], Returns::Number, "a decimal from low up to (not including) high"),
     tool("whole", &["low", "high"], Returns::Number, "a whole number from low to high, both included"),
     tool("pick", &["items"], Returns::Unknown, "one item of a list, chosen at random"),
-    tool("shuffle", &["items"], Returns::List, "put a list in a random order (a let list gives back a shuffled copy)"),
+    tool(
+        "shuffle",
+        &["items"],
+        Returns::List,
+        "put a list in a random order (a let list gives back a shuffled copy)",
+    ),
     tool("seed", &["n"], Returns::Nothing, "start the same random numbers every run, for tests"),
 ];
 

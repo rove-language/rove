@@ -148,8 +148,9 @@ so the code that uses it never sees C.
 ## What works today
 
 `let`/`var`, numbers (whole numbers that never silently overflow, and
-decimals), text with `{slots}` (and `\u{2713}` for any character), lists, `if`/`else if`/`else`, `for` over
-lists, ranges and text, `while`, `break`/`continue`, functions with default
+decimals), text with `{slots}` (and `\u{2713}` for any character), lists,
+dictionaries (`{"Mia": 12}`), `if`/`else if`/`else`, `for` over
+lists, ranges, text and dictionaries (their keys), `while`, `break`/`continue`, functions with default
 values and their own settings, functions with no name that capture the
 values around them, pipelines (`|>`), settings tags on calls and in text, and
 `using` for a block or the rest of a file, `use` for libraries and
@@ -173,6 +174,13 @@ Text has `.upper()`, `.lower()`, `.contains()`, `.starts_with()`,
 `.find()` gives a position counted from 0, or `nothing`; `.slice()` takes
 positions counted from 0 (negative ones count from the end) and stops at
 either end.
+
+Dictionaries keep keys in the order they were added. Keys are text,
+numbers, `true`/`false` or `nothing`. `ages["Mia"]` reads a value (a
+missing key stops the program and lists the keys), `ages["Mia"] = 13`
+sets one, and they have `.get(key, default)`, `.contains()`, `.keys()`,
+`.values()`, `.items()` (as `[key, value]` lists) and `.remove()`. A
+field can be declared `dict`.
 
 Not yet (see the design doc): maybe-values (`?`), errors as
 values (`!`), `set`, `spawn`/`await`, a package registry on the web,

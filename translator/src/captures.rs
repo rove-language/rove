@@ -237,6 +237,10 @@ impl Walker<'_> {
                 }
             }
             ExprKind::List(items) => items.iter().for_each(|item| self.expr(item)),
+            ExprKind::Dict(entries) => entries.iter().for_each(|(k, v)| {
+                self.expr(k);
+                self.expr(v);
+            }),
             ExprKind::Unary { operand, .. } => self.expr(operand),
             ExprKind::Binary { left, right, .. } => {
                 self.expr(left);

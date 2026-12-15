@@ -245,5 +245,18 @@ fn review_fixes() {
     assert!(report("c fn int(x: int) -> int").contains("can't be the name of a C function"));
     assert!(report("c fn round(x: double) -> double").contains("as c_round"));
     ok("c fn round(x: double) -> double as c_round\nprint(c_round(2.5))");
-    assert!(report("use random\nlet xs = [1, 2]\nrandom.shuffle(xs)").contains("let shuffled = random.shuffle(xs)"));
+    assert!(report("use random\nlet xs = [1, 2]\nrandom.shuffle(xs)")
+        .contains("let shuffled = random.shuffle(xs)"));
+}
+
+#[test]
+fn dictionaries() {
+    ok("var d = {\"a\": 1}\nd[\"b\"] = 2\nprint(d.get(\"c\", 0), d.keys(), d.length)\nfor k in d:\n    print(k)");
+    ok("type Box:\n    things: dict\nprint(Box(things: {}).things.length)");
+    assert!(report("let d = {\"a\": 1}\nd[\"b\"] = 2").contains("made with let"));
+    assert!(report("let d = {\"a\": 1}\nd.remove(\"a\")").contains("made with let"));
+    assert!(report("let d = {[1]: 2}").contains("key can't be a list"));
+    assert!(report("let d = {\"a\": 1, \"a\": 2}").contains("written twice"));
+    assert!(report("let d = {\"a\": 1}\nprint(d.keyz())").contains("did you mean \".keys()\"?"));
+    assert!(report("let d = {\"a\": 1}\nprint(d.upper())").contains("a dictionary doesn't have"));
 }

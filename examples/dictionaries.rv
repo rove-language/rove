@@ -1,0 +1,26 @@
+# Dictionaries: values found by a key instead of a position.
+
+var stock = {"apples": 4, "pears": 0}
+stock["plums"] = 12
+stock["apples"] = stock["apples"] + 1
+print(stock)
+
+# .get gives a default when the key isn't there.
+print(stock.get("kiwis", 0))
+
+for fruit in stock:
+    if stock[fruit] == 0:
+        print("out of {fruit}")
+
+# Counting words.
+var counts = {}
+for word in "the cat and the hat and the bat".words():
+    counts[word] = counts.get(word, 0) + 1
+print(counts)
+
+# Sorted by how many times each word appears, most first.
+let ranked = sort(counts.items()) <by: fn(pair) = pair[1], order: high_first>
+print(ranked |> take(2))
+
+stock.remove("pears")
+print(stock.keys(), stock.length)

@@ -258,6 +258,7 @@ fn expr_uses_it(expr: &Expr) -> bool {
             TextPart::Plain(_) => false,
         }),
         ExprKind::List(items) => items.iter().any(expr_uses_it),
+        ExprKind::Dict(entries) => entries.iter().any(|(k, v)| expr_uses_it(k) || expr_uses_it(v)),
         ExprKind::Unary { operand, .. } => expr_uses_it(operand),
         ExprKind::Binary { left, right, .. } => expr_uses_it(left) || expr_uses_it(right),
         ExprKind::Range { start, end } => expr_uses_it(start) || expr_uses_it(end),

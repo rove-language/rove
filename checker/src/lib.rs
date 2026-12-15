@@ -24,7 +24,9 @@ mod types;
 
 use std::collections::{HashMap, HashSet};
 
-use rove_library::catalog::{module_of, Method, Returns, CHANGING_METHODS, LIST_METHODS, TEXT_METHODS};
+use rove_library::catalog::{
+    module_of, Method, Returns, CHANGING_METHODS, DICT_METHODS, LIST_METHODS, TEXT_METHODS,
+};
 use rove_library::{builtin, FORMAT_SETTINGS};
 use rove_reader::ast::*;
 use rove_reader::error::did_you_mean;
@@ -39,7 +41,7 @@ pub use types::described;
 pub use types::Ty;
 
 /// The kinds a field can be declared with, besides a type's name.
-const FIELD_KINDS: [&str; 6] = ["number", "text", "bool", "list", "function", "any"];
+const FIELD_KINDS: [&str; 7] = ["number", "text", "bool", "list", "dict", "function", "any"];
 
 /// A type's name kept for as long as the checker runs, for `Ty::Record`.
 fn leak(name: &str) -> &'static str {
@@ -336,17 +338,18 @@ impl Checker {
                 Ok(())
             }
             StmtKind::For { name, items, body } => {
-                let item_ty = match (&items.kind, self.expr(items)?) {
-                    (ExprKind::Range { .. }, _) => Ty::Number,
-                    (_, Ty::Text) => Ty::Text,
-                    (_, ty @ (Ty::Number | Ty::Bool | Ty::Nothing | Ty::Function)) => {
-                        return Err(error(
-                            format!("for can only walk through a list, a range or text, not {ty}."),
+                let item_ty =
+                    match (&items.kind, self.expr(items)?) {
+                        (ExprKind::Range { .. }, _) => Ty::Number,
+                        (_, Ty::Text) => Ty::Text,
+                        (_, ty @ (Ty::Number | Ty::Bool | Ty::Nothing | Ty::Function)) => return Err(error(
+                            format!(
+                                "for can only walk through a list, a range, text or a dictionary, not {ty}."
+                            ),
                             items.span,
-                        ))
-                    }
-                    _ => Ty::Unknown,
-                };
+                        )),
+                        _ => Ty::Unknown,
+                    };
                 let item_ty = if self.reassigned.contains(&name.text) { Ty::Unknown } else { item_ty };
                 self.loop_depth += 1;
                 let name_text = name.text.clone();
@@ -827,6 +830,7 @@ impl Checker {
             Some("text") => Ty::Text,
             Some("bool") => Ty::Bool,
             Some("list") => Ty::List,
+            Some("dict") => Ty::Dict,
             Some("function") => Ty::Function,
             Some(name) => match self.scopes.find(name) {
                 Some(Entry { type_key: Some(k), .. }) => Ty::Record(k, leak(name)),
@@ -1106,7 +1110,9 @@ impl Checker {
         };
         let Some(name) = args.first().and_then(|a| self.locked(a)) else { return Ok(()) };
         Err(error(format!("\"{name}\" was made with let, so {shown} can't change it in place."), expr.span)
-            .with_fix(format!("make it with var, or keep the {copy} copy:\n    let {copy} = {shown}({name})")))
+            .with_fix(format!(
+                "make it with var, or keep the {copy} copy:\n    let {copy} = {shown}({name})"
+            )))
     }
 
     // ---- Expressions ----
@@ -1143,6 +1149,23 @@ impl Checker {
                     self.expr(item)?;
                 }
                 Ty::List
+            }
+            ExprKind::Dict(pairs) => {
+                let mut written: Vec<String> = Vec::new();
+                for (key, value) in pairs {
+                    if matches!(key.kind, ExprKind::Text(_) | ExprKind::Whole(_) | ExprKind::Bool(_)) {
+                        let shown = rove_reader::show::show_expr(key);
+                        if written.contains(&shown) {
+                            return Err(error(format!("the key {shown} is written twice in this dictionary."), key.span)
+                                .with_fix("keep one of them: a key holds only one value."));
+                        }
+                        written.push(shown);
+                    }
+                    let key_ty = self.expr(key)?;
+                    self.dict_key_type(key_ty, key.span)?;
+                    self.expr(value)?;
+                }
+                Ty::Dict
             }
             ExprKind::Unary { op, operand } => {
                 let ty = self.expr(operand)?;
@@ -1308,7 +1331,7 @@ impl Checker {
                 None => Err(self.no_such_field(&info, name)),
             };
         }
-        if name.text == "length" && matches!(ty, Ty::List | Ty::Text | Ty::Unknown) {
+        if name.text == "length" && matches!(ty, Ty::List | Ty::Text | Ty::Dict | Ty::Unknown) {
             return Ok(Ty::Number);
         }
         // Any value the checker can't pin down might be made from a type
@@ -1318,7 +1341,7 @@ impl Checker {
         }
         let mut err = error(format!("{ty} doesn't have anything called \".{}\".", name.text), name.span);
         if ["len", "size", "count"].contains(&name.text.as_str()) {
-            err = err.with_fix("lists and text have .length");
+            err = err.with_fix("lists, text and dictionaries have .length");
         } else if let Some(guess) = did_you_mean(&name.text, ["length"]) {
             err = err.with_pointer(format!("did you mean \".{guess}\"?"));
         }
@@ -1326,14 +1349,29 @@ impl Checker {
     }
 
     fn index_types(&self, target: Ty, index: Ty, span: Span) -> CheckResult<()> {
+        if target == Ty::Dict {
+            return self.dict_key_type(index, span);
+        }
         if target.is_known() && !matches!(target, Ty::List | Ty::Text) {
             return Err(error(
-                format!("only lists and text have positions [ ], but this is {target}."),
+                format!(
+                    "only lists, text and dictionaries can be looked into with [ ], but this is {target}."
+                ),
                 span,
             ));
         }
-        if index.is_known() && index != Ty::Number {
+        if target.is_known() && index.is_known() && index != Ty::Number {
             return Err(error(format!("a position in [ ] must be a whole number, not {index}."), span));
+        }
+        Ok(())
+    }
+
+    /// A dictionary's keys are text, numbers, true/false or nothing: values
+    /// that can't change, so a key always finds its way back.
+    fn dict_key_type(&self, key: Ty, span: Span) -> CheckResult<()> {
+        if matches!(key, Ty::List | Ty::Dict | Ty::Function | Ty::Record(..)) {
+            return Err(error(format!("a dictionary's key can't be {key}."), span)
+                .with_fix("use text or a number as the key, like {\"Mia\": 12}"));
         }
         Ok(())
     }
@@ -1463,7 +1501,9 @@ impl Checker {
         // A method, like scores.add(5) or name.upper()
         if let ExprKind::Field { target, name } = &func.kind {
             let target_ty = self.expr(target)?;
-            if CHANGING_METHODS.contains(&name.text.as_str()) && matches!(target_ty, Ty::List | Ty::Unknown) {
+            if CHANGING_METHODS.contains(&name.text.as_str())
+                && matches!(target_ty, Ty::List | Ty::Dict | Ty::Unknown)
+            {
                 if let Some(locked) = self.locked(target) {
                     let what =
                         if name.text == "add" { "nothing can be added to it" } else { "it can't change" };
@@ -1485,7 +1525,8 @@ impl Checker {
                     None => Err(self.no_such_field(&info, name)),
                 };
             }
-            let is_method = LIST_METHODS.iter().chain(TEXT_METHODS).any(|m| m.name == name.text);
+            let is_method =
+                LIST_METHODS.iter().chain(TEXT_METHODS).chain(DICT_METHODS).any(|m| m.name == name.text);
             if target_ty == Ty::Unknown && !is_method && self.any_type_has_field(&name.text) {
                 return Ok(Ty::Unknown);
             }
@@ -1679,7 +1720,8 @@ impl Checker {
         let methods: Vec<Method> = match target {
             Ty::List => LIST_METHODS.to_vec(),
             Ty::Text => TEXT_METHODS.to_vec(),
-            Ty::Unknown => LIST_METHODS.iter().chain(TEXT_METHODS).copied().collect(),
+            Ty::Dict => DICT_METHODS.to_vec(),
+            Ty::Unknown => LIST_METHODS.iter().chain(TEXT_METHODS).chain(DICT_METHODS).copied().collect(),
             _ => Vec::new(),
         };
         let Some(method) = methods.iter().find(|m| m.name == name.text) else {
@@ -1774,23 +1816,68 @@ fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> Ch
 
 /// Words C keeps for itself, which can't be a C function's name.
 const C_KEYWORDS: [&str; 44] = [
-    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
-    "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
-    "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "_Bool",
-    "_Complex", "_Imaginary", "bool", "true", "false", "main", "exit", "abort", "NULL",
+    "auto",
+    "break",
+    "case",
+    "char",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extern",
+    "float",
+    "for",
+    "goto",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "register",
+    "restrict",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "struct",
+    "switch",
+    "typedef",
+    "union",
+    "unsigned",
+    "void",
+    "volatile",
+    "while",
+    "_Bool",
+    "_Complex",
+    "_Imaginary",
+    "bool",
+    "true",
+    "false",
+    "main",
+    "exit",
+    "abort",
+    "NULL",
 ];
 
 /// A `c fn` line's names: the C name must be a real C function's, and the
 /// name Rove calls it by mustn't hide one of Rove's own.
 fn c_function_name(f: &CFunction) -> CheckResult<()> {
     let name = &f.name;
-    if C_KEYWORDS.contains(&name.text.as_str()) || name.text.starts_with("rv_") || name.text.starts_with("RV") {
-        return Err(error(format!("\"{}\" can't be the name of a C function to call from Rove.", name.text), name.span)
-            .with_fix("use the name of the C function you want, as its header spells it."));
+    if C_KEYWORDS.contains(&name.text.as_str()) || name.text.starts_with("rv_") || name.text.starts_with("RV")
+    {
+        return Err(error(
+            format!("\"{}\" can't be the name of a C function to call from Rove.", name.text),
+            name.span,
+        )
+        .with_fix("use the name of the C function you want, as its header spells it."));
     }
     let rove_name = f.rove_name.as_ref().unwrap_or(name);
     if builtin(&rove_name.text).is_some() {
-        let mut err = error(format!("{} is already one of Rove's own functions.", rove_name.text), rove_name.span);
+        let mut err =
+            error(format!("{} is already one of Rove's own functions.", rove_name.text), rove_name.span);
         if f.rove_name.is_none() {
             err = err.with_fix(format!(
                 "give the C one another name to call it by in Rove, with as:\n    c fn {}(...) -> ... as c_{}",
@@ -1884,7 +1971,16 @@ impl Checker {
             let wanted = c_type_wants(c_type);
             let wrong = match c_type.as_str() {
                 "pointer" => {
-                    matches!(ty, Ty::Number | Ty::Text | Ty::Bool | Ty::List | Ty::Function | Ty::Record(..))
+                    matches!(
+                        ty,
+                        Ty::Number
+                            | Ty::Text
+                            | Ty::Bool
+                            | Ty::List
+                            | Ty::Dict
+                            | Ty::Function
+                            | Ty::Record(..)
+                    )
                 }
                 _ => ty.is_known() && ty != wanted,
             };

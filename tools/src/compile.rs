@@ -144,7 +144,9 @@ pub fn compile_c(c_code: &str, output: &Path, speed: Speed) -> Result<(), Failur
 fn c_lines_named(c_code: &str, said: &str) -> String {
     let mut out = String::new();
     for line in c_code.lines() {
-        let Some(mark) = line.strip_prefix("/* rove-cfn: ").and_then(|l| l.strip_suffix(" */")) else { continue };
+        let Some(mark) = line.strip_prefix("/* rove-cfn: ").and_then(|l| l.strip_suffix(" */")) else {
+            continue;
+        };
         let mut parts = mark.splitn(3, ' ');
         let (Some(name), Some(at), Some(file)) = (parts.next(), parts.next(), parts.next()) else { continue };
         // gcc and clang quote names in different ways; Rove's own name for

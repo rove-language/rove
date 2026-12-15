@@ -243,6 +243,11 @@ pub fn show_expr(expr: &Expr) -> String {
         ExprKind::Nothing => "nothing".into(),
         ExprKind::Name(name) | ExprKind::Word(name) => name.clone(),
         ExprKind::List(items) => format!("[{}]", show_list(items)),
+        ExprKind::Dict(entries) => {
+            let shown: Vec<String> =
+                entries.iter().map(|(k, v)| format!("{}: {}", show_expr(k), show_expr(v))).collect();
+            format!("{{{}}}", shown.join(", "))
+        }
         ExprKind::Unary { op: UnaryOp::Negative, operand } => format!("(-{})", show_expr(operand)),
         ExprKind::Unary { op: UnaryOp::Not, operand } => format!("(not {})", show_expr(operand)),
         ExprKind::Binary { op, left, right } => {

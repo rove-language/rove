@@ -250,6 +250,8 @@ pub enum ExprKind {
     /// It's a choice, not a variable, so it gets its own kind.
     Word(String),
     List(Vec<Expr>),
+    /// A dictionary: `{"Mia": 91, "Zed": 78}`, each key with its value.
+    Dict(Vec<(Expr, Expr)>),
     Unary {
         op: UnaryOp,
         operand: Box<Expr>,

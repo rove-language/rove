@@ -706,7 +706,10 @@ impl Parser {
             None
         };
         self.end_of_statement()?;
-        Ok(Stmt { kind: StmtKind::CFunction(CFunction { name, rove_name, params, returns }), span: start.span })
+        Ok(Stmt {
+            kind: StmtKind::CFunction(CFunction { name, rove_name, params, returns }),
+            span: start.span,
+        })
     }
 
     fn c_type(&mut self) -> ParseResult<Name> {
@@ -1101,6 +1104,30 @@ impl Parser {
         })
     }
 
+    /// `{key: value, ...}`, a dictionary.
+    fn dict(&mut self, span: Span) -> ParseResult<Expr> {
+        self.advance(); // {
+        self.outside_tag(|p| {
+            let mut entries = Vec::new();
+            while !p.is_sym("}") {
+                let key = p.expression()?;
+                if !p.is_sym(":") {
+                    return Err(p
+                        .error_here("in a dictionary, each key needs a : and then its value.")
+                        .with_fix("like this: {\"Mia\": 91, \"Zed\": 78}"));
+                }
+                p.advance();
+                let value = p.expression()?;
+                entries.push((key, value));
+                if p.take_sym(",").is_none() {
+                    break;
+                }
+            }
+            p.expect_sym("}", "to close the dictionary")?;
+            Ok(Expr { kind: ExprKind::Dict(entries), span })
+        })
+    }
+
     /// Is the next thing a settings tag like `<order: high_first>`?
     ///
     /// `<` also means "less than", so we look a few tokens ahead: a tag is
@@ -1224,6 +1251,7 @@ impl Parser {
                 let items = self.comma_list("]", "to close the list")?;
                 return Ok(Expr { kind: ExprKind::List(items), span });
             }
+            TokenKind::Symbol("{") => return self.dict(span),
             _ => {
                 return Err(
                     self.error_here(format!("I expected a value here, but found {}.", token.describe()))
