@@ -29,13 +29,94 @@ type Run:
     timed_out: bool
     # True if it ended by itself with exit code 0.
     ok: bool
+    # How long it ran, in seconds, and how much of that the processor
+    # spent on it.
+    seconds: number
+    cpu_seconds: number
+    # The most memory it used at once, in megabytes.
+    memory: number
+    # How many bytes of its input it read.
+    input_used: number
+    # When it timed out: "reading input" (it wanted more input than it was
+    # given), "running" (busy, maybe in a loop that never ends) or
+    # "waiting" (for something else). nothing otherwise, or where the
+    # computer can't tell.
+    stopped_while: any
+    # The signal that stopped it, like "SIGSEGV" for a crash, or nothing.
+    signal: any
 
 # Run a program and wait for it to end. `input` is typed into it, as if
 # someone typed it on the keyboard. `seconds` is the time limit: 0 means
-# no limit.
-fn run(command, input = "", seconds = 0):
-    let got = system.run(command, input, seconds)
-    return Run(command, got[0], got[1], got[2], got[3], got[2] == 0)
+# no limit. `options` can also say:
+#   "folder"   the folder it runs in
+#   "env"      environment variables to set, like {"LANG": "C"};
+#              nothing as a value takes one away
+#   "memory"   the most memory it may use, in megabytes
+#   "keep_input_open"  true leaves its input open after `input`, so a
+#              program that wants more waits instead of seeing it end
+#
+#   process.run(["python3", "game.py"], "5\n", 2, {"folder": "game"})
+fn run(command, input = "", seconds = 0, options = {}):
+    var chosen = {"input": input, "seconds": seconds}
+    for name in options:
+        chosen[name] = options[name]
+    return made(command, system.run(command, chosen))
+
+# Several programs at once. Each job is a command, or a dictionary with a
+# "command" and any of run's settings, like
+#   {"command": ["python3", "a.py"], "input": "5\n", "seconds": 2}
+# at_once is how many run together: 0 means one per processor. The
+# results come back in the same order as the jobs.
+fn run_all(jobs, at_once = 0):
+    var runs = []
+    for got in system.run_all(jobs, at_once):
+        runs.add(made(got["command"], got))
+    return runs
+
+fn made(command, got) = Run(
+    command,
+    got["output"],
+    got["errors"],
+    got["code"],
+    got["timed_out"],
+    got["code"] == 0,
+    got["seconds"],
+    got["cpu_seconds"],
+    got["memory"],
+    got["input_used"],
+    got["stopped_while"],
+    got["signal"],
+)
+
+# One plain sentence on how a run ended, like "it was stopped after 2
+# seconds while it was waiting for more input (it had read all 6 bytes
+# it was given)."
+fn summary(result, input = ""):
+    if result.timed_out:
+        let limit = "it was stopped after {result.seconds <digits: 1>} seconds"
+        match result.stopped_while:
+            "reading input" => return "{limit} while it was waiting for more input ({read_part(result, input)})."
+            "running" => return "{limit} while it was still busy, maybe in a loop that never ends."
+            "waiting" => return "{limit} while it was waiting for something other than input."
+            _ => return "{limit}."
+    if result.signal != nothing:
+        return "it crashed ({result.signal}{crash_name(result.signal)})."
+    if result.code == 0:
+        return "it ended fine in {result.seconds <digits: 2>} seconds."
+    return "it ended with exit code {result.code}."
+
+fn read_part(result, input):
+    if input.length > 0 and result.input_used >= input.length:
+        return "it had read all {input.length} bytes it was given"
+    return "it had read {result.input_used} bytes"
+
+fn crash_name(signal):
+    match signal:
+        "SIGSEGV" => return ": it used memory it shouldn't"
+        "SIGFPE" => return ": a sum it can't do, like dividing by zero"
+        "SIGABRT" => return ": it stopped itself"
+        "SIGKILL" => return ": it was killed, maybe for using too much memory"
+        _ => return ""
 
 # Just what a program prints. If it fails, the program stops and shows
 # why, which is what you want most of the time.

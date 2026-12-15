@@ -38,6 +38,8 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -3091,7 +3093,7 @@ static char **rv_command_words(RV command, RvWhere w) {
         return words;
     }
     if (command.kind != RV_LIST || command.as.l->len == 0)
-        rv_stop(w, "like system.run(\"ls -l\", \"\", 0) or system.run([\"ls\", \"-l\"], \"\", 0)",
+        rv_stop(w, "like system.run(\"ls -l\", {}) or system.run([\"ls\", \"-l\"], {})",
                 "system.run needs the command as text or a list of text, but got %s.", rv_brief(command));
     int64_t n = command.as.l->len;
     char **words = rv_alloc((size_t)(n + 1) * sizeof(char *));
@@ -3104,107 +3106,486 @@ static char **rv_command_words(RV command, RvWhere w) {
     return words;
 }
 
-/* Run a program, feed it `input`, and collect what it prints. Its input,
- * output and errors are three pipes, watched together with poll so that a
- * program printing a lot never gets stuck waiting for us to read. */
-static RV rv_system_run(RV command, RV input, RV timeout, RvWhere w) {
-    char **words = rv_command_words(command, w);
-    if (input.kind != RV_TEXT) rv_stop(w, NULL, "system.run needs its input as text, but got %s.", rv_brief(input));
-    if (!rv_is_number(timeout) || rv_as_double(timeout) < 0)
-        rv_stop(w, NULL, "system.run needs a timeout of 0 or more seconds, but got %s.", rv_brief(timeout));
-    double limit = rv_as_double(timeout);
+/* ------------------------------------------------- running other programs
+ *
+ * system.run and system.run_all start programs, type their input into
+ * them, and collect what they print. Each program is a job. Their input,
+ * output and errors are pipes, all watched together with poll, so a
+ * program printing a lot never gets stuck waiting for us to read, and
+ * several programs can run at once.
+ *
+ * The options are a dictionary:
+ *   "input"    text typed into the program (then its input ends)
+ *   "seconds"  the time limit; 0 or missing means no limit
+ *   "folder"   the folder it runs in
+ *   "env"      environment variables to set: {"NAME": "value"}, or
+ *              nothing as the value to take one away
+ *   "memory"   the most memory it may use, in megabytes
+ *   "keep_input_open"  true leaves its input open after "input", so a
+ *              program waiting for more waits (and its time limit says so)
+ *              instead of seeing the input end
+ */
 
+typedef struct {
+    RV command;
+    char **words;
+    char **env;     /* NULL: the same as ours */
+    const char *folder;
+    RV input;
+    double limit;   /* seconds; 0 is no limit */
+    int64_t memory; /* megabytes; 0 is no limit */
+    bool keep_input_open;
+
+    pid_t pid;
+    int to_child, from_out, from_err;
+    int input_end; /* our copy of the end the program reads, to see how much it took */
+    int64_t sent, input_used;
+    RvBuf out, err;
+    double started, seconds;
+    bool running, ended, timed_out;
+    int status;
+    struct rusage usage;
+    const char *stopped_while; /* on a time limit: "reading input", "running" or "waiting" */
+    RV result;
+} RvJob;
+
+static const char *const rv_run_options[] = {"input", "seconds", "folder", "env", "memory", "keep_input_open"};
+#define RV_RUN_OPTIONS (int)(sizeof rv_run_options / sizeof *rv_run_options)
+
+static RV rv_option(RvDict *options, const char *name) {
+    int64_t at = rv_dict_find(options, rv_text(name));
+    return at < 0 ? rv_unset() : options->values[at];
+}
+
+/* A copy of our environment with `changes` made, for the program. */
+static char **rv_changed_env(RV changes, RvWhere w) {
+    extern char **environ;
+    if (changes.kind != RV_DICT)
+        rv_stop(w, "like \"env\": {\"LANG\": \"C\"}", "the \"env\" option needs a dictionary, but got %s.", rv_brief(changes));
+    RvDict *d = changes.as.dict;
+    int64_t n = 0;
+    while (environ[n]) n++;
+    char **env = rv_alloc(sizeof(char *) * (size_t)(n + d->len + 1));
+    int64_t used = 0;
+    for (int64_t i = 0; i < n; i++) {
+        size_t name_len = strcspn(environ[i], "=");
+        bool changed = false;
+        for (int64_t k = 0; k < d->len && !changed; k++)
+            changed = d->keys[k].kind == RV_TEXT && (size_t)d->keys[k].as.t->len == name_len &&
+                      memcmp(d->keys[k].as.t->data, environ[i], name_len) == 0;
+        if (!changed) env[used++] = environ[i];
+    }
+    for (int64_t k = 0; k < d->len; k++) {
+        RV name = d->keys[k], value = d->values[k];
+        if (name.kind != RV_TEXT || name.as.t->len == 0 || memchr(name.as.t->data, '=', (size_t)name.as.t->len))
+            rv_stop(w, NULL, "an environment variable's name must be text without \"=\", but got %s.", rv_brief(name));
+        if (value.kind == RV_NOTHING) continue;
+        if (value.kind != RV_TEXT) value = rv_show(value, false);
+        RvBuf b;
+        rv_buf_init(&b);
+        rv_buf_add(&b, name.as.t->data, name.as.t->len);
+        rv_buf_cstr(&b, "=");
+        rv_buf_add(&b, value.as.t->data, value.as.t->len);
+        env[used++] = rv_buf_done(&b).as.t->data;
+    }
+    env[used] = NULL;
+    return env;
+}
+
+/* Fill in a job from a command and its options, stopping on any mistake
+ * before anything starts. */
+static void rv_job_setup(RvJob *job, RV command, RV options, RvWhere w) {
+    memset(job, 0, sizeof *job);
+    job->command = command;
+    job->words = rv_command_words(command, w);
+    job->input = rv_text("");
+    job->to_child = job->from_out = job->from_err = job->input_end = -1;
+    if (options.kind == RV_NOTHING) return;
+    if (options.kind != RV_DICT)
+        rv_stop(w, "like {\"input\": \"Mia\\n\", \"seconds\": 2}", "system.run needs its options as a dictionary, but got %s.",
+                rv_brief(options));
+    RvDict *d = options.as.dict;
+    for (int64_t i = 0; i < d->len; i++) {
+        RV key = d->keys[i];
+        bool known = false;
+        for (int k = 0; k < RV_RUN_OPTIONS && !known; k++)
+            known = key.kind == RV_TEXT && strcmp(key.as.t->data, rv_run_options[k]) == 0;
+        if (!known)
+            rv_stop(w, "the options are: \"input\", \"seconds\", \"folder\", \"env\", \"memory\" and \"keep_input_open\".",
+                    "system.run doesn't have an option called %s.", rv_brief(key));
+    }
+    RV input = rv_option(d, "input"), seconds = rv_option(d, "seconds"), folder = rv_option(d, "folder");
+    RV env = rv_option(d, "env"), memory = rv_option(d, "memory"), keep = rv_option(d, "keep_input_open");
+    if (input.kind != RV_UNSET) {
+        if (input.kind != RV_TEXT) rv_stop(w, NULL, "the \"input\" option needs text, but got %s.", rv_brief(input));
+        job->input = input;
+    }
+    if (seconds.kind != RV_UNSET) {
+        if (!rv_is_number(seconds) || rv_as_double(seconds) < 0)
+            rv_stop(w, NULL, "the \"seconds\" option needs 0 or more seconds, but got %s.", rv_brief(seconds));
+        job->limit = rv_as_double(seconds);
+    }
+    if (folder.kind != RV_UNSET) {
+        if (folder.kind != RV_TEXT) rv_stop(w, NULL, "the \"folder\" option needs text, but got %s.", rv_brief(folder));
+        job->folder = folder.as.t->data;
+    }
+    if (env.kind != RV_UNSET) job->env = rv_changed_env(env, w);
+    if (memory.kind != RV_UNSET) {
+        if (!rv_is_number(memory) || rv_as_double(memory) < 1)
+            rv_stop(w, NULL, "the \"memory\" option needs a number of megabytes, 1 or more, but got %s.", rv_brief(memory));
+        job->memory = (int64_t)rv_as_double(memory);
+    }
+    if (keep.kind != RV_UNSET) {
+        if (keep.kind != RV_BOOL) rv_stop(w, NULL, "the \"keep_input_open\" option needs true or false, but got %s.", rv_brief(keep));
+        job->keep_input_open = keep.as.b;
+    }
+}
+
+/* What a job gives back when it couldn't start, the way a shell says so:
+ * exit code 127 and the reason in its errors. */
+static void rv_job_failed(RvJob *job, const char *why) {
+    rv_buf_cstr(&job->err, why);
+    job->status = 127 << 8; /* as if it exited with 127 */
+    job->ended = true;
+}
+
+static void rv_job_start(RvJob *job) {
+    rv_buf_init(&job->out);
+    rv_buf_init(&job->err);
+    job->running = true;
+    job->started = rv_now();
     int in[2], out[2], err[2], failed[2];
-    if (pipe(in) || pipe(out) || pipe(err) || pipe(failed)) rv_stop(w, NULL, "I couldn't start a program: %s.", strerror(errno));
+    if (pipe(in) || pipe(out) || pipe(err) || pipe(failed)) {
+        rv_job_failed(job, "I couldn't start the program: there are too many files open.\n");
+        return;
+    }
     fcntl(failed[1], F_SETFD, FD_CLOEXEC); /* closes by itself if exec works */
+    for (int i = 0; i < 2; i++) { /* only the program should hold its ends */
+        fcntl(in[i], F_SETFD, FD_CLOEXEC);
+        fcntl(out[i], F_SETFD, FD_CLOEXEC);
+        fcntl(err[i], F_SETFD, FD_CLOEXEC);
+    }
     fflush(NULL); /* or the child would print our unprinted output again */
     pid_t pid = fork();
-    if (pid < 0) rv_stop(w, NULL, "I couldn't start a program: %s.", strerror(errno));
     if (pid == 0) {
-        setpgid(0, 0); /* its own process group, so a timeout can stop all it started */
+        setpgid(0, 0); /* its own process group, so a time limit can stop all it started */
         dup2(in[0], 0);
         dup2(out[1], 1);
         dup2(err[1], 2);
-        close(in[1]); close(out[0]); close(err[0]); close(failed[0]);
-        execvp(words[0], words);
-        int why = errno;
-        if (write(failed[1], &why, sizeof why) < 0) {}
+        /* What went wrong, if anything: 1 for the folder, 2 for the program. */
+        int why[2] = {1, 0};
+        if (job->folder && chdir(job->folder) != 0) {
+            why[1] = errno;
+        } else {
+            if (job->memory) {
+                struct rlimit most = {(rlim_t)job->memory << 20, (rlim_t)job->memory << 20};
+                setrlimit(RLIMIT_AS, &most);
+            }
+            if (job->env) {
+                extern char **environ;
+                environ = job->env;
+            }
+            execvp(job->words[0], job->words);
+            why[0] = 2;
+            why[1] = errno;
+        }
+        if (write(failed[1], why, sizeof why) < 0) {}
         _exit(127);
     }
-    close(in[0]); close(out[1]); close(err[1]); close(failed[1]);
-    int why = 0;
-    if (read(failed[0], &why, sizeof why) == (ssize_t)sizeof why) {
-        /* It couldn't start: say so in the result, the way a shell does,
-         * with exit code 127. */
-        close(failed[0]); close(in[1]); close(out[0]); close(err[0]);
-        waitpid(pid, NULL, 0);
-        char message[512];
-        snprintf(message, sizeof message, "I couldn't start \"%s\": %s.\n", words[0],
-                 why == ENOENT ? "there's no program with that name" : strerror(why));
-        RvList *result = rv_list_new(4);
-        rv_list_push(result, rv_text(""));
-        rv_list_push(result, rv_text(message));
-        rv_list_push(result, rv_whole(127));
-        rv_list_push(result, rv_bool(false));
-        return rv_list_value(result);
+    close(out[1]);
+    close(err[1]);
+    close(failed[1]);
+    if (pid < 0) {
+        close(in[0]); close(in[1]); close(out[0]); close(err[0]); close(failed[0]);
+        rv_job_failed(job, "I couldn't start the program: the computer is running too many already.\n");
+        return;
     }
+    int why[2];
+    bool started = read(failed[0], why, sizeof why) != (ssize_t)sizeof why;
     close(failed[0]);
-
-    signal(SIGPIPE, SIG_IGN); /* a program that stops reading early is fine */
-    RvBuf got_out, got_err;
-    rv_buf_init(&got_out);
-    rv_buf_init(&got_err);
-    int64_t sent = 0, to_send = input.as.t->len;
-    if (to_send == 0) { close(in[1]); in[1] = -1; }
-    bool timed_out = false, ended = false;
-    int status = 0;
-    double started = rv_now();
-    /* Until the program ends and its output pipes close. A program can end
-     * while something it started keeps the pipes open; then the time limit
-     * (if there is one) still applies, but it counts as having ended. */
-    while (!ended || out[0] >= 0 || err[0] >= 0) {
-        if (!ended && waitpid(pid, &status, WNOHANG) == pid) ended = true;
-        if (limit > 0 && rv_now() - started >= limit) {
-            if (!ended) timed_out = true;
-            kill(-pid, SIGKILL); /* the program and everything it started */
-            break;
-        }
-        struct pollfd fds[3] = {{out[0], POLLIN, 0}, {err[0], POLLIN, 0}, {in[1], POLLOUT, 0}};
-        if (out[0] < 0 && err[0] < 0 && in[1] < 0 && ended) break;
-        /* Short waits, so the program ending is noticed even with the
-         * pipes still open. */
-        if (poll(fds, 3, 20) < 0 && errno != EINTR) break;
-        char chunk[1 << 14];
-        for (int i = 0; i < 2; i++) {
-            if (fds[i].fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-            ssize_t n = read(fds[i].fd, chunk, sizeof chunk);
-            if (n > 0) rv_buf_add(i == 0 ? &got_out : &got_err, chunk, n);
-            else { close(fds[i].fd); if (i == 0) out[0] = -1; else err[0] = -1; }
-        }
-        if (in[1] >= 0 && (fds[2].revents & (POLLOUT | POLLERR | POLLHUP))) {
-            ssize_t n = (fds[2].revents & POLLOUT) ? write(in[1], input.as.t->data + sent, (size_t)(to_send - sent)) : -1;
-            if (n > 0) sent += n;
-            if (n < 0 || sent >= to_send) { close(in[1]); in[1] = -1; }
-        }
-        if (ended && limit == 0 && out[0] < 0 && err[0] < 0) break;
+    if (!started) {
+        close(in[0]); close(in[1]); close(out[0]); close(err[0]);
+        waitpid(pid, NULL, 0);
+        char message[1024];
+        if (why[0] == 1)
+            snprintf(message, sizeof message, "I couldn't go into the folder \"%s\": %s.\n", job->folder,
+                     why[1] == ENOENT ? "there's no folder with that name" : strerror(why[1]));
+        else
+            snprintf(message, sizeof message, "I couldn't start \"%s\": %s.\n", job->words[0],
+                     why[1] == ENOENT ? "there's no program with that name" : strerror(why[1]));
+        rv_job_failed(job, message);
+        return;
     }
-    if (in[1] >= 0) close(in[1]);
-    if (out[0] >= 0) close(out[0]);
-    if (err[0] >= 0) close(err[0]);
-    if (!ended) waitpid(pid, &status, 0);
-    int64_t code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    job->pid = pid;
+    job->input_end = in[0];
+    job->to_child = in[1];
+    job->from_out = out[0];
+    job->from_err = err[0];
+    fcntl(job->to_child, F_SETFL, O_NONBLOCK); /* write what fits, never wait */
+    if (job->input.as.t->len == 0 && !job->keep_input_open) {
+        close(job->to_child);
+        job->to_child = -1;
+    }
+}
 
-    RvList *result = rv_list_new(4);
-    rv_list_push(result, rv_buf_done(&got_out));
-    rv_list_push(result, rv_buf_done(&got_err));
-    rv_list_push(result, timed_out ? rv_nothing() : rv_whole(code));
-    rv_list_push(result, rv_bool(timed_out));
-    return rv_list_value(result);
+/* How much of its input the program has read: what was sent, less what
+ * is still waiting in the pipe. */
+static void rv_job_count_input(RvJob *job) {
+    int waiting = 0;
+    if (job->input_end >= 0 && ioctl(job->input_end, FIONREAD, &waiting) != 0) waiting = 0;
+    job->input_used = job->sent - waiting;
+}
+
+#ifdef __linux__
+/* The number Linux gives the read system call on this kind of processor. */
+#if defined(__x86_64__)
+#define RV_SYS_READ 0
+#elif defined(__aarch64__) || defined(__riscv)
+#define RV_SYS_READ 63
+#elif defined(__i386__) || defined(__arm__)
+#define RV_SYS_READ 3
+#else
+#define RV_SYS_READ -1
+#endif
+
+/* What a program was doing when its time ran out, from /proc: reading its
+ * input (it wanted more than it was given), running (busy, maybe in a loop
+ * that never ends), or waiting for something else. Every process it
+ * started counts, since they share its process group. */
+static const char *rv_job_activity(pid_t group) {
+    DIR *proc = opendir("/proc");
+    if (!proc) return NULL;
+    bool running = false, reading = false, any = false;
+    struct dirent *entry;
+    while ((entry = readdir(proc))) {
+        if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
+        char path[64], line[512];
+        snprintf(path, sizeof path, "/proc/%s/stat", entry->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        size_t n = fread(line, 1, sizeof line - 1, f);
+        fclose(f);
+        line[n] = 0;
+        char *after = strrchr(line, ')'); /* the name in ( ) can hold anything */
+        char state;
+        int parent, pgrp;
+        if (!after || sscanf(after + 1, " %c %d %d", &state, &parent, &pgrp) != 3 || pgrp != group) continue;
+        any = true;
+        if (state == 'R') running = true;
+        snprintf(path, sizeof path, "/proc/%s/syscall", entry->d_name);
+        f = fopen(path, "r");
+        if (!f) continue;
+        long number = -1;
+        unsigned long fd = 99;
+        if (fscanf(f, "%ld %lx", &number, &fd) == 2 && number == RV_SYS_READ && fd == 0) reading = true;
+        fclose(f);
+    }
+    closedir(proc);
+    if (!any) return NULL;
+    return reading ? "reading input" : running ? "running" : "waiting";
 }
 #else
-static RV rv_system_run(RV command, RV input, RV timeout, RvWhere w) {
-    (void)command; (void)input; (void)timeout;
+static const char *rv_job_activity(pid_t group) { (void)group; return NULL; }
+#endif
+
+static void rv_job_close(int *fd) {
+    if (*fd >= 0) close(*fd);
+    *fd = -1;
+}
+
+/* A signal's name, for a program that was stopped by one. */
+static RV rv_signal_name(int signal) {
+    switch (signal) {
+    case SIGSEGV: return rv_text("SIGSEGV");
+    case SIGABRT: return rv_text("SIGABRT");
+    case SIGFPE: return rv_text("SIGFPE");
+    case SIGBUS: return rv_text("SIGBUS");
+    case SIGILL: return rv_text("SIGILL");
+    case SIGKILL: return rv_text("SIGKILL");
+    case SIGTERM: return rv_text("SIGTERM");
+    case SIGINT: return rv_text("SIGINT");
+    case SIGPIPE: return rv_text("SIGPIPE");
+    case SIGXCPU: return rv_text("SIGXCPU");
+    default: {
+        char name[32];
+        snprintf(name, sizeof name, "signal %d", signal);
+        return rv_text(name);
+    }
+    }
+}
+
+static double rv_round_to(double x, double step) { return round(x / step) * step; }
+
+/* Everything a job found out, as a dictionary. */
+static RV rv_job_result(RvJob *job) {
+    RvDict *d = rv_dict_new(12);
+    int s = job->status;
+    bool signalled = !job->timed_out && WIFSIGNALED(s);
+    double cpu = (double)job->usage.ru_utime.tv_sec + (double)job->usage.ru_utime.tv_usec * 1e-6 +
+                 (double)job->usage.ru_stime.tv_sec + (double)job->usage.ru_stime.tv_usec * 1e-6;
+    rv_dict_put(d, rv_text("output"), rv_buf_done(&job->out));
+    rv_dict_put(d, rv_text("errors"), rv_buf_done(&job->err));
+    rv_dict_put(d, rv_text("code"),
+                job->timed_out ? rv_nothing() : rv_whole(WIFEXITED(s) ? WEXITSTATUS(s) : 128 + WTERMSIG(s)));
+    rv_dict_put(d, rv_text("timed_out"), rv_bool(job->timed_out));
+    rv_dict_put(d, rv_text("signal"), signalled ? rv_signal_name(WTERMSIG(s)) : rv_nothing());
+    rv_dict_put(d, rv_text("seconds"), rv_decimal(rv_round_to(job->seconds, 0.001)));
+    rv_dict_put(d, rv_text("cpu_seconds"), rv_decimal(rv_round_to(cpu, 0.001)));
+    /* ru_maxrss is in kilobytes on Linux, bytes on macOS. */
+#ifdef __APPLE__
+    double megabytes = (double)job->usage.ru_maxrss / (1024.0 * 1024.0);
+#else
+    double megabytes = (double)job->usage.ru_maxrss / 1024.0;
+#endif
+    rv_dict_put(d, rv_text("memory"), rv_decimal(rv_round_to(megabytes, 0.1)));
+    rv_dict_put(d, rv_text("input_used"), rv_whole(job->input_used));
+    rv_dict_put(d, rv_text("stopped_while"), job->stopped_while ? rv_text(job->stopped_while) : rv_nothing());
+    return rv_dict_value(d);
+}
+
+/* One look at a running job: has it ended, is its time up, and moving
+ * whatever its pipes are ready for. `fds` are its three entries from poll. */
+static void rv_job_step(RvJob *job, struct pollfd *fds) {
+    if (!job->ended && wait4(job->pid, &job->status, WNOHANG, &job->usage) == job->pid) {
+        job->ended = true;
+        job->seconds = rv_now() - job->started;
+        rv_job_count_input(job);
+    }
+    char chunk[1 << 14];
+    for (int i = 0; i < 2; i++) {
+        if (fds[i].fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+        ssize_t n = read(fds[i].fd, chunk, sizeof chunk);
+        if (n > 0) rv_buf_add(i == 0 ? &job->out : &job->err, chunk, n);
+        else rv_job_close(i == 0 ? &job->from_out : &job->from_err);
+    }
+    if (job->to_child >= 0 && (fds[2].revents & (POLLOUT | POLLERR | POLLHUP))) {
+        int64_t left = job->input.as.t->len - job->sent;
+        ssize_t n = left > 0 && (fds[2].revents & POLLOUT) ? write(job->to_child, job->input.as.t->data + job->sent, (size_t)left) : 0;
+        if (n > 0) job->sent += n;
+        bool all_sent = job->sent >= job->input.as.t->len;
+        if (n < 0 || (fds[2].revents & (POLLERR | POLLHUP)) || (all_sent && !job->keep_input_open)) rv_job_close(&job->to_child);
+    }
+    /* A program can end while something it started keeps the pipes open;
+     * then the time limit still applies, but it counts as having ended. */
+    if (job->limit > 0 && rv_now() - job->started >= job->limit) {
+        if (!job->ended) {
+            job->timed_out = true;
+            job->seconds = rv_now() - job->started;
+            job->stopped_while = rv_job_activity(job->pid);
+            rv_job_count_input(job);
+        }
+        kill(-job->pid, SIGKILL); /* the program and everything it started */
+        rv_job_close(&job->from_out);
+        rv_job_close(&job->from_err);
+    }
+    if (job->ended && job->from_out < 0 && job->from_err < 0) job->running = false;
+}
+
+/* Run every job, at most `at_once` at a time, until all have ended. */
+static void rv_run_jobs(RvJob *jobs, int64_t n, int64_t at_once) {
+    signal(SIGPIPE, SIG_IGN); /* a program that stops reading early is fine */
+    int64_t next = 0, running = 0;
+    struct pollfd *fds = rv_malloc(sizeof(struct pollfd) * 3 * (size_t)(at_once ? at_once : 1));
+    RvJob **watched = rv_malloc(sizeof(RvJob *) * (size_t)(at_once ? at_once : 1));
+    while (next < n || running > 0) {
+        while (next < n && running < at_once) {
+            RvJob *job = &jobs[next++];
+            rv_job_start(job);
+            if (job->ended) job->running = false; /* it couldn't start */
+            else running++;
+        }
+        int count = 0;
+        for (int64_t i = 0; i < next; i++) {
+            RvJob *job = &jobs[i];
+            if (!job->running) continue;
+            watched[count] = job;
+            fds[3 * count] = (struct pollfd){job->from_out, POLLIN, 0};
+            fds[3 * count + 1] = (struct pollfd){job->from_err, POLLIN, 0};
+            bool more = job->sent < job->input.as.t->len;
+            fds[3 * count + 2] = (struct pollfd){more ? job->to_child : -1, POLLOUT, 0};
+            count++;
+        }
+        /* Short waits, so a program ending is noticed even while something
+         * it started holds its pipes open. */
+        if (poll(fds, (nfds_t)(3 * count), 20) < 0 && errno != EINTR) break;
+        for (int i = 0; i < count; i++) {
+            RvJob *job = watched[i];
+            rv_job_step(job, &fds[3 * i]);
+            if (!job->running) running--;
+        }
+    }
+    free(fds);
+    free(watched);
+    for (int64_t i = 0; i < n; i++) {
+        RvJob *job = &jobs[i];
+        rv_job_close(&job->to_child);
+        rv_job_close(&job->from_out);
+        rv_job_close(&job->from_err);
+        rv_job_close(&job->input_end);
+        if (job->pid > 0 && !job->ended) {
+            wait4(job->pid, &job->status, 0, &job->usage);
+            job->seconds = rv_now() - job->started;
+        }
+        job->result = rv_job_result(job);
+    }
+}
+
+static RV rv_system_run(RV command, RV options, RvWhere w) {
+    RvJob *job = rv_alloc(sizeof(RvJob));
+    rv_job_setup(job, command, options, w);
+    rv_run_jobs(job, 1, 1);
+    return job->result;
+}
+
+/* Several programs at once: each item of `jobs` is a command, or a
+ * dictionary with a "command" and any of system.run's options. Results
+ * come back in the same order, each with its "command". `at_once` 0 means
+ * as many as the computer has processors. */
+static RV rv_system_run_all(RV jobs, RV at_once, RvWhere w) {
+    if (jobs.kind != RV_LIST)
+        rv_stop(w, "like system.run_all([{\"command\": \"ls\"}, {\"command\": [\"echo\", \"hi\"]}], 0)",
+                "system.run_all needs a list of jobs, but got %s.", rv_brief(jobs));
+    if (at_once.kind != RV_WHOLE || at_once.as.i < 0)
+        rv_stop(w, "0 runs as many at once as the computer has processors.",
+                "system.run_all needs how many to run at once as a whole number, 0 or more, but got %s.", rv_brief(at_once));
+    int64_t n = jobs.as.l->len, most = at_once.as.i;
+    if (most == 0) most = sysconf(_SC_NPROCESSORS_ONLN) > 0 ? sysconf(_SC_NPROCESSORS_ONLN) : 1;
+    RvJob *all = rv_alloc(sizeof(RvJob) * (size_t)(n ? n : 1));
+    for (int64_t i = 0; i < n; i++) {
+        RV item = jobs.as.l->items[i];
+        if (item.kind == RV_TEXT || item.kind == RV_LIST) { /* just a command */
+            rv_job_setup(&all[i], item, rv_nothing(), w);
+            continue;
+        }
+        if (item.kind != RV_DICT)
+            rv_stop(w, "like {\"command\": [\"python3\", \"hello.py\"], \"input\": \"Mia\\n\"}",
+                    "each job for system.run_all is a command or a dictionary, but job %" PRId64 " is %s.", i,
+                    rv_brief(item));
+        int64_t at = rv_dict_find(item.as.dict, rv_text("command"));
+        if (at < 0) rv_stop(w, NULL, "job %" PRId64 " for system.run_all doesn't say its \"command\".", i);
+        /* The rest of the dictionary is the options. */
+        RvDict *options = rv_dict_new(item.as.dict->len);
+        for (int64_t k = 0; k < item.as.dict->len; k++)
+            if (k != at) rv_dict_put(options, item.as.dict->keys[k], item.as.dict->values[k]);
+        rv_job_setup(&all[i], item.as.dict->values[at], rv_dict_value(options), w);
+    }
+    rv_run_jobs(all, n, most);
+    RvList *results = rv_list_new(n);
+    for (int64_t i = 0; i < n; i++) {
+        rv_dict_put(all[i].result.as.dict, rv_text("command"), all[i].command);
+        rv_list_push(results, all[i].result);
+    }
+    return rv_list_value(results);
+}
+#else
+static RV rv_system_run(RV command, RV options, RvWhere w) {
+    (void)command; (void)options;
     rv_stop(w, NULL, "system.run doesn't work on Windows yet.");
+    return rv_nothing();
+}
+static RV rv_system_run_all(RV jobs, RV at_once, RvWhere w) {
+    (void)jobs; (void)at_once;
+    rv_stop(w, NULL, "system.run_all doesn't work on Windows yet.");
     return rv_nothing();
 }
 #endif
@@ -3217,7 +3598,7 @@ RV_LIB1(files, read) RV_LIB1(files, lines) RV_LIB2(files, write) RV_LIB2(files, 
 RV_LIB1(files, list) RV_LIB1(files, is_folder) RV_LIB1(files, make_folder)
 RV_LIB0(time, now) RV_LIB0(time, seconds) RV_LIB1(time, sleep)
 RV_LIB0(system, args) RV_LIB1(system, env) RV_LIB1(system, exit) RV_LIB0(system, is_terminal)
-static RV rvb_system_run(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_system_run(argv[0], argv[1], argv[2], RV_NOWHERE); }
+RV_LIB2(system, run) RV_LIB2(system, run_all)
 RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(random, shuffle) RV_LIB1(random, seed)
 
 /* -------------------------------------------------------------- startup */

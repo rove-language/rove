@@ -190,10 +190,17 @@ library file, named like `cli.rv (standard library)` in reports. A file of
 your own with the same name is an error, so it's always clear which one is
 meant.
 
-`system.run` is the one tricky piece of C: it forks, connects the program's
-input, output and errors to three pipes, and watches them together with
-`poll`, so a program that prints a lot can't get stuck waiting for us. A
-close-on-exec pipe tells us if the program couldn't start at all.
+`system.run` and `system.run_all` are the one tricky piece of C. Each
+program is an `RvJob`: it forks, connects the program's input, output and
+errors to three pipes, and one `poll` loop watches every running job's
+pipes, so a program that prints a lot can't get stuck waiting for us and
+several can run at once. A close-on-exec pipe tells us if the program (or
+its folder) couldn't be reached at all. `wait4` gives the time and peak
+memory. When a time limit runs out, `/proc/PID/stat` and
+`/proc/PID/syscall` for every process in the job's group tell whether it
+was reading its input, running, or waiting; `FIONREAD` on our copy of the
+input pipe tells how much input it took. Options and results are
+dictionaries.
 
 ## Libraries (`tools/src/load.rs`)
 

@@ -55,12 +55,17 @@ print("{math.sqrt(2) <digits: 3>}, turn {turn <digits: 1>}")
   - `time`: `now` (seconds since the program started), `sleep`, `seconds`
   - `random`: `number`, `whole`, `pick`, `shuffle`, `seed`
 
-  - `system`: `run` another program, `args`, `env`, `exit`, `is_terminal`
+  - `system`: `run` another program, `run_all` for several at once, `args`,
+    `env`, `exit`, `is_terminal`
 - **The standard library written in Rove**, built into the `rove` command
   so there's nothing to install, and [readable](library/std/) like any other
   Rove code:
-  - `process`: `run(command, input, seconds)` gives back what it printed,
-    its errors, its exit code and whether it timed out; `output`, `succeeds`
+  - `process`: `run(command, input, seconds, options)` gives back what it
+    printed, its errors, its exit code, how long it took, its peak memory,
+    how much input it read and, if it timed out, whether it was waiting
+    for input or still busy. Options pick its folder, environment and
+    memory limit. `run_all` runs several at once; `summary` says in one
+    sentence how a run ended; `output`, `succeeds`
   - `cli`: colors and styles (`paint("Done", "bold green")`, named colors,
     `#ff8800`, 256-color numbers, backgrounds), markup
     (`show("[bold red]Error:[/] missing file")`), `success`/`failure` lines

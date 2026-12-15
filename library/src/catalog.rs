@@ -68,6 +68,7 @@ pub enum Returns {
     /// A list. `SameList` means the same kind of list as the first argument.
     List,
     SameList,
+    Dict,
     /// The kind of thing inside the first argument (`min`, `max`).
     ItemOfFirst,
     /// Can't tell before running.
@@ -466,10 +467,19 @@ pub static RANDOM: &[Builtin] = &[
 pub static SYSTEM: &[Builtin] = &[
     tool(
         "run",
-        &["command", "input", "timeout"],
+        &["command", "options"],
+        Returns::Dict,
+        "run a program and wait. command is text for the shell, or a list like [\"ls\", \"-l\"]; \
+         options is a dictionary of \"input\", \"seconds\" (a time limit), \"folder\", \"env\", \"memory\" \
+         (megabytes) and \"keep_input_open\". Gives back a dictionary: output, errors, code, timed_out, \
+         signal, seconds, cpu_seconds, memory (peak megabytes), input_used and stopped_while",
+    ),
+    tool(
+        "run_all",
+        &["jobs", "at_once"],
         Returns::List,
-        "run a program and wait: [output, errors, exit code, timed out]. command is text for the shell, \
-         or a list like [\"ls\", \"-l\"]; timeout 0 waits as long as it takes",
+        "run several programs at once: jobs is a list of commands, or dictionaries with a \"command\" and any of \
+         run's options; at_once 0 means one per processor. Gives back run's results (each with its \"command\"), in order",
     ),
     tool(
         "args",

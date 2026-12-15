@@ -1624,6 +1624,7 @@ impl Checker {
                     Returns::Text => Ty::Text,
                     Returns::Bool => Ty::Bool,
                     Returns::List | Returns::SameList => Ty::List,
+                    Returns::Dict => Ty::Dict,
                     Returns::ItemOfFirst | Returns::Unknown => Ty::Unknown,
                 }
             }
@@ -1749,6 +1750,7 @@ impl Checker {
             Returns::Text => Ty::Text,
             Returns::Bool => Ty::Bool,
             Returns::List => Ty::List,
+            Returns::Dict => Ty::Dict,
             _ => Ty::Unknown,
         })
     }
@@ -1797,7 +1799,8 @@ fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> Ch
         ("files", "write" | "append") => &[Ty::Text, Ty::Text],
         ("files", _) => &[Ty::Text],
         ("time", _) => &[Ty::Number],
-        ("system", "run") => &[Ty::Unknown, Ty::Text, Ty::Number],
+        ("system", "run") => &[Ty::Unknown, Ty::Dict],
+        ("system", "run_all") => &[Ty::List, Ty::Number],
         ("system", "env") => &[Ty::Text],
         ("system", "exit") => &[Ty::Number],
         ("random", "pick" | "shuffle") => &[Ty::List],
