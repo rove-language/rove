@@ -1805,6 +1805,7 @@ fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> Ch
         ("system", "exit") => &[Ty::Number],
         ("random", "pick" | "shuffle") => &[Ty::List],
         ("random", _) => &[Ty::Number, Ty::Number],
+        ("json", "parse") => &[Ty::Text],
         _ => &[],
     };
     for ((ty, arg), want) in types.iter().zip(args).zip(wanted) {

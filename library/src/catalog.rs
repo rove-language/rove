@@ -507,6 +507,19 @@ pub static SYSTEM: &[Builtin] = &[
     ),
 ];
 
+/// The `json` module: reading and writing JSON, the text format web services
+/// and many tools use for data.
+pub static JSON: &[Builtin] = &[
+    tool(
+        "parse",
+        &["text"],
+        Returns::Unknown,
+        "the value JSON text holds: objects become dictionaries, arrays lists, null nothing",
+    ),
+    tool("text", &["value"], Returns::Text, "a value written as JSON, on one line"),
+    tool("pretty", &["value"], Returns::Text, "a value written as JSON, over several lines with indents"),
+];
+
 pub static MODULES: &[BuiltinModule] = &[
     BuiltinModule {
         name: "math",
@@ -526,6 +539,12 @@ pub static MODULES: &[BuiltinModule] = &[
         name: "system",
         about: "running other programs, arguments and the environment",
         functions: SYSTEM,
+        constants: &[],
+    },
+    BuiltinModule {
+        name: "json",
+        about: "reading and writing JSON data",
+        functions: JSON,
         constants: &[],
     },
 ];

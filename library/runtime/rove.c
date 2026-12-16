@@ -930,6 +930,17 @@ static int64_t rv_utf8_count(const char *s, int64_t n) {
     return count;
 }
 
+/* Add one character, by its number, as UTF-8. */
+static void rv_utf8_put(RvBuf *b, uint32_t c) {
+    char out[4];
+    int n;
+    if (c < 0x80) { out[0] = (char)c; n = 1; }
+    else if (c < 0x800) { out[0] = (char)(0xC0 | c >> 6); out[1] = (char)(0x80 | (c & 0x3F)); n = 2; }
+    else if (c < 0x10000) { out[0] = (char)(0xE0 | c >> 12); out[1] = (char)(0x80 | ((c >> 6) & 0x3F)); out[2] = (char)(0x80 | (c & 0x3F)); n = 3; }
+    else { out[0] = (char)(0xF0 | c >> 18); out[1] = (char)(0x80 | ((c >> 12) & 0x3F)); out[2] = (char)(0x80 | ((c >> 6) & 0x3F)); out[3] = (char)(0x80 | (c & 0x3F)); n = 4; }
+    rv_buf_add(b, out, n);
+}
+
 /* The byte where character number `index` starts (index <= count). */
 static int64_t rv_utf8_offset(const char *s, int64_t n, int64_t index) {
     int64_t seen = 0;
@@ -2774,14 +2785,10 @@ static RV rv_character(RV code, RvWhere w) {
     if (code.kind == RV_DECIMAL && code.as.d == floor(code.as.d)) code = rv_whole((int64_t)code.as.d);
     if (code.kind != RV_WHOLE || code.as.i < 0 || code.as.i > 0x10FFFF || (code.as.i >= 0xD800 && code.as.i <= 0xDFFF))
         rv_stop(w, NULL, "character needs a character's number, 0 to 1114111, but got %s.", rv_brief(code));
-    uint32_t c = (uint32_t)code.as.i;
-    char out[4];
-    int n;
-    if (c < 0x80) { out[0] = (char)c; n = 1; }
-    else if (c < 0x800) { out[0] = (char)(0xC0 | c >> 6); out[1] = (char)(0x80 | (c & 0x3F)); n = 2; }
-    else if (c < 0x10000) { out[0] = (char)(0xE0 | c >> 12); out[1] = (char)(0x80 | ((c >> 6) & 0x3F)); out[2] = (char)(0x80 | (c & 0x3F)); n = 3; }
-    else { out[0] = (char)(0xF0 | c >> 18); out[1] = (char)(0x80 | ((c >> 12) & 0x3F)); out[2] = (char)(0x80 | ((c >> 6) & 0x3F)); out[3] = (char)(0x80 | (c & 0x3F)); n = 4; }
-    return rv_text_n(out, n);
+    RvBuf b;
+    rv_buf_init(&b);
+    rv_utf8_put(&b, (uint32_t)code.as.i);
+    return rv_buf_done(&b);
 }
 static RV rvb_character(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_character(argv[0], RV_NOWHERE); }
 static RV rvb_number(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_to_number(argv[0], RV_NOWHERE); }
@@ -3619,6 +3626,291 @@ static RV rv_system_run_all(RV jobs, RV at_once, RvWhere w) {
 }
 #endif
 
+/* ---------------------------------------------------------------- json */
+
+/* JSON in and out. Objects are dictionaries, arrays are lists, null is
+ * nothing. Whole numbers stay whole; anything with a . or an e is a
+ * decimal. */
+
+typedef struct {
+    const char *s, *start, *end;
+    RvWhere w;
+    int depth;
+} RvJsonReader;
+
+/* Stop, saying where in the JSON text the problem is. */
+static void rv_json_fail(RvJsonReader *r, const char *what) {
+    int64_t line = 1, column = 1;
+    for (const char *p = r->start; p < r->s; p++) {
+        if (*p == '\n') { line++; column = 1; }
+        else if (((unsigned char)*p & 0xC0) != 0x80) column++;
+    }
+    char found[32];
+    if (r->s >= r->end) snprintf(found, sizeof found, "the end of the text");
+    else if ((unsigned char)*r->s < 32) snprintf(found, sizeof found, "a control character");
+    else snprintf(found, sizeof found, "\"%c\"", *r->s);
+    rv_stop(r->w, NULL, "json.parse: %s, but found %s at line %" PRId64 ", column %" PRId64 ".", what, found, line, column);
+}
+
+static void rv_json_space(RvJsonReader *r) {
+    while (r->s < r->end && (*r->s == ' ' || *r->s == '\t' || *r->s == '\n' || *r->s == '\r')) r->s++;
+}
+
+static bool rv_json_word(RvJsonReader *r, const char *word) {
+    size_t n = strlen(word);
+    if ((size_t)(r->end - r->s) < n || memcmp(r->s, word, n) != 0) return false;
+    r->s += n;
+    return true;
+}
+
+static int rv_json_hex4(RvJsonReader *r) {
+    int v = 0;
+    for (int i = 0; i < 4; i++) {
+        if (r->s >= r->end) rv_json_fail(r, "expected 4 hex digits after \\u");
+        char c = *r->s;
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0) rv_json_fail(r, "expected 4 hex digits after \\u");
+        v = v * 16 + d;
+        r->s++;
+    }
+    return v;
+}
+
+static RV rv_json_string(RvJsonReader *r) {
+    r->s++; /* the opening quote */
+    RvBuf b;
+    rv_buf_init(&b);
+    for (;;) {
+        if (r->s >= r->end) { rv_buf_free(&b); rv_json_fail(r, "expected a closing quote"); }
+        unsigned char c = (unsigned char)*r->s;
+        if (c == '"') { r->s++; break; }
+        if (c < 32) { rv_buf_free(&b); rv_json_fail(r, "text in JSON can't hold a raw control character (write it like \\n)"); }
+        if (c != '\\') { rv_buf_add(&b, r->s++, 1); continue; }
+        r->s++;
+        if (r->s >= r->end) { rv_buf_free(&b); rv_json_fail(r, "expected a character after \\"); }
+        char e = *r->s++;
+        switch (e) {
+        case '"': rv_buf_cstr(&b, "\""); break;
+        case '\\': rv_buf_cstr(&b, "\\"); break;
+        case '/': rv_buf_cstr(&b, "/"); break;
+        case 'b': rv_buf_cstr(&b, "\b"); break;
+        case 'f': rv_buf_cstr(&b, "\f"); break;
+        case 'n': rv_buf_cstr(&b, "\n"); break;
+        case 'r': rv_buf_cstr(&b, "\r"); break;
+        case 't': rv_buf_cstr(&b, "\t"); break;
+        case 'u': {
+            uint32_t code = (uint32_t)rv_json_hex4(r);
+            /* Characters past FFFF come as two halves, 😀. */
+            if (code >= 0xD800 && code <= 0xDBFF && r->end - r->s >= 6 && r->s[0] == '\\' && r->s[1] == 'u') {
+                r->s += 2;
+                uint32_t low = (uint32_t)rv_json_hex4(r);
+                if (low >= 0xDC00 && low <= 0xDFFF) code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                else { rv_utf8_put(&b, 0xFFFD); code = low; }
+            }
+            if (code >= 0xD800 && code <= 0xDFFF) code = 0xFFFD; /* half a pair on its own */
+            rv_utf8_put(&b, code);
+            break;
+        }
+        default: r->s--; rv_buf_free(&b); rv_json_fail(r, "expected one of \\\" \\\\ \\/ \\b \\f \\n \\r \\t \\u after \\");
+        }
+    }
+    return rv_buf_done(&b);
+}
+
+static RV rv_json_number(RvJsonReader *r) {
+    const char *from = r->s;
+    bool whole = true;
+    if (*r->s == '-') r->s++;
+    if (r->s >= r->end || *r->s < '0' || *r->s > '9') rv_json_fail(r, "expected a digit");
+    if (*r->s == '0') r->s++;
+    else while (r->s < r->end && *r->s >= '0' && *r->s <= '9') r->s++;
+    if (r->s < r->end && *r->s == '.') {
+        whole = false;
+        r->s++;
+        if (r->s >= r->end || *r->s < '0' || *r->s > '9') rv_json_fail(r, "expected a digit after the .");
+        while (r->s < r->end && *r->s >= '0' && *r->s <= '9') r->s++;
+    }
+    if (r->s < r->end && (*r->s == 'e' || *r->s == 'E')) {
+        whole = false;
+        r->s++;
+        if (r->s < r->end && (*r->s == '+' || *r->s == '-')) r->s++;
+        if (r->s >= r->end || *r->s < '0' || *r->s > '9') rv_json_fail(r, "expected a digit in the exponent");
+        while (r->s < r->end && *r->s >= '0' && *r->s <= '9') r->s++;
+    }
+    char digits[64];
+    size_t n = (size_t)(r->s - from);
+    if (n >= sizeof digits) whole = false;
+    char *copy = n < sizeof digits ? digits : rv_alloc_atomic(n + 1);
+    memcpy(copy, from, n);
+    copy[n] = 0;
+    if (whole) {
+        errno = 0;
+        long long v = strtoll(copy, NULL, 10);
+        if (errno == 0) return rv_whole(v);
+    }
+    return rv_decimal(strtod(copy, NULL)); /* too big to be whole: a decimal */
+}
+
+static RV rv_json_value(RvJsonReader *r) {
+    rv_json_space(r);
+    if (r->s >= r->end) rv_json_fail(r, "expected a value");
+    if (++r->depth > 1000) rv_json_fail(r, "this JSON is nested too deeply (more than 1000 levels)");
+    RV v;
+    char c = *r->s;
+    if (c == '{') {
+        r->s++;
+        RvDict *d = rv_dict_new(4);
+        rv_json_space(r);
+        if (r->s < r->end && *r->s == '}') r->s++;
+        else for (;;) {
+            rv_json_space(r);
+            if (r->s >= r->end || *r->s != '"') rv_json_fail(r, "expected a key in quotes");
+            RV key = rv_json_string(r);
+            rv_json_space(r);
+            if (r->s >= r->end || *r->s != ':') rv_json_fail(r, "expected : after the key");
+            r->s++;
+            rv_dict_put(d, key, rv_json_value(r));
+            rv_json_space(r);
+            if (r->s < r->end && *r->s == ',') { r->s++; continue; }
+            if (r->s < r->end && *r->s == '}') { r->s++; break; }
+            rv_json_fail(r, "expected , or } in an object");
+        }
+        v = rv_dict_value(d);
+    } else if (c == '[') {
+        r->s++;
+        RvList *l = rv_list_new(4);
+        rv_json_space(r);
+        if (r->s < r->end && *r->s == ']') r->s++;
+        else for (;;) {
+            rv_list_push(l, rv_json_value(r));
+            rv_json_space(r);
+            if (r->s < r->end && *r->s == ',') { r->s++; continue; }
+            if (r->s < r->end && *r->s == ']') { r->s++; break; }
+            rv_json_fail(r, "expected , or ] in a list");
+        }
+        v = rv_list_value(l);
+    } else if (c == '"') v = rv_json_string(r);
+    else if (c == '-' || (c >= '0' && c <= '9')) v = rv_json_number(r);
+    else if (rv_json_word(r, "true")) v = rv_bool(true);
+    else if (rv_json_word(r, "false")) v = rv_bool(false);
+    else if (rv_json_word(r, "null")) v = rv_nothing();
+    else {
+        rv_json_fail(r, "expected a value (an object, list, text, number, true, false or null)");
+        v = rv_nothing();
+    }
+    r->depth--;
+    return v;
+}
+
+static RV rv_json_parse(RV text, RvWhere w) {
+    if (text.kind != RV_TEXT) rv_stop(w, NULL, "json.parse needs text, but got %s.", rv_type_name(text));
+    RvJsonReader r = {text.as.t->data, text.as.t->data, text.as.t->data + text.as.t->len, w, 0};
+    RV v = rv_json_value(&r);
+    rv_json_space(&r);
+    if (r.s < r.end) rv_json_fail(&r, "expected the end after the value");
+    return v;
+}
+
+static void rv_json_quote(RvBuf *b, const char *s, int64_t n) {
+    rv_buf_cstr(b, "\"");
+    for (int64_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+        case '"': rv_buf_cstr(b, "\\\""); break;
+        case '\\': rv_buf_cstr(b, "\\\\"); break;
+        case '\n': rv_buf_cstr(b, "\\n"); break;
+        case '\r': rv_buf_cstr(b, "\\r"); break;
+        case '\t': rv_buf_cstr(b, "\\t"); break;
+        default:
+            if (c < 32 || c == 127) {
+                char esc[8];
+                snprintf(esc, sizeof esc, "\\u%04x", c);
+                rv_buf_cstr(b, esc);
+            } else {
+                rv_buf_add(b, s + i, 1);
+            }
+        }
+    }
+    rv_buf_cstr(b, "\"");
+}
+
+static void rv_json_newline(RvBuf *b, int indent, int depth) {
+    if (!indent) return;
+    rv_buf_cstr(b, "\n");
+    for (int i = 0; i < indent * depth; i++) rv_buf_cstr(b, " ");
+}
+
+/* `indent` 0 writes it all on one line. */
+static void rv_json_write(RvBuf *b, RV v, int indent, int depth, RvWhere w) {
+    if (depth > 1000) rv_stop(w, NULL, "json.text can't write this: it holds itself, or is nested more than 1000 levels.");
+    switch (v.kind) {
+    case RV_NOTHING: rv_buf_cstr(b, "null"); break;
+    case RV_BOOL: rv_buf_cstr(b, v.as.b ? "true" : "false"); break;
+    case RV_WHOLE:
+    case RV_DECIMAL:
+        if (v.kind == RV_DECIMAL && (isnan(v.as.d) || isinf(v.as.d)))
+            rv_stop(w, NULL, "json.text can't write %s: JSON has no such number.", rv_brief(v));
+        rv_show_number(v, b);
+        break;
+    case RV_TEXT: rv_json_quote(b, v.as.t->data, v.as.t->len); break;
+    case RV_LIST:
+        rv_buf_cstr(b, "[");
+        for (int64_t i = 0; i < v.as.l->len; i++) {
+            if (i) rv_buf_cstr(b, ",");
+            rv_json_newline(b, indent, depth + 1);
+            rv_json_write(b, v.as.l->items[i], indent, depth + 1, w);
+        }
+        if (v.as.l->len) rv_json_newline(b, indent, depth);
+        rv_buf_cstr(b, "]");
+        break;
+    case RV_DICT:
+        rv_buf_cstr(b, "{");
+        for (int64_t i = 0; i < v.as.dict->len; i++) {
+            RV key = v.as.dict->keys[i];
+            if (key.kind != RV_TEXT)
+                rv_stop(w, "JSON keys are text: use text keys, like {\"1\": ...}", "json.text can't write the key %s.",
+                        rv_brief(key));
+            if (i) rv_buf_cstr(b, ",");
+            rv_json_newline(b, indent, depth + 1);
+            rv_json_quote(b, key.as.t->data, key.as.t->len);
+            rv_buf_cstr(b, indent ? ": " : ":");
+            rv_json_write(b, v.as.dict->values[i], indent, depth + 1, w);
+        }
+        if (v.as.dict->len) rv_json_newline(b, indent, depth);
+        rv_buf_cstr(b, "}");
+        break;
+    case RV_RECORD: { /* a record is an object of its fields */
+        const RvType *t = v.as.r->type;
+        rv_buf_cstr(b, "{");
+        for (int i = 0; i < t->nfields; i++) {
+            if (i) rv_buf_cstr(b, ",");
+            rv_json_newline(b, indent, depth + 1);
+            rv_json_quote(b, t->fields[i], (int64_t)strlen(t->fields[i]));
+            rv_buf_cstr(b, indent ? ": " : ":");
+            rv_json_write(b, v.as.r->fields[i], indent, depth + 1, w);
+        }
+        if (t->nfields) rv_json_newline(b, indent, depth);
+        rv_buf_cstr(b, "}");
+        break;
+    }
+    default: rv_stop(w, NULL, "json.text can't write %s.", rv_type_name(v));
+    }
+}
+
+static RV rv_json_text(RV v, RvWhere w) {
+    RvBuf b;
+    rv_buf_init(&b);
+    rv_json_write(&b, v, 0, 0, w);
+    return rv_buf_done(&b);
+}
+
+static RV rv_json_pretty(RV v, RvWhere w) {
+    RvBuf b;
+    rv_buf_init(&b);
+    rv_json_write(&b, v, 2, 0, w);
+    return rv_buf_done(&b);
+}
+
 /* The library functions as values, like map(paths, files.read). */
 #define RV_LIB0(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; (void)argv; return rv_##lib##_##name(RV_NOWHERE); }
 #define RV_LIB1(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], RV_NOWHERE); }
@@ -3628,6 +3920,7 @@ RV_LIB1(files, list) RV_LIB1(files, is_folder) RV_LIB1(files, make_folder)
 RV_LIB0(time, now) RV_LIB0(time, seconds) RV_LIB1(time, sleep)
 RV_LIB0(system, args) RV_LIB1(system, env) RV_LIB1(system, exit) RV_LIB0(system, is_terminal)
 RV_LIB2(system, run) RV_LIB2(system, run_all)
+RV_LIB1(json, parse) RV_LIB1(json, text) RV_LIB1(json, pretty)
 RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(random, shuffle) RV_LIB1(random, seed)
 
 /* -------------------------------------------------------------- startup */

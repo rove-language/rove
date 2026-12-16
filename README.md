@@ -55,6 +55,8 @@ print("{math.sqrt(2) <digits: 3>}, turn {turn <digits: 1>}")
   - `time`: `now` (seconds since the program started), `sleep`, `seconds`
   - `random`: `number`, `whole`, `pick`, `shuffle`, `seed`
 
+  - `json`: `parse` JSON text into dictionaries and lists, `text` and
+    `pretty` to write any value (records too) as JSON
   - `system`: `run` another program, `run_all` for several at once, `args`,
     `env`, `exit`, `is_terminal`
 - **The standard library written in Rove**, built into the `rove` command
