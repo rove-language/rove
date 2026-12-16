@@ -470,6 +470,13 @@ pub static FILES: &[Builtin] = &[
         Returns::Text,
         "make a new, empty folder for temporary files, and give back its path",
     ),
+    tool(
+        "wait_for_change",
+        &["paths", "seconds"],
+        Returns::List,
+        "wait until a file in a path or list of paths (folders all the way down) changes, appears or goes, \
+         and give back which; [] if the seconds pass first (0 waits as long as it takes)",
+    ),
 ];
 
 /// The `time` module: clocks and waiting.

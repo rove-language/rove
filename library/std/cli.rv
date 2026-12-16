@@ -302,6 +302,37 @@ fn is_number(value):
         _ if text(value) == value => return false
         _ => return number(text(value)) == value
 
+
+# ---- Live status ----
+#
+# A line that changes in place, for showing what's happening right now:
+#
+#   for i in 1...10:
+#       cli.status("{cli.spinner(i)} checking {i} of 10")
+#       ...
+#   cli.status_done("[green]✓[/] checked 10")
+#
+# In a terminal each status replaces the last one. Anywhere else (a file,
+# a pipe, a log) the passing statuses are left out, and only status_done's
+# line is printed, so logs stay clean.
+
+fn status(markup):
+    if system.is_terminal():
+        print("\r" + ESC + "2K" + render(markup)) <end: nothing>
+
+# Clear the status line, and print a last line in its place if there is one.
+fn status_done(markup = ""):
+    if system.is_terminal():
+        print("\r" + ESC + "2K") <end: nothing>
+    if markup != "":
+        show(markup)
+
+# One frame of a small spinning wheel, for a status that keeps going:
+# a different frame for each step.
+fn spinner(step):
+    let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    return frames[step % frames.length]
+
 # A progress bar as text, like ━━━━━━━━━━──────────  50%
 fn progress(done, total, size = 30, style = "green"):
     var part = 1

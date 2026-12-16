@@ -52,7 +52,7 @@ print("{math.sqrt(2) <digits: 3>}, turn {turn <digits: 1>}")
   - `math`: `sqrt`, `sin`, `atan2`, `hypot`, `clamp`, `pi` and more
   - `files`: `read`, `lines`, `write`, `append`, `exists`, `delete`, `list`,
     `is_folder`, `make_folder`, `copy`, `move`, `delete_folder`, `size`,
-    `modified`, `temp_folder`
+    `modified`, `temp_folder`, `wait_for_change` (a simple file watcher)
   - `time`: `now` (seconds since the program started), `sleep`, `seconds`
   - `random`: `number`, `whole`, `pick`, `shuffle`, `seed`
 
@@ -72,7 +72,8 @@ print("{math.sqrt(2) <digits: 3>}, turn {turn <digits: 1>}")
   - `cli`: colors and styles (`paint("Done", "bold green")`, named colors,
     `#ff8800`, 256-color numbers, backgrounds), markup
     (`show("[bold red]Error:[/] missing file")`), `success`/`failure` lines
-    with ✓ and ✗, `table`, `box`, `rule`, `progress`, `args`. Colors show only
+    with ✓ and ✗, `table`, `box`, `rule`, `progress`, live `status` lines
+    with a `spinner`, `args`. Colors show only
     in a terminal, and respect `NO_COLOR`.
   - `compare`: `check(name, expected, actual)` prints ✓, or ✗ with the lines
     that differ and why; `explain` gives the reasons in plain words (a

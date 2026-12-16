@@ -1797,6 +1797,7 @@ fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> Ch
     let wanted: &[Ty] = match (module, name) {
         ("math", _) => &[Ty::Number, Ty::Number, Ty::Number],
         ("files", "write" | "append" | "copy" | "move") => &[Ty::Text, Ty::Text],
+        ("files", "wait_for_change") => &[Ty::Unknown, Ty::Number],
         ("files", _) => &[Ty::Text],
         ("time", _) => &[Ty::Number],
         ("system", "run") => &[Ty::Unknown, Ty::Dict],

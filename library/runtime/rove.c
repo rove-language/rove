@@ -2391,6 +2391,8 @@ static RV rv_print(int argc, const RV *argv, int end) {
     }
     if (end == 0) rv_out("\n", 1);
     else if (end == 1) rv_out(" ", 1);
+    /* A line that isn't finished, like a question or a status, shows now. */
+    if (end != 0 && !rv_testing) fflush(stdout);
     return rv_nothing();
 }
 
@@ -3194,6 +3196,76 @@ static RV rv_files_delete_folder(RV path, RvWhere w) {
     if (!S_ISDIR(info.st_mode)) rv_stop(w, "use files.delete for a file.", "files.delete_folder needs a folder, but \"%s\" isn't one.", p);
     rv_delete_tree(p, w);
     return rv_nothing();
+}
+
+/* Every file under a path with when it changed and its size, for noticing
+ * changes. A missing path is simply left out. */
+static void rv_snapshot_path(RvDict *seen, const char *path) {
+    struct stat info;
+    if (stat(path, &info) != 0) return;
+#if defined(__APPLE__)
+    double changed = (double)info.st_mtimespec.tv_sec + (double)info.st_mtimespec.tv_nsec * 1e-9;
+#elif defined(_WIN32)
+    double changed = (double)info.st_mtime;
+#else
+    double changed = (double)info.st_mtim.tv_sec + (double)info.st_mtim.tv_nsec * 1e-9;
+#endif
+    RV mark = rv_list_of(2, (RV[]){rv_decimal(changed), rv_whole((int64_t)info.st_size)});
+    if (!S_ISDIR(info.st_mode)) {
+        rv_dict_put(seen, rv_text(path), mark);
+        return;
+    }
+    rv_dict_put(seen, rv_text(path), rv_list_of(2, (RV[]){rv_decimal(0), rv_whole(0)})); /* folders: only being there counts */
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        rv_snapshot_path(seen, rv_path_join(path, e->d_name));
+    }
+    closedir(d);
+}
+
+static RvDict *rv_snapshot_paths(RV paths) {
+    RvDict *seen = rv_dict_new(16);
+    if (paths.kind == RV_TEXT) rv_snapshot_path(seen, paths.as.t->data);
+    else
+        for (int64_t i = 0; i < paths.as.l->len; i++) rv_snapshot_path(seen, paths.as.l->items[i].as.t->data);
+    return seen;
+}
+
+/* Wait until a file in these paths (files or folders, looked at all the
+ * way down) is changed, made or deleted, and give back which ones. Gives
+ * back [] if `seconds` pass first; 0 waits as long as it takes. It looks
+ * ten times a second, which works everywhere. */
+static RV rv_files_wait_for_change(RV paths, RV seconds, RvWhere w) {
+    if (paths.kind == RV_LIST) {
+        for (int64_t i = 0; i < paths.as.l->len; i++)
+            if (paths.as.l->items[i].kind != RV_TEXT)
+                rv_stop(w, NULL, "files.wait_for_change needs paths as text, but got %s.", rv_brief(paths.as.l->items[i]));
+    } else if (paths.kind != RV_TEXT) {
+        rv_stop(w, NULL, "files.wait_for_change needs a path or a list of paths, but got %s.", rv_brief(paths));
+    }
+    if (!rv_is_number(seconds) || rv_as_double(seconds) < 0)
+        rv_stop(w, NULL, "files.wait_for_change needs 0 or more seconds, but got %s.", rv_brief(seconds));
+    double limit = rv_as_double(seconds), started = rv_now();
+    RvDict *before = rv_snapshot_paths(paths);
+    for (;;) {
+        fflush(stdout);
+        struct timespec pause = {0, 100 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+        RvDict *now = rv_snapshot_paths(paths);
+        RvList *changed = rv_list_new(4);
+        for (int64_t i = 0; i < now->len; i++) {
+            int64_t at = rv_dict_find(before, now->keys[i]);
+            if (at < 0 || !rv_equal(before->values[at], now->values[i])) rv_list_push(changed, now->keys[i]);
+        }
+        for (int64_t i = 0; i < before->len; i++)
+            if (rv_dict_find(now, before->keys[i]) < 0) rv_list_push(changed, before->keys[i]);
+        if (changed->len) return rv_list_value(changed);
+        if (limit > 0 && rv_now() - started >= limit) return rv_list_value(changed);
+        before = now;
+    }
 }
 
 /* ------------------------------------------------------------- time */
@@ -4137,7 +4209,7 @@ static RV rv_json_pretty(RV v, RvWhere w) {
 RV_LIB1(files, read) RV_LIB1(files, lines) RV_LIB2(files, write) RV_LIB2(files, append) RV_LIB1(files, exists) RV_LIB1(files, delete)
 RV_LIB1(files, list) RV_LIB1(files, is_folder) RV_LIB1(files, make_folder)
 RV_LIB2(files, copy) RV_LIB2(files, move) RV_LIB1(files, modified) RV_LIB1(files, size) RV_LIB0(files, temp_folder)
-RV_LIB1(files, delete_folder)
+RV_LIB1(files, delete_folder) RV_LIB2(files, wait_for_change)
 RV_LIB0(time, now) RV_LIB0(time, seconds) RV_LIB1(time, sleep)
 RV_LIB0(system, args) RV_LIB1(system, env) RV_LIB1(system, exit) RV_LIB0(system, is_terminal)
 RV_LIB2(system, run) RV_LIB2(system, run_all)
