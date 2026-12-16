@@ -28,6 +28,7 @@ pub mod cpp;
 mod expressions;
 mod functions;
 mod js;
+mod js_trim;
 
 pub use js::{js_string, translate_all_js, translate_all_js_mapped, Problem as JsProblem};
 

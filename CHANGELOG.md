@@ -18,6 +18,10 @@ change the language.
   line, the checker now says which line to add.
 
 ### Changed
+- JavaScript builds (`rove build --web`, `rove web`, `rove js`, `rove run
+  --js`) leave out the parts of the runtime a program never uses. "hello"
+  went from 153 KB to 43 KB of JavaScript, and a `page` app like the todo
+  list from 356 KB to 279 KB. Programs run the same.
 - `time.date`'s `"zone"` now names the zone by its distance from UTC,
   like `"UTC+05:30"` or `"UTC-04:00"` (`"UTC"` when there is none),
   everywhere. It used to be a short name that depended on where the

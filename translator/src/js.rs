@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use rove_checker::{key, Callee, Checked, Key, Kind, SettingInfo, TypeInfo};
 use rove_library::catalog::{DICT_METHODS, LIST_METHODS, TEXT_METHODS};
-use rove_library::{SettingKind, SettingSpec, FORMAT_SETTINGS, RUNTIME_JS};
+use rove_library::{SettingKind, SettingSpec, FORMAT_SETTINGS};
 use rove_reader::ast::*;
 use rove_reader::Span;
 use rove_settings::{Chosen, Value};
@@ -1323,8 +1323,6 @@ impl<'a> Gen<'a> {
 
 fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
     let mut out = String::new();
-    out.push_str("(function () {\n");
-    out.push_str(RUNTIME_JS);
     out.push_str("\n// ================================================== the program\n\n");
     let files: Vec<String> = units
         .iter()
@@ -1356,7 +1354,9 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
          };\n",
     );
     out.push_str("})();\n");
-    out
+    // Only the runtime pieces this program uses go in front of it.
+    let runtime = crate::js_trim::trimmed_runtime(&out);
+    format!("(function () {{\n{runtime}{out}")
 }
 
 // A note of where code came from looks like "\u{1}file,line,col\u{2}". No

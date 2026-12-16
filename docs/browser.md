@@ -12,7 +12,7 @@ Serving app.rv at http://localhost:8000
   It builds again, and the page reloads, when you save. Ctrl+C to stop.
 
 $ rove build app.rv --web
-Built app-web (116 KB of JavaScript)
+Built app-web (42 KB of JavaScript)
 ```
 
 The pieces:
@@ -164,7 +164,10 @@ where it goes.
 `rove build --web` turns the program into JavaScript: the runtime in
 `library/runtime/rove.js` (the C runtime, rove.c, written again with the
 same messages) followed by the program, translated by the translator's
-`js.rs` the way `lib.rs` translates it into C. `rove run --js app.rv`
+`js.rs` the way `lib.rs` translates it into C. Only the parts of the
+runtime the program uses go in (`js_trim.rs`): a piece of the runtime
+stays if the program names it, or a piece that stays does, so "hello"
+is about 42 KB of JavaScript instead of 153 KB. `rove run --js app.rv`
 runs that JavaScript with node, and `rove test --js` runs every test
 that way, which is how the two are kept the same.
 
