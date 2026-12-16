@@ -46,6 +46,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #ifndef _WIN32
+#include <regex.h>
+#endif
+#ifndef _WIN32
 #include <pthread.h>
 #endif
 
@@ -2225,6 +2228,81 @@ static RV rv_m_repeat(RV target, RV times, RvWhere w) {
     return rv_buf_done(&b);
 }
 
+#ifndef _WIN32
+/* A pattern, compiled once and kept: a program usually checks the same few
+ * patterns again and again. Patterns are POSIX extended regular
+ * expressions, like "[0-9]+" or "(yes|no)". */
+typedef struct { char *source; bool whole; regex_t compiled; } RvPattern;
+static RvPattern rv_patterns[16];
+static int rv_patterns_used, rv_patterns_next;
+
+static regex_t *rv_pattern(RV pattern, bool whole, const char *method, RvWhere w) {
+    if (pattern.kind != RV_TEXT) rv_stop(w, NULL, ".%s() needs a pattern as text, but got %s.", method, rv_brief(pattern));
+    for (int i = 0; i < rv_patterns_used; i++)
+        if (rv_patterns[i].whole == whole && strcmp(rv_patterns[i].source, pattern.as.t->data) == 0)
+            return &rv_patterns[i].compiled;
+    RvBuf b;
+    rv_buf_init(&b);
+    if (whole) rv_buf_cstr(&b, "^(");
+    rv_buf_add(&b, pattern.as.t->data, pattern.as.t->len);
+    if (whole) rv_buf_cstr(&b, ")$");
+    regex_t compiled;
+    int failed = regcomp(&compiled, b.data, REG_EXTENDED);
+    rv_buf_free(&b);
+    if (failed) {
+        char why[256];
+        regerror(failed, &compiled, why, sizeof why);
+        rv_stop(w, "patterns are like \"[0-9]+\" (digits), \"a|b\" (either), \".*\" (anything).",
+                "%s isn't a pattern I can read: %s.", rv_brief(pattern), why);
+    }
+    /* Keep it, replacing the oldest when all the places are full. */
+    int at = rv_patterns_used < 16 ? rv_patterns_used++ : (rv_patterns_next++ % 16);
+    if (rv_patterns[at].source) {
+        regfree(&rv_patterns[at].compiled);
+        free(rv_patterns[at].source);
+    }
+    rv_patterns[at].source = strdup(pattern.as.t->data);
+    rv_patterns[at].whole = whole;
+    rv_patterns[at].compiled = compiled;
+    return &rv_patterns[at].compiled;
+}
+
+/* True if all of the text fits the pattern: "2024".matches("[0-9]+"). */
+static RV rv_m_matches(RV target, RV pattern, RvWhere w) {
+    RV_FIELD_CALL(target, "matches", 1, pattern);
+    if (target.kind != RV_TEXT) rv_no_method(target, "matches", w);
+    return rv_bool(regexec(rv_pattern(pattern, true, "matches", w), target.as.t->data, 0, NULL, 0) == 0);
+}
+
+/* Every piece of the text that fits the pattern, in order. */
+static RV rv_m_find_all(RV target, RV pattern, RvWhere w) {
+    RV_FIELD_CALL(target, "find_all", 1, pattern);
+    if (target.kind != RV_TEXT) rv_no_method(target, "find_all", w);
+    regex_t *re = rv_pattern(pattern, false, "find_all", w);
+    RvList *out = rv_list_new(4);
+    const char *s = target.as.t->data, *end = s + target.as.t->len;
+    regmatch_t m;
+    int flags = 0;
+    while (s <= end && regexec(re, s, 1, &m, flags) == 0) {
+        rv_list_push(out, rv_text_n(s + m.rm_so, m.rm_eo - m.rm_so));
+        s += m.rm_eo > m.rm_so ? m.rm_eo : m.rm_eo + 1; /* never stuck on an empty match */
+        flags = REG_NOTBOL;
+    }
+    return rv_list_value(out);
+}
+#else
+static RV rv_m_matches(RV target, RV pattern, RvWhere w) {
+    (void)target; (void)pattern;
+    rv_stop(w, NULL, ".matches() doesn't work on Windows yet.");
+    return rv_nothing();
+}
+static RV rv_m_find_all(RV target, RV pattern, RvWhere w) {
+    (void)target; (void)pattern;
+    rv_stop(w, NULL, ".find_all() doesn't work on Windows yet.");
+    return rv_nothing();
+}
+#endif
+
 /* A character's number (its Unicode code point): "A".code() is 65. */
 static RV rv_m_code(RV target, RvWhere w) {
     RV_FIELD_CALL(target, "code", 0, rv_nothing());
@@ -2974,6 +3052,147 @@ static RV rv_files_make_folder(RV path, RvWhere w) {
     struct stat info;
     if (stat(p, &info) != 0 || !S_ISDIR(info.st_mode))
         rv_stop(w, NULL, "I couldn't make the folder \"%s\": a file already has that name.", p);
+    return rv_nothing();
+}
+
+
+/* Copy one file, byte for byte, keeping whether it can be run. */
+static void rv_copy_file(const char *from, const char *to, RvWhere w) {
+    FILE *in = fopen(from, "rb");
+    if (!in) rv_stop(w, NULL, "I couldn't copy \"%s\": %s.", from, rv_file_why(errno));
+    FILE *out = fopen(to, "wb");
+    if (!out) {
+        int why = errno;
+        fclose(in);
+        rv_stop(w, NULL, "I couldn't copy to \"%s\": %s.", to, rv_file_why(why));
+    }
+    char chunk[1 << 16];
+    size_t n;
+    while ((n = fread(chunk, 1, sizeof chunk, in)) > 0)
+        if (fwrite(chunk, 1, n, out) != n) {
+            int why = errno;
+            fclose(in);
+            fclose(out);
+            rv_stop(w, NULL, "I couldn't copy to \"%s\": %s.", to, rv_file_why(why));
+        }
+    fclose(in);
+    if (fclose(out) != 0) rv_stop(w, NULL, "I couldn't copy to \"%s\": %s.", to, rv_file_why(errno));
+    struct stat info;
+    if (stat(from, &info) == 0) chmod(to, info.st_mode & 0777);
+}
+
+static char *rv_path_join(const char *folder, const char *name) {
+    size_t a = strlen(folder), b = strlen(name);
+    char *p = rv_alloc_atomic(a + b + 2);
+    memcpy(p, folder, a);
+    p[a] = '/';
+    memcpy(p + a + 1, name, b + 1);
+    return p;
+}
+
+static void rv_copy_tree(const char *from, const char *to, RvWhere w) {
+    struct stat info;
+    if (stat(from, &info) != 0) rv_stop(w, NULL, "I couldn't copy \"%s\": %s.", from, rv_file_why(errno));
+    if (!S_ISDIR(info.st_mode)) {
+        rv_copy_file(from, to, w);
+        return;
+    }
+    if (mkdir(to, 0777) != 0 && errno != EEXIST) rv_stop(w, NULL, "I couldn't make the folder \"%s\": %s.", to, rv_file_why(errno));
+    DIR *d = opendir(from);
+    if (!d) rv_stop(w, NULL, "I couldn't copy \"%s\": %s.", from, rv_file_why(errno));
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        rv_copy_tree(rv_path_join(from, e->d_name), rv_path_join(to, e->d_name), w);
+    }
+    closedir(d);
+}
+
+/* Copy a file, or a folder with everything in it. */
+static RV rv_files_copy(RV from, RV to, RvWhere w) {
+    const char *a = rv_path(from, "copy", w), *b = rv_path(to, "copy", w);
+    struct stat x, y;
+    if (stat(a, &x) != 0) rv_stop(w, NULL, "I couldn't copy \"%s\": %s.", a, rv_file_why(errno));
+    if (stat(b, &y) == 0 && x.st_dev == y.st_dev && x.st_ino == y.st_ino)
+        rv_stop(w, NULL, "files.copy can't copy \"%s\" onto itself.", a);
+    if (S_ISDIR(x.st_mode)) {
+        size_t n = strlen(a);
+        if (strncmp(b, a, n) == 0 && (b[n] == '/' || b[n] == 0))
+            rv_stop(w, NULL, "files.copy can't copy the folder \"%s\" into itself.", a);
+    }
+    rv_copy_tree(a, b, w);
+    return rv_nothing();
+}
+
+/* Move or rename a file or folder. */
+static RV rv_files_move(RV from, RV to, RvWhere w) {
+    const char *a = rv_path(from, "move", w), *b = rv_path(to, "move", w);
+    if (rename(a, b) != 0) rv_stop(w, NULL, "I couldn't move \"%s\" to \"%s\": %s.", a, b, rv_file_why(errno));
+    return rv_nothing();
+}
+
+static struct stat rv_stat(RV path, const char *fn, RvWhere w) {
+    const char *p = rv_path(path, fn, w);
+    struct stat info;
+    if (stat(p, &info) != 0) rv_stop(w, NULL, "files.%s couldn't look at \"%s\": %s.", fn, p, rv_file_why(errno));
+    return info;
+}
+
+/* When a file last changed, in seconds since 1970 like time.seconds(). */
+static RV rv_files_modified(RV path, RvWhere w) {
+    struct stat info = rv_stat(path, "modified", w);
+#if defined(__APPLE__)
+    return rv_decimal((double)info.st_mtimespec.tv_sec + (double)info.st_mtimespec.tv_nsec * 1e-9);
+#elif defined(_WIN32)
+    return rv_decimal((double)info.st_mtime);
+#else
+    return rv_decimal((double)info.st_mtim.tv_sec + (double)info.st_mtim.tv_nsec * 1e-9);
+#endif
+}
+
+static RV rv_files_size(RV path, RvWhere w) { return rv_whole((int64_t)rv_stat(path, "size", w).st_size); }
+
+/* A new, empty folder of its own in the computer's place for temporary
+ * files. It stays until it's deleted. */
+static RV rv_files_temp_folder(RvWhere w) {
+    const char *base = getenv("TMPDIR");
+    if (!base || !*base) base = "/tmp";
+    char *path = rv_path_join(base, "rove-XXXXXX");
+    if (!mkdtemp(path)) rv_stop(w, NULL, "I couldn't make a temporary folder: %s.", rv_file_why(errno));
+    return rv_text(path);
+}
+
+static void rv_delete_tree(const char *path, RvWhere w) {
+    struct stat info;
+    if (lstat(path, &info) != 0) rv_stop(w, NULL, "I couldn't delete \"%s\": %s.", path, rv_file_why(errno));
+    if (S_ISDIR(info.st_mode)) { /* a link to a folder is deleted, not followed */
+        DIR *d = opendir(path);
+        if (!d) rv_stop(w, NULL, "I couldn't delete \"%s\": %s.", path, rv_file_why(errno));
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+            rv_delete_tree(rv_path_join(path, e->d_name), w);
+        }
+        closedir(d);
+        if (rmdir(path) != 0) rv_stop(w, NULL, "I couldn't delete \"%s\": %s.", path, rv_file_why(errno));
+    } else if (unlink(path) != 0) {
+        rv_stop(w, NULL, "I couldn't delete \"%s\": %s.", path, rv_file_why(errno));
+    }
+}
+
+/* Delete a folder and everything in it. */
+static RV rv_files_delete_folder(RV path, RvWhere w) {
+    const char *p = rv_path(path, "delete_folder", w);
+    char *real = realpath(p, NULL);
+    bool top = real && strcmp(real, "/") == 0;
+    const char *home = getenv("HOME");
+    bool is_home = real && home && strcmp(real, home) == 0;
+    free(real);
+    if (top || is_home) rv_stop(w, NULL, "files.delete_folder won't delete \"%s\": it's %s.", p, top ? "the whole disk" : "your home folder");
+    struct stat info;
+    if (lstat(p, &info) != 0) rv_stop(w, NULL, "I couldn't delete \"%s\": %s.", p, rv_file_why(errno));
+    if (!S_ISDIR(info.st_mode)) rv_stop(w, "use files.delete for a file.", "files.delete_folder needs a folder, but \"%s\" isn't one.", p);
+    rv_delete_tree(p, w);
     return rv_nothing();
 }
 
@@ -3917,6 +4136,8 @@ static RV rv_json_pretty(RV v, RvWhere w) {
 #define RV_LIB2(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], argv[1], RV_NOWHERE); }
 RV_LIB1(files, read) RV_LIB1(files, lines) RV_LIB2(files, write) RV_LIB2(files, append) RV_LIB1(files, exists) RV_LIB1(files, delete)
 RV_LIB1(files, list) RV_LIB1(files, is_folder) RV_LIB1(files, make_folder)
+RV_LIB2(files, copy) RV_LIB2(files, move) RV_LIB1(files, modified) RV_LIB1(files, size) RV_LIB0(files, temp_folder)
+RV_LIB1(files, delete_folder)
 RV_LIB0(time, now) RV_LIB0(time, seconds) RV_LIB1(time, sleep)
 RV_LIB0(system, args) RV_LIB1(system, env) RV_LIB1(system, exit) RV_LIB0(system, is_terminal)
 RV_LIB2(system, run) RV_LIB2(system, run_all)

@@ -1796,7 +1796,7 @@ fn lambda_arity(params: &[Param]) -> (usize, usize) {
 fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> CheckResult<()> {
     let wanted: &[Ty] = match (module, name) {
         ("math", _) => &[Ty::Number, Ty::Number, Ty::Number],
-        ("files", "write" | "append") => &[Ty::Text, Ty::Text],
+        ("files", "write" | "append" | "copy" | "move") => &[Ty::Text, Ty::Text],
         ("files", _) => &[Ty::Text],
         ("time", _) => &[Ty::Number],
         ("system", "run") => &[Ty::Unknown, Ty::Dict],

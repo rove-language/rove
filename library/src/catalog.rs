@@ -167,6 +167,11 @@ pub const TEXT_METHODS: &[Method] = &[
     Method { name: "lines", args: 0, returns: Returns::List },
     // The text this many times over: "ab".repeat(3) is "ababab".
     Method { name: "repeat", args: 1, returns: Returns::Text },
+    // True if all of the text fits a pattern (a POSIX extended regular
+    // expression): "2024".matches("[0-9]+").
+    Method { name: "matches", args: 1, returns: Returns::Bool },
+    // Every piece of the text that fits a pattern, as a list.
+    Method { name: "find_all", args: 1, returns: Returns::List },
     // A one-character text's number (its Unicode code point): "A".code() is 65.
     Method { name: "code", args: 0, returns: Returns::Number },
 ];
@@ -448,6 +453,22 @@ pub static FILES: &[Builtin] = &[
         &["path"],
         Returns::Nothing,
         "make a folder, and any folders above it that are missing",
+    ),
+    tool("copy", &["from", "to"], Returns::Nothing, "copy a file, or a folder with everything in it"),
+    tool("move", &["from", "to"], Returns::Nothing, "move or rename a file or folder"),
+    tool("delete_folder", &["path"], Returns::Nothing, "delete a folder and everything in it"),
+    tool("size", &["path"], Returns::Number, "how many bytes a file holds"),
+    tool(
+        "modified",
+        &["path"],
+        Returns::Number,
+        "when a file last changed, in seconds since 1970 (like time.seconds())",
+    ),
+    tool(
+        "temp_folder",
+        &[],
+        Returns::Text,
+        "make a new, empty folder for temporary files, and give back its path",
     ),
 ];
 

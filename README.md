@@ -51,7 +51,8 @@ print("{math.sqrt(2) <digits: 3>}, turn {turn <digits: 1>}")
 - **Built-in libraries** need nothing installed:
   - `math`: `sqrt`, `sin`, `atan2`, `hypot`, `clamp`, `pi` and more
   - `files`: `read`, `lines`, `write`, `append`, `exists`, `delete`, `list`,
-    `is_folder`, `make_folder`
+    `is_folder`, `make_folder`, `copy`, `move`, `delete_folder`, `size`,
+    `modified`, `temp_folder`
   - `time`: `now` (seconds since the program started), `sleep`, `seconds`
   - `random`: `number`, `whole`, `pick`, `shuffle`, `seed`
 
@@ -182,7 +183,9 @@ Built-ins: `print`, `sort`, `average`, `sum`, `min`, `max`, `round`,
 Text has `.upper()`, `.lower()`, `.contains()`, `.starts_with()`,
 `.ends_with()`, `.find()`, `.slice(from, to)`, `.replace(old, new)`,
 `.trim()`, `.split(separator)`, `.words()`, `.lines()`, `.repeat(n)` and
-`.code()` (a character's number; `character(n)` goes the other way). Lists have
+`.code()` (a character's number; `character(n)` goes the other way),
+`.matches(pattern)` (does all of it fit a pattern, like `"[0-9]+"`) and
+`.find_all(pattern)`. Lists have
 `.add()`, `.contains()`, `.pop()`, `.remove()`, `.find()` and `.slice()`.
 `.find()` gives a position counted from 0, or `nothing`; `.slice()` takes
 positions counted from 0 (negative ones count from the end) and stops at
