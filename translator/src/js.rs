@@ -86,6 +86,7 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str) -> Result<(String, St
             wheres: Vec::new(),
             where_index: HashMap::new(),
             declarations: Vec::new(),
+            functions: Vec::new(),
             types: Vec::new(),
             type_kinds: Vec::new(),
             scopes: Vec::new(),
@@ -105,9 +106,26 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str) -> Result<(String, St
     Ok(source_map(&marked, &sources, file))
 }
 
+/// One file's JavaScript, before it is put together with the others.
 struct Part {
+    tag: String,
+    file_id: usize,
+    wheres: Vec<(usize, usize, usize)>,
+    /// Everything at the top but the `W_` list and the top-level functions.
     declarations: String,
-    start: String,
+    functions: Vec<TopFunction>,
+    /// The file's own top-level code, which goes after the functions are
+    /// made in its start function.
+    top: String,
+}
+
+/// A top-level function: `let g_X;` at the top, `g_X = rv_closure(...)` in
+/// the file's start, and `function fn_X(...) { ... }` at the top.
+struct TopFunction {
+    code: String,
+    value: String,
+    make: String,
+    body: String,
 }
 
 #[derive(Clone, Copy)]
@@ -154,6 +172,9 @@ struct Gen<'a> {
     where_index: HashMap<(usize, usize, usize), usize>,
     /// Lines for the top of the program: globals, sections, built-in values.
     declarations: Vec<String>,
+    /// The file's top-level functions, kept apart so the ones nothing
+    /// calls can be left out (see `assemble`).
+    functions: Vec<TopFunction>,
     types: Vec<String>,
     type_kinds: Vec<String>,
     scopes: Vec<HashMap<String, DeclId>>,
@@ -283,16 +304,17 @@ impl<'a> Gen<'a> {
                 let id = ident(&function.name.text);
                 let tag = &self.tag;
                 let storage = Storage::TopFn { code: format!("fn_{tag}{id}"), value: format!("g_{tag}{id}") };
-                self.declarations.push(format!("let g_{tag}{id};"));
                 self.bind(&function.name.text, key(function.name.span), storage);
                 functions.push(function);
             }
         }
+        let mut made = Vec::new();
         for function in &functions {
             let id = ident(&function.name.text);
             let tag = self.tag.clone();
-            let make = self.make_function_value(function, &format!("fn_{tag}{id}"));
-            out.line(format!("g_{tag}{id} = {make};"));
+            let code = format!("fn_{tag}{id}");
+            let make = self.make_function_value(function, &code);
+            made.push(TopFunction { code, value: format!("g_{tag}{id}"), make, body: String::new() });
         }
         for stmt in statements {
             self.statement(stmt, &mut out);
@@ -304,11 +326,11 @@ impl<'a> Gen<'a> {
         }
         // Top-level functions go at the top of the program, so every file
         // can call them.
-        for function in functions {
-            let id = ident(&function.name.text);
+        for (function, mut top_fn) in functions.into_iter().zip(made) {
             let mut body = Code { indent: 0, ..Code::default() };
-            self.function(function, format!("fn_{}{id}", self.tag), &mut body);
-            self.declarations.push(body.text);
+            self.function(function, top_fn.code.clone(), &mut body);
+            top_fn.body = body.text;
+            self.functions.push(top_fn);
         }
         self.scopes.pop();
         out.text
@@ -1307,36 +1329,92 @@ impl<'a> Gen<'a> {
     // ---- This file's part ----
 
     fn finish(self, top: String) -> Part {
-        let tag = &self.tag;
-        let wheres: Vec<String> =
-            self.wheres.iter().map(|(line, col, len)| format!("[{}, {line}, {col}, {len}]", self.file_id)).collect();
-        let mut declarations = format!("const W_{tag} = [{}];\n", wheres.join(", "));
+        let mut declarations = String::new();
         for line in self.types.iter().chain(&self.type_kinds).chain(&self.declarations) {
             declarations.push_str(&unmapped());
             declarations.push_str(line);
             declarations.push('\n');
         }
-        let start = format!("{}function start_{tag}() {{\n{top}{}}}\n", unmapped(), unmapped());
-        Part { declarations, start }
+        Part { tag: self.tag, file_id: self.file_id, wheres: self.wheres, declarations, functions: self.functions, top }
     }
 }
 
 fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
+    let kept = reached_functions(&parts);
+    // Each file's start: the functions it keeps, made into values, then
+    // its own top-level code.
+    let mut starts = Vec::new();
+    for (part, keep) in parts.iter().zip(&kept) {
+        let mut start = format!("{}function start_{}() {{\n", unmapped(), part.tag);
+        for (f, k) in part.functions.iter().zip(keep) {
+            if *k {
+                start.push_str(&format!("    {} = {};\n", f.value, f.make));
+            }
+        }
+        start.push_str(&part.top);
+        start.push_str(&unmapped());
+        start.push_str("}\n");
+        starts.push(start);
+    }
+    let mut code = String::new();
+    for (part, keep) in parts.iter().zip(&kept) {
+        code.push_str(&part.declarations);
+        for (f, k) in part.functions.iter().zip(keep) {
+            if *k {
+                code.push_str(&unmapped());
+                code.push_str(&format!("let {};\n", f.value));
+            }
+        }
+        for (f, k) in part.functions.iter().zip(keep) {
+            if *k {
+                code.push_str(&unmapped());
+                code.push_str(&f.body);
+                code.push('\n');
+            }
+        }
+        code.push('\n');
+    }
+    for start in &starts {
+        code.push_str(start);
+        code.push('\n');
+    }
+    // The places reports can point at, and the lines of each file they
+    // show: only the ones the code that stayed can reach.
+    let mut used_lines: Vec<std::collections::BTreeSet<usize>> = vec![Default::default(); units.len()];
+    let mut where_lists = String::new();
+    for part in &parts {
+        let used = used_wheres(&code, &part.tag, part.wheres.len());
+        let list: Vec<String> = part
+            .wheres
+            .iter()
+            .zip(&used)
+            .map(|(&(line, col, len), &u)| {
+                if u {
+                    used_lines[part.file_id].insert(line);
+                    format!("[{}, {line}, {col}, {len}]", part.file_id)
+                } else {
+                    "0".to_string()
+                }
+            })
+            .collect();
+        where_lists.push_str(&format!("const W_{} = [{}];\n", part.tag, list.join(", ")));
+    }
     let mut out = String::new();
     out.push_str("\n// ================================================== the program\n\n");
+    // The program's own file is kept whole; a library's lines that no
+    // report can show are left empty (the numbering stays the same).
     let files: Vec<String> = units
         .iter()
-        .map(|u| format!("[{}, {}]", js_string(&u.filename), js_string(u.source)))
+        .enumerate()
+        .map(|(i, u)| {
+            let source = if u.module.is_empty() { u.source.to_string() } else { only_lines(u.source, &used_lines[i]) };
+            format!("[{}, {}]", js_string(&u.filename), js_string(&source))
+        })
         .collect();
     out.push_str(&format!("const RV_FILES = [\n    {},\n];\n\n", files.join(",\n    ")));
-    for part in &parts {
-        out.push_str(&part.declarations);
-        out.push('\n');
-    }
-    for part in &parts {
-        out.push_str(&part.start);
-        out.push('\n');
-    }
+    out.push_str(&unmapped());
+    out.push_str(&where_lists);
+    out.push_str(&code);
     out.push_str(&unmapped());
     out.push_str("function rove_main() {\n");
     for tag in tags {
@@ -1364,6 +1442,78 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
 // writes them as \x01 and \x02), so the notes can't be mistaken.
 const MARK_START: char = '\u{1}';
 const MARK_END: char = '\u{2}';
+
+/// Which top-level functions the program can reach, for each part: the
+/// ones its code names (`fn_X` or `g_X`), and the ones those name, and so
+/// on. Words are read as in `js_trim`, so a name in a string keeps its
+/// function too: a doubt keeps it.
+fn reached_functions(parts: &[Part]) -> Vec<Vec<bool>> {
+    let mut by_name: HashMap<&str, (usize, usize)> = HashMap::new();
+    for (p, part) in parts.iter().enumerate() {
+        for (i, f) in part.functions.iter().enumerate() {
+            by_name.insert(f.code.as_str(), (p, i));
+            by_name.insert(f.value.as_str(), (p, i));
+        }
+    }
+    let mut kept: Vec<Vec<bool>> = parts.iter().map(|p| vec![false; p.functions.len()]).collect();
+    let mut todo: Vec<(usize, usize)> = Vec::new();
+    let reach = |text: &str, kept: &mut Vec<Vec<bool>>, todo: &mut Vec<(usize, usize)>| {
+        for word in crate::js_trim::words(text) {
+            if let Some(&(p, i)) = by_name.get(word) {
+                if !kept[p][i] {
+                    kept[p][i] = true;
+                    todo.push((p, i));
+                }
+            }
+        }
+    };
+    for part in parts {
+        reach(&part.declarations, &mut kept, &mut todo);
+        reach(&part.top, &mut kept, &mut todo);
+    }
+    while let Some((p, i)) = todo.pop() {
+        let f = &parts[p].functions[i];
+        reach(&f.make, &mut kept, &mut todo);
+        reach(&f.body, &mut kept, &mut todo);
+    }
+    kept
+}
+
+/// Which of a part's `W_` places the code uses (as `W_tag[n]`).
+fn used_wheres(code: &str, tag: &str, count: usize) -> Vec<bool> {
+    let mut used = vec![false; count];
+    let needle = format!("W_{tag}[");
+    let mut from = 0;
+    while let Some(at) = code[from..].find(&needle) {
+        let start = from + at;
+        from = start + needle.len();
+        let before = code[..start].chars().next_back();
+        if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$') {
+            continue;
+        }
+        let digits: String = code[from..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = digits.parse::<usize>() {
+            if n < count {
+                used[n] = true;
+            }
+        }
+    }
+    used
+}
+
+/// `source` with every line not in `keep` (counted from 1) left empty.
+fn only_lines(source: &str, keep: &std::collections::BTreeSet<usize>) -> String {
+    let mut out = String::with_capacity(source.len() / 4);
+    for (i, line) in source.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        if keep.contains(&(i + 1)) {
+            out.push_str(line);
+        }
+    }
+    out
+}
 
 /// A note that the lines after it come from no line of Rove (the runtime,
 /// and the code that holds the program's parts together).
@@ -1594,5 +1744,47 @@ mod tests {
         assert!(map.contains("\"mappings\":\";EAEI;EAAA;A\""), "{map}");
         assert!(map.contains("\"sources\":[\"app.rv\"]"));
         assert!(map.contains("\"sourcesContent\":[\"x\\ny\\nz\\n\"]"));
+    }
+    fn top_fn(name: &str, body: &str) -> TopFunction {
+        TopFunction {
+            code: format!("fn_{name}"),
+            value: format!("g_{name}"),
+            make: format!("rv_closure(fn_{name}, \"{name}\", \"\", 0, 0)"),
+            body: body.to_string(),
+        }
+    }
+
+    #[test]
+    fn keeps_only_reachable_functions() {
+        let part = |tag: &str, top: &str, functions| Part {
+            tag: tag.into(),
+            file_id: 0,
+            wheres: vec![],
+            declarations: String::new(),
+            functions,
+            top: top.into(),
+        };
+        let parts = vec![
+            part("", "    rv_print([fn_lib__a()]);\n", vec![]),
+            part(
+                "lib__",
+                "",
+                vec![
+                    top_fn("lib__a", "function fn_lib__a() { return g_lib__b; }"),
+                    top_fn("lib__b", "function fn_lib__b() { return 1; }"),
+                    top_fn("lib__c", "function fn_lib__c() { return fn_lib__a(); }"),
+                ],
+            ),
+        ];
+        assert_eq!(reached_functions(&parts), vec![vec![], vec![true, true, false]]);
+    }
+
+    #[test]
+    fn finds_used_places_and_keeps_their_lines() {
+        let code = "f(W_[2]); g(W_lib__[0], XW_[1]);";
+        assert_eq!(used_wheres(code, "", 3), vec![false, false, true]);
+        assert_eq!(used_wheres(code, "lib__", 2), vec![true, false]);
+        let keep = [2, 4].into_iter().collect();
+        assert_eq!(only_lines("a\nb\nc\nd\ne", &keep), "\nb\n\nd\n");
     }
 }

@@ -167,7 +167,11 @@ same messages) followed by the program, translated by the translator's
 `js.rs` the way `lib.rs` translates it into C. Only the parts of the
 runtime the program uses go in (`js_trim.rs`): a piece of the runtime
 stays if the program names it, or a piece that stays does, so "hello"
-is about 42 KB of JavaScript instead of 153 KB. `rove run --js app.rv`
+is about 42 KB of JavaScript instead of 153 KB. The same goes for the
+program's libraries and packages: a top-level function stays only if
+code that stays names it, and the copy of a library's source kept for
+error reports keeps only the lines a report can point at (the others
+are left empty, so line numbers don't change). `rove run --js app.rv`
 runs that JavaScript with node, and `rove test --js` runs every test
 that way, which is how the two are kept the same.
 

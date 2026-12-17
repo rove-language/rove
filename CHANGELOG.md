@@ -22,6 +22,10 @@ change the language.
   --js`) leave out the parts of the runtime a program never uses. "hello"
   went from 153 KB to 43 KB of JavaScript, and a `page` app like the todo
   list from 356 KB to 279 KB. Programs run the same.
+- JavaScript builds also leave out a library's or package's functions
+  the program never reaches, and the lines of their source that no error
+  report can show. The todo list went from 279 KB to 199 KB; the orrery
+  site from 519 KB to 445 KB.
 - `time.date`'s `"zone"` now names the zone by its distance from UTC,
   like `"UTC+05:30"` or `"UTC-04:00"` (`"UTC"` when there is none),
   everywhere. It used to be a short name that depended on where the

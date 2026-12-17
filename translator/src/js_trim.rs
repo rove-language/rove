@@ -87,7 +87,7 @@ fn is_word_char(c: char) -> bool {
 }
 
 /// The words in some JavaScript, outside whole comment lines.
-fn words(js: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn words(js: &str) -> impl Iterator<Item = &str> {
     js.lines().filter(|l| !is_comment_or_blank(l)).flat_map(|line| {
         line.split(|c: char| !is_word_char(c)).filter(|w| w.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '$'))
     })
