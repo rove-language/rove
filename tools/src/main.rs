@@ -26,6 +26,8 @@ const USAGE: &str = "Rove
 
   rove run FILE.rv             run a program
   rove build FILE.rv [-o OUT]  make a fast program file you can share
+      --static               with everything it needs inside, to run on computers without Rove
+      --target KIND          for another kind of computer, like aarch64-linux-musl (needs zig)
   rove test [FOLDER or FILE]   run every test block, and every .rv with a .out next to it
   rove test FILE.rv NAME       only the tests with NAME in their name, or in a section like '<setup>'
   rove check FILE.rv           look for mistakes without running anything
@@ -137,11 +139,28 @@ pub fn exit_code(status: std::process::ExitStatus, calls_c: bool) -> ExitCode {
 fn build(args: &[String]) -> Result<ExitCode, Failure> {
     let mut file = None;
     let mut output = None;
+    let mut how = compile::BuildFor::default();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-o" => {
                 output = args.get(i + 1).map(PathBuf::from);
+                i += 2;
+            }
+            "--static" => {
+                how.single_file = true;
+                i += 1;
+            }
+            "--target" => {
+                let Some(target) = args.get(i + 1) else {
+                    return Err(Failure::Other(
+                        "Error: --target needs the kind of computer, like: rove build app.rv --target aarch64-linux-musl"
+                            .into(),
+                    ));
+                };
+                how.target = Some(target.clone());
+                // A program for another computer can't count on its libraries.
+                how.single_file = true;
                 i += 2;
             }
             other => {
@@ -159,7 +178,7 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
         let name = format!("{}{}", compile::stem(&file), std::env::consts::EXE_SUFFIX);
         file.with_file_name(name)
     });
-    compile::compile_c(&c_code, &output, Speed::Full)?;
+    compile::compile_c_for(&c_code, &output, Speed::Full, &how)?;
     let _ = std::fs::remove_file(output.with_extension("c"));
     println!("Built {}", output.display());
     Ok(ExitCode::SUCCESS)

@@ -34,6 +34,11 @@ cargo build --release
 | `rove time app.rv` | runs it, then shows how long each named section took |
 | `rove add robot` | adds a package to this project (`rove add` on its own lists them) |
 
+`rove build app.rv --static` makes one program file with everything it
+needs inside, to copy to computers without Rove. `--target
+aarch64-linux-musl` (or any other kind of computer) builds for another
+computer, using `zig cc` or the compiler in `ROVE_CC`.
+
 ## Libraries and packages
 
 Rove is a general-purpose language. Like Python, the language stays small and

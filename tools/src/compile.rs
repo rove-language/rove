@@ -99,9 +99,46 @@ fn c_compiler() -> Result<String, Failure> {
     ))
 }
 
+/// How `rove build` should make the program, beyond the usual.
+#[derive(Default)]
+pub struct BuildFor {
+    /// Put everything the program needs inside it, so it runs on a
+    /// computer without the same libraries (`--static`).
+    pub single_file: bool,
+    /// Another kind of computer, like `aarch64-linux-musl` (`--target`).
+    pub target: Option<String>,
+}
+
 /// Compile C into a program at `output`.
 pub fn compile_c(c_code: &str, output: &Path, speed: Speed) -> Result<(), Failure> {
-    let cc = c_compiler()?;
+    compile_c_for(c_code, output, speed, &BuildFor::default())
+}
+
+/// The compiler and its first words for building for another computer:
+/// $ROVE_CC if it's set, or `zig cc -target ...`, which can build for
+/// most computers from any computer.
+fn cross_compiler(target: &str) -> Result<Vec<String>, Failure> {
+    if let Ok(cc) = env::var("ROVE_CC") {
+        return Ok(vec![cc]);
+    }
+    if Command::new("zig").arg("version").output().is_ok_and(|o| o.status.success()) {
+        return Ok(vec!["zig".into(), "cc".into(), "-target".into(), target.into()]);
+    }
+    Err(Failure::Other(format!(
+        "Error: to build for {target}, Rove needs a C compiler that can make programs for it.\n\n  \
+         Fix: install zig (https://ziglang.org), which can build for most computers, or set ROVE_CC\n  \
+         to a cross compiler, like ROVE_CC=aarch64-linux-gnu-gcc."
+    )))
+}
+
+/// Compile C into a program at `output`, maybe as a single file or for
+/// another computer.
+pub fn compile_c_for(c_code: &str, output: &Path, speed: Speed, how: &BuildFor) -> Result<(), Failure> {
+    let mut words = match &how.target {
+        Some(target) => cross_compiler(target)?,
+        None => vec![c_compiler()?],
+    };
+    let cc = words.remove(0);
     let c_path = output.with_extension("c");
     fs::write(&c_path, c_code)
         .map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", c_path.display())))?;
@@ -110,8 +147,14 @@ pub fn compile_c(c_code: &str, output: &Path, speed: Speed) -> Result<(), Failur
         Speed::Full => "-O2",
     };
     let (folders, links) = c_marks(c_code);
+    let mut extra: Vec<&str> = Vec::new();
+    if how.single_file {
+        extra.push("-static");
+    }
     let result = Command::new(&cc)
+        .args(&words)
         .args([opt, "-w", "-std=gnu11", "-ffp-contract=off"])
+        .args(&extra)
         .args(&folders)
         .arg("-o")
         .arg(output)
