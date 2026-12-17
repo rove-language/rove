@@ -241,7 +241,7 @@ impl<'a> Resolver<'a> {
                 self.expr(target);
                 self.expr(index);
             }
-            ExprKind::Field { target, .. } => self.expr(target),
+            ExprKind::Field { target, .. } | ExprKind::Try(target) => self.expr(target),
             ExprKind::Named { value, .. } => self.expr(value),
             ExprKind::Lambda { params, body } => {
                 for param in params {

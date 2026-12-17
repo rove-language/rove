@@ -260,3 +260,11 @@ fn dictionaries() {
     assert!(report("let d = {\"a\": 1}\nprint(d.keyz())").contains("did you mean \".keys()\"?"));
     assert!(report("let d = {\"a\": 1}\nprint(d.upper())").contains("a dictionary doesn't have"));
 }
+
+#[test]
+fn errors_as_values() {
+    ok("fn f(x):\n    let v = g(x)?\n    return ok(v)\nfn g(x) = ok(x)\nmatch f(1):\n    ok(v) => print(v)\n    err(e) => print(e)");
+    ok("print(attempt(fn() = stop(\"no\")))");
+    assert!(report("fn f():\n    let v = 5?\n    return v").contains("does nothing here"));
+    assert!(report("match ok(1):\n    ok(a, b) => print(a)").contains("holds one value"));
+}

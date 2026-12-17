@@ -266,7 +266,7 @@ impl Walker<'_> {
                 self.expr(target);
                 self.expr(index);
             }
-            ExprKind::Field { target, .. } => self.expr(target),
+            ExprKind::Field { target, .. } | ExprKind::Try(target) => self.expr(target),
             ExprKind::Named { value, .. } => self.expr(value),
             ExprKind::Lambda { params, body } => {
                 self.functions.push(key(expr.span));

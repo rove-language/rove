@@ -56,10 +56,12 @@ type Run:
 #   "memory"   the most memory it may use, in megabytes
 #   "keep_input_open"  true leaves its input open after `input`, so a
 #              program that wants more waits instead of seeing it end
-#   "terminal" true gives it a terminal for its output instead of a pipe,
-#              so a program that holds back output for pipes (C's printf
-#              does) prints each line at once and loses nothing if it
-#              crashes or runs out of time
+#   "terminal" true runs it on a terminal instead of pipes, as if a
+#              person were typing: a program that holds back output for
+#              pipes (C's printf does) prints each line at once, shows a
+#              question before waiting for the answer, and loses nothing if
+#              it crashes or runs out of time. Its errors show in its
+#              output, as they would on a screen.
 #
 #   process.run(["python3", "game.py"], "5\n", 2, {"folder": "game"})
 fn run(command, input = "", seconds = 0, options = {}):

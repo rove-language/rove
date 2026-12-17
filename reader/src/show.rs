@@ -264,6 +264,7 @@ pub fn show_expr(expr: &Expr) -> String {
         },
         ExprKind::Index { target, index } => format!("{}[{}]", show_expr(target), show_expr(index)),
         ExprKind::Field { target, name } => format!("{}.{}", show_expr(target), name.text),
+        ExprKind::Try(inner) => format!("{}?", show_expr(inner)),
         ExprKind::Tagged { expr, settings } => format!("{} {}", show_expr(expr), show_tag(settings)),
         ExprKind::Named { name, value } => format!("{}: {}", name.text, show_expr(value)),
         ExprKind::Lambda { params, body } => format!("fn({}) = {}", show_params(params), show_expr(body)),

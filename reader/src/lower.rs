@@ -264,7 +264,7 @@ fn expr_uses_it(expr: &Expr) -> bool {
         ExprKind::Range { start, end } => expr_uses_it(start) || expr_uses_it(end),
         ExprKind::Call { func, args } => expr_uses_it(func) || args.iter().any(expr_uses_it),
         ExprKind::Index { target, index } => expr_uses_it(target) || expr_uses_it(index),
-        ExprKind::Field { target, .. } => expr_uses_it(target),
+        ExprKind::Field { target, .. } | ExprKind::Try(target) => expr_uses_it(target),
         ExprKind::Tagged { expr, settings } => {
             expr_uses_it(expr) || settings.iter().any(|s| expr_uses_it(&s.value))
         }

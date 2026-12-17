@@ -738,6 +738,18 @@ impl Checker {
                 }
                 Ty::List
             }
+            PatternKind::Record { module: None, type_name, fields }
+                if matches!(type_name.text.as_str(), "ok" | "err") && self.scopes.find(&type_name.text).is_none() =>
+            {
+                // A result: ok(value) or err(message), holding one thing.
+                if fields.len() != 1 {
+                    return Err(error(
+                        format!("{}(...) holds one value, like {}(x).", type_name.text, type_name.text),
+                        pattern.span,
+                    ));
+                }
+                return self.check_pattern(&fields[0].1, Ty::Unknown);
+            }
             PatternKind::Record { module, type_name, fields } => {
                 let callee = self.type_named(module.as_ref(), type_name)?;
                 let info = self.info.type_info(&callee).cloned().expect("type_named records it");
@@ -1218,6 +1230,16 @@ impl Checker {
                 }
             }
             ExprKind::Field { target, name } => self.field(target, name)?,
+            ExprKind::Try(inner) => {
+                let ty = self.expr(inner)?;
+                if ty.is_known() && ty != Ty::Nothing {
+                    return Err(error(
+                        format!("? passes an err(...) or nothing up to the caller, but this is always {ty}, so ? does nothing here."),
+                        expr.span,
+                    ));
+                }
+                Ty::Unknown
+            }
             ExprKind::Named { name, .. } => {
                 return Err(error(
                     format!("only a type's fields can be given by name, like Player({}: ...).", name.text),

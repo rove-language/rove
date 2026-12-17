@@ -1043,6 +1043,8 @@ impl Parser {
                 let name = self.expect_name("after the dot")?;
                 let span = name.span;
                 node = Expr { kind: ExprKind::Field { target: Box::new(node), name }, span };
+            } else if let Some(mark) = self.take_sym("?") {
+                node = Expr { kind: ExprKind::Try(Box::new(node)), span: mark.span };
             } else {
                 return Ok(node);
             }

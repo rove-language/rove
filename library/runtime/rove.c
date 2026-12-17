@@ -65,6 +65,7 @@ typedef enum {
     RV_TEXT,
     RV_LIST,
     RV_DICT,
+    RV_RESULT, /* ok(value) or err(message) */
     RV_FUNC,
     RV_RECORD,
     RV_POINTER, /* something a C function gave back, kept for passing to C again */
@@ -73,6 +74,7 @@ typedef enum {
 typedef struct RvText RvText;
 typedef struct RvList RvList;
 typedef struct RvDict RvDict;
+typedef struct RvResult RvResult;
 typedef struct RvFunc RvFunc;
 typedef struct RvRecord RvRecord;
 typedef struct RvType RvType;
@@ -86,6 +88,7 @@ typedef struct {
         RvText *t;
         RvList *l;
         RvDict *dict;
+        RvResult *res;
         RvFunc *f;
         RvRecord *r;
         void *p;
@@ -111,6 +114,13 @@ struct RvDict {
     RV *keys, *values;
     int64_t *slots, nslots; /* nslots is a power of two, at least 2 * cap */
     bool locked;            /* made with let: it can't change */
+};
+
+/* What a function that can fail gives back: ok(value) when it worked, or
+ * err(message) when it didn't. */
+struct RvResult {
+    bool ok;
+    RV value;
 };
 
 /* What kind of value a field holds, from `score: number`. */
@@ -806,12 +816,27 @@ static void rv_expect_check(const char *code, RV value, RvWhere w) {
     rv_test_fail(why, w);
 }
 
+/* Each attempt(...) running now, innermost first: where to jump back to
+ * when the program stops inside it, and what to put back as it was. */
+typedef struct RvAttempt {
+    jmp_buf jump;
+    struct RvAttempt *outer;
+    int depth, library_depth;
+    size_t sections;
+    char message[1024];
+} RvAttempt;
+static RvAttempt *rv_attempts = NULL;
+
 static void rv_stop(RvWhere w, const char *fix, const char *fmt, ...) {
     char message[1024];
     va_list args;
     va_start(args, fmt);
     vsnprintf(message, sizeof message, fmt, args);
     va_end(args);
+    if (rv_attempts) { /* attempt(...) turns the stop into err(message) */
+        memcpy(rv_attempts->message, message, sizeof message);
+        longjmp(rv_attempts->jump, 1);
+    }
     if (rv_in_test) {
         char why[1100];
         snprintf(why, sizeof why, "it stopped: %s", message);
@@ -834,6 +859,7 @@ static const char *rv_type_name(RV v) {
     case RV_TEXT: return "text";
     case RV_LIST: return "a list";
     case RV_DICT: return "a dictionary";
+    case RV_RESULT: return v.as.res->ok ? "an ok(...) result" : "an err(...) result";
     case RV_NOTHING: return "nothing";
     case RV_FUNC: return "a function";
     case RV_RECORD: return v.as.r->type->described;
@@ -1306,6 +1332,11 @@ static void rv_show_into(RvBuf *b, RV v, bool inside) {
         depth_d--;
         break;
     }
+    case RV_RESULT:
+        rv_buf_cstr(b, v.as.res->ok ? "ok(" : "err(");
+        rv_show_into(b, v.as.res->value, true);
+        rv_buf_cstr(b, ")");
+        break;
     case RV_RECORD: {
         const RvType *t = v.as.r->type;
         static RvRecord **showing_r = NULL;
@@ -1440,6 +1471,7 @@ static inline bool rv_truthy(RV v) {
     case RV_TEXT: return v.as.t->len != 0;
     case RV_LIST: return v.as.l->len != 0;
     case RV_DICT: return v.as.dict->len != 0;
+    case RV_RESULT: return v.as.res->ok;
     case RV_FUNC:
     case RV_RECORD: return true;
     case RV_POINTER: return v.as.p != NULL;
@@ -1570,6 +1602,7 @@ static bool rv_equal(RV a, RV b) {
             if (at < 0 || !rv_equal(a.as.dict->values[i], b.as.dict->values[at])) return false;
         }
         return true;
+    case RV_RESULT: return a.as.res->ok == b.as.res->ok && rv_equal(a.as.res->value, b.as.res->value);
     case RV_FUNC: return a.as.f == b.as.f;
     case RV_POINTER: return a.as.p == b.as.p;
     case RV_RECORD:
@@ -2890,6 +2923,68 @@ static RV rv_builtin(RvCode code, const char *name, const char *params, int npar
     return f;
 }
 
+/* ---------------------------------------------------- errors as values */
+
+static RV rv_result(bool ok, RV value) {
+    RvResult *r = rv_alloc(sizeof(RvResult));
+    r->ok = ok;
+    r->value = value;
+    RV v;
+    v.kind = RV_RESULT;
+    v.as.res = r;
+    return v;
+}
+
+static RV rv_ok(RV value) { return rv_result(true, value); }
+static RV rv_err(RV message) { return rv_result(false, message); }
+
+static inline bool rv_is_result(RV v, bool ok) { return v.kind == RV_RESULT && v.as.res->ok == ok; }
+
+/* For `value?` in a function: an err(...) or nothing goes straight back to
+ * the caller. */
+static inline bool rv_passes_up(RV v) { return v.kind == RV_NOTHING || rv_is_result(v, false); }
+
+/* For `value?`: what's inside an ok(...). Any other value (not nothing)
+ * is there, so it's itself. */
+static RV rv_try_value(RV v, RvWhere w) {
+    (void)w;
+    return v.kind == RV_RESULT ? v.as.res->value : v;
+}
+
+/* `value?` outside any function: there's no caller to give an err(...)
+ * to, so the program stops with it. */
+static RV rv_try_top(RV v, RvWhere w) {
+    if (v.kind == RV_NOTHING) rv_stop(w, NULL, "this is nothing, so ? stopped the program here.");
+    if (rv_is_result(v, false)) {
+        RV message = rv_show(v.as.res->value, false);
+        rv_stop(w, NULL, "%s", message.as.t->data);
+    }
+    return rv_try_value(v, w);
+}
+
+/* attempt(f): run f, and give back ok(what it gives back), or err(why) if
+ * it stopped, so any mistake can be handled instead of ending the program.
+ * A result f gives back is passed on as it is. */
+
+static RV rv_attempt(RV f, RvWhere w) {
+    RvAttempt *a = rv_alloc(sizeof(RvAttempt));
+    a->outer = rv_attempts;
+    a->depth = rv_depth;
+    a->library_depth = rv_library_depth;
+    a->sections = rv_section_depth;
+    rv_attempts = a;
+    if (setjmp(a->jump) != 0) {
+        rv_attempts = a->outer;
+        rv_depth = a->depth;
+        rv_library_depth = a->library_depth;
+        rv_section_depth = a->sections;
+        return rv_err(rv_text(a->message));
+    }
+    RV got = rv_call(f, 0, NULL, w);
+    rv_attempts = a->outer;
+    return got.kind == RV_RESULT ? got : rv_ok(got);
+}
+
 /* ------------------------------------------------------------- math */
 
 static double rv_num(RV v, const char *fn, RvWhere w) {
@@ -3477,10 +3572,13 @@ static char **rv_command_words(RV command, RvWhere w) {
  *   "keep_input_open"  true leaves its input open after "input", so a
  *              program waiting for more waits (and its time limit says so)
  *              instead of seeing the input end
- *   "terminal" true makes its output a pseudo-terminal instead of a pipe.
- *              Many programs (C's printf among them) hold back what they
- *              print when it goes to a pipe, and lose it if they crash or
- *              are stopped; with a terminal they print each line at once.
+ *   "terminal" true runs it on a pseudo-terminal instead of pipes, as if
+ *              a person were typing at a screen. Many programs (C's printf
+ *              among them) hold back what they print for a pipe, and lose
+ *              it if they crash or are stopped; on a terminal they print
+ *              each line at once, and show a question before waiting for
+ *              the answer. Its errors appear in its output, as on a screen,
+ *              and the input isn't echoed.
  */
 
 typedef struct {
@@ -3637,13 +3735,31 @@ static int rv_open_terminal(int ends[2]) {
     return 0;
 }
 
+static void rv_job_close(int *fd);
+
+/* No more input: close the pipe, or on a terminal type Ctrl-D, which ends
+ * the input the way it does for a person (twice after an unfinished line). */
+static void rv_job_end_input(RvJob *job) {
+    if (job->terminal) {
+        int64_t n = job->input.as.t->len;
+        bool unfinished = n > 0 && job->input.as.t->data[n - 1] != '\n';
+        if (write(job->to_child, "\x04\x04", unfinished ? 2 : 1) < 0) {}
+    }
+    rv_job_close(&job->to_child);
+}
+
 static void rv_job_start(RvJob *job) {
     rv_buf_init(&job->out);
     rv_buf_init(&job->err);
     job->running = true;
     job->started = rv_now();
     int in[2], out[2], err[2], failed[2];
-    if (pipe(in) || (job->terminal ? rv_open_terminal(out) : pipe(out)) || pipe(err) || pipe(failed)) {
+    /* With a terminal, its input comes from the terminal too, as it would
+     * for a person typing: then a program shows its question before it
+     * waits for the answer. */
+    bool opened = job->terminal ? rv_open_terminal(out) == 0 && (in[0] = dup(out[1])) >= 0 && (in[1] = dup(out[0])) >= 0
+                                : pipe(in) == 0 && pipe(out) == 0;
+    if (!opened || pipe(err) || pipe(failed)) {
         rv_job_failed(job, "I couldn't start the program: there are too many files open.\n");
         return;
     }
@@ -3666,7 +3782,7 @@ static void rv_job_start(RvJob *job) {
         }
         dup2(in[0], 0);
         dup2(out[1], 1);
-        dup2(err[1], 2);
+        dup2(job->terminal ? out[1] : err[1], 2); /* on a terminal, errors show on it too, as on a screen */
         /* What went wrong, if anything: 1 for the folder, 2 for the program. */
         int why[2] = {1, 0};
         if (job->folder && chdir(job->folder) != 0) {
@@ -3717,10 +3833,7 @@ static void rv_job_start(RvJob *job) {
     job->from_out = out[0];
     job->from_err = err[0];
     fcntl(job->to_child, F_SETFL, O_NONBLOCK); /* write what fits, never wait */
-    if (job->input.as.t->len == 0 && !job->keep_input_open) {
-        close(job->to_child);
-        job->to_child = -1;
-    }
+    if (job->input.as.t->len == 0 && !job->keep_input_open) rv_job_end_input(job);
 }
 
 /* How much of its input the program has read: what was sent, less what
@@ -3845,6 +3958,9 @@ static void rv_job_step(RvJob *job, struct pollfd *fds) {
         job->ended = true;
         job->seconds = rv_now() - job->started;
         rv_job_count_input(job);
+        /* Our copy of a terminal's program end would keep it open, and
+         * reading would wait for more after the program is gone. */
+        if (job->terminal) rv_job_close(&job->input_end);
     }
     char chunk[1 << 14];
     for (int i = 0; i < 2; i++) {
@@ -3858,7 +3974,8 @@ static void rv_job_step(RvJob *job, struct pollfd *fds) {
         ssize_t n = left > 0 && (fds[2].revents & POLLOUT) ? write(job->to_child, job->input.as.t->data + job->sent, (size_t)left) : 0;
         if (n > 0) job->sent += n;
         bool all_sent = job->sent >= job->input.as.t->len;
-        if (n < 0 || (fds[2].revents & (POLLERR | POLLHUP)) || (all_sent && !job->keep_input_open)) rv_job_close(&job->to_child);
+        if (n < 0 || (fds[2].revents & (POLLERR | POLLHUP))) rv_job_close(&job->to_child);
+        else if (all_sent && !job->keep_input_open) rv_job_end_input(job);
     }
     /* A program can end while something it started keeps the pipes open;
      * then the time limit still applies, but it counts as having ended. */

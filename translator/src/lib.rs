@@ -754,6 +754,12 @@ impl<'a> Gen<'a> {
                 }
                 format!("({})", tests.join(" && "))
             }
+            PatternKind::Record { type_name, fields, .. } if !self.checked.patterns.contains_key(&key(pattern.span)) => {
+                // ok(v) or err(e): a result, and the pattern for what it holds.
+                let ok = type_name.text == "ok";
+                let inner = self.pattern_test(&fields[0].1, &format!("{at}.as.res->value"), binds);
+                format!("(rv_is_result({at}, {}) && {inner})", u8::from(ok))
+            }
             PatternKind::Record { fields, .. } => {
                 let callee = self.checked.patterns[&key(pattern.span)].clone();
                 let (c_type, info) = self.type_c_name(&callee);
@@ -1074,6 +1080,19 @@ impl<'a> Gen<'a> {
                     pairs.iter().flat_map(|(key, value)| [self.expr(key), self.expr(value)]).collect();
                 let n = pairs.len();
                 self.in_order(parts, |codes| format!("rv_dict_of({n}, (RV[]){{{}}}, {w})", codes.join(", ")))
+            }
+            ExprKind::Try(inner) => {
+                let value = self.expr(inner).code;
+                let w = self.rw(expr.span);
+                if self.contexts.len() == 1 {
+                    // Outside any function, an err(...) stops the program.
+                    return CExpr::complex(format!("rv_try_top({value}, {w})"));
+                }
+                let t = self.fresh("try_");
+                CExpr::complex(format!(
+                    "({{ RV {t} = {value}; if (rv_passes_up({t})) {{ {} return {t}; }} rv_try_value({t}, {w}); }})",
+                    self.leave()
+                ))
             }
             ExprKind::Unary { op, operand } => {
                 let operand = self.expr(operand);
@@ -1496,6 +1515,9 @@ impl<'a> Gen<'a> {
             "text" => format!("rv_to_text({})", a[0]),
             "number" => format!("rv_to_number({}, {w})", a[0]),
             "character" => format!("rv_character({}, {w})", a[0]),
+            "ok" => format!("rv_ok({})", a[0]),
+            "err" => format!("rv_err({})", a[0]),
+            "attempt" => format!("rv_attempt({}, {w})", a[0]),
             "stop" => format!("rv_stop_with({}, {w})", a[0]),
             "input" => {
                 let prompt = a.first().cloned().unwrap_or_else(|| "rv_nothing()".into());

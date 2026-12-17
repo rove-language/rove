@@ -11,9 +11,9 @@ use crate::span::Span;
 use crate::tags::{TAG_CLOSE, TAG_OPEN};
 use crate::token::{Token, TokenKind, KEYWORDS};
 
-const SYMBOLS: [&str; 30] = [
+const SYMBOLS: [&str; 31] = [
     "...", "|>", "=>", "->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "+", "-", "*", "/", "%", "<",
-    ">", "=", "(", ")", "[", "]", "{", "}", ",", ":", ".", "|",
+    ">", "=", "(", ")", "[", "]", "{", "}", ",", ":", ".", "|", "?",
 ];
 
 /// Every symbol the lexer knows, longest first, so that `...` wins over `.`

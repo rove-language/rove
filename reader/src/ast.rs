@@ -289,6 +289,9 @@ pub enum ExprKind {
         name: Name,
         value: Box<Expr>,
     },
+    /// `value?`: the value inside an `ok(...)`, or, for an `err(...)` or
+    /// nothing, give that back from the function at once.
+    Try(Box<Expr>),
     /// A function with no name: `fn(s) = s > 50`.
     Lambda {
         params: Vec<Param>,
