@@ -20,6 +20,7 @@
  */
 
 #define _USE_MATH_DEFINES
+#define _GNU_SOURCE /* the POSIX and Linux extras: pseudo-terminals, mkdtemp, wait4 */
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -40,6 +41,7 @@
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
+#include <termios.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -3410,12 +3412,36 @@ static RV rv_system_is_terminal(RvWhere w) {
 #ifndef _WIN32
 /* What to run, as the argument list exec wants: text goes to the shell,
  * a list is the program and its arguments. */
+/* Is this shell command one program with its arguments, like
+ * "./hello Mia" or "python3 app.py > out.txt"? Then the shell can become
+ * that program ("exec"), so a crash is seen as the program's own and not
+ * hidden behind the shell's exit code. */
+static bool rv_simple_command(const char *text) {
+    if (strpbrk(text, "|&;()`\n")) return false;
+    while (*text == ' ' || *text == '\t') text++;
+    size_t n = strcspn(text, " \t");
+    if (n == 0 || memchr(text, '=', n)) return false; /* VAR=value cmd sets a variable first */
+    static const char *const builtins[] = {"exit", "cd", "export", "set", "unset", "read", "eval", "source", ".",
+                                           "alias", "if", "for", "while", "until", "case", "{", "!", "return",
+                                           "shift", "trap", "wait", "ulimit", "umask", "exec", "command", "type"};
+    for (size_t i = 0; i < sizeof builtins / sizeof *builtins; i++)
+        if (strlen(builtins[i]) == n && strncmp(text, builtins[i], n) == 0) return false;
+    return true;
+}
+
 static char **rv_command_words(RV command, RvWhere w) {
     if (command.kind == RV_TEXT) {
         char **words = rv_alloc(4 * sizeof(char *));
         words[0] = "/bin/sh";
         words[1] = "-c";
         words[2] = command.as.t->data;
+        if (rv_simple_command(command.as.t->data)) {
+            RvBuf b;
+            rv_buf_init(&b);
+            rv_buf_cstr(&b, "exec ");
+            rv_buf_add(&b, command.as.t->data, command.as.t->len);
+            words[2] = rv_buf_done(&b).as.t->data;
+        }
         words[3] = NULL;
         return words;
     }
@@ -3451,6 +3477,10 @@ static char **rv_command_words(RV command, RvWhere w) {
  *   "keep_input_open"  true leaves its input open after "input", so a
  *              program waiting for more waits (and its time limit says so)
  *              instead of seeing the input end
+ *   "terminal" true makes its output a pseudo-terminal instead of a pipe.
+ *              Many programs (C's printf among them) hold back what they
+ *              print when it goes to a pipe, and lose it if they crash or
+ *              are stopped; with a terminal they print each line at once.
  */
 
 typedef struct {
@@ -3462,6 +3492,7 @@ typedef struct {
     double limit;   /* seconds; 0 is no limit */
     int64_t memory; /* megabytes; 0 is no limit */
     bool keep_input_open;
+    bool terminal; /* its output goes to a pseudo-terminal, not a pipe */
 
     pid_t pid;
     int to_child, from_out, from_err;
@@ -3476,7 +3507,7 @@ typedef struct {
     RV result;
 } RvJob;
 
-static const char *const rv_run_options[] = {"input", "seconds", "folder", "env", "memory", "keep_input_open"};
+static const char *const rv_run_options[] = {"input", "seconds", "folder", "env", "memory", "keep_input_open", "terminal"};
 #define RV_RUN_OPTIONS (int)(sizeof rv_run_options / sizeof *rv_run_options)
 
 static RV rv_option(RvDict *options, const char *name) {
@@ -3538,11 +3569,16 @@ static void rv_job_setup(RvJob *job, RV command, RV options, RvWhere w) {
         for (int k = 0; k < RV_RUN_OPTIONS && !known; k++)
             known = key.kind == RV_TEXT && strcmp(key.as.t->data, rv_run_options[k]) == 0;
         if (!known)
-            rv_stop(w, "the options are: \"input\", \"seconds\", \"folder\", \"env\", \"memory\" and \"keep_input_open\".",
+            rv_stop(w, "the options are: \"input\", \"seconds\", \"folder\", \"env\", \"memory\", \"keep_input_open\" and \"terminal\".",
                     "system.run doesn't have an option called %s.", rv_brief(key));
     }
     RV input = rv_option(d, "input"), seconds = rv_option(d, "seconds"), folder = rv_option(d, "folder");
     RV env = rv_option(d, "env"), memory = rv_option(d, "memory"), keep = rv_option(d, "keep_input_open");
+    RV terminal = rv_option(d, "terminal");
+    if (terminal.kind != RV_UNSET) {
+        if (terminal.kind != RV_BOOL) rv_stop(w, NULL, "the \"terminal\" option needs true or false, but got %s.", rv_brief(terminal));
+        job->terminal = terminal.as.b;
+    }
     if (input.kind != RV_UNSET) {
         if (input.kind != RV_TEXT) rv_stop(w, NULL, "the \"input\" option needs text, but got %s.", rv_brief(input));
         job->input = input;
@@ -3576,13 +3612,38 @@ static void rv_job_failed(RvJob *job, const char *why) {
     job->ended = true;
 }
 
+/* A pseudo-terminal as a pair like pipe() gives: [0] is our end, to read
+ * what the program prints, and [1] is the program's end. It's set not to
+ * turn "\n" into "\r\n", so the output reads the same as from a pipe. */
+static int rv_open_terminal(int ends[2]) {
+    int ours = posix_openpt(O_RDWR | O_NOCTTY);
+    if (ours < 0 || grantpt(ours) != 0 || unlockpt(ours) != 0) return -1;
+    char *name = ptsname(ours);
+    int theirs = name ? open(name, O_RDWR | O_NOCTTY) : -1;
+    if (theirs < 0) {
+        close(ours);
+        return -1;
+    }
+    struct termios settings;
+    if (tcgetattr(theirs, &settings) == 0) {
+        settings.c_oflag &= ~(tcflag_t)OPOST;
+        settings.c_lflag &= ~(tcflag_t)ECHO;
+        tcsetattr(theirs, TCSANOW, &settings);
+    }
+    struct winsize size = {24, 80, 0, 0};
+    ioctl(theirs, TIOCSWINSZ, &size);
+    ends[0] = ours;
+    ends[1] = theirs;
+    return 0;
+}
+
 static void rv_job_start(RvJob *job) {
     rv_buf_init(&job->out);
     rv_buf_init(&job->err);
     job->running = true;
     job->started = rv_now();
     int in[2], out[2], err[2], failed[2];
-    if (pipe(in) || pipe(out) || pipe(err) || pipe(failed)) {
+    if (pipe(in) || (job->terminal ? rv_open_terminal(out) : pipe(out)) || pipe(err) || pipe(failed)) {
         rv_job_failed(job, "I couldn't start the program: there are too many files open.\n");
         return;
     }
@@ -3595,7 +3656,14 @@ static void rv_job_start(RvJob *job) {
     fflush(NULL); /* or the child would print our unprinted output again */
     pid_t pid = fork();
     if (pid == 0) {
-        setpgid(0, 0); /* its own process group, so a time limit can stop all it started */
+        /* Its own process group, so a time limit can stop all it started.
+         * With a terminal, its own session, so the terminal is its own. */
+        if (job->terminal) {
+            setsid();
+            ioctl(out[1], TIOCSCTTY, 0);
+        } else {
+            setpgid(0, 0);
+        }
         dup2(in[0], 0);
         dup2(out[1], 1);
         dup2(err[1], 2);

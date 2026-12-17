@@ -9,6 +9,8 @@
 # A command is either a list, like ["ls", "-l", "my folder"], which runs
 # the program with exactly those words, or text, like "ls -l | sort",
 # which the shell reads (so pipes and * work, and spaces split words).
+# Text that is just one program and its words runs as that program, so a
+# crash shows as the program's own signal.
 #
 # This file is written in Rove, on top of system.run from the built-in
 # system library.
@@ -54,6 +56,10 @@ type Run:
 #   "memory"   the most memory it may use, in megabytes
 #   "keep_input_open"  true leaves its input open after `input`, so a
 #              program that wants more waits instead of seeing it end
+#   "terminal" true gives it a terminal for its output instead of a pipe,
+#              so a program that holds back output for pipes (C's printf
+#              does) prints each line at once and loses nothing if it
+#              crashes or runs out of time
 #
 #   process.run(["python3", "game.py"], "5\n", 2, {"folder": "game"})
 fn run(command, input = "", seconds = 0, options = {}):

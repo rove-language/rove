@@ -509,7 +509,7 @@ pub static SYSTEM: &[Builtin] = &[
         Returns::Dict,
         "run a program and wait. command is text for the shell, or a list like [\"ls\", \"-l\"]; \
          options is a dictionary of \"input\", \"seconds\" (a time limit), \"folder\", \"env\", \"memory\" \
-         (megabytes) and \"keep_input_open\". Gives back a dictionary: output, errors, code, timed_out, \
+         (megabytes), \"keep_input_open\" and \"terminal\". Gives back a dictionary: output, errors, code, timed_out, \
          signal, seconds, cpu_seconds, memory (peak megabytes), input_used and stopped_while",
     ),
     tool(
