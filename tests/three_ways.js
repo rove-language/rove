@@ -142,6 +142,7 @@ function expectedReason(p, kind, got) {
     return "JavaScript can't see why a program it stopped was stuck";
   if (/\buse random\b/.test(code) && !/random\.seed\(/.test(code)) return "random numbers without a seed differ from run to run";
   if (/\buse time\b/.test(code) && /time\.(now|seconds|clock|today)/.test(code)) return "the time differs from run to run";
+  if (kind === "wasm" && /\btime\.sleep\(/.test(code)) return "time.sleep stops in a browser, which mustn't freeze the page";
   if (kind === "wasm" && (/\binput\(/.test(code) || p.args.length)) return "rove-web.js has no keyboard or arguments";
   return null;
 }

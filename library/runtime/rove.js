@@ -2580,7 +2580,7 @@ function rv_time_sleep(seconds, w) {
     const d = rv_as_double(seconds);
     if (d < 0) rv_stop(w, null, `time.sleep can't wait a negative time (${rv_brief(seconds)} seconds).`);
     rv_flush();
-    if (typeof SharedArrayBuffer === "undefined" || !rv_node) rv_stop(w, "use a timer from the js library instead.", "time.sleep doesn't work in a web browser, which mustn't stop the page.");
+    if (typeof SharedArrayBuffer === "undefined" || !rv_node) rv_stop(w, "wait with page.after(seconds, then) or page.every(seconds, then) from the page package.", "time.sleep doesn't work in a web browser, which mustn't stop the page.");
     rv_sleep_ms(d * 1000);
     return null;
 }

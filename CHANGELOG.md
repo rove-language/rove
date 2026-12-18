@@ -32,6 +32,10 @@ change the language.
   program ran: `"IST"` natively but `"GMT+5:30"` in a browser.
 
 ### Fixed
+- `time.sleep` in a WebAssembly build (`rove build --wasm`) returned at
+  once without waiting. It now stops with the same message as the
+  JavaScript build: a browser page mustn't freeze. Its Fix: line now
+  points to `page.after` and `page.every` instead of the js library.
 - In an editor (`rove lsp`), hovering over `time.date` or one of its
   settings in `using time.date <zone: "UTC">` now shows what it is, and
   go to definition works on `using shapes.label <...>` for your own
