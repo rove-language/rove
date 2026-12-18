@@ -410,3 +410,18 @@ fn test_blocks() {
     assert!(error("<my step>:\n    print(1)\n").message.contains("one word"));
     assert!(error("print(<a>)\n").message.contains("isn't a value"));
 }
+
+#[test]
+fn slots_can_hold_text_and_dictionaries() {
+    for source in [
+        r#"print("Mia is {ages["Mia"]}")"#,
+        r#"print("{ {"a": 1}["a"] }")"#,
+        "test \"t\":\n    expect {\"a\": 1} == {\"a\": 1}\n",
+    ] {
+        assert!(rove_reader_ok(source), "{source}");
+    }
+}
+
+fn rove_reader_ok(source: &str) -> bool {
+    crate::read(source).is_ok()
+}

@@ -593,12 +593,7 @@ pub static MODULES: &[BuiltinModule] = &[
         functions: SYSTEM,
         constants: &[],
     },
-    BuiltinModule {
-        name: "json",
-        about: "reading and writing JSON data",
-        functions: JSON,
-        constants: &[],
-    },
+    BuiltinModule { name: "json", about: "reading and writing JSON data", functions: JSON, constants: &[] },
 ];
 
 pub fn builtin_module(name: &str) -> Option<&'static BuiltinModule> {

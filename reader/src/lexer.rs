@@ -189,13 +189,7 @@ impl Lexer {
     }
 
     fn text(&mut self, line: &[char], start: usize, line_no: usize) -> Result<usize, RoveError> {
-        let mut i = start + 1;
-        while i < line.len() && line[i] != '"' {
-            if line[i] == '\\' {
-                i += 1; // skip whatever is escaped, including a quote
-            }
-            i += 1;
-        }
+        let i = text_end(line, start + 1).unwrap_or(line.len());
         if i >= line.len() {
             return Err(RoveError::new(
                 "this text is missing its closing quote.",
@@ -263,6 +257,45 @@ fn unknown_character(c: char, span: Span) -> RoveError {
         ';' => err.with_fix("there's no need for ; in Rove. Each statement goes on its own line."),
         _ => err,
     }
+}
+
+/// Where the text that starts at `from` (just after its opening quote)
+/// ends: the place of its closing quote. The code in a `{ }` slot can hold
+/// text of its own, like `"{ages["Mia"]}"`, so slots are skipped whole.
+pub fn text_end(chars: &[char], from: usize) -> Option<usize> {
+    let mut i = from;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i += 2, // whatever is escaped, including a quote
+            '"' => return Some(i),
+            // A { with no closing } is left for the parser to explain.
+            '{' => i = slot_end(chars, i + 1).map_or(i + 1, |end| end + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// The place of the `}` that closes the slot whose code starts at `from`.
+pub fn slot_end(chars: &[char], from: usize) -> Option<usize> {
+    let mut depth = 0;
+    let mut i = from;
+    while i < chars.len() {
+        match chars[i] {
+            '"' => i = text_end(chars, i + 1)? + 1,
+            '{' => {
+                depth += 1;
+                i += 1;
+            }
+            '}' if depth == 0 => return Some(i),
+            '}' => {
+                depth -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 #[cfg(test)]

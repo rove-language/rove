@@ -338,18 +338,19 @@ impl Checker {
                 Ok(())
             }
             StmtKind::For { name, items, body } => {
-                let item_ty =
-                    match (&items.kind, self.expr(items)?) {
-                        (ExprKind::Range { .. }, _) => Ty::Number,
-                        (_, Ty::Text) => Ty::Text,
-                        (_, ty @ (Ty::Number | Ty::Bool | Ty::Nothing | Ty::Function)) => return Err(error(
+                let item_ty = match (&items.kind, self.expr(items)?) {
+                    (ExprKind::Range { .. }, _) => Ty::Number,
+                    (_, Ty::Text) => Ty::Text,
+                    (_, ty @ (Ty::Number | Ty::Bool | Ty::Nothing | Ty::Function)) => {
+                        return Err(error(
                             format!(
                                 "for can only walk through a list, a range, text or a dictionary, not {ty}."
                             ),
                             items.span,
-                        )),
-                        _ => Ty::Unknown,
-                    };
+                        ))
+                    }
+                    _ => Ty::Unknown,
+                };
                 let item_ty = if self.reassigned.contains(&name.text) { Ty::Unknown } else { item_ty };
                 self.loop_depth += 1;
                 let name_text = name.text.clone();
@@ -739,7 +740,8 @@ impl Checker {
                 Ty::List
             }
             PatternKind::Record { module: None, type_name, fields }
-                if matches!(type_name.text.as_str(), "ok" | "err") && self.scopes.find(&type_name.text).is_none() =>
+                if matches!(type_name.text.as_str(), "ok" | "err")
+                    && self.scopes.find(&type_name.text).is_none() =>
             {
                 // A result: ok(value) or err(message), holding one thing.
                 if fields.len() != 1 {
@@ -1750,6 +1752,9 @@ impl Checker {
         let Some(method) = methods.iter().find(|m| m.name == name.text) else {
             let mut err =
                 error(format!("{target} doesn't have an action called \".{}()\".", name.text), name.span);
+            if name.text == "length" {
+                return Err(err.with_fix("length is a value, not an action: write .length, without ()"));
+            }
             if let Some(guess) = did_you_mean(&name.text, methods.iter().map(|m| m.name)) {
                 err = err.with_pointer(format!("did you mean \".{guess}()\"?"));
             }

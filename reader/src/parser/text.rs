@@ -68,7 +68,7 @@ impl Parser {
                     i += 2;
                 }
                 '{' => {
-                    let Some(close) = (i + 1..chars.len()).find(|&j| chars[j] == '}') else {
+                    let Some(close) = crate::lexer::slot_end(&chars, i + 1) else {
                         return Err(RoveError::new("this { doesn't have a closing }.", here(1))
                             .with_fix(r"to show a real curly brace in text, write \{"));
                     };

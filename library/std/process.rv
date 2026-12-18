@@ -12,6 +12,11 @@
 # Text that is just one program and its words runs as that program, so a
 # crash shows as the program's own signal.
 #
+# run waits until the program ends and its output is closed. A program
+# that leaves something running in the background (like "sleep 60 &")
+# keeps its output open, so run waits for that too, unless there's a
+# time limit. Python's subprocess does the same.
+#
 # This file is written in Rove, on top of system.run from the built-in
 # system library.
 

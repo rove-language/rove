@@ -754,7 +754,9 @@ impl<'a> Gen<'a> {
                 }
                 format!("({})", tests.join(" && "))
             }
-            PatternKind::Record { type_name, fields, .. } if !self.checked.patterns.contains_key(&key(pattern.span)) => {
+            PatternKind::Record { type_name, fields, .. }
+                if !self.checked.patterns.contains_key(&key(pattern.span)) =>
+            {
                 // ok(v) or err(e): a result, and the pattern for what it holds.
                 let ok = type_name.text == "ok";
                 let inner = self.pattern_test(&fields[0].1, &format!("{at}.as.res->value"), binds);

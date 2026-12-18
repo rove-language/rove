@@ -731,7 +731,7 @@ impl Parser {
         let next = self.peek_ahead(1);
         match &next.kind {
             TokenKind::Newline | TokenKind::End | TokenKind::Dedent | TokenKind::Indent => false,
-            TokenKind::Symbol(s) if *s == "-" || *s == "(" => true,
+            TokenKind::Symbol(s) if *s == "-" || *s == "(" || *s == "{" => true,
             // `expect [1, 2] == xs` checks a list; `expect[0]` reads an item
             // of a list called expect. The space tells them apart.
             TokenKind::Symbol(s) if *s == "[" => {

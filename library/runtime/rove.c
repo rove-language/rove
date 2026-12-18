@@ -113,6 +113,7 @@ struct RvDict {
     int64_t len, cap;
     RV *keys, *values;
     int64_t *slots, nslots; /* nslots is a power of two, at least 2 * cap */
+    int64_t dead;           /* removed keys still in keys/values, as RV_UNSET (see rv_tidy) */
     bool locked;            /* made with let: it can't change */
 };
 
@@ -1148,24 +1149,33 @@ static void rv_check_key(RV key, RvWhere w) {
     rv_stop(w, "use text or a number as the key.", "a dictionary's key can't be %s.", rv_type_name(key));
 }
 
+/* Stir every bit of x into every other (the splitmix64 finish), so keys
+ * that differ only in a few bits still land far apart. */
+static uint64_t rv_mix(uint64_t x) {
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
 /* Equal keys hash the same, so 1 and 1.0 are one key, as 1 == 1.0. */
 static uint64_t rv_key_hash(RV key) {
     uint64_t h = 1469598103934665603ULL; /* FNV-1a */
     if (key.kind == RV_TEXT) {
         for (int64_t i = 0; i < key.as.t->len; i++) h = (h ^ (unsigned char)key.as.t->data[i]) * 1099511628211ULL;
-        return h;
+        return rv_mix(h);
     }
     uint64_t bits = 0;
     if (key.kind == RV_DECIMAL && key.as.d == floor(key.as.d) && fabs(key.as.d) < 9.2e18) key = rv_whole((int64_t)key.as.d);
     if (key.kind == RV_WHOLE) bits = (uint64_t)key.as.i;
     else if (key.kind == RV_DECIMAL) memcpy(&bits, &key.as.d, sizeof bits);
     else if (key.kind == RV_BOOL) bits = key.as.b ? 2 : 1;
-    return (bits ^ (bits >> 31)) * 0x9E3779B97F4A7C15ULL;
+    return rv_mix(bits);
 }
 
 static RvDict *rv_dict_new(int64_t cap) {
     RvDict *d = rv_alloc(sizeof(RvDict));
     d->len = 0;
+    d->dead = 0;
     d->cap = cap < 4 ? 4 : cap;
     d->keys = rv_alloc(sizeof(RV) * (size_t)d->cap);
     d->values = rv_alloc(sizeof(RV) * (size_t)d->cap);
@@ -1176,17 +1186,37 @@ static RvDict *rv_dict_new(int64_t cap) {
     return d;
 }
 
-/* The slot for this key: the one holding it, or the empty one where it would go. */
+/* The slot for this key: the one holding it, or the empty one where it
+ * would go. A slot holds a position in keys/values plus one, 0 when it's
+ * empty, or -1 where a removed key was (looking goes on past those). */
 static int64_t rv_dict_slot(const RvDict *d, RV key) {
     int64_t mask = d->nslots - 1, h = (int64_t)(rv_key_hash(key) & (uint64_t)mask);
-    while (d->slots[h] && !rv_equal(d->keys[d->slots[h] - 1], key)) h = (h + 1) & mask;
+    while (d->slots[h] && (d->slots[h] < 0 || !rv_equal(d->keys[d->slots[h] - 1], key))) h = (h + 1) & mask;
     return h;
 }
 
-/* Fill the slots again from the keys, after the dictionary grows or loses a key. */
+/* Fill the slots again from the keys, after the dictionary grows or is tidied. */
 static void rv_dict_reslot(RvDict *d) {
     memset(d->slots, 0, sizeof(int64_t) * (size_t)d->nslots);
     for (int64_t i = 0; i < d->len; i++) d->slots[rv_dict_slot(d, d->keys[i])] = i + 1;
+}
+
+/* Removing a key only marks its place, so removing is quick. Anything that
+ * walks through the keys tidies first: the marked places are closed up,
+ * keeping the order. */
+static RvDict *rv_tidy(RvDict *d) {
+    if (d->dead == 0) return d;
+    int64_t kept = 0;
+    for (int64_t i = 0; i < d->len; i++)
+        if (d->keys[i].kind != RV_UNSET) {
+            d->keys[kept] = d->keys[i];
+            d->values[kept] = d->values[i];
+            kept++;
+        }
+    d->len = kept;
+    d->dead = 0;
+    rv_dict_reslot(d);
+    return d;
 }
 
 /* Where this key is in keys/values, or -1. */
@@ -1200,6 +1230,10 @@ static void rv_dict_put(RvDict *d, RV key, RV value) {
     if (d->slots[slot]) {
         d->values[d->slots[slot] - 1] = value;
         return;
+    }
+    if (d->len == d->cap && d->dead) {
+        rv_tidy(d);
+        slot = rv_dict_slot(d, key);
     }
     if (d->len == d->cap) {
         RV *old_keys = d->keys, *old_values = d->values;
@@ -1237,7 +1271,8 @@ static RvDict *rv_changeable_dict(RV target, RvWhere w) {
 }
 
 /* A missing key stops the program, saying which keys there are. */
-static void rv_no_key(const RvDict *d, RV key, RvWhere w) {
+static void rv_no_key(RvDict *d, RV key, RvWhere w) {
+    rv_tidy(d);
     if (d->len == 0) rv_stop(w, "use .get(key, default) when a key might be missing.",
                              "there's no key %s, because the dictionary is empty.", rv_brief(key));
     RvBuf b;
@@ -1263,14 +1298,40 @@ static RV rv_dict_remove(RV dict, RV key, RvWhere w) {
     rv_check_key(key, w);
     int64_t at = rv_dict_find(d, key);
     if (at < 0) rv_no_key(d, key, w);
-    memmove(d->keys + at, d->keys + at + 1, (size_t)(d->len - at - 1) * sizeof(RV));
-    memmove(d->values + at, d->values + at + 1, (size_t)(d->len - at - 1) * sizeof(RV));
-    d->len--;
-    rv_dict_reslot(d);
+    d->slots[rv_dict_slot(d, key)] = -1;
+    d->keys[at] = rv_unset();
+    d->values[at] = rv_nothing();
+    if (++d->dead > d->len / 2) rv_tidy(d); /* don't let the marks pile up */
     return rv_nothing();
 }
 
 /* ---------------------------------------------------------------- showing */
+
+/* Text inside a list or dictionary is shown the way it's written in Rove,
+ * in quotes, with \" \\ \n \t \r and \u{...} for what can't be seen, so
+ * ["a, b"] and ["a", "b"] look different. */
+static void rv_show_quoted(RvBuf *b, const char *s, int64_t n) {
+    rv_buf_cstr(b, "\"");
+    for (int64_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+        case '"': rv_buf_cstr(b, "\\\""); break;
+        case '\\': rv_buf_cstr(b, "\\\\"); break;
+        case '\n': rv_buf_cstr(b, "\\n"); break;
+        case '\t': rv_buf_cstr(b, "\\t"); break;
+        case '\r': rv_buf_cstr(b, "\\r"); break;
+        default:
+            if (c < 32 || c == 127) {
+                char esc[16];
+                snprintf(esc, sizeof esc, "\\u{%x}", c);
+                rv_buf_cstr(b, esc);
+            } else {
+                rv_buf_add(b, s + i, 1);
+            }
+        }
+    }
+    rv_buf_cstr(b, "\"");
+}
 
 static void rv_show_into(RvBuf *b, RV v, bool inside) {
     switch (v.kind) {
@@ -1280,9 +1341,8 @@ static void rv_show_into(RvBuf *b, RV v, bool inside) {
     case RV_WHOLE:
     case RV_DECIMAL: rv_show_number(v, b); break;
     case RV_TEXT:
-        if (inside) rv_buf_cstr(b, "\"");
-        rv_buf_add(b, v.as.t->data, v.as.t->len);
-        if (inside) rv_buf_cstr(b, "\"");
+        if (inside) rv_show_quoted(b, v.as.t->data, v.as.t->len);
+        else rv_buf_add(b, v.as.t->data, v.as.t->len);
         break;
     case RV_LIST: {
         /* A list that holds itself is shown as [...] the second time. */
@@ -1322,6 +1382,7 @@ static void rv_show_into(RvBuf *b, RV v, bool inside) {
         }
         showing_d[depth_d++] = v.as.dict;
         rv_buf_cstr(b, "{");
+        rv_tidy(v.as.dict);
         for (int64_t i = 0; i < v.as.dict->len; i++) {
             if (i) rv_buf_cstr(b, ", ");
             rv_show_into(b, v.as.dict->keys[i], true);
@@ -1470,7 +1531,7 @@ static inline bool rv_truthy(RV v) {
     case RV_DECIMAL: return v.as.d != 0;
     case RV_TEXT: return v.as.t->len != 0;
     case RV_LIST: return v.as.l->len != 0;
-    case RV_DICT: return v.as.dict->len != 0;
+    case RV_DICT: return v.as.dict->len - v.as.dict->dead != 0;
     case RV_RESULT: return v.as.res->ok;
     case RV_FUNC:
     case RV_RECORD: return true;
@@ -1596,7 +1657,7 @@ static bool rv_equal(RV a, RV b) {
             if (!rv_equal(a.as.l->items[i], b.as.l->items[i])) return false;
         return true;
     case RV_DICT:
-        if (a.as.dict->len != b.as.dict->len) return false;
+        if (rv_tidy(a.as.dict)->len != rv_tidy(b.as.dict)->len) return false;
         for (int64_t i = 0; i < a.as.dict->len; i++) {
             int64_t at = rv_dict_find(b.as.dict, a.as.dict->keys[i]);
             if (at < 0 || !rv_equal(a.as.dict->values[i], b.as.dict->values[at])) return false;
@@ -1721,7 +1782,7 @@ static RV rv_text_chars(RV t) {
 static RvList *rv_iterate(RV items, RvWhere w) {
     if (items.kind == RV_LIST) return rv_list_of(items.as.l->len, items.as.l->items).as.l;
     if (items.kind == RV_TEXT) return rv_text_chars(items).as.l;
-    if (items.kind == RV_DICT) return rv_list_of(items.as.dict->len, items.as.dict->keys).as.l;
+    if (items.kind == RV_DICT) return rv_list_of(rv_tidy(items.as.dict)->len, items.as.dict->keys).as.l;
     rv_stop(w, NULL, "for can only walk through a list, a range, text or a dictionary, not %s.", rv_type_name(items));
     return NULL;
 }
@@ -1771,6 +1832,7 @@ static RV rv_lock(RV v) {
     }
     if (v.kind == RV_DICT && !v.as.dict->locked) {
         v.as.dict->locked = true;
+        rv_tidy(v.as.dict);
         for (int64_t i = 0; i < v.as.dict->len; i++) rv_lock(v.as.dict->values[i]);
         return v;
     }
@@ -1831,7 +1893,7 @@ static RV rv_copy_with(RV v, RvCopies *seen, bool lock) {
         for (int64_t i = 0; i < from->len; i++) rv_list_push(copy, rv_copy_with(from->items[i], seen, lock));
         v.as.l = copy;
     } else if (v.kind == RV_DICT) {
-        RvDict *from = old, *copy = rv_dict_new(from->len);
+        RvDict *from = rv_tidy(old), *copy = rv_dict_new(from->len);
         seen->to[h] = copy;
         for (int64_t i = 0; i < from->len; i++) rv_dict_put(copy, from->keys[i], rv_copy_with(from->values[i], seen, lock));
         copy->locked = lock;
@@ -1976,7 +2038,7 @@ static RV rv_get_field(RV v, const char *name, RvWhere w);
 static RV rv_length(RV v, RvWhere w) {
     if (v.kind == RV_RECORD) return rv_get_field(v, "length", w);
     if (v.kind == RV_LIST) return rv_whole(v.as.l->len);
-    if (v.kind == RV_DICT) return rv_whole(v.as.dict->len);
+    if (v.kind == RV_DICT) return rv_whole(v.as.dict->len - v.as.dict->dead);
     if (v.kind == RV_TEXT) return rv_whole(rv_utf8_count(v.as.t->data, v.as.t->len));
     rv_stop(w, NULL, "%s doesn't have anything called \".length\".", rv_type_name(v));
     return rv_nothing();
@@ -2074,7 +2136,7 @@ static RV rv_m_remove(RV target, RV value, RvWhere w) {
 
 static RvDict *rv_dict_target(RV target, const char *name, RvWhere w) {
     if (target.kind != RV_DICT) rv_no_method(target, name, w);
-    return target.as.dict;
+    return rv_tidy(target.as.dict);
 }
 
 /* The value for a key, or `otherwise` when the key isn't there. */
@@ -2344,9 +2406,10 @@ static RV rv_m_code(RV target, RvWhere w) {
     if (target.kind != RV_TEXT) rv_no_method(target, "code", w);
     const unsigned char *s = (const unsigned char *)target.as.t->data;
     int64_t n = target.as.t->len;
-    if (rv_utf8_count((const char *)s, n) != 1)
-        rv_stop(w, "take one character first, like word[0].code()", ".code() needs exactly one character, but got %s.",
-                rv_brief(target));
+    int64_t count = rv_utf8_count((const char *)s, n);
+    if (count != 1)
+        rv_stop(w, "take one character first, like word[0].code()",
+                ".code() needs exactly one character, but got %s, which is %" PRId64 " characters.", rv_brief(target), count);
     int64_t code = n == 1 ? s[0] : n == 2 ? s[0] & 0x1F : n == 3 ? s[0] & 0x0F : s[0] & 0x07;
     for (int64_t i = 1; i < n; i++) code = (code << 6) | (s[i] & 0x3F);
     return rv_whole(code);
@@ -2898,8 +2961,10 @@ static RV rvb_text(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; r
 /* The character with this number: character(65) is "A". */
 static RV rv_character(RV code, RvWhere w) {
     if (code.kind == RV_DECIMAL && code.as.d == floor(code.as.d)) code = rv_whole((int64_t)code.as.d);
-    if (code.kind != RV_WHOLE || code.as.i < 0 || code.as.i > 0x10FFFF || (code.as.i >= 0xD800 && code.as.i <= 0xDFFF))
+    if (code.kind != RV_WHOLE || code.as.i < 0 || code.as.i > 0x10FFFF)
         rv_stop(w, NULL, "character needs a character's number, 0 to 1114111, but got %s.", rv_brief(code));
+    if (code.as.i >= 0xD800 && code.as.i <= 0xDFFF)
+        rv_stop(w, NULL, "%s isn't a character: 55296 to 57343 are kept for UTF-16's surrogate pairs.", rv_brief(code));
     RvBuf b;
     rv_buf_init(&b);
     rv_utf8_put(&b, (uint32_t)code.as.i);
@@ -3618,7 +3683,7 @@ static char **rv_changed_env(RV changes, RvWhere w) {
     extern char **environ;
     if (changes.kind != RV_DICT)
         rv_stop(w, "like \"env\": {\"LANG\": \"C\"}", "the \"env\" option needs a dictionary, but got %s.", rv_brief(changes));
-    RvDict *d = changes.as.dict;
+    RvDict *d = rv_tidy(changes.as.dict);
     int64_t n = 0;
     while (environ[n]) n++;
     char **env = rv_alloc(sizeof(char *) * (size_t)(n + d->len + 1));
@@ -3660,7 +3725,7 @@ static void rv_job_setup(RvJob *job, RV command, RV options, RvWhere w) {
     if (options.kind != RV_DICT)
         rv_stop(w, "like {\"input\": \"Mia\\n\", \"seconds\": 2}", "system.run needs its options as a dictionary, but got %s.",
                 rv_brief(options));
-    RvDict *d = options.as.dict;
+    RvDict *d = rv_tidy(options.as.dict);
     for (int64_t i = 0; i < d->len; i++) {
         RV key = d->keys[i];
         bool known = false;
@@ -4073,7 +4138,7 @@ static RV rv_system_run_all(RV jobs, RV at_once, RvWhere w) {
             rv_stop(w, "like {\"command\": [\"python3\", \"hello.py\"], \"input\": \"Mia\\n\"}",
                     "each job for system.run_all is a command or a dictionary, but job %" PRId64 " is %s.", i,
                     rv_brief(item));
-        int64_t at = rv_dict_find(item.as.dict, rv_text("command"));
+        int64_t at = rv_dict_find(rv_tidy(item.as.dict), rv_text("command"));
         if (at < 0) rv_stop(w, NULL, "job %" PRId64 " for system.run_all doesn't say its \"command\".", i);
         /* The rest of the dictionary is the options. */
         RvDict *options = rv_dict_new(item.as.dict->len);
@@ -4341,6 +4406,7 @@ static void rv_json_write(RvBuf *b, RV v, int indent, int depth, RvWhere w) {
         break;
     case RV_DICT:
         rv_buf_cstr(b, "{");
+        rv_tidy(v.as.dict);
         for (int64_t i = 0; i < v.as.dict->len; i++) {
             RV key = v.as.dict->keys[i];
             if (key.kind != RV_TEXT)
