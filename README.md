@@ -204,7 +204,13 @@ sets one, and they have `.get(key, default)`, `.contains()`, `.keys()`,
 `.values()`, `.items()` (as `[key, value]` lists) and `.remove()`. A
 field can be declared `dict`.
 
-Not yet (see the design doc): maybe-values (`?`), errors as
-values (`!`), `set`, `spawn`/`await`, a package registry on the web,
-and the `owned`/`manual` choices of the `memory` setting. Memory is cleaned
-up automatically by a garbage collector.
+Errors are values: a function that can fail gives back `ok(value)` or
+`err(why)`, `match` takes them apart with `ok(v) =>` and `err(e) =>`, and
+`value?` takes the value out of an `ok`, or gives an `err` (or `nothing`)
+straight back to the caller. `attempt(fn() = ...)` turns any stop inside
+it into `err(why)`. See [examples/results.rv](examples/results.rv).
+
+Not yet (see the design doc): `?` in type names (like `text?`), `set`,
+`spawn`/`await` (`system.run_all` runs programs side by side), a package
+registry on the web, and the `owned`/`manual` choices of the `memory`
+setting. Memory is cleaned up automatically by a garbage collector.
