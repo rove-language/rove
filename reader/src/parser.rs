@@ -541,6 +541,22 @@ impl Parser {
                 };
                 self.advance(); // (
                 let mut fields: Vec<(Name, Pattern)> = Vec::new();
+                // ok(...) and err(...) hold one value, which can be any
+                // pattern: ok([a, b]), err(ok(x)), ok(1...5).
+                let result = module.is_none() && matches!(type_name.text.as_str(), "ok" | "err");
+                let field_like = self.peek().is_name()
+                    && (self.peek_ahead(1).is_symbol(":")
+                        || self.peek_ahead(1).is_symbol(",")
+                        || self.peek_ahead(1).is_symbol(")"));
+                if result && !field_like {
+                    let inner = self.pattern()?;
+                    self.expect_sym(")", "to close the ( )")?;
+                    let value = Name { text: "value".into(), span: inner.span };
+                    return Ok(Pattern {
+                        kind: PatternKind::Record { module, type_name, fields: vec![(value, inner)] },
+                        span,
+                    });
+                }
                 while !self.is_sym(")") {
                     let field = self.expect_name("for a field, like: Player(name: n)")?;
                     let pattern = if self.take_sym(":").is_some() {

@@ -254,6 +254,16 @@ impl Checker {
         for stmt in statements {
             if let StmtKind::Function(function) = &stmt.kind {
                 let k = key(function.name.span);
+                if builtin(&function.name.text).is_some() {
+                    return Err(error(
+                        format!(
+                            "\"{}\" is one of Rove's built-in functions, so a function can't take its name.",
+                            function.name.text
+                        ),
+                        function.name.span,
+                    )
+                    .with_fix(format!("pick a different name, like my_{}", function.name.text)));
+                }
                 self.define(&function.name, Entry::function(k))?;
                 self.info.functions.insert(k, FnInfo::new(function));
                 functions.push(function);

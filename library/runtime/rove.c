@@ -48,6 +48,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #ifndef _WIN32
+#include <locale.h>
 #include <regex.h>
 #endif
 #ifndef _WIN32
@@ -887,10 +888,11 @@ static inline void rv_enter(RvWhere w, const char *name) {
             snprintf(message, sizeof message, "a function kept calling itself and never stopped.");
         else
             snprintf(message, sizeof message, "%s kept calling itself and never stopped.", name);
-        rv_report("Stopped", w, message, NULL,
-                  name[0] == '<' ? "make sure the section doesn't run itself, directly or through code it runs."
-                                 : "make sure it has a way to stop, like:\n    if n == 0:\n        return 0");
-        exit(1);
+        rv_depth = 0; /* so the report, and an attempt(...) that catches it, can call again */
+        rv_stop(w,
+                name[0] == '<' ? "make sure the section doesn't run itself, directly or through code it runs."
+                               : "make sure it has a way to stop, like:\n    if n == 0:\n        return 0",
+                "%s", message);
     }
 }
 static inline void rv_leave(void) { rv_depth--; }
@@ -2333,15 +2335,60 @@ typedef struct { char *source; bool whole; regex_t compiled; } RvPattern;
 static RvPattern rv_patterns[16];
 static int rv_patterns_used, rv_patterns_next;
 
+/* The pattern for regcomp, with the short forms most people know turned
+ * into POSIX classes: \d digits, \w word characters, \s spaces, and \D \W
+ * \S for anything else. */
+static void rv_pattern_text(RvBuf *b, const char *p) {
+    bool in_brackets = false;
+    for (; *p; p++) {
+        if (*p == '\\' && p[1]) {
+            const char *cls = p[1] == 'd' || p[1] == 'D' ? "[:digit:]"
+                              : p[1] == 'w' || p[1] == 'W' ? "[:alnum:]_"
+                              : p[1] == 's' || p[1] == 'S' ? "[:space:]"
+                                                           : NULL;
+            bool negated = p[1] == 'D' || p[1] == 'W' || p[1] == 'S';
+            if (cls && in_brackets && !negated) {
+                rv_buf_cstr(b, cls);
+                p++;
+                continue;
+            }
+            if (cls && !in_brackets) {
+                rv_buf_cstr(b, negated ? "[^" : "[");
+                rv_buf_cstr(b, cls);
+                rv_buf_cstr(b, "]");
+                p++;
+                continue;
+            }
+            rv_buf_add(b, p, 2);
+            p++;
+            continue;
+        }
+        if (*p == '[' && !in_brackets) {
+            in_brackets = true;
+            rv_buf_add(b, p, 1);
+            if (p[1] == '^') rv_buf_add(b, ++p, 1);
+            if (p[1] == ']') rv_buf_add(b, ++p, 1); /* a ] first is a plain ] */
+            continue;
+        }
+        if (*p == ']' && in_brackets) in_brackets = false;
+        rv_buf_add(b, p, 1);
+    }
+}
+
 static regex_t *rv_pattern(RV pattern, bool whole, const char *method, RvWhere w) {
     if (pattern.kind != RV_TEXT) rv_stop(w, NULL, ".%s() needs a pattern as text, but got %s.", method, rv_brief(pattern));
     for (int i = 0; i < rv_patterns_used; i++)
         if (rv_patterns[i].whole == whole && strcmp(rv_patterns[i].source, pattern.as.t->data) == 0)
             return &rv_patterns[i].compiled;
+    static bool utf8 = false;
+    if (!utf8) { /* so . and [...] mean characters, not bytes */
+        utf8 = true;
+        if (!setlocale(LC_CTYPE, "C.UTF-8")) setlocale(LC_CTYPE, "en_US.UTF-8");
+    }
     RvBuf b;
     rv_buf_init(&b);
     if (whole) rv_buf_cstr(&b, "^(");
-    rv_buf_add(&b, pattern.as.t->data, pattern.as.t->len);
+    rv_pattern_text(&b, pattern.as.t->data);
     if (whole) rv_buf_cstr(&b, ")$");
     regex_t compiled;
     int failed = regcomp(&compiled, b.data, REG_EXTENDED);
@@ -2377,13 +2424,21 @@ static RV rv_m_find_all(RV target, RV pattern, RvWhere w) {
     if (target.kind != RV_TEXT) rv_no_method(target, "find_all", w);
     regex_t *re = rv_pattern(pattern, false, "find_all", w);
     RvList *out = rv_list_new(4);
-    const char *s = target.as.t->data, *end = s + target.as.t->len;
+    const char *s = target.as.t->data;
+    regoff_t n = (regoff_t)target.as.t->len, at = 0;
     regmatch_t m;
-    int flags = 0;
-    while (s <= end && regexec(re, s, 1, &m, flags) == 0) {
+    /* REG_STARTEND says where to look, so the rest of the text isn't
+     * measured again for each match. */
+    while (at <= n) {
+        m.rm_so = at;
+        m.rm_eo = n;
+        if (regexec(re, s, 1, &m, REG_STARTEND | (at > 0 ? REG_NOTBOL : 0)) != 0) break;
         rv_list_push(out, rv_text_n(s + m.rm_so, m.rm_eo - m.rm_so));
-        s += m.rm_eo > m.rm_so ? m.rm_eo : m.rm_eo + 1; /* never stuck on an empty match */
-        flags = REG_NOTBOL;
+        if (m.rm_eo > m.rm_so) at = m.rm_eo;
+        else { /* an empty match: step past one whole character */
+            at = m.rm_eo + 1;
+            while (at < n && ((unsigned char)s[at] & 0xC0) == 0x80) at++;
+        }
     }
     return rv_list_value(out);
 }
@@ -3254,13 +3309,26 @@ static char *rv_path_join(const char *folder, const char *name) {
     return p;
 }
 
+/* Inside a folder, a link is copied as a link (so a link to .. or to
+ * /etc doesn't copy what it points to), and a special file like a FIFO
+ * stops the copy rather than waiting on it forever. */
 static void rv_copy_tree(const char *from, const char *to, RvWhere w) {
     struct stat info;
-    if (stat(from, &info) != 0) rv_stop(w, NULL, "I couldn't copy \"%s\": %s.", from, rv_file_why(errno));
-    if (!S_ISDIR(info.st_mode)) {
+    if (lstat(from, &info) != 0) rv_stop(w, NULL, "I couldn't copy \"%s\": %s.", from, rv_file_why(errno));
+    if (S_ISLNK(info.st_mode)) {
+        char target[4096];
+        ssize_t n = readlink(from, target, sizeof target - 1);
+        if (n < 0) rv_stop(w, NULL, "I couldn't copy the link \"%s\": %s.", from, rv_file_why(errno));
+        target[n] = 0;
+        if (symlink(target, to) != 0) rv_stop(w, NULL, "I couldn't copy the link to \"%s\": %s.", to, rv_file_why(errno));
+        return;
+    }
+    if (S_ISREG(info.st_mode)) {
         rv_copy_file(from, to, w);
         return;
     }
+    if (!S_ISDIR(info.st_mode))
+        rv_stop(w, NULL, "files.copy can only copy files, folders and links, but \"%s\" is a special file (like a pipe or a device).", from);
     if (mkdir(to, 0777) != 0 && errno != EEXIST) rv_stop(w, NULL, "I couldn't make the folder \"%s\": %s.", to, rv_file_why(errno));
     DIR *d = opendir(from);
     if (!d) rv_stop(w, NULL, "I couldn't copy \"%s\": %s.", from, rv_file_why(errno));
@@ -3280,18 +3348,34 @@ static RV rv_files_copy(RV from, RV to, RvWhere w) {
     if (stat(b, &y) == 0 && x.st_dev == y.st_dev && x.st_ino == y.st_ino)
         rv_stop(w, NULL, "files.copy can't copy \"%s\" onto itself.", a);
     if (S_ISDIR(x.st_mode)) {
-        size_t n = strlen(a);
-        if (strncmp(b, a, n) == 0 && (b[n] == '/' || b[n] == 0))
+        /* Into itself would never end. Compare real paths, so "a/" and
+         * "./a" and links can't hide it: make the new folder, then look. */
+        bool made = mkdir(b, 0777) == 0;
+        char *real_a = realpath(a, NULL), *real_b = realpath(b, NULL);
+        size_t n = real_a ? strlen(real_a) : 0;
+        bool inside = real_a && real_b && strncmp(real_b, real_a, n) == 0 && (real_b[n] == '/' || real_b[n] == 0);
+        free(real_a);
+        free(real_b);
+        if (inside) {
+            if (made) rmdir(b);
             rv_stop(w, NULL, "files.copy can't copy the folder \"%s\" into itself.", a);
+        }
+        if (made) rmdir(b); /* rv_copy_tree makes it again */
     }
-    rv_copy_tree(a, b, w);
+    if (!S_ISDIR(x.st_mode) && !S_ISREG(x.st_mode))
+        rv_stop(w, NULL, "files.copy can only copy files, folders and links, but \"%s\" is a special file (like a pipe or a device).", a);
+    if (S_ISREG(x.st_mode)) rv_copy_file(a, b, w);
+    else rv_copy_tree(a, b, w);
     return rv_nothing();
 }
 
 /* Move or rename a file or folder. */
 static RV rv_files_move(RV from, RV to, RvWhere w) {
     const char *a = rv_path(from, "move", w), *b = rv_path(to, "move", w);
-    if (rename(a, b) != 0) rv_stop(w, NULL, "I couldn't move \"%s\" to \"%s\": %s.", a, b, rv_file_why(errno));
+    if (rename(a, b) != 0) {
+        if (errno == EINVAL) rv_stop(w, NULL, "files.move can't move the folder \"%s\" into itself.", a);
+        rv_stop(w, NULL, "I couldn't move \"%s\" to \"%s\": %s.", a, b, rv_file_why(errno));
+    }
     return rv_nothing();
 }
 
@@ -3314,7 +3398,11 @@ static RV rv_files_modified(RV path, RvWhere w) {
 #endif
 }
 
-static RV rv_files_size(RV path, RvWhere w) { return rv_whole((int64_t)rv_stat(path, "size", w).st_size); }
+static RV rv_files_size(RV path, RvWhere w) {
+    struct stat info = rv_stat(path, "size", w);
+    if (S_ISDIR(info.st_mode)) rv_stop(w, NULL, "files.size is for files, but \"%s\" is a folder.", path.as.t->data);
+    return rv_whole((int64_t)info.st_size);
+}
 
 /* A new, empty folder of its own in the computer's place for temporary
  * files. It stays until it's deleted. */
@@ -3765,6 +3853,20 @@ static void rv_job_setup(RvJob *job, RV command, RV options, RvWhere w) {
         if (keep.kind != RV_BOOL) rv_stop(w, NULL, "the \"keep_input_open\" option needs true or false, but got %s.", rv_brief(keep));
         job->keep_input_open = keep.as.b;
     }
+    if (job->terminal) {
+        /* A terminal passes a line on only when it ends, and holds at most
+         * 4095 characters of one line (MAX_CANON); the rest would be lost. */
+        const char *p = job->input.as.t->data, *end = p + job->input.as.t->len;
+        while (p < end) {
+            const char *nl = memchr(p, '\n', (size_t)(end - p));
+            const char *line_end = nl ? nl : end;
+            if (line_end - p > 4095)
+                rv_stop(w, "leave out \"terminal\" to send long lines through a pipe.",
+                        "with \"terminal\": true, each line of input can be at most 4095 bytes, but one is %lld.",
+                        (long long)(line_end - p));
+            p = line_end + 1;
+        }
+    }
 }
 
 /* What a job gives back when it couldn't start, the way a shell says so:
@@ -4179,8 +4281,9 @@ typedef struct {
     int depth;
 } RvJsonReader;
 
-/* Stop, saying where in the JSON text the problem is. */
-static void rv_json_fail(RvJsonReader *r, const char *what) {
+/* Stop, saying where in the JSON text the problem is, and what's there
+ * (unless `what` already says it all). */
+static void rv_json_stop(RvJsonReader *r, const char *what, bool say_found) {
     int64_t line = 1, column = 1;
     for (const char *p = r->start; p < r->s; p++) {
         if (*p == '\n') { line++; column = 1; }
@@ -4190,8 +4293,12 @@ static void rv_json_fail(RvJsonReader *r, const char *what) {
     if (r->s >= r->end) snprintf(found, sizeof found, "the end of the text");
     else if ((unsigned char)*r->s < 32) snprintf(found, sizeof found, "a control character");
     else snprintf(found, sizeof found, "\"%c\"", *r->s);
+    if (!say_found)
+        rv_stop(r->w, NULL, "json.parse: %s, at line %" PRId64 ", column %" PRId64 ".", what, line, column);
     rv_stop(r->w, NULL, "json.parse: %s, but found %s at line %" PRId64 ", column %" PRId64 ".", what, found, line, column);
 }
+
+static void rv_json_fail(RvJsonReader *r, const char *what) { rv_json_stop(r, what, true); }
 
 static void rv_json_space(RvJsonReader *r) {
     while (r->s < r->end && (*r->s == ' ' || *r->s == '\t' || *r->s == '\n' || *r->s == '\r')) r->s++;
@@ -4289,7 +4396,12 @@ static RV rv_json_number(RvJsonReader *r) {
         long long v = strtoll(copy, NULL, 10);
         if (errno == 0) return rv_whole(v);
     }
-    return rv_decimal(strtod(copy, NULL)); /* too big to be whole: a decimal */
+    double d = strtod(copy, NULL); /* too big to be whole: a decimal */
+    if (isinf(d)) {
+        r->s = from;
+        rv_json_stop(r, "this number is too big for Rove (the most is about 1.8e308)", false);
+    }
+    return rv_decimal(d);
 }
 
 static RV rv_json_value(RvJsonReader *r) {
@@ -4391,7 +4503,18 @@ static void rv_json_write(RvBuf *b, RV v, int indent, int depth, RvWhere w) {
     case RV_DECIMAL:
         if (v.kind == RV_DECIMAL && (isnan(v.as.d) || isinf(v.as.d)))
             rv_stop(w, NULL, "json.text can't write %s: JSON has no such number.", rv_brief(v));
-        rv_show_number(v, b);
+        if (v.kind == RV_DECIMAL && v.as.d != floor(v.as.d)) {
+            /* The fewest digits that read back as exactly this number, so
+             * json.parse(json.text(x)) == x. */
+            char digits[40];
+            for (int precision = 1; precision <= 17; precision++) {
+                snprintf(digits, sizeof digits, "%.*g", precision, v.as.d);
+                if (strtod(digits, NULL) == v.as.d) break;
+            }
+            rv_buf_cstr(b, digits);
+        } else {
+            rv_show_number(v, b);
+        }
         break;
     case RV_TEXT: rv_json_quote(b, v.as.t->data, v.as.t->len); break;
     case RV_LIST:
