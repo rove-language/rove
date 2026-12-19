@@ -134,7 +134,7 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
             if !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.') || n == "target") {
                 collect(&path, files)?;
             }
-        } else if path.extension().is_some_and(|e| e == "rv") {
+        } else if crate::compile::is_rove_file(&path) {
             files.push(path);
         }
     }

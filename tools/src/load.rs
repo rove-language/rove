@@ -22,7 +22,7 @@ use rove_reader::error::did_you_mean;
 use rove_reader::{Program, RoveError};
 use rove_settings::Resolved;
 
-use crate::compile::{Failure, Source};
+use crate::compile::{is_rove_file, rove_file_in, Failure, Source};
 
 /// One file, read, checked and with its settings resolved.
 pub struct Loaded {
@@ -70,19 +70,20 @@ impl Loader {
             let builtin = rove_library::builtin_module(&name.text);
             let standard = rove_library::standard_library(&name.text);
             if builtin.is_some() || standard.is_some() {
-                let clash = folder_of(&source.path).join(format!("{}.rv", name.text));
-                if clash.is_file() && !same_file(&clash, &source.path) {
+                let clash = rove_file_in(&folder_of(&source.path), &name.text);
+                if let Some(clash) = clash.filter(|c| !same_file(c, &source.path)) {
+                    let shown = clash.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                     return Err(report(
                         RoveError::new(
                             format!(
-                                "{0} is a library that comes with Rove, and there's also a file {0}.rv here, \
+                                "{0} is a library that comes with Rove, and there's also a file {shown} here, \
                                  so I can't tell which one you mean.",
                                 name.text
                             ),
                             name.span,
                         )
                         .with_fix(format!(
-                            "rename {0}.rv, like my_{0}.rv, and use it with: use my_{0}",
+                            "rename {shown}, like my_{shown}, and use it with: use my_{0}",
                             name.text
                         )),
                     ));
@@ -130,7 +131,7 @@ impl Loader {
     fn library(&mut self, name: &Name, user: &Source) -> Result<usize, Problem> {
         let Some(path) = find(&name.text, &user.path) else {
             let fix = if packages_folder()
-                .is_some_and(|p| p.join(&name.text).join(format!("{}.rv", name.text)).exists())
+                .is_some_and(|p| rove_file_in(&p.join(&name.text), &name.text).is_some())
             {
                 format!("it comes with Rove; add it to this project with: rove add {}", name.text)
             } else {
@@ -184,37 +185,34 @@ fn uses_of(program: &Program) -> Vec<Name> {
         .collect()
 }
 
-/// Where the library `name` is, for a file at `user`.
+/// Where the library `name` is, for a file at `user`: `name.rv` or
+/// `name.rove`.
 pub fn find(name: &str, user: &Path) -> Option<PathBuf> {
-    let file = format!("{name}.rv");
+    let file_in = |dir: &Path| rove_file_in(dir, name);
     let folder = folder_of(user);
-    let next_to = folder.join(&file);
-    if next_to.is_file() && !same_file(&next_to, user) {
+    if let Some(next_to) = file_in(&folder).filter(|p| !same_file(p, user)) {
         return Some(next_to);
     }
     let folder = folder.canonicalize().unwrap_or(folder);
     // A package (a folder named like its .rv file) can use the packages
     // next to it, as robot_sim uses robot.
     let is_package = folder.file_name().is_some_and(|n| *n == *crate::compile::stem(user));
-    if let Some(beside) = folder.parent().map(|p| p.join(name).join(&file)).filter(|_| is_package) {
-        if beside.is_file() {
-            return Some(beside);
-        }
+    if let Some(beside) = folder.parent().filter(|_| is_package).and_then(|p| file_in(&p.join(name))) {
+        return Some(beside);
     }
     for dir in folder.ancestors() {
-        let installed = dir.join("rove_packages").join(name).join(&file);
-        if installed.is_file() {
+        if let Some(installed) = file_in(&dir.join("rove_packages").join(name)) {
             return Some(installed);
         }
-        if dir.file_name().is_some_and(|n| n == name) && dir.join(&file).is_file() {
-            return Some(dir.join(&file));
+        if dir.file_name().is_some_and(|n| n == name) {
+            if let Some(own) = file_in(dir) {
+                return Some(own);
+            }
         }
     }
     for dir in env::var_os("ROVE_PATH").iter().flat_map(env::split_paths) {
-        for candidate in [dir.join(&file), dir.join(name).join(&file)] {
-            if candidate.is_file() {
-                return Some(candidate);
-            }
+        if let Some(found) = file_in(&dir).or_else(|| file_in(&dir.join(name))) {
+            return Some(found);
         }
     }
     None
@@ -227,7 +225,7 @@ fn nearby_names(user: &Path) -> Vec<String> {
     let stems = |dir: &Path, names: &mut Vec<String>| {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path.extension().is_some_and(|e| e == "rv") && !same_file(&path, user) {
+            if is_rove_file(&path) && !same_file(&path, user) {
                 names.push(crate::compile::stem(&path));
             }
         }

@@ -413,6 +413,6 @@ These five rules settle arguments when new features are proposed. A feature that
 
 - [ ] Should tags use `< >` or another bracket? `<` also means "less than", so the rule would be: a tag is `<` straight after a call or value with a `name:` inside. Square brackets `[ ]` or `#{ }` are alternatives.
 - [ ] Should a library author be able to group several settings under one name, like `<preset: low_memory>` for a single function? (Still per function, not global.)
-- [x] What does the file extension look like: `.rv` or `.rove`? **`.rv`**, for every Rove file: programs, libraries, packages and the standard library. The tools refuse any other name.
+- [x] What does the file extension look like: `.rv` or `.rove`? **`.rv` or `.rove`**, both work for every Rove file: programs, libraries and packages. The standard library uses `.rv`. The tools refuse any other name.
 - [ ] Which first project should Rove target to prove itself: scripts, games, or web servers?
 - [ ] Build a tiny prototype (a few hundred lines that run `let`, `print`, and one settings tag) to test how it feels.

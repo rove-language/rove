@@ -14,6 +14,7 @@ use std::process::ExitCode;
 
 use rove_reader::error::did_you_mean;
 
+use crate::compile::rove_file_in;
 use crate::compile::Failure;
 use crate::load::packages_folder;
 
@@ -44,7 +45,9 @@ pub fn add(args: &[String]) -> Result<ExitCode, Failure> {
         if from.is_dir() {
             copy_folder(&from, &partial)
         } else {
-            fs::copy(&from, partial.join(format!("{name}.rv"))).map(|_| ())
+            // A single file keeps its own ending, .rv or .rove.
+            let file = from.file_name().map(|f| f.to_os_string()).unwrap_or_default();
+            fs::copy(&from, partial.join(file)).map(|_| ())
         }
     });
     if let Err(e) = copied {
@@ -58,7 +61,7 @@ pub fn add(args: &[String]) -> Result<ExitCode, Failure> {
     let verb = if exists { "Updated" } else { "Added" };
     println!("{verb} {name} in {}.\nUse it in a program with:  use {name}", to.display());
     // Packages that come with Rove and that this one uses come along too.
-    for needed in packages_used(&to.join(format!("{name}.rv"))) {
+    for needed in rove_file_in(&to, &name).map(|f| packages_used(&f)).unwrap_or_default() {
         if !Path::new("rove_packages").join(&needed).exists() && available().iter().any(|(n, _)| *n == needed)
         {
             println!("{name} uses {needed}, so:");
@@ -74,19 +77,22 @@ fn locate(what: &str) -> Result<(String, PathBuf), Failure> {
     if path.is_dir() {
         let full = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if !full.join(format!("{name}.rv")).is_file() {
+        if rove_file_in(&full, &name).is_none() {
             return Err(Failure::Other(format!(
-                "Error: the folder {what} has no {name}.rv in it.\n\n  \
+                "Error: the folder {what} has no {name}.rv (or {name}.rove) in it.\n\n  \
                  Fix: a package folder is named after the package, and holds a .rv file with the same name."
             )));
         }
         return Ok((name, full));
     }
     if path.is_file() {
+        if !crate::compile::is_rove_file(path) {
+            return Err(Failure::Other(format!("Error: {what} isn't a Rove file: they end in .rv or .rove.")));
+        }
         let name = crate::compile::stem(path);
         return Ok((name, path.to_path_buf()));
     }
-    if what.contains(['/', '\\']) || what.ends_with(".rv") {
+    if what.contains(['/', '\\']) || what.ends_with(".rv") || what.ends_with(".rove") {
         return Err(Failure::Other(format!("Error: I can't find {what}.")));
     }
     let available = available();
@@ -122,7 +128,7 @@ fn available() -> Vec<(String, PathBuf)> {
         .map(|e| e.path())
         .filter_map(|p| {
             let name = p.file_name()?.to_string_lossy().into_owned();
-            p.join(format!("{name}.rv")).is_file().then_some((name, p))
+            rove_file_in(&p, &name).is_some().then_some((name, p))
         })
         .collect();
     out.sort();
@@ -137,7 +143,8 @@ fn list() {
     }
     println!("Packages that come with Rove (add one with: rove add NAME)\n");
     for (name, folder) in packages {
-        println!("  {name:<10} {}", about(&folder.join(format!("{name}.rv"))));
+        let file = rove_file_in(&folder, &name).unwrap_or_else(|| folder.join(format!("{name}.rv")));
+        println!("  {name:<10} {}", about(&file));
     }
 }
 

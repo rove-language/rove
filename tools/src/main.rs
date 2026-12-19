@@ -28,7 +28,7 @@ const USAGE: &str = "Rove
   rove build FILE.rv [-o OUT]  make a fast program file you can share
       --static               with everything it needs inside, to run on computers without Rove
       --target KIND          for another kind of computer, like aarch64-linux-musl (needs zig)
-  rove test [FOLDER or FILE]   run every test block, and every .rv with a .out next to it
+  rove test [FOLDER or FILE]   run every test block, and every .rv/.rove with a .out next to it
   rove test FILE.rv NAME       only the tests with NAME in their name, or in a section like '<setup>'
   rove check FILE.rv           look for mistakes without running anything
   rove settings [NAME]         list the built-ins, or the settings of one, like: rove settings sort

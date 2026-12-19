@@ -28,17 +28,30 @@ pub struct Source {
     pub text: String,
 }
 
+/// The endings a Rove file can have: `hello.rv` or `hello.rove`.
+pub const ROVE_EXTENSIONS: [&str; 2] = ["rv", "rove"];
+
+/// Does this path end in .rv or .rove?
+pub fn is_rove_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ROVE_EXTENSIONS.iter().any(|e| ext == *e))
+}
+
+/// The Rove file called `name` in `folder`: name.rv, or name.rove.
+pub fn rove_file_in(folder: &Path, name: &str) -> Option<PathBuf> {
+    ROVE_EXTENSIONS.iter().map(|ext| folder.join(format!("{name}.{ext}"))).find(|p| p.is_file())
+}
+
 pub fn load(path: &Path) -> Result<Source, Failure> {
-    // Every Rove file ends in .rv, so it's always clear which files are Rove.
-    if path.extension().is_none_or(|ext| ext != "rv") {
-        let with_rv = path.with_extension("rv");
-        let fix = if with_rv.is_file() {
-            format!("did you mean {}?", with_rv.display())
-        } else {
-            format!("rename it to {}", with_rv.display())
+    // Every Rove file ends in .rv or .rove, so it's always clear which
+    // files are Rove.
+    if !is_rove_file(path) {
+        let existing = ROVE_EXTENSIONS.iter().map(|ext| path.with_extension(ext)).find(|p| p.is_file());
+        let fix = match existing {
+            Some(file) => format!("did you mean {}?", file.display()),
+            None => format!("rename it to {}", path.with_extension("rv").display()),
         };
         return Err(Failure::Other(format!(
-            "Error: Rove files end in .rv, but this is \"{}\".\n\n  Fix: {fix}",
+            "Error: Rove files end in .rv or .rove, but this is \"{}\".\n\n  Fix: {fix}",
             path.display()
         )));
     }
