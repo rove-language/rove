@@ -80,6 +80,7 @@ want them different. Use them, but expect to update code that uses them.
 | A tag on a call inside `{ }` | a setting the call takes goes to the call, and only the rest format the result (`"{round(x) <digits: 2>}"`); sending it to both, or making it always formatting, are the other ways this could go |
 | `using` on a library's function (`using time.date <zone: "UTC">`) | written as the call is, `library.function`; a `using` for a whole library at once (`using time <zone: "UTC">`) is the other way this could have gone, and may come later as well |
 | `time.date`'s `"zone"` field | named by its distance from UTC (`"UTC+05:30"`) so it is the same everywhere; short names like `"IST"` may come back as a separate field |
+| WebSockets (`net.websocket`, `net.send_message`, `net.receive_message`) | the server's side only, and text messages only; a client side, a way for the server to hang up politely, and binary messages may come, and the names may still be adjusted |
 | Limits | how deep functions can call themselves (100,000 on a computer, 8,000 in a browser, 200 on a board), and how much memory a program may use |
 | Packages (`harbor`, `cellar`, `page`, `robot`, ...) | each has its own version and its own changelog |
 

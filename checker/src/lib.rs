@@ -261,7 +261,7 @@ fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> Ch
         ("json", "parse") => &[Ty::Text],
         ("net", "listen") => &[Ty::Text, Ty::Number],
         ("net", "connect") => &[Ty::Text, Ty::Number, Ty::Number],
-        ("net", "send" | "send_file") => &[Ty::Number, Ty::Text],
+        ("net", "send" | "send_file" | "websocket" | "send_message") => &[Ty::Number, Ty::Text],
         ("net", "ready") => &[Ty::List, Ty::Number],
         ("net", _) => &[Ty::Number, Ty::Number],
         _ => &[],

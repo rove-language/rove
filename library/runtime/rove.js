@@ -3681,6 +3681,9 @@ const rv_net_ready = rv_net_missing("ready");
 const rv_net_close = rv_net_missing("close");
 const rv_net_port = rv_net_missing("port");
 const rv_net_peer = rv_net_missing("peer");
+const rv_net_websocket = rv_net_missing("websocket");
+const rv_net_send_message = rv_net_missing("send_message");
+const rv_net_receive_message = rv_net_missing("receive_message");
 
 // ------------------------------------------------------------ js: the browser
 //

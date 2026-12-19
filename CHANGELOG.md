@@ -7,6 +7,12 @@ change the language.
 ## [Unreleased]
 
 ### Added
+- WebSockets, the server's side, in the `net` library:
+  `net.websocket(connection, key)` answers a browser's request for one
+  (key is its `Sec-WebSocket-Key` header), then `net.send_message` and
+  `net.receive_message` send and receive whole text messages. Pings are
+  answered for you; a message over 16 MB, or a broken frame, ends the
+  connection. The `harbor` package builds its socket routes on them.
 - `rove build --web` and `rove web` now write a source map next to the
   program (`app.js.map`), so a browser's developer tools show the .rv
   file and its line in an error's stack, and can stop on a line of

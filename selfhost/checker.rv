@@ -592,7 +592,7 @@ fn module_arg_types(module, name, arg_types, args):
         match name:
             "listen" => wanted = ["text", "number"]
             "connect" => wanted = ["text", "number", "number"]
-            "send" | "send_file" => wanted = ["number", "text"]
+            "send" | "send_file" | "websocket" | "send_message" => wanted = ["number", "text"]
             "ready" => wanted = ["list", "number"]
             _ => wanted = ["number", "number"]
     var i = 0

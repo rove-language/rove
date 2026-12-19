@@ -6658,6 +6658,215 @@ static RV rv_net_peer(RV conn, RvWhere w) {
     return rv_text(name);
 }
 
+/* ---- WebSockets (RFC 6455), the server's side ----
+ * A browser asks for a WebSocket with an ordinary HTTP request that has
+ * an "Upgrade: websocket" header and a Sec-WebSocket-Key. net.websocket
+ * answers it; after that the connection carries whole messages, each
+ * wrapped in a small frame, instead of a stream of text. */
+
+/* SHA-1, only for the handshake's answer (it isn't used for security). */
+static void rv_sha1(const unsigned char *data, size_t len, unsigned char out[20]) {
+    uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    size_t total = ((len + 8) / 64 + 1) * 64;
+    unsigned char *m = calloc(total, 1);
+    if (!m) rv_out_of_memory();
+    memcpy(m, data, len);
+    m[len] = 0x80;
+    uint64_t bits = (uint64_t)len * 8;
+    for (int i = 0; i < 8; i++) m[total - 1 - i] = (unsigned char)(bits >> (8 * i));
+    for (size_t at = 0; at < total; at += 64) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; i++)
+            w[i] = (uint32_t)m[at + 4 * i] << 24 | (uint32_t)m[at + 4 * i + 1] << 16 |
+                   (uint32_t)m[at + 4 * i + 2] << 8 | m[at + 4 * i + 3];
+        for (int i = 16; i < 80; i++) {
+            uint32_t x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+            w[i] = x << 1 | x >> 31;
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        for (int i = 0; i < 80; i++) {
+            uint32_t f, k;
+            if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }
+            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+            else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+            uint32_t t = (a << 5 | a >> 27) + f + e + k + w[i];
+            e = d; d = c; c = b << 30 | b >> 2; b = a; a = t;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+    }
+    free(m);
+    for (int i = 0; i < 20; i++) out[i] = (unsigned char)(h[i / 4] >> (24 - 8 * (i % 4)));
+}
+
+/* Send all of some bytes. False if the other side has hung up. */
+static bool rv_net_send_all(int fd, const unsigned char *data, size_t left) {
+#ifdef MSG_NOSIGNAL
+    int flags = MSG_NOSIGNAL;
+#else
+    int flags = 0;
+#endif
+    while (left > 0) {
+        ssize_t sent = send(fd, data, left, flags);
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent <= 0) return false;
+        data += sent;
+        left -= (size_t)sent;
+    }
+    return true;
+}
+
+/* Answer a browser's request for a WebSocket: key is its
+ * Sec-WebSocket-Key header. Gives back true, or false if the other side
+ * has hung up. */
+static RV rv_net_websocket(RV conn, RV key, RvWhere w) {
+    int fd = rv_net_handle(conn, "websocket", w);
+    const char *k = rv_net_text(key, "websocket", "the request's Sec-WebSocket-Key header", w);
+    static const char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    size_t klen = strlen(k);
+    while (klen > 0 && (k[0] == ' ' || k[0] == '\t')) { k++; klen--; }
+    while (klen > 0 && (k[klen - 1] == ' ' || k[klen - 1] == '\t' || k[klen - 1] == '\r')) klen--;
+    if (klen == 0 || klen > 200)
+        rv_stop(w, NULL, "net.websocket needs the request's Sec-WebSocket-Key header, but got \"%s\".", k);
+    unsigned char both[256], digest[20];
+    memcpy(both, k, klen);
+    memcpy(both + klen, guid, sizeof guid - 1);
+    rv_sha1(both, klen + sizeof guid - 1, digest);
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char accept[29];
+    int o = 0;
+    for (int i = 0; i < 21; i += 3) {
+        uint32_t v = (uint32_t)digest[i] << 16 | (i + 1 < 20 ? (uint32_t)digest[i + 1] << 8 : 0) |
+                     (i + 2 < 20 ? digest[i + 2] : 0);
+        accept[o++] = b64[v >> 18 & 63];
+        accept[o++] = b64[v >> 12 & 63];
+        accept[o++] = i + 1 < 20 ? b64[v >> 6 & 63] : '=';
+        accept[o++] = i + 2 < 20 ? b64[v & 63] : '=';
+    }
+    accept[o] = 0;
+    char reply[256];
+    int n = snprintf(reply, sizeof reply,
+                     "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                     "Sec-WebSocket-Accept: %s\r\n\r\n", accept);
+    return rv_bool(rv_net_send_all(fd, (const unsigned char *)reply, (size_t)n));
+}
+
+/* Send one frame from the server (servers don't mask what they send). */
+static bool rv_ws_frame(int fd, int opcode, const char *data, int64_t len) {
+    unsigned char head[10];
+    int n = 0;
+    head[n++] = (unsigned char)(0x80 | opcode);
+    if (len < 126) head[n++] = (unsigned char)len;
+    else if (len < 65536) { head[n++] = 126; head[n++] = (unsigned char)(len >> 8); head[n++] = (unsigned char)len; }
+    else {
+        head[n++] = 127;
+        for (int i = 7; i >= 0; i--) head[n++] = (unsigned char)((uint64_t)len >> (8 * i));
+    }
+    return rv_net_send_all(fd, head, (size_t)n) && rv_net_send_all(fd, (const unsigned char *)data, (size_t)len);
+}
+
+/* Send one text message over a WebSocket. False if the other side has
+ * hung up. */
+static RV rv_net_send_message(RV conn, RV text, RvWhere w) {
+    int fd = rv_net_handle(conn, "send_message", w);
+    const char *data = rv_net_text(text, "send_message", "the message", w);
+    return rv_bool(rv_ws_frame(fd, 1, data, text.as.t->len));
+}
+
+/* Read exactly n bytes, waiting up to ms for each piece. False if the
+ * other side hung up or went quiet in the middle. */
+static bool rv_ws_read(int fd, unsigned char *into, size_t n, int ms) {
+    while (n > 0) {
+        if (!rv_net_wait_for(fd, ms)) return false;
+        ssize_t got = recv(fd, into, n, 0);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) return false;
+        into += got;
+        n -= (size_t)got;
+    }
+    return true;
+}
+
+/* The biggest message net.receive_message takes: a bigger one ends the
+ * connection rather than filling the memory. */
+#define RV_WS_MOST ((uint64_t)16 << 20)
+
+/* Receive one whole message from a WebSocket, waiting up to seconds for
+ * it to start (0 waits as long as it takes). Gives back its text, "" once
+ * the other side has hung up (or broke the rules), or nothing if no
+ * message came: the time passed, or only a ping arrived, which is
+ * answered here. */
+static RV rv_net_receive_message(RV conn, RV seconds, RvWhere w) {
+    int fd = rv_net_handle(conn, "receive_message", w);
+    int ms = rv_net_wait_ms(seconds, "receive_message", w);
+    if (!rv_net_wait_for(fd, ms)) return rv_nothing();
+    /* Once a message has started, the rest must come within 10 seconds. */
+    int rest_ms = 10000;
+    char *message = NULL;
+    uint64_t size = 0;
+    bool started = false;
+    for (;;) {
+        unsigned char head[2];
+        if (!rv_ws_read(fd, head, 2, rest_ms)) goto gone;
+        bool fin = head[0] & 0x80;
+        int opcode = head[0] & 0x0F;
+        bool masked = head[1] & 0x80;
+        uint64_t len = head[1] & 0x7F;
+        if (len == 126) {
+            unsigned char ext[2];
+            if (!rv_ws_read(fd, ext, 2, rest_ms)) goto gone;
+            len = (uint64_t)ext[0] << 8 | ext[1];
+        } else if (len == 127) {
+            unsigned char ext[8];
+            if (!rv_ws_read(fd, ext, 8, rest_ms)) goto gone;
+            len = 0;
+            for (int i = 0; i < 8; i++) len = len << 8 | ext[i];
+        }
+        /* A browser always masks; control frames are small and whole. */
+        if (!masked || (opcode >= 8 && (len > 125 || !fin))) goto gone;
+        if (opcode < 8 && size + len > RV_WS_MOST) goto gone;
+        unsigned char mask[4];
+        if (!rv_ws_read(fd, mask, 4, rest_ms)) goto gone;
+        unsigned char control[126];
+        unsigned char *into;
+        if (opcode >= 8) into = control;
+        else {
+            char *bigger = realloc(message, (size_t)(size + len + 1));
+            if (!bigger) { free(message); rv_out_of_memory(); }
+            message = bigger;
+            into = (unsigned char *)message + size;
+        }
+        if (len > 0 && !rv_ws_read(fd, into, (size_t)len, rest_ms)) goto gone;
+        for (uint64_t i = 0; i < len; i++) into[i] ^= mask[i % 4];
+        if (opcode == 8) { /* close: say goodbye back */
+            rv_ws_frame(fd, 8, (const char *)control, len >= 2 ? 2 : 0);
+            goto gone;
+        }
+        if (opcode == 9) { /* ping: answer with a pong */
+            if (!rv_ws_frame(fd, 10, (const char *)control, (int64_t)len)) goto gone;
+        }
+        if (opcode >= 8) {
+            if (!started) { free(message); return rv_nothing(); }
+            continue; /* a ping or pong in the middle of a long message */
+        }
+        if ((opcode == 0) != started) goto gone; /* a piece out of place */
+        if (opcode == 1 || opcode == 2 || opcode == 0) {
+            started = true;
+            size += len;
+            if (fin) {
+                RV v = rv_text_n(message ? message : "", (int64_t)size);
+                free(message);
+                return v;
+            }
+            continue;
+        }
+        goto gone; /* an opcode no one has defined */
+    }
+gone:
+    free(message);
+    return rv_text("");
+}
+
 #else /* Windows, web browsers and boards: not yet */
 
 static RV rv_net_missing(RvWhere w) {
@@ -6674,6 +6883,9 @@ static RV rv_net_close(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_port(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_peer(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_ready(RV h, RV t, RvWhere w) { (void)h; (void)t; return rv_net_missing(w); }
+static RV rv_net_websocket(RV c, RV k, RvWhere w) { (void)c; (void)k; return rv_net_missing(w); }
+static RV rv_net_send_message(RV c, RV t, RvWhere w) { (void)c; (void)t; return rv_net_missing(w); }
+static RV rv_net_receive_message(RV c, RV t, RvWhere w) { (void)c; (void)t; return rv_net_missing(w); }
 
 #endif
 
@@ -7014,6 +7226,7 @@ RV_LIB1(json, parse) RV_LIB1(json, text) RV_LIB1(json, pretty)
 #define RV_LIB3(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], argv[1], argv[2], RV_NOWHERE); }
 RV_LIB2(net, listen) RV_LIB2(net, accept) RV_LIB3(net, connect) RV_LIB2(net, send) RV_LIB2(net, send_file) RV_LIB2(net, receive)
 RV_LIB1(net, close) RV_LIB1(net, port) RV_LIB1(net, peer) RV_LIB2(net, ready)
+RV_LIB2(net, websocket) RV_LIB2(net, send_message) RV_LIB2(net, receive_message)
 RV_LIB2(js, call) RV_LIB3(js, method) RV_LIB1(js, get) RV_LIB2(js, set) RV_LIB2(js, new) RV_LIB2(js, run)
 RV_LIB2(js, load) RV_LIB1(js, free) RV_LIB0(js, in_browser)
 RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(random, shuffle) RV_LIB1(random, seed) RV_LIB1(random, token)

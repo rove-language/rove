@@ -798,6 +798,19 @@ pub static NET: &[Builtin] = &[
     tool("close", &["handle"], Returns::Nothing, "hang up a connection, or stop a server"),
     tool("port", &["server"], Returns::Number, "the port a server is listening on"),
     tool("peer", &["connection"], Returns::Unknown, "the address of who is on the other end, like \"127.0.0.1\""),
+    tool(
+        "websocket",
+        &["connection", "key"],
+        Returns::Bool,
+        "answer a browser's request for a WebSocket (key is its Sec-WebSocket-Key header) so the connection carries whole messages; false if the other side has hung up",
+    ),
+    tool("send_message", &["connection", "text"], Returns::Bool, "send one text message over a WebSocket; false if the other side has hung up"),
+    tool(
+        "receive_message",
+        &["connection", "seconds"],
+        Returns::Unknown,
+        "the next whole message from a WebSocket, \"\" once the other side hangs up, or nothing if none came before the seconds passed (0 waits as long as it takes; pings are answered for you)",
+    ),
 ];
 
 /// The `js` module: a program built for the web (`rove build --web`) using
