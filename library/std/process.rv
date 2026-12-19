@@ -67,6 +67,9 @@ type Run:
 #              question before waiting for the answer, and loses nothing if
 #              it crashes or runs out of time. Its errors show in its
 #              output, as they would on a screen.
+#   "passthrough"  true lets it use this program's own input, output and
+#              errors, as if run directly: output and errors are "", but
+#              its time, memory, code and signal are measured
 #
 #   process.run(["python3", "game.py"], "5\n", 2, {"folder": "game"})
 fn run(command, input = "", seconds = 0, options = {}):

@@ -2528,24 +2528,34 @@ static void rv_need_numbers(RV list, const char *fn, RvWhere w) {
 }
 
 /* print: end is 0 new_line, 1 space, 2 nothing */
-static RV rv_print(int argc, const RV *argv, int end) {
+/* Where print writes: the output, or with <to: errors> standard error. */
+static void rv_print_out(const char *data, size_t n, int to) {
+    if (to == 0 || rv_testing) {
+        rv_out(data, n);
+        return;
+    }
+    fflush(stdout); /* so the two stay in order on a screen */
+    fwrite(data, 1, n, stderr);
+}
+
+static RV rv_print(int argc, const RV *argv, int end, int to) {
     for (int i = 0; i < argc; i++) {
-        if (i) rv_out(" ", 1);
+        if (i) rv_print_out(" ", 1, to);
         RV v = argv[i];
         if (v.kind == RV_TEXT) {
-            rv_out(v.as.t->data, (size_t)v.as.t->len);
+            rv_print_out(v.as.t->data, (size_t)v.as.t->len, to);
         } else {
             RvBuf b;
             rv_buf_init(&b);
             rv_show_into(&b, v, false);
-            rv_out(b.data, (size_t)b.len);
+            rv_print_out(b.data, (size_t)b.len, to);
             rv_buf_free(&b);
         }
     }
-    if (end == 0) rv_out("\n", 1);
-    else if (end == 1) rv_out(" ", 1);
+    if (end == 0) rv_print_out("\n", 1, to);
+    else if (end == 1) rv_print_out(" ", 1, to);
     /* A line that isn't finished, like a question or a status, shows now. */
-    if (end != 0 && !rv_testing) fflush(stdout);
+    if (end != 0 && !rv_testing) fflush(to == 0 ? stdout : stderr);
     return rv_nothing();
 }
 
@@ -3001,7 +3011,7 @@ static void rv_buf_slot(RvBuf *b, RV v, RV digits, RV width, int align_right, Rv
 /* --- built-ins used as values, like map(xs, text) or <by: round> --- */
 
 #define RV_UNUSED (void)self, (void)argc, (void)s
-static RV rvb_print(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_print(argc, argv, 0); }
+static RV rvb_print(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_print(argc, argv, 0, 0); }
 static RV rvb_sort(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_sort(argv[0], 0, 0, 0, rv_nothing(), RV_NOWHERE); }
 static RV rvb_average(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_average(argv[0], RV_NOWHERE); }
 static RV rvb_sum(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_sum(argv[0], RV_NOWHERE); }
@@ -3725,6 +3735,10 @@ static char **rv_command_words(RV command, RvWhere w) {
  *   "keep_input_open"  true leaves its input open after "input", so a
  *              program waiting for more waits (and its time limit says so)
  *              instead of seeing the input end
+ *   "passthrough" true lets it use this program's own input, output and
+ *              errors, as if it were run directly: nothing is captured
+ *              (output and errors are ""), but the time, memory, code and
+ *              signal still are, and a time limit still works.
  *   "terminal" true runs it on a pseudo-terminal instead of pipes, as if
  *              a person were typing at a screen. Many programs (C's printf
  *              among them) hold back what they print for a pipe, and lose
@@ -3743,7 +3757,8 @@ typedef struct {
     double limit;   /* seconds; 0 is no limit */
     int64_t memory; /* megabytes; 0 is no limit */
     bool keep_input_open;
-    bool terminal; /* its output goes to a pseudo-terminal, not a pipe */
+    bool terminal;    /* its output goes to a pseudo-terminal, not a pipe */
+    bool passthrough; /* it uses our own input, output and errors */
 
     pid_t pid;
     int to_child, from_out, from_err;
@@ -3758,7 +3773,7 @@ typedef struct {
     RV result;
 } RvJob;
 
-static const char *const rv_run_options[] = {"input", "seconds", "folder", "env", "memory", "keep_input_open", "terminal"};
+static const char *const rv_run_options[] = {"input", "seconds", "folder", "env", "memory", "keep_input_open", "terminal", "passthrough"};
 #define RV_RUN_OPTIONS (int)(sizeof rv_run_options / sizeof *rv_run_options)
 
 static RV rv_option(RvDict *options, const char *name) {
@@ -3820,12 +3835,16 @@ static void rv_job_setup(RvJob *job, RV command, RV options, RvWhere w) {
         for (int k = 0; k < RV_RUN_OPTIONS && !known; k++)
             known = key.kind == RV_TEXT && strcmp(key.as.t->data, rv_run_options[k]) == 0;
         if (!known)
-            rv_stop(w, "the options are: \"input\", \"seconds\", \"folder\", \"env\", \"memory\", \"keep_input_open\" and \"terminal\".",
+            rv_stop(w, "the options are: \"input\", \"seconds\", \"folder\", \"env\", \"memory\", \"keep_input_open\", \"terminal\" and \"passthrough\".",
                     "system.run doesn't have an option called %s.", rv_brief(key));
     }
     RV input = rv_option(d, "input"), seconds = rv_option(d, "seconds"), folder = rv_option(d, "folder");
     RV env = rv_option(d, "env"), memory = rv_option(d, "memory"), keep = rv_option(d, "keep_input_open");
-    RV terminal = rv_option(d, "terminal");
+    RV terminal = rv_option(d, "terminal"), passthrough = rv_option(d, "passthrough");
+    if (passthrough.kind != RV_UNSET) {
+        if (passthrough.kind != RV_BOOL) rv_stop(w, NULL, "the \"passthrough\" option needs true or false, but got %s.", rv_brief(passthrough));
+        job->passthrough = passthrough.as.b;
+    }
     if (terminal.kind != RV_UNSET) {
         if (terminal.kind != RV_BOOL) rv_stop(w, NULL, "the \"terminal\" option needs true or false, but got %s.", rv_brief(terminal));
         job->terminal = terminal.as.b;
@@ -3853,6 +3872,9 @@ static void rv_job_setup(RvJob *job, RV command, RV options, RvWhere w) {
         if (keep.kind != RV_BOOL) rv_stop(w, NULL, "the \"keep_input_open\" option needs true or false, but got %s.", rv_brief(keep));
         job->keep_input_open = keep.as.b;
     }
+    if (job->passthrough && (job->input.as.t->len > 0 || job->keep_input_open || job->terminal))
+        rv_stop(w, "with passthrough it reads our own input, so leave those out.",
+                "the \"passthrough\" option can't go with \"input\", \"keep_input_open\" or \"terminal\".");
     if (job->terminal) {
         /* A terminal passes a line on only when it ends, and holds at most
          * 4095 characters of one line (MAX_CANON); the rest would be lost. */
@@ -3944,12 +3966,16 @@ static void rv_job_start(RvJob *job) {
         if (job->terminal) {
             setsid();
             ioctl(out[1], TIOCSCTTY, 0);
-        } else {
+        } else if (!job->passthrough) {
+            /* (With passthrough it stays in our group, so it can still
+             * read from our terminal.) */
             setpgid(0, 0);
         }
-        dup2(in[0], 0);
-        dup2(out[1], 1);
-        dup2(job->terminal ? out[1] : err[1], 2); /* on a terminal, errors show on it too, as on a screen */
+        if (!job->passthrough) {
+            dup2(in[0], 0);
+            dup2(out[1], 1);
+            dup2(job->terminal ? out[1] : err[1], 2); /* on a terminal, errors show on it too, as on a screen */
+        }
         /* What went wrong, if anything: 1 for the folder, 2 for the program. */
         int why[2] = {1, 0};
         if (job->folder && chdir(job->folder) != 0) {
@@ -3995,6 +4021,10 @@ static void rv_job_start(RvJob *job) {
         return;
     }
     job->pid = pid;
+    if (job->passthrough) { /* nothing to watch but the program itself */
+        close(in[0]); close(in[1]); close(out[0]); close(err[0]);
+        return;
+    }
     job->input_end = in[0];
     job->to_child = in[1];
     job->from_out = out[0];
@@ -4044,7 +4074,8 @@ static const char *rv_job_activity(pid_t group) {
         char *after = strrchr(line, ')'); /* the name in ( ) can hold anything */
         char state;
         int parent, pgrp;
-        if (!after || sscanf(after + 1, " %c %d %d", &state, &parent, &pgrp) != 3 || pgrp != group) continue;
+        if (!after || sscanf(after + 1, " %c %d %d", &state, &parent, &pgrp) != 3) continue;
+        if (pgrp != group && atoi(entry->d_name) != group) continue;
         any = true;
         if (state == 'R') running = true;
         snprintf(path, sizeof path, "/proc/%s/syscall", entry->d_name);
@@ -4153,7 +4184,9 @@ static void rv_job_step(RvJob *job, struct pollfd *fds) {
             job->stopped_while = rv_job_activity(job->pid);
             rv_job_count_input(job);
         }
-        kill(-job->pid, SIGKILL); /* the program and everything it started */
+        /* The program and everything it started; with passthrough it
+         * shares our group, so only the program itself. */
+        kill(job->passthrough ? job->pid : -job->pid, SIGKILL);
         rv_job_close(&job->from_out);
         rv_job_close(&job->from_err);
     }

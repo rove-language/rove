@@ -1502,7 +1502,7 @@ impl<'a> Gen<'a> {
         self.in_order(parts, |a| match name {
             "print" => {
                 let argv = if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", a.join(", ")) };
-                format!("rv_print({n}, {argv}, {})", s[0])
+                format!("rv_print({n}, {argv}, {}, {})", s[0], s[1])
             }
             "sort" => format!("rv_sort({}, {}, {}, {}, {}, {w})", a[0], s[0], s[1], s[2], s[3]),
             "average" => format!("rv_average({}, {w})", a[0]),

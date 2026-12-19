@@ -208,12 +208,20 @@ pub static BUILTINS: &[Builtin] = &[
         name: "print",
         params: &["*values"],
         about: "show values on the screen",
-        settings: &[setting(
-            "end",
-            SettingKind::Choice(&["new_line", "space", "nothing"]),
-            "new_line",
-            "what to write after the values",
-        )],
+        settings: &[
+            setting(
+                "end",
+                SettingKind::Choice(&["new_line", "space", "nothing"]),
+                "new_line",
+                "what to write after the values",
+            ),
+            setting(
+                "to",
+                SettingKind::Choice(&["output", "errors"]),
+                "output",
+                "where it goes: the program's output, or its errors (standard error), which a pipe doesn't capture",
+            ),
+        ],
         returns: Returns::Nothing,
         tip: None,
     },
@@ -533,7 +541,7 @@ pub static SYSTEM: &[Builtin] = &[
         Returns::Dict,
         "run a program and wait. command is text for the shell, or a list like [\"ls\", \"-l\"]; \
          options is a dictionary of \"input\", \"seconds\" (a time limit), \"folder\", \"env\", \"memory\" \
-         (megabytes), \"keep_input_open\" and \"terminal\". Gives back a dictionary: output, errors, code, timed_out, \
+         (megabytes), \"keep_input_open\", \"terminal\" and \"passthrough\". Gives back a dictionary: output, errors, code, timed_out, \
          signal, seconds, cpu_seconds, memory (peak megabytes), input_used and stopped_while",
     ),
     tool(
