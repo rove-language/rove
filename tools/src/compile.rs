@@ -29,6 +29,19 @@ pub struct Source {
 }
 
 pub fn load(path: &Path) -> Result<Source, Failure> {
+    // Every Rove file ends in .rv, so it's always clear which files are Rove.
+    if path.extension().is_none_or(|ext| ext != "rv") {
+        let with_rv = path.with_extension("rv");
+        let fix = if with_rv.is_file() {
+            format!("did you mean {}?", with_rv.display())
+        } else {
+            format!("rename it to {}", with_rv.display())
+        };
+        return Err(Failure::Other(format!(
+            "Error: Rove files end in .rv, but this is \"{}\".\n\n  Fix: {fix}",
+            path.display()
+        )));
+    }
     let text = fs::read_to_string(path)
         .map_err(|_| Failure::Other(format!("Error: I can't find a file called \"{}\".", path.display())))?;
     let filename =

@@ -15,6 +15,9 @@ into C, then into a real program with your C compiler (clang or gcc).
 
 ## Try it
 
+Every Rove file ends in `.rv`: programs, libraries and packages alike.
+The tools refuse any other name, so it's always clear which files are Rove.
+
 You need Rust (`cargo`) and a C compiler (`cc`, `clang` or `gcc`).
 
 ```
