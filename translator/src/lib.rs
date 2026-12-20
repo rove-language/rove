@@ -1554,6 +1554,7 @@ impl<'a> Gen<'a> {
             "take" => format!("rv_take({}, {}, {}, {w})", a[0], a[1], s[0]),
             "join" => format!("rv_join({}, {}, {w})", a[0], s[0]),
             "text" => format!("rv_to_text({})", a[0]),
+            "kind" => format!("rv_kind({})", a[0]),
             "number" => format!("rv_to_number({}, {w})", a[0]),
             "character" => format!("rv_character({}, {w})", a[0]),
             "ok" => format!("rv_ok({})", a[0]),

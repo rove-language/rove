@@ -356,6 +356,14 @@ pub static BUILTINS: &[Builtin] = &[
         tip: None,
     },
     Builtin {
+        name: "kind",
+        params: &["value"],
+        about: "what kind of value this is: \"number\", \"text\", \"bool\", \"list\", \"dict\", \"nothing\", \"function\", \"result\", or a record's type name",
+        settings: &[],
+        returns: Returns::Text,
+        tip: Some("if kind(reply) == \"dict\":"),
+    },
+    Builtin {
         name: "number",
         params: &["text"],
         about: "turn text like \"42\" into a number",

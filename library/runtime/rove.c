@@ -3086,6 +3086,23 @@ static RV rv_character(RV code, RvWhere w) {
     rv_utf8_put(&b, (uint32_t)code.as.i);
     return rv_buf_done(&b);
 }
+/* kind(v): the name of the kind of value, in the words types use. */
+static RV rv_kind(RV v) {
+    switch (v.kind) {
+    case RV_BOOL: return rv_text("bool");
+    case RV_WHOLE:
+    case RV_DECIMAL: return rv_text("number");
+    case RV_TEXT: return rv_text("text");
+    case RV_LIST: return rv_text("list");
+    case RV_DICT: return rv_text("dict");
+    case RV_RESULT: return rv_text("result");
+    case RV_FUNC: return rv_text("function");
+    case RV_RECORD: return rv_text(v.as.r->type->name);
+    case RV_POINTER: return rv_text("pointer");
+    default: return rv_text("nothing");
+    }
+}
+static RV rvb_kind(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_kind(argv[0]); }
 static RV rvb_character(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_character(argv[0], RV_NOWHERE); }
 static RV rvb_number(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_to_number(argv[0], RV_NOWHERE); }
 /* stop("message"): a program or library stopping on purpose. */
