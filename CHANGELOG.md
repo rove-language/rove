@@ -13,6 +13,9 @@ change the language.
   `net.receive_message` send and receive whole text messages. Pings are
   answered for you; a message over 16 MB, or a broken frame, ends the
   connection. The `harbor` package builds its socket routes on them.
+  `net.close` on a WebSocket hangs up politely: it sends a close
+  (code 1000) and lets the browser answer before letting go, so the page
+  sees a clean close instead of a dropped connection.
 - `rove build --web` and `rove web` now write a source map next to the
   program (`app.js.map`), so a browser's developer tools show the .rv
   file and its line in an error's stack, and can stop on a line of

@@ -6628,9 +6628,35 @@ static RV rv_net_ready(RV handles, RV seconds, RvWhere w) {
     return rv_list_value(out);
 }
 
-/* Hang up a connection, or stop a server. */
+/* Which connections net.websocket has turned into WebSockets, so that
+ * net.close can say goodbye properly on them (see rv_ws_goodbye). */
+static bool *rv_ws_open = NULL;
+static int rv_ws_open_size = 0;
+
+static void rv_ws_mark(int fd, bool open) {
+    if (fd < 0) return;
+    if (fd >= rv_ws_open_size) {
+        if (!open) return;
+        int size = rv_ws_open_size ? rv_ws_open_size : 64;
+        while (size <= fd) size *= 2;
+        bool *bigger = realloc(rv_ws_open, (size_t)size * sizeof *bigger);
+        if (!bigger) rv_out_of_memory();
+        memset(bigger + rv_ws_open_size, 0, (size_t)(size - rv_ws_open_size) * sizeof *bigger);
+        rv_ws_open = bigger;
+        rv_ws_open_size = size;
+    }
+    rv_ws_open[fd] = open;
+}
+
+static void rv_ws_goodbye(int fd);
+
+/* Hang up a connection, or stop a server. A WebSocket is hung up
+ * politely: the other side is told the conversation is over first, so a
+ * browser sees a clean close (code 1000) instead of a dropped line. */
 static RV rv_net_close(RV handle, RvWhere w) {
-    close(rv_net_handle(handle, "close", w));
+    int fd = rv_net_handle(handle, "close", w);
+    if (fd < rv_ws_open_size && rv_ws_open[fd]) rv_ws_goodbye(fd);
+    close(fd);
     return rv_nothing();
 }
 
@@ -6748,7 +6774,9 @@ static RV rv_net_websocket(RV conn, RV key, RvWhere w) {
     int n = snprintf(reply, sizeof reply,
                      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                      "Sec-WebSocket-Accept: %s\r\n\r\n", accept);
-    return rv_bool(rv_net_send_all(fd, (const unsigned char *)reply, (size_t)n));
+    bool sent = rv_net_send_all(fd, (const unsigned char *)reply, (size_t)n);
+    rv_ws_mark(fd, sent);
+    return rv_bool(sent);
 }
 
 /* Send one frame from the server (servers don't mask what they send). */
@@ -6763,6 +6791,24 @@ static bool rv_ws_frame(int fd, int opcode, const char *data, int64_t len) {
         for (int i = 7; i >= 0; i--) head[n++] = (unsigned char)((uint64_t)len >> (8 * i));
     }
     return rv_net_send_all(fd, head, (size_t)n) && rv_net_send_all(fd, (const unsigned char *)data, (size_t)len);
+}
+
+/* Say goodbye on a WebSocket before hanging up: send a close frame
+ * ("1000: normal"), stop sending, and give the other side up to a second
+ * to answer. Reading what it still sends keeps the system from cutting
+ * the line hard, which a browser would see as a dropped connection. */
+static void rv_ws_goodbye(int fd) {
+    rv_ws_mark(fd, false);
+    static const char normal[2] = {0x03, (char)0xE8};
+    if (!rv_ws_frame(fd, 8, normal, 2)) return;
+    shutdown(fd, SHUT_WR);
+    unsigned char sink[512];
+    for (int tries = 0; tries < 64; tries++) {
+        if (!rv_net_wait_for(fd, 1000)) return;
+        ssize_t got = recv(fd, sink, sizeof sink, 0);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) return;
+    }
 }
 
 /* Send one text message over a WebSocket. False if the other side has
@@ -6864,6 +6910,7 @@ static RV rv_net_receive_message(RV conn, RV seconds, RvWhere w) {
     }
 gone:
     free(message);
+    rv_ws_mark(fd, false); /* nothing left to say goodbye to */
     return rv_text("");
 }
 
