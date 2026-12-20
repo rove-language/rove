@@ -47,6 +47,16 @@
 #endif
 #include <sys/stat.h>
 #include <time.h>
+#include <locale.h>
+#include <wctype.h>
+
+/* A long program's top-level code runs once, and gcc takes many seconds to
+   optimize thousands of lines of it fully, so it gets the light setting. */
+#if defined(__GNUC__) && !defined(__clang__)
+#define RV_LONG_TOP __attribute__((optimize("Og")))
+#else
+#define RV_LONG_TOP
+#endif
 #ifndef _WIN32
 #include <locale.h>
 #include <regex.h>
@@ -1919,6 +1929,21 @@ static RV rv_snapshot(RV v) {
     return rv_copy_with(v, &seen, true);
 }
 
+static RV rv_unlocked(RV v);
+
+/* A let list put into a var list or dictionary (by .add, [ ] = or a var
+ * literal) goes in as a copy that can change, as var x = it would be. */
+static RV rv_owned(RV v) { return rv_can_change(v) && rv_is_locked(v) ? rv_unlocked(v) : v; }
+
+/* `var ys = [a, b]`: the parts that were made with let become copies. */
+static RV rv_unlock_parts(RV v) {
+    if (v.kind == RV_LIST)
+        for (int64_t i = 0; i < v.as.l->len; i++) v.as.l->items[i] = rv_owned(v.as.l->items[i]);
+    if (v.kind == RV_DICT)
+        for (int64_t i = 0; i < v.as.dict->len; i++) v.as.dict->values[i] = rv_owned(v.as.dict->values[i]);
+    return v;
+}
+
 /* `var ys = xs` of a let list takes a copy that can change. */
 static RV rv_unlocked(RV v) {
     if (!rv_can_change(v) || !rv_is_locked(v)) return v;
@@ -1996,7 +2021,7 @@ static void rv_set_field(RV v, const char *name, RV value, RvWhere w) {
     if (!rv_fits_kind(value, t->kinds[i]))
         rv_stop(w, NULL, "%s's %s should be %s, but it was given %s.", t->name, t->fields[i], rv_kind_word(t->kinds[i]),
                 rv_brief(value));
-    v.as.r->fields[i] = value;
+    v.as.r->fields[i] = rv_owned(value);
 }
 
 static inline bool rv_is_type(RV v, const RvType *t) { return v.kind == RV_RECORD && v.as.r->type == t; }
@@ -2027,12 +2052,12 @@ static void rv_set_index(RV items, RV index, RV value, RvWhere w) {
         rv_stop(w, "build new text instead, with + or {}", "text can't be changed one letter at a time.");
     if (items.kind == RV_DICT) {
         rv_check_key(index, w);
-        rv_dict_put(rv_changeable_dict(items, w), index, value);
+        rv_dict_put(rv_changeable_dict(items, w), index, rv_owned(value));
         return;
     }
     if (items.kind != RV_LIST) rv_position(items, index, w, 0);
     if (items.as.l->locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so its items can't change.");
-    items.as.l->items[rv_position(items, index, w, items.as.l->len)] = value;
+    items.as.l->items[rv_position(items, index, w, items.as.l->len)] = rv_owned(value);
 }
 
 static RV rv_get_field(RV v, const char *name, RvWhere w);
@@ -2062,7 +2087,7 @@ static RV rv_m_add(RV target, RV value, RvWhere w) {
     if (target.kind != RV_LIST)
         rv_stop(w, NULL, "%s doesn't have an action called \".add()\".", rv_type_name(target));
     if (target.as.l->locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so nothing can be added to it.");
-    rv_list_push(target.as.l, value);
+    rv_list_push(target.as.l, rv_owned(value));
     return rv_nothing();
 }
 
@@ -2091,12 +2116,30 @@ static RV rv_m_contains(RV target, RV value, RvWhere w) {
 static RV rv_m_case(RV target, bool upper, RvWhere w) {
     if (target.kind != RV_TEXT)
         rv_stop(w, NULL, "%s doesn't have an action called \".%s()\".", rv_type_name(target), upper ? "upper" : "lower");
-    RV out = rv_text_n(target.as.t->data, target.as.t->len);
-    for (int64_t i = 0; i < out.as.t->len; i++) {
-        unsigned char c = (unsigned char)out.as.t->data[i];
-        if (c < 128) out.as.t->data[i] = (char)(upper ? toupper(c) : tolower(c));
+    /* Character by character, for every language: "héllo" becomes
+     * "HÉLLO", and "ß" becomes "SS" as it does in German. */
+    const unsigned char *s = (const unsigned char *)target.as.t->data;
+    int64_t n = target.as.t->len;
+    RvBuf b;
+    rv_buf_init(&b);
+    for (int64_t i = 0; i < n;) {
+        unsigned char c = s[i];
+        if (c < 128) {
+            char one = (char)(upper ? toupper(c) : tolower(c));
+            rv_buf_add(&b, &one, 1);
+            i++;
+            continue;
+        }
+        int len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        if (i + len > n) len = (int)(n - i);
+        uint32_t code = len == 4 ? c & 0x07 : len == 3 ? c & 0x0F : len == 2 ? c & 0x1F : c;
+        for (int k = 1; k < len; k++) code = (code << 6) | (s[i + k] & 0x3F);
+        if (upper && code == 0xDF) rv_buf_cstr(&b, "SS");
+        else if (len == 1) rv_buf_add(&b, (const char *)s + i, 1); /* not UTF-8: kept as it is */
+        else rv_utf8_put(&b, (uint32_t)(upper ? towupper((wint_t)code) : towlower((wint_t)code)));
+        i += len;
     }
-    return out;
+    return rv_buf_done(&b);
 }
 
 static RV rv_m_upper(RV target, RvWhere w) {
@@ -2955,9 +2998,17 @@ static RV rv_to_number(RV v, RvWhere w) {
             const char *rest = end;
             while (isspace((unsigned char)*rest)) rest++;
             if (*rest == 0 && errno == 0) return rv_whole(whole);
-            double d = strtod(s, &end);
-            while (isspace((unsigned char)*end)) end++;
-            if (*end == 0) return rv_decimal(d);
+            /* Decimal digits only: strtod alone would also read "0x10" as 16. */
+            const char *stop = s + strspn(s, "0123456789+-.eE");
+            const char *after = stop;
+            while (isspace((unsigned char)*after)) after++;
+            if (*after == 0) {
+                double d = strtod(s, &end);
+                if (end == stop) {
+                    if (isinf(d)) rv_stop(w, NULL, "%s is too big to be a number (the most is about 1.8e308).", rv_brief(v));
+                    return rv_decimal(d);
+                }
+            }
         }
     }
     rv_stop(w, NULL, "%s is not a number.", rv_brief(v));
@@ -4090,8 +4141,53 @@ static const char *rv_job_activity(pid_t group) {
     if (!any) return NULL;
     return reading ? "reading input" : running ? "running" : "waiting";
 }
+
+/* Stop a program and every process it started, found by their parents in
+ * /proc. Each one is paused as it's found, so none can start more while
+ * we look, then all of them are killed. */
+static void rv_kill_tree(pid_t root) {
+    pid_t *tree = malloc(sizeof(pid_t) * 16);
+    size_t n = 0, cap = 16;
+    tree[n++] = root;
+    kill(root, SIGSTOP);
+    for (bool found = true; found;) {
+        found = false;
+        DIR *proc = opendir("/proc");
+        if (!proc) break;
+        struct dirent *entry;
+        while ((entry = readdir(proc))) {
+            if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
+            char path[64], line[512];
+            snprintf(path, sizeof path, "/proc/%s/stat", entry->d_name);
+            FILE *f = fopen(path, "r");
+            if (!f) continue;
+            size_t got = fread(line, 1, sizeof line - 1, f);
+            fclose(f);
+            line[got] = 0;
+            char *after = strrchr(line, ')');
+            char state;
+            int parent;
+            if (!after || sscanf(after + 1, " %c %d", &state, &parent) != 2) continue;
+            pid_t pid = atoi(entry->d_name);
+            bool parent_in = false, already = false;
+            for (size_t i = 0; i < n; i++) {
+                if (tree[i] == parent) parent_in = true;
+                if (tree[i] == pid) already = true;
+            }
+            if (!parent_in || already) continue;
+            if (n == cap) tree = realloc(tree, sizeof(pid_t) * (cap *= 2));
+            tree[n++] = pid;
+            kill(pid, SIGSTOP);
+            found = true;
+        }
+        closedir(proc);
+    }
+    for (size_t i = 0; i < n; i++) kill(tree[i], SIGKILL);
+    free(tree);
+}
 #else
 static const char *rv_job_activity(pid_t group) { (void)group; return NULL; }
+static void rv_kill_tree(pid_t root) { kill(root, SIGKILL); }
 #endif
 
 static void rv_job_close(int *fd) {
@@ -4184,9 +4280,11 @@ static void rv_job_step(RvJob *job, struct pollfd *fds) {
             job->stopped_while = rv_job_activity(job->pid);
             rv_job_count_input(job);
         }
-        /* The program and everything it started; with passthrough it
-         * shares our group, so only the program itself. */
-        kill(job->passthrough ? job->pid : -job->pid, SIGKILL);
+        /* The program and everything it started. With passthrough it
+         * shares our group, so its processes are found one by one; once
+         * it has ended, its pid may belong to someone else. */
+        if (!job->passthrough) kill(-job->pid, SIGKILL);
+        else if (!job->ended) rv_kill_tree(job->pid);
         rv_job_close(&job->from_out);
         rv_job_close(&job->from_err);
     }
@@ -4626,6 +4724,9 @@ RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(ran
 /* -------------------------------------------------------------- startup */
 
 static void rv_setup(const RvFile *files, int count, int argc, char **argv) {
+    /* Text is UTF-8, so the C library should know characters (for case
+     * and patterns). Only LC_CTYPE: numbers still print with a dot. */
+    if (!setlocale(LC_CTYPE, "C.UTF-8")) setlocale(LC_CTYPE, "en_US.UTF-8");
     rv_argc = argc;
     rv_argv = argv;
     rv_files = files;

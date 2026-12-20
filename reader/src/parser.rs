@@ -49,12 +49,21 @@ struct Parser {
     /// True while reading a `{slot}` in text. A tag at the end of a slot
     /// formats the whole value, so only calls get to keep their own tag.
     in_text_slot: bool,
+    /// How many expressions we're inside, like `((1))`. Capped, so a
+    /// runaway program gets an error instead of crashing the compiler.
+    depth: usize,
 }
+
+/// The most expressions one can sit inside, like Python's limit.
+const MAX_DEPTH: usize = 200;
+/// The most parts one chain like `1 + 2 + 3` can have. Each part nests
+/// one level deeper in the C we make, and C compilers slow right down.
+const MAX_CHAIN: usize = 1000;
 
 impl Parser {
     fn new(tokens: Vec<Token>) -> Parser {
         assert!(matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::End)), "tokens must end with End");
-        Parser { tokens, pos: 0, in_tag: 0, in_text_slot: false }
+        Parser { tokens, pos: 0, in_tag: 0, in_text_slot: false, depth: 0 }
     }
 
     // ---- Looking at tokens ----
@@ -897,7 +906,31 @@ impl Parser {
     // ---- Expressions ----
 
     fn expression(&mut self) -> ParseResult<Expr> {
-        self.compared_pipelines()
+        self.deeper(|p| p.compared_pipelines())
+    }
+
+    /// Read something nested one level deeper, unless that's too deep.
+    fn deeper(&mut self, read: impl FnOnce(&mut Parser) -> ParseResult<Expr>) -> ParseResult<Expr> {
+        if self.depth >= MAX_DEPTH {
+            return Err(self
+                .error_here(format!("this is nested too deeply (more than {MAX_DEPTH} levels)."))
+                .with_fix("give the inner parts names with let, one per line"));
+        }
+        self.depth += 1;
+        let result = read(self);
+        self.depth -= 1;
+        result
+    }
+
+    /// Count one more part of a chain like `1 + 2 + 3`.
+    fn chain_part(&self, parts: &mut usize) -> ParseResult<()> {
+        *parts += 1;
+        if *parts > MAX_CHAIN {
+            return Err(self
+                .error_here(format!("this has more than {MAX_CHAIN} parts in one chain."))
+                .with_fix("add it up in steps, or keep the values in a list and use sum()"));
+        }
+        Ok(())
     }
 
     /// `xs |> sort() == [1, 2]` compares the pipeline's result, the way it
@@ -937,7 +970,9 @@ impl Parser {
 
     fn or_expr(&mut self) -> ParseResult<Expr> {
         let mut left = self.and_expr()?;
+        let mut parts = 1;
         while self.is_kw("or") {
+            self.chain_part(&mut parts)?;
             let op = self.advance();
             let right = self.and_expr()?;
             left = binary(BinaryOp::Or, op.span, left, right);
@@ -947,7 +982,9 @@ impl Parser {
 
     fn and_expr(&mut self) -> ParseResult<Expr> {
         let mut left = self.not_expr()?;
+        let mut parts = 1;
         while self.is_kw("and") {
+            self.chain_part(&mut parts)?;
             let op = self.advance();
             let right = self.not_expr()?;
             left = binary(BinaryOp::And, op.span, left, right);
@@ -958,7 +995,7 @@ impl Parser {
     fn not_expr(&mut self) -> ParseResult<Expr> {
         if self.is_kw("not") {
             let op = self.advance();
-            let operand = self.not_expr()?;
+            let operand = self.deeper(|p| p.not_expr())?;
             return Ok(Expr {
                 kind: ExprKind::Unary { op: UnaryOp::Not, operand: Box::new(operand) },
                 span: op.span,
@@ -999,7 +1036,9 @@ impl Parser {
 
     fn additive(&mut self) -> ParseResult<Expr> {
         let mut left = self.term()?;
+        let mut parts = 1;
         while let Some(op) = self.binary_op(&["+", "-"]) {
+            self.chain_part(&mut parts)?;
             let op_token = self.advance();
             let right = self.term()?;
             left = binary(op, op_token.span, left, right);
@@ -1009,7 +1048,9 @@ impl Parser {
 
     fn term(&mut self) -> ParseResult<Expr> {
         let mut left = self.unary()?;
+        let mut parts = 1;
         while let Some(op) = self.binary_op(&["*", "/", "%"]) {
+            self.chain_part(&mut parts)?;
             let op_token = self.advance();
             let right = self.unary()?;
             left = binary(op, op_token.span, left, right);
@@ -1024,7 +1065,7 @@ impl Parser {
 
     fn unary(&mut self) -> ParseResult<Expr> {
         if let Some(minus) = self.take_sym("-") {
-            let operand = self.unary()?;
+            let operand = self.deeper(|p| p.unary())?;
             return Ok(Expr {
                 kind: ExprKind::Unary { op: UnaryOp::Negative, operand: Box::new(operand) },
                 span: minus.span,

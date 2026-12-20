@@ -87,7 +87,9 @@ fn locate(what: &str) -> Result<(String, PathBuf), Failure> {
     }
     if path.is_file() {
         if !crate::compile::is_rove_file(path) {
-            return Err(Failure::Other(format!("Error: {what} isn't a Rove file: they end in .rv or .rove.")));
+            return Err(Failure::Other(format!(
+                "Error: {what} isn't a Rove file: they end in .rv or .rove."
+            )));
         }
         let name = crate::compile::stem(path);
         return Ok((name, path.to_path_buf()));

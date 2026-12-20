@@ -55,8 +55,12 @@ pub fn load(path: &Path) -> Result<Source, Failure> {
             path.display()
         )));
     }
-    let text = fs::read_to_string(path)
+    let mut text = fs::read_to_string(path)
         .map_err(|_| Failure::Other(format!("Error: I can't find a file called \"{}\".", path.display())))?;
+    // Some editors start a file with an invisible byte-order mark.
+    if text.starts_with('\u{feff}') {
+        text.remove(0);
+    }
     let filename =
         path.file_name().map_or_else(|| path.display().to_string(), |f| f.to_string_lossy().into_owned());
     Ok(Source { path: path.to_path_buf(), filename, text })

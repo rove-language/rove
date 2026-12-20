@@ -72,7 +72,8 @@ impl Loader {
             if builtin.is_some() || standard.is_some() {
                 let clash = rove_file_in(&folder_of(&source.path), &name.text);
                 if let Some(clash) = clash.filter(|c| !same_file(c, &source.path)) {
-                    let shown = clash.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                    let shown =
+                        clash.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                     return Err(report(
                         RoveError::new(
                             format!(

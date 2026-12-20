@@ -129,9 +129,8 @@ pub fn translate_all(units: &[Unit]) -> String {
             contexts: vec![Context { captures: Vec::new(), section: None }],
             counter: 0,
         };
-        let mut body = Code { indent: 1, ..Code::default() };
-        gen.top_block(&unit.program.statements, &mut body);
-        parts.push(gen.finish(body));
+        let chunks = gen.top_block(&unit.program.statements);
+        parts.push(gen.finish(chunks));
     }
     assemble(units, &tags, parts)
 }
@@ -143,9 +142,15 @@ struct Part {
     declarations: String,
     prototypes: String,
     functions: String,
-    /// Sets up its text and globals, then runs its top-level code.
+    /// Sets up its text and globals.
     start: String,
+    /// Its top-level code, cut into pieces: C compilers slow right down on
+    /// one very long function.
+    chunks: Vec<String>,
 }
+
+/// About how many lines of C go in each piece of top-level code.
+const CHUNK_LINES: usize = 400;
 
 /// A library, as seen from the file that uses it.
 #[derive(Clone, Copy)]
@@ -361,7 +366,12 @@ impl<'a> Gen<'a> {
 
     // ---- Blocks ----
 
-    fn top_block(&mut self, statements: &[Stmt], out: &mut Code) {
+    /// The file's top-level code, as pieces that run one after another.
+    /// Top-level names are C globals and each statement keeps its own C
+    /// locals inside braces, so the code can be cut between statements.
+    fn top_block(&mut self, statements: &[Stmt]) -> Vec<String> {
+        let mut chunks = Vec::new();
+        let mut out = Code { indent: 1, ..Code::default() };
         self.scopes.push(HashMap::new());
         let mut functions = Vec::new();
         for stmt in statements {
@@ -381,7 +391,13 @@ impl<'a> Gen<'a> {
             out.line(format!("g_{tag}{id} = {make};"));
         }
         for stmt in statements {
-            self.statement(stmt, out);
+            self.statement(stmt, &mut out);
+            if out.text.matches('\n').count() >= CHUNK_LINES {
+                chunks.push(std::mem::take(&mut out.text));
+            }
+        }
+        if !out.text.is_empty() {
+            chunks.push(out.text);
         }
         for function in functions {
             let id = c::ident(&function.name.text);
@@ -393,6 +409,7 @@ impl<'a> Gen<'a> {
             }
         }
         self.scopes.pop();
+        chunks
     }
 
     /// A `type`: its description for the runtime, and the function that
@@ -525,9 +542,7 @@ impl<'a> Gen<'a> {
                 // Only values made right here are certainly new.
                 let shared = !matches!(
                     value.kind,
-                    ExprKind::List(_)
-                        | ExprKind::Dict(_)
-                        | ExprKind::Whole(_)
+                    ExprKind::Whole(_)
                         | ExprKind::Decimal(_)
                         | ExprKind::Text(_)
                         | ExprKind::TextWithSlots(_)
@@ -537,10 +552,17 @@ impl<'a> Gen<'a> {
                         | ExprKind::Unary { .. }
                         | ExprKind::Lambda { .. }
                 );
+                // A list or dictionary written out here is new, but what's
+                // inside it may be held elsewhere.
+                let literal = matches!(value.kind, ExprKind::List(_) | ExprKind::Dict(_));
                 let mut value = self.expr(value);
-                if !*can_change {
-                    // A list that may be held elsewhere is copied, so the other
-                    // holder can still change it; a new list is locked as it is.
+                if *can_change && literal {
+                    // var of [a_let_list]: the let parts become copies that can change.
+                    value.code = format!("rv_unlock_parts({})", value.code);
+                } else if !*can_change {
+                    // A list that may be held elsewhere, or holds lists that
+                    // are, is copied, so the other holder can still change
+                    // it; a new value is locked as it is.
                     let lock = if shared { "rv_snapshot" } else { "rv_lock" };
                     value.code = format!("{lock}({})", value.code);
                 } else if shared {
@@ -1549,7 +1571,7 @@ impl<'a> Gen<'a> {
 
     // ---- This file's part ----
 
-    fn finish(self, body: Code) -> Part {
+    fn finish(self, chunks: Vec<String>) -> Part {
         let tag = &self.tag;
         let mut declarations = format!("static RV L{tag}[{}];\n", self.literals.len().max(1));
         for line in self.type_forward.iter().chain(&self.type_defs) {
@@ -1609,7 +1631,6 @@ impl<'a> Gen<'a> {
         for (var, init) in &self.builtin_values {
             start.push_str(&format!("    {var} = {init};\n"));
         }
-        start.push_str(&body.text);
 
         Part {
             c_lines,
@@ -1617,6 +1638,7 @@ impl<'a> Gen<'a> {
             prototypes: self.prototypes.iter().map(|p| format!("{p}\n")).collect(),
             functions: self.functions.join("\n"),
             start,
+            chunks,
         }
     }
 }
@@ -1657,7 +1679,13 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
         out.push('\n');
     }
     for (part, tag) in parts.iter().zip(tags) {
-        out.push_str(&format!("static void start_{tag}(void) {{\n{}}}\n\n", part.start));
+        let mut start = part.start.clone();
+        let long = if part.chunks.len() > 1 { "RV_LONG_TOP " } else { "" };
+        for (i, chunk) in part.chunks.iter().enumerate() {
+            out.push_str(&format!("{long}static void start_{tag}part{i}(void) {{\n{chunk}}}\n\n"));
+            start.push_str(&format!("    start_{tag}part{i}();\n"));
+        }
+        out.push_str(&format!("static void start_{tag}(void) {{\n{start}}}\n\n"));
     }
     out.push_str("static void rove_main(void) {\n");
     for tag in tags {
