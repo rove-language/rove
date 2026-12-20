@@ -540,25 +540,17 @@ impl<'a> Gen<'a> {
                 // A value that might also be held somewhere else: read from
                 // a name, or given back by a call (`sort(xs)` gives back xs).
                 // Only values made right here are certainly new.
-                let shared = !matches!(
-                    value.kind,
-                    ExprKind::Whole(_)
-                        | ExprKind::Decimal(_)
-                        | ExprKind::Text(_)
-                        | ExprKind::TextWithSlots(_)
-                        | ExprKind::Bool(_)
-                        | ExprKind::Nothing
-                        | ExprKind::Binary { .. }
-                        | ExprKind::Unary { .. }
-                        | ExprKind::Lambda { .. }
-                );
+                let shared = !certainly_new(value);
                 // A list or dictionary written out here is new, but what's
                 // inside it may be held elsewhere.
                 let literal = matches!(value.kind, ExprKind::List(_) | ExprKind::Dict(_));
-                let mut value = self.expr(value);
+                let mut value = if literal { self.container(value, !*can_change) } else { self.expr(value) };
                 if *can_change && literal {
                     // var of [a_let_list]: the let parts become copies that can change.
                     value.code = format!("rv_unlock_parts({})", value.code);
+                } else if !*can_change && literal {
+                    // Its parts are already copies where needed.
+                    value.code = format!("rv_lock({})", value.code);
                 } else if !*can_change {
                     // A list that may be held elsewhere, or holds lists that
                     // are, is copied, so the other holder can still change
@@ -1077,20 +1069,16 @@ impl<'a> Gen<'a> {
         CExpr::complex(format!("({{ {setup}{}; }})", finish(&names)))
     }
 
-    fn expr(&mut self, expr: &Expr) -> CExpr {
+    /// A list or dictionary written out. For a `let`, each part that may
+    /// be held elsewhere is copied; the parts written out right here are
+    /// new, so they're kept as they are.
+    fn container(&mut self, expr: &Expr, for_let: bool) -> CExpr {
         match &expr.kind {
-            ExprKind::Whole(n) => CExpr::constant(format!("rv_whole({n}LL)")),
-            ExprKind::Decimal(n) => CExpr::constant(format!("rv_decimal({})", c::double(*n))),
-            ExprKind::Text(text) => CExpr::constant(self.literal(text)),
-            ExprKind::Bool(b) => CExpr::constant(format!("rv_bool({})", u8::from(*b))),
-            ExprKind::Nothing => CExpr::constant("rv_nothing()"),
-            ExprKind::Name(name) | ExprKind::Word(name) => self.read_name(name, expr.span),
-            ExprKind::TextWithSlots(parts) => self.text_with_slots(parts),
             ExprKind::List(items) => {
                 if items.is_empty() {
                     return CExpr::complex("rv_list_of(0, NULL)");
                 }
-                let parts: Vec<CExpr> = items.iter().map(|item| self.expr(item)).collect();
+                let parts: Vec<CExpr> = items.iter().map(|item| self.part(item, for_let)).collect();
                 let n = parts.len();
                 self.in_order(parts, |codes| format!("rv_list_of({n}, (RV[]){{{}}})", codes.join(", ")))
             }
@@ -1101,10 +1089,39 @@ impl<'a> Gen<'a> {
                 }
                 // Keys and values side by side: key, value, key, value...
                 let parts: Vec<CExpr> =
-                    pairs.iter().flat_map(|(key, value)| [self.expr(key), self.expr(value)]).collect();
+                    pairs.iter().flat_map(|(key, value)| [self.expr(key), self.part(value, for_let)]).collect();
                 let n = pairs.len();
                 self.in_order(parts, |codes| format!("rv_dict_of({n}, (RV[]){{{}}}, {w})", codes.join(", ")))
             }
+            _ => unreachable!("only lists and dictionaries are containers"),
+        }
+    }
+
+    fn part(&mut self, item: &Expr, for_let: bool) -> CExpr {
+        if !for_let {
+            return self.expr(item);
+        }
+        if matches!(item.kind, ExprKind::List(_) | ExprKind::Dict(_)) {
+            return self.container(item, true);
+        }
+        let value = self.expr(item);
+        if certainly_new(item) {
+            value
+        } else {
+            CExpr::complex(format!("rv_snapshot({})", value.code))
+        }
+    }
+
+    fn expr(&mut self, expr: &Expr) -> CExpr {
+        match &expr.kind {
+            ExprKind::Whole(n) => CExpr::constant(format!("rv_whole({n}LL)")),
+            ExprKind::Decimal(n) => CExpr::constant(format!("rv_decimal({})", c::double(*n))),
+            ExprKind::Text(text) => CExpr::constant(self.literal(text)),
+            ExprKind::Bool(b) => CExpr::constant(format!("rv_bool({})", u8::from(*b))),
+            ExprKind::Nothing => CExpr::constant("rv_nothing()"),
+            ExprKind::Name(name) | ExprKind::Word(name) => self.read_name(name, expr.span),
+            ExprKind::TextWithSlots(parts) => self.text_with_slots(parts),
+            ExprKind::List(_) | ExprKind::Dict(_) => self.container(expr, false),
             ExprKind::Try(inner) => {
                 let value = self.expr(inner).code;
                 let w = self.rw(expr.span);
@@ -1714,6 +1731,23 @@ fn c_type(rove_c_type: &str) -> &'static str {
         "pointer" => "void *",
         _ => "void",
     }
+}
+
+/// Values made right where they're written, so no one else holds them.
+/// (A list or dictionary written out is new too, but its parts may not be.)
+fn certainly_new(expr: &Expr) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Whole(_)
+            | ExprKind::Decimal(_)
+            | ExprKind::Text(_)
+            | ExprKind::TextWithSlots(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Nothing
+            | ExprKind::Binary { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Lambda { .. }
+    )
 }
 
 fn default_or<'s>(chosen: Option<&'s Chosen>, spec: &'s SettingSpec) -> &'s str {
