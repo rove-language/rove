@@ -1842,8 +1842,13 @@ fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> Ch
         ("system", "env") => &[Ty::Text],
         ("system", "exit") => &[Ty::Number],
         ("random", "pick" | "shuffle") => &[Ty::List],
+        ("random", "token") => &[Ty::Number],
         ("random", _) => &[Ty::Number, Ty::Number],
         ("json", "parse") => &[Ty::Text],
+        ("net", "listen") => &[Ty::Text, Ty::Number],
+        ("net", "connect") => &[Ty::Text, Ty::Number, Ty::Number],
+        ("net", "send" | "send_file") => &[Ty::Number, Ty::Text],
+        ("net", _) => &[Ty::Number, Ty::Number],
         _ => &[],
     };
     for ((ty, arg), want) in types.iter().zip(args).zip(wanted) {

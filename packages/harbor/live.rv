@@ -1,0 +1,194 @@
+# harbor's live pages: parts of a page that update without loading a new
+# page, described with attributes in your HTML, so you never write
+# JavaScript.
+#
+#   <button live-post="/like/7" live-target="#likes">Like</button>
+#   <span id="likes">3 likes</span>
+#
+# Clicking the button sends POST /like/7. Whatever HTML your route gives
+# back goes into #likes. The attributes:
+#
+#   live-get="/path"        when triggered, send a GET (or live-post,
+#   live-post="/path"       live-put, live-patch, live-delete) to the
+#                           path. A form sends its fields; another
+#                           element sends its own name and value, if
+#                           it has them
+#   live-target="#id"       where the answer goes: any CSS selector.
+#                           Without it, the element itself
+#   live-swap="inner"       how it goes there: inner (replace what's
+#                           inside, the default), outer (replace the
+#                           whole element), append, prepend, or none
+#   live-trigger="click"    what sends it. The default is submit for a
+#                           form, change for an input, select or text
+#                           area, and click for anything else. Also:
+#                           load (as soon as it shows), input (while
+#                           typing, after a short pause), and every 2s
+#                           (again and again, for live numbers)
+#   live-confirm="Sure?"    ask first, and only send if they say OK
+#   live-error="#problem"   if the route says no, like err("a note
+#                           needs some text"), show why in this element
+#                           and change nothing else
+#
+# A form is emptied after its answer arrives. While waiting, the element
+# has the CSS class live-busy, to style it as you like.
+#
+# A route can answer with harbor.redirect(path) to move to another page.
+#
+# harbor adds the script below to any page that uses a live- attribute.
+# It's the only JavaScript in harbor, and nobody has to read it to use
+# live pages. It's here, written out in full, so you can.
+
+let SCRIPT = join([
+    "// harbor live pages: see live.rv in the harbor package.",
+    "(function () \{",
+    "  var METHODS = ['get', 'post', 'put', 'patch', 'delete'];",
+    "",
+    "  function methodOf(el) \{",
+    "    for (var i = 0; i < METHODS.length; i++)",
+    "      if (el.hasAttribute('live-' + METHODS[i])) return METHODS[i];",
+    "    return null;",
+    "  \}",
+    "",
+    "  function defaultTrigger(el) \{",
+    "    if (el.tagName === 'FORM') return 'submit';",
+    "    if (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return 'change';",
+    "    return 'click';",
+    "  \}",
+    "",
+    "  function triggerOf(el) \{ return el.getAttribute('live-trigger') || defaultTrigger(el); \}",
+    "",
+    "  // What the element sends: a form's fields, or its own name and value.",
+    "  function fieldsOf(el) \{",
+    "    var form = el.tagName === 'FORM' ? el : null;",
+    "    var data = new URLSearchParams(form ? new FormData(form) : undefined);",
+    "    if (!form && el.name) data.append(el.name, el.value);",
+    "    return data;",
+    "  \}",
+    "",
+    "  function send(el) \{",
+    "    var method = methodOf(el);",
+    "    if (!method) return;",
+    "    var question = el.getAttribute('live-confirm');",
+    "    if (question && !window.confirm(question)) return;",
+    "    var url = el.getAttribute('live-' + method);",
+    "    var data = fieldsOf(el);",
+    "    var options = \{ method: method.toUpperCase(), headers: \{ 'Live-Request': 'true' \} \};",
+    "    if (method === 'get') \{",
+    "      var query = data.toString();",
+    "      if (query) url += (url.indexOf('?') < 0 ? '?' : '&') + query;",
+    "    \} else \{",
+    "      options.body = data;",
+    "    \}",
+    "    el.classList.add('live-busy');",
+    "    fetch(url, options).then(function (response) \{",
+    "      var go = response.headers.get('Live-Redirect');",
+    "      if (go) \{ window.location.href = go; return; \}",
+    "      return response.text().then(function (html) \{",
+    "        if (response.ok) \{",
+    "          showProblem(el, '');",
+    "          put(el, html);",
+    "          if (el.tagName === 'FORM') el.reset();",
+    "        \} else \{",
+    "          showProblem(el, html);",
+    "        \}",
+    "      \});",
+    "    \}).catch(function (problem) \{",
+    "      console.error('harbor live: ' + problem);",
+    "    \}).then(function () \{ el.classList.remove('live-busy'); \});",
+    "  \}",
+    "",
+    "  // A route said no (like err(\"a note needs some text\")): show why in",
+    "  // the live-error element, if there is one, and leave the page as it is.",
+    "  function showProblem(el, message) \{",
+    "    var where = el.getAttribute('live-error');",
+    "    var box = where && document.querySelector(where);",
+    "    if (box) box.textContent = message;",
+    "    else if (message) console.error('harbor live: ' + message);",
+    "  \}",
+    "",
+    "  // Put the answer where live-target and live-swap say.",
+    "  function put(el, html) \{",
+    "    var where = el.getAttribute('live-target');",
+    "    var target = where ? document.querySelector(where) : el;",
+    "    if (!target) \{ console.error('harbor live: nothing matches ' + where); return; \}",
+    "    var swap = el.getAttribute('live-swap') || 'inner';",
+    "    if (swap === 'none') return;",
+    "    if (swap === 'outer') \{",
+    "      var holder = document.createElement('div');",
+    "      holder.innerHTML = html;",
+    "      var parent = target.parentNode;",
+    "      while (holder.firstChild) \{",
+    "        var node = holder.firstChild;",
+    "        parent.insertBefore(node, target);",
+    "        if (node.nodeType === 1) start(node);",
+    "      \}",
+    "      parent.removeChild(target);",
+    "      return;",
+    "    \}",
+    "    if (swap === 'append') target.insertAdjacentHTML('beforeend', html);",
+    "    else if (swap === 'prepend') target.insertAdjacentHTML('afterbegin', html);",
+    "    else target.innerHTML = html;",
+    "    start(target);",
+    "  \}",
+    "",
+    "  // The live element an event belongs to, if its trigger is this event.",
+    "  function liveFor(node, event) \{",
+    "    for (; node && node.nodeType === 1; node = node.parentNode)",
+    "      if (methodOf(node) && triggerOf(node) === event) return node;",
+    "    return null;",
+    "  \}",
+    "",
+    "  ['click', 'submit', 'change'].forEach(function (event) \{",
+    "    document.addEventListener(event, function (e) \{",
+    "      var el = liveFor(e.target, event);",
+    "      if (!el) return;",
+    "      e.preventDefault();",
+    "      send(el);",
+    "    \});",
+    "  \});",
+    "",
+    "  var pauses = new WeakMap();",
+    "  document.addEventListener('input', function (e) \{",
+    "    var el = liveFor(e.target, 'input');",
+    "    if (!el) return;",
+    "    clearTimeout(pauses.get(el));",
+    "    pauses.set(el, setTimeout(function () \{ send(el); \}, 300));",
+    "  \});",
+    "",
+    "  // Elements that trigger by themselves: load, and every Ns.",
+    "  function start(root) \{",
+    "    var all = [root].concat(Array.prototype.slice.call(root.querySelectorAll('*')));",
+    "    all.forEach(function (el) \{",
+    "      if (!el.getAttribute || !methodOf(el)) return;",
+    "      var trigger = triggerOf(el);",
+    "      if (trigger === 'load') send(el);",
+    "      var every = /^every (\\d+(?:\\.\\d+)?)(ms|s)$/.exec(trigger);",
+    "      if (every) \{",
+    "        var ms = parseFloat(every[1]) * (every[2] === 's' ? 1000 : 1);",
+    "        var timer = setInterval(function () \{",
+    "          if (!document.body.contains(el)) clearInterval(timer);",
+    "          else send(el);",
+    "        \}, ms);",
+    "      \}",
+    "    \});",
+    "  \}",
+    "",
+    "  if (document.readyState === 'loading')",
+    "    document.addEventListener('DOMContentLoaded', function () \{ start(document.body); \});",
+    "  else start(document.body);",
+    "\})();"
+]) <with: "\n">
+
+# The tag that loads the script, added before </body>.
+let TAG = "<script src=\"/_harbor/live.js\"></script>"
+
+# Add the script to a page that uses live- attributes.
+fn add_to(page):
+    if not page.contains(" live-") or page.contains(TAG):
+        return page
+    # Only whole pages: a piece of a page sent to a live element is put
+    # into a page that has the script already.
+    let at = page.find("</body>")
+    if at == nothing:
+        return page
+    return page.slice(0, at) + TAG + page.slice(at, page.length)

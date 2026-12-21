@@ -1,0 +1,262 @@
+# cellar: keep your program's data in a database, with SQLite.
+#
+#   use cellar
+#
+#   let db = cellar.open("notes.db")
+#   cellar.run(db, "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT, likes INTEGER DEFAULT 0)")
+#
+#   let id = cellar.insert(db, "notes", {"text": "Learn Rove"})
+#   cellar.update(db, "notes", {"likes": 3}, "id = ?", [id])
+#
+#   for note in cellar.query(db, "SELECT * FROM notes WHERE likes > ?", [2]):
+#       print(note["text"])
+#
+#   let total = cellar.value(db, "SELECT count(*) FROM notes")
+#
+# A database is one file (here notes.db), so there's no server to set up.
+# You ask it things in SQL, the language nearly every database speaks.
+# Rows come back as dictionaries, with a key for each column.
+#
+# Values go into SQL through ?s, never by putting them into the text
+# yourself: query(db, "SELECT * FROM users WHERE name = ?", [name]). Then
+# a name like  x' OR '1'='1  is only a strange name, not a command that
+# shows everyone's data. (That trick is called SQL injection.)
+#
+# Rove's whole numbers are SQL INTEGERs, decimals are REALs, text is TEXT,
+# true and false are 1 and 0, and nothing is NULL.
+#
+# cellar needs SQLite's library, which comes with macOS. On Linux,
+# install it with:  sudo apt install libsqlite3-dev  (or your system's
+# package for it).
+#
+# This file is written in Rove, calling SQLite's C functions. cellar.h
+# has the few small C helpers it needs.
+
+use c "cellar.h" <link: sqlite3>
+use json
+use math
+
+c fn cellar_open(path: text) -> pointer
+c fn cellar_open_error() -> text
+c fn cellar_prepare(db: pointer, sql: text) -> pointer
+c fn cellar_bind_text(statement: pointer, n: int, value: text) -> int
+c fn sqlite3_bind_int64(statement: pointer, n: int, value: int64) -> int
+c fn sqlite3_bind_double(statement: pointer, n: int, value: double) -> int
+c fn sqlite3_bind_null(statement: pointer, n: int) -> int
+c fn sqlite3_bind_parameter_count(statement: pointer) -> int
+c fn sqlite3_step(statement: pointer) -> int
+c fn sqlite3_column_count(statement: pointer) -> int
+c fn sqlite3_column_name(statement: pointer, n: int) -> text
+c fn sqlite3_column_type(statement: pointer, n: int) -> int
+c fn sqlite3_column_int64(statement: pointer, n: int) -> int64
+c fn sqlite3_column_double(statement: pointer, n: int) -> double
+c fn sqlite3_column_text(statement: pointer, n: int) -> text
+c fn sqlite3_finalize(statement: pointer) -> int
+c fn sqlite3_errmsg(db: pointer) -> text
+c fn sqlite3_changes(db: pointer) -> int
+c fn sqlite3_last_insert_rowid(db: pointer) -> int64
+c fn sqlite3_close(db: pointer) -> int
+
+# SQLite's answers from sqlite3_step: here's a row, or there are no more.
+let ROW = 100
+let DONE = 101
+
+# ---- Opening ----
+
+# Open a database file, making it if it isn't there. ":memory:" makes one
+# that lives only while the program runs, handy for tests.
+fn open(path):
+    let db = cellar_open(path)
+    if db == nothing:
+        stop("cellar couldn't open the database {path}: {cellar_open_error()}")
+    return db
+
+# Close a database when you're done with it. (Ending the program closes
+# it too.)
+fn close(db):
+    sqlite3_close(db)
+
+# ---- Asking ----
+
+# Run SQL that changes things (CREATE, INSERT, UPDATE, DELETE, ...).
+# Gives back how many rows it changed.
+fn run(db, sql, values = []):
+    let statement = prepared(db, sql, values)
+    let result = sqlite3_step(statement)
+    sqlite3_finalize(statement)
+    if result != DONE and result != ROW:
+        stop("cellar: {sqlite3_errmsg(db)}\n  in: {sql}")
+    return sqlite3_changes(db)
+
+# Run SQL that reads (SELECT), and give back every row it found, each as
+# a dictionary: [{"id": 1, "text": "Learn Rove"}, ...].
+fn query(db, sql, values = []):
+    let statement = prepared(db, sql, values)
+    var rows = []
+    var names = []
+    var n = 0
+    while n < sqlite3_column_count(statement):
+        names.add(sqlite3_column_name(statement, n))
+        n += 1
+    while true:
+        let result = sqlite3_step(statement)
+        if result == DONE:
+            break
+        if result != ROW:
+            sqlite3_finalize(statement)
+            stop("cellar: {sqlite3_errmsg(db)}\n  in: {sql}")
+        var row = {}
+        var i = 0
+        for name in names:
+            row[name] = column(statement, i)
+            i += 1
+        rows.add(row)
+    sqlite3_finalize(statement)
+    return rows
+
+# The first row a SELECT finds, or nothing if it finds none.
+fn first(db, sql, values = []):
+    let rows = query(db, sql, values)
+    if rows.length == 0:
+        return nothing
+    return rows[0]
+
+# The first value of the first row: for questions with one answer, like
+# "SELECT count(*) FROM notes". nothing if there's no row.
+fn value(db, sql, values = []):
+    let row = first(db, sql, values)
+    if row == nothing:
+        return nothing
+    return row.values()[0]
+
+# ---- Shortcuts for everyday changes ----
+#
+# These write the SQL for you. Table and column names must be plain
+# words (letters, digits and _), since they go into the SQL itself; the
+# values go in through ?s as usual.
+
+# Add a row, like insert(db, "notes", {"text": "hi", "likes": 0}). Gives
+# back the new row's id.
+fn insert(db, table, row):
+    let names = row.keys()
+    let marks = map(names, fn(n) = "?")
+    run(db, "INSERT INTO {plain_name(table)} ({names_list(names)}) VALUES ({join(marks)})", row.values())
+    return sqlite3_last_insert_rowid(db)
+
+# Change rows: update(db, "notes", {"likes": 4}, "id = ?", [7]). where is
+# SQL that picks the rows, with ?s for its values. Gives back how many
+# rows changed.
+fn update(db, table, changes, where, values = []):
+    let sets = map(changes.keys(), fn(n) = "{plain_name(n)} = ?")
+    var all = changes.values()
+    for v in values:
+        all.add(v)
+    return run(db, "UPDATE {plain_name(table)} SET {join(sets)} WHERE {where}", all)
+
+# Delete rows: delete(db, "notes", "id = ?", [7]). Gives back how many
+# went.
+fn delete(db, table, where, values = []):
+    return run(db, "DELETE FROM {plain_name(table)} WHERE {where}", values)
+
+# Do several changes as one: either all of them happen, or, if anything
+# stops on the way, none do. Gives back what the function gave back.
+#   cellar.together(db, fn() = move_money(db, from, to, 10))
+fn together(db, changes):
+    run(db, "BEGIN")
+    match attempt(changes):
+        ok(result) =>
+            run(db, "COMMIT")
+            return result
+        err(why) =>
+            run(db, "ROLLBACK")
+            stop(why)
+
+fn plain_name(name):
+    if not text(name).matches("[A-Za-z_][A-Za-z0-9_]*"):
+        stop("cellar: \"{name}\" can't be a table or column name here; use letters, digits and _")
+    return name
+
+fn names_list(names) = join(map(names, plain_name))
+
+# ---- Talking to SQLite ----
+
+# Get SQL ready and put the values into its ?s, in order.
+fn prepared(db, sql, values):
+    let statement = cellar_prepare(db, sql)
+    if statement == nothing:
+        stop("cellar: {sqlite3_errmsg(db)}\n  in: {sql}")
+    let wanted = sqlite3_bind_parameter_count(statement)
+    if wanted != values.length:
+        sqlite3_finalize(statement)
+        stop("cellar: this SQL has {wanted} ?s but was given {values.length} values\n  in: {sql}")
+    var n = 1
+    for v in values:
+        bind(statement, n, v)
+        n += 1
+    return statement
+
+# Put one Rove value into the nth ?. json.text tells the kinds apart.
+fn bind(statement, n, v):
+    let as_json = json.text(v)
+    if v == nothing:
+        sqlite3_bind_null(statement, n)
+    else if v == true or v == false:
+        sqlite3_bind_int64(statement, n, if_true(v))
+    else if as_json.starts_with("\""):
+        cellar_bind_text(statement, n, v)
+    else if as_json.starts_with("[") or as_json.starts_with("\{"):
+        # Lists, dictionaries and records are kept as JSON text.
+        cellar_bind_text(statement, n, as_json)
+    else if v == math.floor(v):
+        sqlite3_bind_int64(statement, n, v)
+    else:
+        sqlite3_bind_double(statement, n, v)
+
+fn if_true(v):
+    if v:
+        return 1
+    return 0
+
+# One column of the current row, as a Rove value. SQLite numbers its
+# kinds of values: 1 INTEGER, 2 REAL, 3 TEXT, 4 BLOB and 5 NULL.
+fn column(statement, n):
+    match sqlite3_column_type(statement, n):
+        1 => return sqlite3_column_int64(statement, n)
+        2 => return sqlite3_column_double(statement, n)
+        5 => return nothing
+        _ => return sqlite3_column_text(statement, n)
+
+test "a database in memory":
+    let db = open(":memory:")
+    run(db, "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT, likes INTEGER DEFAULT 0, score REAL)")
+    let id = insert(db, "notes", {"text": "Learn Rove", "score": 2.5})
+    expect id == 1
+    insert(db, "notes", {"text": "é ✓ 'quoted'", "likes": 3})
+    expect value(db, "SELECT count(*) FROM notes") == 2
+    expect first(db, "SELECT text, likes, score FROM notes WHERE id = ?", [1]) == {"text": "Learn Rove", "likes": 0, "score": 2.5}
+    expect query(db, "SELECT text FROM notes WHERE likes > ?", [2]) == [{"text": "é ✓ 'quoted'"}]
+    expect update(db, "notes", {"likes": 9}, "id = ?", [1]) == 1
+    expect value(db, "SELECT likes FROM notes WHERE id = 1") == 9
+    expect first(db, "SELECT score FROM notes WHERE id = 2") == {"score": nothing}
+    expect delete(db, "notes", "likes > ?", [5]) == 1
+    expect first(db, "SELECT * FROM notes WHERE id = ?", [1]) == nothing
+
+test "values go in safely":
+    let db = open(":memory:")
+    run(db, "CREATE TABLE users (name TEXT)")
+    insert(db, "users", {"name": "Mia"})
+    expect query(db, "SELECT * FROM users WHERE name = ?", ["x' OR '1'='1"]) == []
+
+test "together is all or nothing":
+    let db = open(":memory:")
+    run(db, "CREATE TABLE t (n INTEGER)")
+    let failed = attempt(fn() = together(db, fn() = insert(db, "t", {"n": 1}) + stop("changed my mind")))
+    expect value(db, "SELECT count(*) FROM t") == 0
+    together(db, fn() = insert(db, "t", {"n": 2}))
+    expect value(db, "SELECT count(*) FROM t") == 1
+
+test "mistakes are explained":
+    let db = open(":memory:")
+    expect attempt(fn() = query(db, "SELEC 1")) == err("cellar: near \"SELEC\": syntax error\n  in: SELEC 1")
+    expect attempt(fn() = query(db, "SELECT ?", [])) == err("cellar: this SQL has 1 ?s but was given 0 values\n  in: SELECT ?")
+    expect attempt(fn() = insert(db, "x; DROP", {"a": 1})) == err("cellar: \"x; DROP\" can't be a table or column name here; use letters, digits and _")

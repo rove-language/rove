@@ -1,0 +1,8 @@
+{for note in notes}
+  <li>
+    {note.text}
+    <button class="like" live-post="/notes/{note.id}/like">{note.likes} ♥</button>
+  </li>
+{else}
+  <li>No notes yet.</li>
+{end}

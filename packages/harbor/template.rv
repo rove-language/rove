@@ -1,0 +1,347 @@
+# harbor's templates: HTML files with gaps for your values, written with
+# the same {curly braces} as Rove's own text.
+#
+#   <h1>Hello, {name}!</h1>
+#   {if notes}
+#     <ul>
+#     {for note in notes}
+#       <li>{note.text} by {note.author}</li>
+#     {end}
+#     </ul>
+#   {else}
+#     <p>No notes yet.</p>
+#   {end}
+#   {include "footer.html"}
+#
+# The tags:
+#
+#   {name}               a value, made safe for HTML: < becomes &lt; and so
+#                        on, so nobody can sneak a script into a page
+#   {user.name}          a field of a record, or a key of a dictionary;
+#                        {notes.length} counts a list
+#   {raw html}           a value as it is, for HTML you made yourself
+#   {if x} ... {else} ... {end}
+#                        x counts as false when it's false, nothing, 0,
+#                        "", [] or {}. Also: {if not x}, {if role == "admin"},
+#                        {if count != 0}
+#   {for x in items} ... {else} ... {end}
+#                        once for each item (the else part if there are
+#                        none); inside, {loop.number} counts 1, 2, 3 and
+#                        {loop.first} and {loop.last} are true or false
+#   {include "file.html"}
+#                        another template, from the same folder
+#   {# a comment}        left out of the page
+#
+# A tag starts with a letter or #, right after the {. Anything else, like
+# CSS's "body { color: red; }", is left alone. To show a { that would
+# look like a tag, write \{.
+#
+# This file is written in Rove. It reads a template once into a tree of
+# pieces (text, values, ifs and fors), then fills the tree in with the
+# values each time a page is made.
+
+use files
+use json
+
+# ---- Reading a template into pieces ----
+
+# One piece of a template. kind is "text", "value", "raw", "if", "for" or
+# "include". `inside` holds the pieces in an if or for, and `otherwise`
+# the pieces after an else.
+type Piece:
+    kind: text
+    words: text = ""
+    inside: list = []
+    otherwise: list = []
+    line: number = 1
+
+# Split a template into pieces. name is shown in error messages.
+fn read(source, name = "template"):
+    var tokens = []
+    var plain_text = []   # text since the last tag
+    var rest = source
+    var line = 1
+    while true:
+        let open = rest.find("\{")
+        if open == nothing:
+            plain_text.add(rest)
+            break
+        # \{ is a real {.
+        if open > 0 and rest[open - 1] == "\\":
+            plain_text.add(rest.slice(0, open - 1) + "\{")
+            rest = rest.slice(open + 1, rest.length)
+            continue
+        plain_text.add(rest.slice(0, open))
+        rest = rest.slice(open, rest.length)
+        let close = rest.find("\}")
+        let inner = if_found(rest, close)
+        if not is_tag(inner):
+            plain_text.add("\{")
+            rest = rest.slice(1, rest.length)
+            continue
+        var before = join(plain_text) <with: "">
+        rest = rest.slice(close + 1, rest.length)
+        # A tag like {if x} or {end} alone on its line takes the whole line
+        # with it, so it doesn't leave a blank line in the page.
+        if alone_on_line(before, rest) and (inner.starts_with("#") or is_block(inner)):
+            line += 1
+            before = before.slice(0, last_line_start(before))
+            rest = rest.slice(rest.find("\n") + 1, rest.length)
+        tokens.add(Piece("text", before, line: line))
+        line += before.split("\n").length - 1
+        plain_text = []
+        if not inner.starts_with("#"):
+            tokens.add(tag(inner.trim(), line, name))
+    tokens.add(Piece("text", join(plain_text) <with: "">, line: line))
+    var at = [0]   # where we are in tokens, in a list so nest() can move it
+    return nest(tokens, at, name, "")
+
+# The text between { and }, or "" if there's no }.
+fn if_found(rest, close):
+    if close == nothing:
+        return ""
+    return rest.slice(1, close)
+
+# Is a tag the only thing on its line? before is the text before it, and
+# rest the text after it.
+fn alone_on_line(before, rest):
+    let line_start = before.slice(last_line_start(before), before.length)
+    let newline = rest.find("\n")
+    return line_start.trim() == "" and newline != nothing and rest.slice(0, newline).trim() == ""
+
+# Where the last line of some text starts.
+fn last_line_start(t):
+    var at = 0
+    var i = 0
+    for letter in t:
+        i += 1
+        if letter == "\n":
+            at = i
+    return at
+
+fn is_block(inner):
+    let first = inner.trim().words()[0]
+    return first == "if" or first == "else" or first == "end" or first == "for"
+
+# Is this {...} a tag? It starts with a letter or #, and is on one line.
+# CSS like {color: red} has a : and isn't one.
+fn is_tag(inner):
+    if inner.starts_with("#"):
+        return true
+    if inner.contains("\n") or not inner.matches("[A-Za-z_].*"):
+        return false
+    return not inner.contains(":") and not inner.contains(";")
+
+# One {tag} as a piece.
+fn tag(inner, line, name):
+    let words = inner.words()
+    if words.length == 0:
+        stop("{name}, line {line}: an empty tag")
+    match words[0]:
+        "if" => return Piece("if", inner.slice(3, inner.length).trim(), line: line)
+        "for" =>
+            if words.length != 4 or words[2] != "in":
+                stop("{name}, line {line}: a for is written like \{for note in notes\}, but this is \{{inner}\}")
+            return Piece("for", inner.slice(4, inner.length).trim(), line: line)
+        "else" => return Piece("else", line: line)
+        "end" => return Piece("end", line: line)
+        "raw" => return Piece("raw", inner.slice(4, inner.length).trim(), line: line)
+        "include" => return Piece("include", unquote(inner.slice(8, inner.length).trim()), line: line)
+        _ => return Piece("value", inner, line: line)
+
+# Gather tokens into a tree: the tokens after an if or a for, up to its
+# end, go inside it. `closing` is the block being read ("" at the top).
+fn nest(tokens, at, name, closing):
+    var pieces = []
+    while at[0] < tokens.length:
+        var token = tokens[at[0]]
+        at[0] = at[0] + 1
+        if token.kind == "end" or token.kind == "else":
+            if closing == "":
+                stop("{name}, line {token.line}: this \{{token.kind}\} has no if or for to belong to")
+            at[0] = at[0] - 1
+            return pieces
+        if token.kind == "if" or token.kind == "for":
+            token.inside = nest(tokens, at, name, token.kind)
+            if at[0] < tokens.length and tokens[at[0]].kind == "else":
+                at[0] = at[0] + 1
+                token.otherwise = nest(tokens, at, name, token.kind)
+            if at[0] >= tokens.length:
+                stop("{name}, line {token.line}: this \{{token.kind}\} needs an \{end\}")
+            at[0] = at[0] + 1   # past the end
+        pieces.add(token)
+    return pieces
+
+# ---- Filling in a template ----
+
+# Fill in template text with values: a dictionary (or a record) whose
+# names the template uses. folder is where includes are found.
+fn fill(source, values, folder = ".", name = "template"):
+    return fill_pieces(read(source, name), plain(values), folder, name)
+
+# Templates read from files, kept after the first read. A file that
+# changes is read again, so edits show on the next page load.
+var cache = {}
+
+# Fill in a template file.
+fn fill_file(path, values):
+    return fill_pieces(read_file(path), plain(values), folder_of(path), path)
+
+fn read_file(path):
+    if not files.exists(path):
+        stop("there's no template at {path}")
+    let changed = files.modified(path)
+    if cache.contains(path) and cache[path][0] == changed:
+        return cache[path][1]
+    let pieces = read(files.read(path), path)
+    cache[path] = [changed, pieces]
+    return pieces
+
+fn folder_of(path):
+    let parts = path.split("/")
+    if parts.length == 1:
+        return "."
+    return join(parts.slice(0, parts.length - 1)) <with: "/">
+
+# Values as plain data: records become dictionaries, the way JSON sees
+# them, so the template can look up their fields by name.
+fn plain(values) = json.parse(json.text(values))
+
+fn fill_pieces(pieces, values, folder, name):
+    var out = []
+    for piece in pieces:
+        match piece.kind:
+            "text" => out.add(piece.words)
+            "value" => out.add(escape(shown(look_up(piece.words, values, name, piece.line))))
+            "raw" => out.add(shown(look_up(piece.words, values, name, piece.line)))
+            "include" => out.add(fill_pieces(read_file("{folder}/{piece.words}"), values, folder, name))
+            "if" =>
+                if truthy(condition(piece.words, values, name, piece.line)):
+                    out.add(fill_pieces(piece.inside, values, folder, name))
+                else:
+                    out.add(fill_pieces(piece.otherwise, values, folder, name))
+            "for" => out.add(fill_for(piece, values, folder, name))
+    return join(out) <with: "">
+
+fn fill_for(piece, values, folder, name):
+    let words = piece.words.words()   # like ["note", "in", "notes"]
+    let items = look_up(words[2], values, name, piece.line)
+    if items == nothing or items == {} or items == []:
+        return fill_pieces(piece.otherwise, values, folder, name)
+    var out = []
+    var number = 1
+    for item in items:
+        # Each time round, the template sees everything it saw before, plus
+        # the item and `loop`.
+        var inner = {}
+        for key in values:
+            inner[key] = values[key]
+        inner[words[0]] = item
+        inner["loop"] = {"number": number, "first": number == 1, "last": number == items.length}
+        out.add(fill_pieces(piece.inside, inner, folder, name))
+        number += 1
+    return join(out) <with: "">
+
+# An if's condition: a value, `not` a value, or a value compared with ==
+# or != to a value or to a "text", number, true, false or nothing.
+fn condition(words, values, name, line):
+    if words.starts_with("not "):
+        return not truthy(condition(words.slice(4, words.length), values, name, line))
+    for op in ["==", "!="]:
+        let at = words.find(op)
+        if at != nothing:
+            let left = operand(words.slice(0, at).trim(), values, name, line)
+            let right = operand(words.slice(at + 2, words.length).trim(), values, name, line)
+            if op == "==":
+                return left == right
+            return left != right
+    return look_up(words, values, name, line)
+
+fn operand(word, values, name, line):
+    if word.starts_with("\""):
+        return unquote(word)
+    if word.matches("-?[0-9]+(\\.[0-9]+)?"):
+        return number(word)
+    match word:
+        "true" => return true
+        "false" => return false
+        "nothing" => return nothing
+        _ => return look_up(word, values, name, line)
+
+# Find a name like note.author.name among the values.
+fn look_up(path, values, name, line):
+    var value = values
+    var so_far = ""
+    for part in path.split("."):
+        if part == "length" and so_far != "":
+            value = value.length
+        else if is_dict(value) and value.contains(part):
+            value = value[part]
+        else if so_far == "":
+            stop("{name}, line {line}: there's no value called {part} (the page was given {names(values)})")
+        else:
+            stop("{name}, line {line}: {so_far} has no {part}")
+        so_far = if_empty(so_far, part)
+    return value
+
+fn if_empty(so_far, part):
+    if so_far == "":
+        return part
+    return "{so_far}.{part}"
+
+fn names(values):
+    if not is_dict(values) or values.length == 0:
+        return "no values"
+    return join(values.keys())
+
+fn is_dict(value) = value != nothing and json.text(value).starts_with("\{")
+
+# What counts as false in an if.
+fn truthy(value):
+    return not (value == false or value == nothing or value == 0 or value == "" or value == [] or value == {})
+
+# A value as text for the page.
+fn shown(value):
+    if value == nothing:
+        return ""
+    return text(value)
+
+fn unquote(word):
+    if word.length >= 2 and word.starts_with("\"") and word.ends_with("\""):
+        return word.slice(1, word.length - 1)
+    return word
+
+# Make text safe to put in HTML: characters HTML treats as special are
+# written as their names, so they show as themselves.
+fn escape(t):
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+
+# In these tests, [ and ] stand for { and }, to keep Rove from reading
+# them as slots in its own text.
+fn t(source) = source.replace("[", "\{").replace("]", "\}")
+fn check(source, values) = fill(t(source), values)
+
+test "values and escaping":
+    expect check("Hi [name]!", {"name": "<Mia>"}) == "Hi &lt;Mia&gt;!"
+    expect check("[raw b]", {"b": "<b>x</b>"}) == "<b>x</b>"
+    expect check("[user.name] has [user.pets.length]", {"user": {"name": "Zed", "pets": ["a", "b"]}}) == "Zed has 2"
+    expect check("a[# note]b", {}) == "ab"
+
+test "CSS and other braces are left alone":
+    expect check("p [ color: red; ] a[x:1]", {}) == t("p [ color: red; ] a[x:1]")
+    expect check("\\[name]", {"name": "x"}) == t("[name]")
+
+test "if and for":
+    let loop = "[for n in nums][n][if not loop.last], [end][else]none[end]"
+    expect check(loop, {"nums": [1, 2, 3]}) == "1, 2, 3"
+    expect check(loop, {"nums": []}) == "none"
+    expect check("[if role == \"admin\"]yes[else]no[end]", {"role": "admin"}) == "yes"
+    expect check("[if count != 0]some[end]", {"count": 0}) == ""
+
+test "block tags alone on a line leave no blank line":
+    expect check("<ul>\n  [for n in nums]\n  <li>[n]</li>\n  [end]\n</ul>\n", {"nums": [1, 2]}) == "<ul>\n  <li>1</li>\n  <li>2</li>\n</ul>\n"
+    expect check("a\n[if x]\nyes\n[end]\nb [if x]y[end]\n", {"x": true}) == "a\nyes\nb y\n"
+
+test "mistakes are explained":
+    expect attempt(fn() = check("[nme]", {"name": "x"})) == err("template, line 1: there's no value called nme (the page was given name)")
+    expect attempt(fn() = check("\n[if x]", {"x": 1})) == err(t("template, line 2: this [if] needs an [end]"))

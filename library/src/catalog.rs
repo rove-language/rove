@@ -538,6 +538,12 @@ pub static RANDOM: &[Builtin] = &[
         "put a list in a random order (a let list gives back a shuffled copy)",
     ),
     tool("seed", &["n"], Returns::Nothing, "start the same random numbers every run, for tests"),
+    tool(
+        "token",
+        &["bytes"],
+        Returns::Text,
+        "random text for secrets like session ids, from the system's secure source, as hex (2 letters a byte)",
+    ),
 ];
 
 /// The `system` module: the plain tools the standard library's `process`
@@ -588,6 +594,55 @@ pub static JSON: &[Builtin] = &[
     tool("pretty", &["value"], Returns::Text, "a value written as JSON, over several lines with indents"),
 ];
 
+/// The `net` module: talking to other programs over the network with TCP,
+/// the plain connection the web and most services are built on. Servers
+/// and connections are whole numbers. The standard library's `http` and
+/// the `web` package are built on it.
+pub static NET: &[Builtin] = &[
+    tool(
+        "listen",
+        &["host", "port"],
+        Returns::Number,
+        "start a server on a port and give it back; host \"localhost\" lets only this computer connect, \
+         \"\" any computer; port 0 picks a free one",
+    ),
+    tool(
+        "accept",
+        &["server", "seconds"],
+        Returns::Unknown,
+        "wait for the next connection to a server and give it back; nothing if the seconds pass first \
+         (0 waits as long as it takes)",
+    ),
+    tool(
+        "connect",
+        &["host", "port", "seconds"],
+        Returns::Number,
+        "connect to a server, like (\"example.com\", 80, 10), and give back the connection",
+    ),
+    tool(
+        "send",
+        &["connection", "text"],
+        Returns::Bool,
+        "send text; false if the other side has hung up",
+    ),
+    tool(
+        "receive",
+        &["connection", "seconds"],
+        Returns::Unknown,
+        "the text that has arrived (maybe only part of a message), \"\" once the other side hangs up, \
+         or nothing if the seconds pass first (0 waits as long as it takes)",
+    ),
+    tool(
+        "send_file",
+        &["connection", "path"],
+        Returns::Bool,
+        "send everything in a file, straight from the disk (pictures too); false if the other side has hung up",
+    ),
+    tool("close", &["handle"], Returns::Nothing, "hang up a connection, or stop a server"),
+    tool("port", &["server"], Returns::Number, "the port a server is listening on"),
+    tool("peer", &["connection"], Returns::Unknown, "the address of who is on the other end, like \"127.0.0.1\""),
+];
+
 pub static MODULES: &[BuiltinModule] = &[
     BuiltinModule {
         name: "math",
@@ -610,6 +665,12 @@ pub static MODULES: &[BuiltinModule] = &[
         constants: &[],
     },
     BuiltinModule { name: "json", about: "reading and writing JSON data", functions: JSON, constants: &[] },
+    BuiltinModule {
+        name: "net",
+        about: "connections over the network (TCP): servers and clients",
+        functions: NET,
+        constants: &[],
+    },
 ];
 
 pub fn builtin_module(name: &str) -> Option<&'static BuiltinModule> {

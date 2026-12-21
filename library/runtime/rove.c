@@ -3651,6 +3651,30 @@ static uint64_t rv_random_below(uint64_t n) {
     return x % n;
 }
 
+/* Random text for secrets, like session ids and passwords to give out:
+ * `bytes` bytes from the system's secure random source, written as hex
+ * (two characters a byte). random.seed doesn't change these. */
+static RV rv_random_token(RV bytes, RvWhere w) {
+    if (bytes.kind != RV_WHOLE || bytes.as.i < 1 || bytes.as.i > 1024)
+        rv_stop(w, NULL, "random.token needs a whole number of bytes from 1 to 1024, but got %s.", rv_brief(bytes));
+    unsigned char raw[1024];
+    size_t n = (size_t)bytes.as.i, got = 0;
+#ifndef _WIN32
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    while (fd >= 0 && got < n) {
+        ssize_t r = read(fd, raw + got, n - got);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    if (fd >= 0) close(fd);
+#endif
+    if (got < n) rv_stop(w, NULL, "random.token couldn't get secure random bytes from this computer.");
+    char hex[2049];
+    for (size_t i = 0; i < n; i++) snprintf(hex + 2 * i, 3, "%02x", raw[i]);
+    return rv_text_n(hex, (int64_t)(2 * n));
+}
+
 static RV rv_random_seed(RV n, RvWhere w) {
     if (n.kind != RV_WHOLE) rv_stop(w, NULL, "random.seed needs a whole number, but got %s.", rv_brief(n));
     rv_random_state = (uint64_t)n.as.i;
@@ -4724,6 +4748,312 @@ static RV rv_json_pretty(RV v, RvWhere w) {
     return rv_buf_done(&b);
 }
 
+/* -------------------------------------------------------------- net */
+
+/* Talking to other programs over the network, with TCP: the plain pipe
+ * that the web, databases and most other services are built on.
+ *
+ * A server calls net.listen, then net.accept for each program that
+ * connects. A client calls net.connect. Either way, net.send and
+ * net.receive move text, and net.close hangs up. Servers and connections
+ * are whole numbers (the system's own numbers for them), so they print
+ * and compare like any number.
+ *
+ * Text here is bytes: it can hold anything, pictures included. */
+
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+
+static const char *rv_net_text(RV v, const char *fn, const char *what, RvWhere w) {
+    if (v.kind != RV_TEXT) rv_stop(w, NULL, "net.%s needs %s as text, but got %s.", fn, what, rv_type_name(v));
+    return v.as.t->data;
+}
+
+static int rv_net_handle(RV v, const char *fn, RvWhere w) {
+    if (v.kind != RV_WHOLE || v.as.i < 0 || v.as.i > INT_MAX)
+        rv_stop(w, NULL, "net.%s needs a server or connection (the number net.listen, net.accept or net.connect "
+                         "gave back), but got %s.", fn, rv_brief(v));
+    return (int)v.as.i;
+}
+
+static int rv_net_port_number(RV v, const char *fn, RvWhere w) {
+    if (v.kind != RV_WHOLE || v.as.i < 0 || v.as.i > 65535)
+        rv_stop(w, NULL, "net.%s needs a port, a whole number from 0 to 65535, but got %s.", fn, rv_brief(v));
+    return (int)v.as.i;
+}
+
+/* Seconds to wait as milliseconds for poll(): 0 (or less) waits forever. */
+static int rv_net_wait_ms(RV seconds, const char *fn, RvWhere w) {
+    double d = rv_num(seconds, fn, w);
+    if (d <= 0) return -1;
+    return d > 2e6 ? 2000000000 : (int)(d * 1000);
+}
+
+/* Wait until there's something to read. False if the time ran out. */
+static bool rv_net_ready(int fd, int ms) {
+    struct pollfd p = {fd, POLLIN, 0};
+    fflush(stdout); /* show what was printed before waiting */
+    int got;
+    while ((got = poll(&p, 1, ms)) < 0 && errno == EINTR) {}
+    return got != 0;
+}
+
+/* Look up a name like "example.com" or "127.0.0.1". The caller frees it. */
+static struct addrinfo *rv_net_lookup(const char *host, int port, bool for_server, const char *fn, RvWhere w) {
+    struct addrinfo hints, *found = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (for_server) hints.ai_flags = AI_PASSIVE;
+    char service[16];
+    snprintf(service, sizeof service, "%d", port);
+    int failed = getaddrinfo(*host ? host : NULL, service, &hints, &found);
+    if (failed)
+        rv_stop(w, "check the spelling, and that this computer is online.", "net.%s couldn't find \"%s\": %s.", fn,
+                host, gai_strerror(failed));
+    return found;
+}
+
+/* Start a server: wait for connections on a port. host "localhost" lets
+ * only this computer connect; "" lets any computer connect. Port 0 picks
+ * a free port (net.port says which). Gives back the server. */
+static RV rv_net_listen(RV host, RV port, RvWhere w) {
+    const char *h = rv_net_text(host, "listen", "the host", w);
+    int p = rv_net_port_number(port, "listen", w);
+    struct addrinfo *found = rv_net_lookup(h, p, true, "listen", w), *a;
+    int fd = -1, err = 0;
+    for (a = found; a; a = a->ai_next) {
+        fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0) { err = errno; continue; }
+        int yes = 1; /* a restarted server can use its port again at once */
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+        if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, 128) == 0) break;
+        err = errno;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(found);
+    if (fd < 0) {
+        if (err == EADDRINUSE)
+            rv_stop(w, "stop the other program using it, or pick another port.",
+                    "net.listen couldn't use port %d: another program is already using it.", p);
+        if (err == EACCES)
+            rv_stop(w, "use a port from 1024 up, like 8000.",
+                    "net.listen couldn't use port %d: ports below 1024 need the computer's administrator.", p);
+        rv_stop(w, NULL, "net.listen couldn't start on port %d: %s.", p, strerror(err));
+    }
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return rv_whole(fd);
+}
+
+/* Wait for the next connection to a server, and give it back. seconds is
+ * how long to wait (0 waits as long as it takes): nothing if it passes. */
+static RV rv_net_accept(RV server, RV seconds, RvWhere w) {
+    int fd = rv_net_handle(server, "accept", w);
+    int ms = rv_net_wait_ms(seconds, "accept", w);
+    for (;;) {
+        if (!rv_net_ready(fd, ms)) return rv_nothing();
+        int conn = accept(fd, NULL, NULL);
+        if (conn >= 0) {
+            fcntl(conn, F_SETFD, FD_CLOEXEC);
+            int yes = 1; /* send small replies at once */
+            setsockopt(conn, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes);
+#ifdef SO_NOSIGPIPE
+            setsockopt(conn, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes);
+#endif
+            return rv_whole(conn);
+        }
+        /* The other side gave up before we answered: wait for the next. */
+        if (errno == EINTR || errno == ECONNABORTED || errno == EAGAIN) continue;
+        if (errno == EBADF || errno == EINVAL || errno == ENOTSOCK)
+            rv_stop(w, NULL, "net.accept needs a server from net.listen, but %d isn't one (or it was closed).", fd);
+        if (errno == EMFILE || errno == ENFILE) { /* too many open: give the others time to finish */
+            struct timespec t = {0, 10000000};
+            nanosleep(&t, NULL);
+            continue;
+        }
+        rv_stop(w, NULL, "net.accept failed: %s.", strerror(errno));
+    }
+}
+
+/* Connect to a server, like "example.com" on port 80. Gives back the
+ * connection. Stops if it can't connect within seconds (0: the system's
+ * own limit). */
+static RV rv_net_connect(RV host, RV port, RV seconds, RvWhere w) {
+    const char *h = rv_net_text(host, "connect", "the host", w);
+    int p = rv_net_port_number(port, "connect", w);
+    int ms = rv_net_wait_ms(seconds, "connect", w);
+    struct addrinfo *found = rv_net_lookup(h, p, false, "connect", w), *a;
+    int fd = -1, err = 0;
+    for (a = found; a; a = a->ai_next) {
+        fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0) { err = errno; continue; }
+        /* Connect without blocking, so the wait can have a time limit. */
+        int flags = fcntl(fd, F_GETFL);
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        int done = connect(fd, a->ai_addr, a->ai_addrlen);
+        if (done != 0 && errno == EINPROGRESS) {
+            struct pollfd pf = {fd, POLLOUT, 0};
+            int got;
+            while ((got = poll(&pf, 1, ms)) < 0 && errno == EINTR) {}
+            socklen_t len = sizeof err;
+            if (got == 0) err = ETIMEDOUT;
+            else getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
+            done = err ? -1 : 0;
+        } else if (done != 0) {
+            err = errno;
+        }
+        if (done == 0) {
+            fcntl(fd, F_SETFL, flags);
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+            int yes = 1;
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes);
+#ifdef SO_NOSIGPIPE
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes);
+#endif
+            break;
+        }
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(found);
+    if (fd < 0) {
+        if (err == ECONNREFUSED)
+            rv_stop(w, "check the port, and that the server is running.",
+                    "net.connect couldn't connect to %s port %d: nothing is listening there.", h, p);
+        if (err == ETIMEDOUT)
+            rv_stop(w, NULL, "net.connect couldn't connect to %s port %d: it didn't answer in time.", h, p);
+        rv_stop(w, NULL, "net.connect couldn't connect to %s port %d: %s.", h, p, strerror(err));
+    }
+    return rv_whole(fd);
+}
+
+/* Send text. Gives back true, or false if the other side has hung up
+ * (which is normal: a browser can close a page at any time). */
+static RV rv_net_send(RV conn, RV text, RvWhere w) {
+    int fd = rv_net_handle(conn, "send", w);
+    const char *data = rv_net_text(text, "send", "what to send", w);
+    int64_t left = text.as.t->len;
+#ifdef MSG_NOSIGNAL
+    int flags = MSG_NOSIGNAL; /* a closed connection is an answer, not a crash */
+#else
+    int flags = 0;
+#endif
+    while (left > 0) {
+        ssize_t sent = send(fd, data, (size_t)left, flags);
+        if (sent < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EBADF || errno == ENOTSOCK)
+                rv_stop(w, NULL, "net.send needs an open connection, but %d isn't one (or it was closed).", fd);
+            return rv_bool(false);
+        }
+        data += sent;
+        left -= sent;
+    }
+    return rv_bool(true);
+}
+
+/* Send everything in a file, straight from the disk: pictures and other
+ * files that aren't text go through untouched. Gives back true, or false
+ * if the other side has hung up. Stops if the file can't be read. */
+static RV rv_net_send_file(RV conn, RV path, RvWhere w) {
+    int fd = rv_net_handle(conn, "send_file", w);
+    const char *p = rv_net_text(path, "send_file", "the file's path", w);
+    FILE *f = fopen(p, "rb");
+    if (!f) rv_stop(w, NULL, "net.send_file couldn't read \"%s\": %s.", p, rv_file_why(errno));
+#ifdef MSG_NOSIGNAL
+    int flags = MSG_NOSIGNAL;
+#else
+    int flags = 0;
+#endif
+    char chunk[1 << 16];
+    size_t got;
+    bool sent_all = true;
+    while (sent_all && (got = fread(chunk, 1, sizeof chunk, f)) > 0) {
+        const char *at = chunk;
+        while (got > 0) {
+            ssize_t sent = send(fd, at, got, flags);
+            if (sent < 0 && errno == EINTR) continue;
+            if (sent < 0) { sent_all = false; break; }
+            at += sent;
+            got -= (size_t)sent;
+        }
+    }
+    fclose(f);
+    return rv_bool(sent_all);
+}
+
+/* Receive whatever has arrived, waiting up to seconds for something
+ * (0 waits as long as it takes). Gives back the text, "" when the other
+ * side has hung up, or nothing if the time passed. It may be only part
+ * of a message: keep receiving until you have it all. */
+static RV rv_net_receive(RV conn, RV seconds, RvWhere w) {
+    int fd = rv_net_handle(conn, "receive", w);
+    int ms = rv_net_wait_ms(seconds, "receive", w);
+    if (!rv_net_ready(fd, ms)) return rv_nothing();
+    char chunk[1 << 16];
+    ssize_t got;
+    while ((got = recv(fd, chunk, sizeof chunk, 0)) < 0 && errno == EINTR) {}
+    if (got < 0) {
+        if (errno == EBADF || errno == ENOTSOCK)
+            rv_stop(w, NULL, "net.receive needs an open connection, but %d isn't one (or it was closed).", fd);
+        return rv_text(""); /* reset by the other side: the same as hanging up */
+    }
+    return rv_text_n(chunk, (int64_t)got);
+}
+
+/* Hang up a connection, or stop a server. */
+static RV rv_net_close(RV handle, RvWhere w) {
+    close(rv_net_handle(handle, "close", w));
+    return rv_nothing();
+}
+
+/* The port a server is listening on: handy after net.listen(host, 0). */
+static RV rv_net_port(RV handle, RvWhere w) {
+    int fd = rv_net_handle(handle, "port", w);
+    struct sockaddr_storage a;
+    socklen_t len = sizeof a;
+    if (getsockname(fd, (struct sockaddr *)&a, &len) != 0)
+        rv_stop(w, NULL, "net.port needs an open server, but %d isn't one.", fd);
+    if (a.ss_family == AF_INET6) return rv_whole(ntohs(((struct sockaddr_in6 *)&a)->sin6_port));
+    return rv_whole(ntohs(((struct sockaddr_in *)&a)->sin_port));
+}
+
+/* Who is on the other end of a connection: their address, like
+ * "127.0.0.1". */
+static RV rv_net_peer(RV conn, RvWhere w) {
+    int fd = rv_net_handle(conn, "peer", w);
+    struct sockaddr_storage a;
+    socklen_t len = sizeof a;
+    if (getpeername(fd, (struct sockaddr *)&a, &len) != 0) return rv_nothing();
+    char name[INET6_ADDRSTRLEN] = "";
+    if (a.ss_family == AF_INET6) inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&a)->sin6_addr, name, sizeof name);
+    else inet_ntop(AF_INET, &((struct sockaddr_in *)&a)->sin_addr, name, sizeof name);
+    return rv_text(name);
+}
+
+#else /* Windows: not yet */
+
+static RV rv_net_missing(RvWhere w) {
+    rv_stop(w, NULL, "the net library doesn't work on Windows yet.");
+    return rv_nothing();
+}
+static RV rv_net_listen(RV h, RV p, RvWhere w) { (void)h; (void)p; return rv_net_missing(w); }
+static RV rv_net_accept(RV s, RV t, RvWhere w) { (void)s; (void)t; return rv_net_missing(w); }
+static RV rv_net_connect(RV h, RV p, RV t, RvWhere w) { (void)h; (void)p; (void)t; return rv_net_missing(w); }
+static RV rv_net_send(RV c, RV t, RvWhere w) { (void)c; (void)t; return rv_net_missing(w); }
+static RV rv_net_receive(RV c, RV t, RvWhere w) { (void)c; (void)t; return rv_net_missing(w); }
+static RV rv_net_send_file(RV c, RV p, RvWhere w) { (void)c; (void)p; return rv_net_missing(w); }
+static RV rv_net_close(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
+static RV rv_net_port(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
+static RV rv_net_peer(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
+
+#endif
+
 /* The library functions as values, like map(paths, files.read). */
 #define RV_LIB0(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; (void)argv; return rv_##lib##_##name(RV_NOWHERE); }
 #define RV_LIB1(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], RV_NOWHERE); }
@@ -4736,7 +5066,10 @@ RV_LIB0(time, now) RV_LIB0(time, seconds) RV_LIB1(time, sleep)
 RV_LIB0(system, args) RV_LIB1(system, env) RV_LIB1(system, exit) RV_LIB0(system, is_terminal)
 RV_LIB2(system, run) RV_LIB2(system, run_all)
 RV_LIB1(json, parse) RV_LIB1(json, text) RV_LIB1(json, pretty)
-RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(random, shuffle) RV_LIB1(random, seed)
+#define RV_LIB3(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], argv[1], argv[2], RV_NOWHERE); }
+RV_LIB2(net, listen) RV_LIB2(net, accept) RV_LIB3(net, connect) RV_LIB2(net, send) RV_LIB2(net, send_file) RV_LIB2(net, receive)
+RV_LIB1(net, close) RV_LIB1(net, port) RV_LIB1(net, peer)
+RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(random, shuffle) RV_LIB1(random, seed) RV_LIB1(random, token)
 
 /* -------------------------------------------------------------- startup */
 

@@ -30,6 +30,7 @@ pub const STANDARD_LIBRARY: &[(&str, &str)] = &[
     ("process", include_str!("../std/process.rv")),
     ("cli", include_str!("../std/cli.rv")),
     ("compare", include_str!("../std/compare.rv")),
+    ("http", include_str!("../std/http.rv")),
 ];
 
 /// The source of a standard library written in Rove, by its name.

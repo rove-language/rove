@@ -1,0 +1,465 @@
+# http: the language web browsers and web servers speak.
+#
+#   use http
+#
+#   # Ask a website for a page:
+#   match http.get("https://example.com"):
+#       ok(page) => print(page.status, page.body.length)
+#       err(why) => print("couldn't: {why}")
+#
+#   # Send JSON to a web service:
+#   let reply = http.post_json("https://api.example.com/notes", {"text": "hi"})?
+#
+# HTTP is plain text sent over a network connection. A request looks like:
+#
+#   GET /search?q=rove HTTP/1.1          <- method, target, version
+#   Host: example.com                    <- headers, one per line
+#   Accept: text/html
+#                                        <- an empty line ends the headers
+#   (the body, if there is one)
+#
+# and a response looks the same, with a status line first instead:
+#
+#   HTTP/1.1 200 OK
+#   Content-Type: text/html
+#   Content-Length: 13
+#
+#   <h1>Hi!</h1>
+#
+# This file reads and writes that text, and fetches pages. It has no
+# opinions about how a web app is laid out: the `web` package builds a
+# server framework on top of it. It is written in Rove, on the built-in
+# `net` library. "https://" addresses go through the curl program, which
+# comes with macOS, Windows and most Linux systems.
+
+use json
+use math
+use net
+use system
+
+# ---- Requests and responses ----
+
+# What a browser (or any client) asked for.
+type Request:
+    # GET reads something, POST sends something, and PUT, PATCH and
+    # DELETE change things.
+    method: text = "GET"
+    # The path asked for, like "/users/7", with %20 and the like decoded.
+    path: text = "/"
+    # What came after the ?, like {"q": "rove"} for ?q=rove.
+    query: dict = {}
+    # Header names are in lowercase, like "content-type".
+    headers: dict = {}
+    body: text = ""
+    # The target exactly as sent, like "/search?q=rove".
+    target: text = "/"
+    version: text = "HTTP/1.1"
+
+# What a server answers with.
+type Response:
+    # 200 is OK, 404 is Not Found. status_text(code) has the rest.
+    status: number = 200
+    # Header names are in lowercase when read by this library.
+    headers: dict = {}
+    body: text = ""
+
+# The usual words for each status code.
+let STATUS = {200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 301: "Moved Permanently", 302: "Found", 303: "See Other", 304: "Not Modified", 307: "Temporary Redirect", 308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 408: "Request Timeout", 409: "Conflict", 410: "Gone", 413: "Content Too Large", 415: "Unsupported Media Type", 422: "Unprocessable Content", 429: "Too Many Requests", 500: "Internal Server Error", 501: "Not Implemented", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout"}
+
+# The words that go with a status code: status_text(404) is "Not Found".
+fn status_text(code):
+    return STATUS.get(code, "Status {code}")
+
+# ---- Sizes ----
+
+# How many bytes some text takes up when sent. Content-Length counts
+# bytes, not letters, and letters like é take two bytes or more.
+fn byte_size(t):
+    var size = 0
+    for letter in t:
+        size += utf8_size(letter.code())
+    return size
+
+# How many bytes UTF-8, the web's way of writing text, uses for a letter.
+fn utf8_size(code):
+    if code < 128:
+        return 1
+    if code < 2048:
+        return 2
+    if code < 65536:
+        return 3
+    return 4
+
+# ---- URL encoding ----
+#
+# Addresses can only hold some characters, so others are written as % and
+# two hex digits for each byte: a space is %20, é is %C3%A9.
+
+let HEX = "0123456789ABCDEF"
+let SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~"
+
+# Make text safe to put in an address: encode("a b&c") is "a%20b%26c".
+fn encode(t):
+    var parts = []
+    for letter in t:
+        if SAFE.contains(letter):
+            parts.add(letter)
+        else:
+            for byte in utf8_bytes(letter.code()):
+                parts.add("%" + HEX[math.floor(byte / 16)] + HEX[byte % 16])
+    return join(parts) <with: "">
+
+# The bytes UTF-8 uses for one letter's code.
+fn utf8_bytes(code):
+    if code < 128:
+        return [code]
+    if code < 2048:
+        return [192 + whole(code / 64), 128 + code % 64]
+    if code < 65536:
+        return [224 + whole(code / 4096), 128 + whole(code / 64) % 64, 128 + code % 64]
+    return [240 + whole(code / 262144), 128 + whole(code / 4096) % 64, 128 + whole(code / 64) % 64, 128 + code % 64]
+
+fn whole(n) = math.floor(n)
+
+# Turn %XX back into letters: decode("a%20b") is "a b". In a query or a
+# form, + also means a space; plus_is_space = false keeps + as it is.
+fn decode(t, plus_is_space = true):
+    var parts = []
+    var bytes = []      # bytes of one letter, collected from %XX
+    var pending = ""    # a % and the hex digits after it, so far
+    for letter in t:
+        if pending != "":
+            pending += letter
+            if pending.length == 3:
+                let high = HEX.find(pending[1].upper())
+                let low = HEX.find(pending[2].upper())
+                if high == nothing or low == nothing:
+                    parts.add(pending)      # not really %XX: keep it as it was
+                else:
+                    bytes.add(high * 16 + low)
+                    let letter_done = from_utf8(bytes)
+                    if letter_done != nothing:
+                        parts.add(letter_done)
+                        bytes = []
+                pending = ""
+        else if letter == "%":
+            pending = "%"
+        else:
+            bytes = []
+            if letter == "+" and plus_is_space:
+                parts.add(" ")
+            else:
+                parts.add(letter)
+    parts.add(pending)
+    return join(parts) <with: "">
+
+# The letter some UTF-8 bytes make, or nothing if more bytes are needed.
+fn from_utf8(bytes):
+    let first = bytes[0]
+    var wanted = 1
+    var code = first
+    if first >= 240:
+        wanted = 4
+        code = first - 240
+    else if first >= 224:
+        wanted = 3
+        code = first - 224
+    else if first >= 192:
+        wanted = 2
+        code = first - 192
+    if bytes.length < wanted:
+        return nothing
+    for byte in bytes.slice(1, wanted):
+        code = code * 64 + byte % 64
+    return character(code)
+
+# Read a query like "q=rove&page=2" into {"q": "rove", "page": "2"}.
+# Every value is text. A name with no = gets "".
+fn parse_query(t):
+    var found = {}
+    for pair in t.split("&"):
+        if pair == "":
+            continue
+        let at = pair.find("=")
+        if at == nothing:
+            found[decode(pair)] = ""
+        else:
+            found[decode(pair.slice(0, at))] = decode(pair.slice(at + 1, pair.length))
+    return found
+
+# Write a dictionary as a query: make_query({"q": "a b"}) is "q=a%20b".
+fn make_query(values):
+    var pairs = []
+    for name in values:
+        pairs.add("{encode(text(name))}={encode(text(values[name]))}")
+    return join(pairs) <with: "&">
+
+# Split an address into its parts:
+#   parse_url("http://localhost:8000/a?b=1")
+#   is {"scheme": "http", "host": "localhost", "port": 8000, "target": "/a?b=1"}
+fn parse_url(url):
+    var rest = url
+    var scheme = "http"
+    let marker = url.find("://")
+    if marker != nothing:
+        scheme = url.slice(0, marker).lower()
+        rest = url.slice(marker + 3, url.length)
+    if scheme != "http" and scheme != "https":
+        return err("http can fetch http:// and https:// addresses, but this one is {scheme}://")
+    var target = "/"
+    let slash = rest.find("/")
+    let question = rest.find("?")
+    var cut = slash
+    if cut == nothing or (question != nothing and question < cut):
+        cut = question
+    if cut != nothing:
+        target = rest.slice(cut, rest.length)
+        if target.starts_with("?"):
+            target = "/" + target
+        rest = rest.slice(0, cut)
+    var host = rest
+    var port = 80
+    if scheme == "https":
+        port = 443
+    let colon = rest.find(":")
+    if colon != nothing:
+        host = rest.slice(0, colon)
+        let digits = rest.slice(colon + 1, rest.length)
+        if not digits.matches("[0-9]+"):
+            return err("the port in {url} should be a number")
+        port = number(digits)
+    if host == "":
+        return err("{url} has no host, like example.com")
+    return ok({"scheme": scheme, "host": host, "port": port, "target": target})
+
+# ---- Reading and writing messages ----
+
+# Read the start of a message: its first line, and its headers as a
+# dictionary with lowercase names.
+fn parse_head(head):
+    let lines = head.split("\r\n")
+    var headers = {}
+    for line in lines.slice(1, lines.length):
+        let colon = line.find(":")
+        if colon != nothing:
+            let name = line.slice(0, colon).trim().lower()
+            let value = line.slice(colon + 1, line.length).trim()
+            if headers.contains(name):
+                headers[name] = headers[name] + ", " + value
+            else:
+                headers[name] = value
+    return [lines[0], headers]
+
+# Read one request from a connection. Gives back ok(request), err(why) if
+# what arrived isn't a request this can read, or nothing if the other side
+# hung up before sending anything. seconds is how long to wait for each
+# piece; most bodies over limit bytes are turned away.
+fn read_request(connection, seconds = 10, limit = 10000000):
+    var got = ""
+    var head_end = nothing
+    while head_end == nothing:
+        let more = net.receive(connection, seconds)
+        if more == nothing:
+            return err("it took too long to send its request")
+        if more == "":
+            if got == "":
+                return nothing
+            return err("it hung up in the middle of its request")
+        got += more
+        head_end = got.find("\r\n\r\n")
+        if head_end == nothing and got.length > 65536:
+            return err("its headers were too long")
+
+    let start = parse_head(got.slice(0, head_end))
+    let words = start[0].split(" ")
+    if words.length != 3 or not words[2].starts_with("HTTP/"):
+        return err("its first line wasn't an HTTP request: {start[0]}")
+    let headers = start[1]
+
+    # The body: as many bytes as Content-Length says.
+    var body = got.slice(head_end + 4, got.length)
+    let length_text = headers.get("content-length", "0")
+    if not length_text.matches("[0-9]+"):
+        return err("its Content-Length wasn't a number: {length_text}")
+    let wanted = number(length_text)
+    if wanted > limit:
+        return err("its body was too big ({wanted} bytes; the most is {limit})")
+    var size = byte_size(body)
+    while size < wanted:
+        let more = net.receive(connection, seconds)
+        if more == nothing or more == "":
+            return err("it stopped sending before the end of its body")
+        body += more
+        size += byte_size(more)
+
+    let target = words[1]
+    var path = target
+    var query = {}
+    let question = target.find("?")
+    if question != nothing:
+        path = target.slice(0, question)
+        query = parse_query(target.slice(question + 1, target.length))
+    return ok(Request(method: words[0].upper(), path: decode(path, false), query: query, headers: headers, body: body, target: target, version: words[2]))
+
+# The start of a response, up to and including the empty line. body_size
+# is the body's size in bytes. Connection: close says the connection ends
+# after this response.
+fn response_head(response, body_size):
+    var lines = ["HTTP/1.1 {response.status} {status_text(response.status)}"]
+    var has_type = false
+    for name in response.headers:
+        let lower = text(name).lower()
+        if lower == "content-length" or lower == "connection":
+            continue
+        if lower == "content-type":
+            has_type = true
+        let value = response.headers[name]
+        # A list of values (like several Set-Cookie lines) goes on several lines.
+        match value:
+            [...values] =>
+                for one in values:
+                    lines.add("{name}: {one}")
+            _ => lines.add("{name}: {value}")
+    if not has_type and body_size > 0:
+        lines.add("Content-Type: text/plain; charset=utf-8")
+    lines.add("Content-Length: {body_size}")
+    lines.add("Connection: close")
+    return join(lines) <with: "\r\n"> + "\r\n\r\n"
+
+# Send a response. Gives back false if the other side hung up first.
+fn write_response(connection, response):
+    return net.send(connection, response_head(response, byte_size(response.body)) + response.body)
+
+# ---- Fetching from other servers ----
+
+# Ask a server for something. method is "GET", "POST" and so on; headers is
+# a dictionary like {"Accept": "application/json"}; seconds is the most
+# to wait. Gives back
+# ok(response), or err(why) if no answer came. Any status, 404 included,
+# is an answer: check response.status.
+fn request(method, url, body = "", headers = {}, seconds = 30):
+    let parts = parse_url(url)?
+    if parts["scheme"] == "https":
+        return through_curl(method, url, body, headers, seconds)
+    return attempt(fn() = plain_request(method, parts, body, headers, seconds))
+
+fn get(url, headers = {}, seconds = 30):
+    return request("GET", url, "", headers, seconds)
+
+fn post(url, body, headers = {}, seconds = 30):
+    return request("POST", url, body, headers, seconds)
+
+# Send a value as JSON, and read the answer's JSON: ok(value) or err(why).
+fn post_json(url, value, headers = {}, seconds = 30):
+    var all = {"Content-Type": "application/json", "Accept": "application/json"}
+    for name in headers:
+        all[name] = headers[name]
+    let response = request("POST", url, json.text(value), all, seconds)?
+    return json_of(response)
+
+# Fetch an address and read its JSON: ok(value) or err(why).
+fn get_json(url, headers = {}, seconds = 30):
+    var all = {"Accept": "application/json"}
+    for name in headers:
+        all[name] = headers[name]
+    let response = request("GET", url, "", all, seconds)?
+    return json_of(response)
+
+fn json_of(response):
+    if response.status >= 400:
+        return err("the server answered {response.status} {status_text(response.status)}: {response.body.slice(0, 200)}")
+    return attempt(fn() = json.parse(response.body))
+
+# An http:// request, sent straight over a connection. It asks in
+# HTTP/1.0, so the server sends the whole body and then hangs up: the end
+# of the connection is the end of the body.
+fn plain_request(method, parts, body, headers, seconds):
+    let connection = net.connect(parts["host"], parts["port"], seconds)
+    var lines = ["{method.upper()} {parts["target"]} HTTP/1.0", "Host: {parts["host"]}"]
+    var has_agent = false
+    for name in headers:
+        lines.add("{name}: {headers[name]}")
+        if text(name).lower() == "user-agent":
+            has_agent = true
+    if not has_agent:
+        lines.add("User-Agent: rove-http")
+    if body != "" or method.upper() == "POST" or method.upper() == "PUT":
+        lines.add("Content-Length: {byte_size(body)}")
+    net.send(connection, join(lines) <with: "\r\n"> + "\r\n\r\n" + body)
+    var got = ""
+    while true:
+        let more = net.receive(connection, seconds)
+        if more == nothing:
+            net.close(connection)
+            stop("{parts["host"]} took longer than {seconds} seconds to answer")
+        if more == "":
+            break
+        got += more
+    net.close(connection)
+    return read_response(got)?
+
+# An https:// request, through the curl program, which handles the
+# encryption. -i puts the response's headers before its body.
+fn through_curl(method, url, body, headers, seconds):
+    var command = ["curl", "--silent", "--show-error", "--include", "--request", method.upper(), "--max-time", text(seconds)]
+    for name in headers:
+        command.add("--header")
+        command.add("{name}: {headers[name]}")
+    if body != "":
+        command.add("--data-binary")
+        command.add("@-")
+    command.add(url)
+    let ran = attempt(fn() = system.run(command, {"input": body, "seconds": seconds + 5}))
+    match ran:
+        err(why) => return err("https needs the curl program, which didn't run: {why}")
+        ok(result) =>
+            if result["code"] != 0:
+                return err("couldn't fetch {url}: {result["errors"].trim()}")
+            return read_response(result["output"])
+
+# Read a whole response, as text that came from a server.
+fn read_response(raw):
+    var rest = raw
+    while true:
+        let head_end = rest.find("\r\n\r\n")
+        if head_end == nothing:
+            return err("the answer wasn't an HTTP response")
+        let start = parse_head(rest.slice(0, head_end))
+        let words = start[0].split(" ")
+        if words.length < 2 or not words[0].starts_with("HTTP/") or not words[1].matches("[0-9]+"):
+            return err("the answer wasn't an HTTP response: {start[0]}")
+        rest = rest.slice(head_end + 4, rest.length)
+        let status = number(words[1])
+        # "100 Continue", and a proxy's "Connection established", come
+        # before the real response.
+        let preface = status < 200 or start[0].lower().contains("connection established")
+        if not (preface and rest.starts_with("HTTP/")):
+            return ok(Response(status: status, headers: start[1], body: rest))
+
+test "encoding addresses":
+    expect encode("a b&c") == "a%20b%26c"
+    expect encode("é") == "%C3%A9"
+    expect decode("a%20b+c") == "a b c"
+    expect decode("%C3%A9t%C3%A9") == "été"
+    expect decode("100%") == "100%"
+    expect decode(encode("✓ ok?")) == "✓ ok?"
+    expect parse_query("q=rove+lang&page=2&x") == {"q": "rove lang", "page": "2", "x": ""}
+    expect make_query({"q": "a b", "n": 2}) == "q=a%20b&n=2"
+
+test "sizes in bytes":
+    expect byte_size("abc") == 3
+    expect byte_size("é✓") == 5
+
+test "splitting addresses":
+    expect parse_url("http://localhost:8000/a?b=1") == ok({"scheme": "http", "host": "localhost", "port": 8000, "target": "/a?b=1"})
+    expect parse_url("https://example.com") == ok({"scheme": "https", "host": "example.com", "port": 443, "target": "/"})
+    expect parse_url("example.com?x=1") == ok({"scheme": "http", "host": "example.com", "port": 80, "target": "/?x=1"})
+
+test "reading responses":
+    let got = read_response("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nnope")
+    match got:
+        ok(r) =>
+            expect r.status == 404
+            expect r.headers["content-type"] == "text/plain"
+            expect r.body == "nope"
+        err(why) => expect why == ""

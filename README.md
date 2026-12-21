@@ -64,12 +64,15 @@ print("{math.sqrt(2) <digits: 3>}, turn {turn <digits: 1>}")
     `is_folder`, `make_folder`, `copy`, `move`, `delete_folder`, `size`,
     `modified`, `temp_folder`, `wait_for_change` (a simple file watcher)
   - `time`: `now` (seconds since the program started), `sleep`, `seconds`
-  - `random`: `number`, `whole`, `pick`, `shuffle`, `seed`
+  - `random`: `number`, `whole`, `pick`, `shuffle`, `seed`, and `token`
+    for secrets like session ids
 
   - `json`: `parse` JSON text into dictionaries and lists, `text` and
     `pretty` to write any value (records too) as JSON
   - `system`: `run` another program, `run_all` for several at once, `args`,
     `env`, `exit`, `is_terminal`
+  - `net`: connections over the network (TCP): `listen`, `accept`,
+    `connect`, `send`, `send_file`, `receive`, `close`, `port`, `peer`
 - **The standard library written in Rove**, built into the `rove` command
   so there's nothing to install, and [readable](library/std/) like any other
   Rove code:
@@ -92,6 +95,12 @@ print("{math.sqrt(2) <digits: 3>}, turn {turn <digits: 1>}")
     `visible` shows tabs, `\r` and other invisible characters; `diff` and
     `differences` for your own reports
 
+  - `http`: the language of the web. `get`, `post`, `get_json` and
+    `post_json` fetch from other servers (`https://` through the curl
+    program); `read_request`, `write_response` and `response_head` for
+    servers; `encode`, `decode`, `parse_query`, `make_query`, `parse_url`
+    and `status_text`
+
   `rove settings files` (or any library's name) lists what it has.
   [examples/checker.rv](examples/checker.rv) builds a small program checker
   from `process`, `compare` and `cli`.
@@ -103,7 +112,7 @@ print("{math.sqrt(2) <digits: 3>}, turn {turn <digits: 1>}")
   `rove_packages` in your program's folder and every folder above it, then in
   the folders listed in `$ROVE_PATH`.
 
-Two packages come with Rove:
+Four packages come with Rove:
 
 - [`robot`](packages/robot/robot.rv): building blocks for robot programs,
   not a ready-made robot. Vectors and angles, a PID controller, shaping
@@ -117,6 +126,22 @@ Two packages come with Rove:
   tuned with a settings tag (`<tuning: smooth | fast | precise>`), and draws
   its path as a text map ([example](packages/robot_sim/examples/waypoints.rv)).
   `rove add robot_sim` adds `robot` too.
+
+- [`harbor`](packages/harbor/harbor.rv): web apps, without JavaScript.
+  Routes (`harbor.get(app, "/notes/:id", show_note)`), pages from
+  templates written with Rove's own `{name}` braces
+  ([template.rv](packages/harbor/template.rv)), forms, cookies,
+  sessions, JSON APIs, folders of files, and live pages: parts of a page
+  that update when clicked or typed in, described with attributes like
+  `live-post="/like"` ([live.rv](packages/harbor/live.rv)). Its
+  [example](packages/harbor/examples/notes/notes.rv) is a small notes app.
+- [`cellar`](packages/cellar/cellar.rv): data kept in a database file,
+  with SQLite. `query` gives rows back as dictionaries; `insert`,
+  `update`, `delete` and `together` (all or nothing) for changes; values
+  always go in through `?`s. [Its example](packages/cellar/examples/todo.rv)
+  is a to-do list that remembers.
+
+[docs/web.md](docs/web.md) walks through building a web app with them.
 
 Hardware (pins, motors, a Raspberry Pi) will come as packages built on
 calling C, below.

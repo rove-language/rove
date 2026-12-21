@@ -1,0 +1,84 @@
+# A small notes app: pages, a form, live updates, sessions and a JSON API,
+# all in Rove.
+#
+#   rove run notes.rv
+#
+# then open http://localhost:8000
+
+use harbor
+
+type Note:
+    id: number
+    text: text
+    likes: number = 0
+
+var notes = [Note(1, "Learn Rove"), Note(2, "Build a web app")]
+var next_id = 3
+
+fn find_note(id):
+    for note in notes:
+        if text(note.id) == id:
+            return note
+    return nothing
+
+# ---- Pages ----
+
+fn home(request):
+    let name = request.session.get("name", "")
+    return harbor.page("pages/home.html", {"notes": notes, "name": name})
+
+# The form on the home page posts here. With live pages, only the list
+# is sent back and swapped in; without, the browser is sent home.
+fn add_note(request):
+    let words = request.form.get("text", "").trim()
+    if words == "":
+        return err("a note needs some text")
+    notes.add(Note(next_id, words))
+    next_id += 1
+    if request.live:
+        return harbor.page("pages/list.html", {"notes": notes})
+    return harbor.redirect("/")
+
+fn like(request):
+    var note = find_note(request.params["id"])
+    if note == nothing:
+        return harbor.not_found("No note {request.params["id"]}")
+    note.likes += 1
+    return "{note.likes} ♥"
+
+fn sign_in(request):
+    request.session["name"] = request.form.get("name", "friend")
+    return harbor.redirect("/")
+
+fn sign_out(request):
+    harbor.end_session(request)
+    return harbor.redirect("/")
+
+# ---- A JSON API, for other programs ----
+
+fn all_notes(request) = notes
+
+fn one_note(request):
+    let note = find_note(request.params["id"])
+    if note == nothing:
+        return harbor.as_json({"error": "no such note"}, 404)
+    return note
+
+fn add_note_json(request):
+    let sent = harbor.json_body(request)?
+    let note = Note(next_id, text(sent["text"]))
+    notes.add(note)
+    next_id += 1
+    return harbor.as_json(note, 201)
+
+var app = harbor.app()
+harbor.get(app, "/", home)
+harbor.post(app, "/notes", add_note)
+harbor.post(app, "/notes/:id/like", like)
+harbor.post(app, "/sign-in", sign_in)
+harbor.post(app, "/sign-out", sign_out)
+harbor.get(app, "/api/notes", all_notes)
+harbor.get(app, "/api/notes/:id", one_note)
+harbor.post(app, "/api/notes", add_note_json)
+harbor.folder(app, "/static", "public")
+harbor.serve(app, 8000)

@@ -1,0 +1,467 @@
+# harbor: web apps in Rove, from a few routes to a whole site.
+#
+#   use harbor
+#
+#   fn home(request) = harbor.page("pages/home.html", {"name": "Mia"})
+#   fn note(request) = {"id": request.params["id"], "text": "Buy milk"}
+#
+#   var app = harbor.app()
+#   harbor.get(app, "/", home)
+#   harbor.get(app, "/notes/:id", note)
+#   harbor.folder(app, "/static", "public")
+#   harbor.serve(app, 8000)
+#
+# Then open http://localhost:8000 in a browser.
+#
+# A route is a method, a path and a function. The function gets a Request
+# and gives back what to answer with:
+#
+#   text                  an HTML page (harbor.plain() for plain text)
+#   a dictionary or list  JSON, for apps and other programs
+#   a record              JSON too, with its fields as names
+#   nothing               204 No Content: done, nothing to show
+#   ok(value)             the value, answered as above
+#   err(why)              400 Bad Request, with why as the message
+#   harbor.page(...)      a template filled in with your values
+#   harbor.redirect(...), harbor.not_found(...), harbor.status(...),
+#   harbor.as_json(...), harbor.file(...)  for anything else
+#
+# If a route stops with an error, the app keeps running: that request gets
+# 500 Internal Server Error, and the error is printed.
+#
+# Inside the package:
+#   harbor.rv     this file: apps, routes, requests, answers, serving
+#   template.rv   the template language for pages
+#   live.rv       live pages: parts that update without JavaScript
+#
+# Built on the standard library's http and net. harbor answers one
+# request at a time, which keeps everything simple and is plenty for
+# learning, tools and small sites.
+
+use cli
+use files
+use http
+use json
+use net
+use random
+use time
+use template
+use live
+
+# ---- Apps and routes ----
+
+type Route:
+    method: text
+    # The path split at /, like ["notes", ":id"].
+    parts: list
+    handler: any
+    path: text
+
+type App:
+    routes: list = []
+    # Folders served as they are: [address prefix, folder] pairs.
+    folders: list = []
+    # Each visitor's session, by the id in their harbor_session cookie.
+    sessions: dict = {}
+    # Shown for a page nobody has a route for.
+    missing: any = nothing
+
+# A new, empty app.
+fn app() = App()
+
+# Add a route: when a request with this method asks for this path, call
+# handler with it. A part of the path starting with : matches anything, and
+# shows up in request.params: "/notes/:id" matches "/notes/7", with
+# params {"id": "7"}. A last part starting with * matches the rest of the
+# path, slashes and all: "/docs/*page".
+fn route(app, method, path, handler):
+    if not path.starts_with("/"):
+        stop("a route's path starts with /, like \"/{path}\"")
+    app.routes.add(Route(method.upper(), split_path(path), handler, path))
+
+fn get(app, path, handler) = route(app, "GET", path, handler)
+fn post(app, path, handler) = route(app, "POST", path, handler)
+fn put(app, path, handler) = route(app, "PUT", path, handler)
+fn patch(app, path, handler) = route(app, "PATCH", path, handler)
+fn delete(app, path, handler) = route(app, "DELETE", path, handler)
+
+# Serve the files in a folder as they are, for pictures, CSS and the like:
+# folder(app, "/static", "public") answers /static/logo.png with
+# public/logo.png.
+fn folder(app, prefix, path):
+    app.folders.add([prefix.trim().replace("//", "/"), path])
+
+# Choose what to show when no route matches: a function like any route's.
+fn when_missing(app, handler):
+    app.missing = handler
+
+fn split_path(path) = filter(path.split("/"), fn(part) = part != "")
+
+# ---- Requests ----
+
+# What a visitor asked for.
+type Request:
+    method: text
+    # Like "/notes/7".
+    path: text
+    # The : parts of the route's path: {"id": "7"}.
+    params: dict = {}
+    # After the ? in the address: ?q=rove gives {"q": "rove"}.
+    query: dict = {}
+    # What a form sent, by each field's name.
+    form: dict = {}
+    # Header names are lowercase, like "user-agent".
+    headers: dict = {}
+    # The body as it came, for JSON and the like: see harbor.json_body.
+    body: text = ""
+    # The browser's cookies, by name.
+    cookies: dict = {}
+    # Values kept between this visitor's requests, until they close the
+    # browser: request.session["user"] = "mia". Kept in memory.
+    session: dict = {}
+    # The visitor's address, like "127.0.0.1".
+    ip: text = ""
+    # True for a request from a live- attribute (see live.rv).
+    live: bool = false
+    # Cookies to send back, made by set_cookie.
+    new_cookies: list = []
+
+# The body read as JSON: ok(value), or err(why) if it isn't JSON.
+fn json_body(request):
+    return attempt(fn() = json.parse(request.body))
+
+# Ask the browser to keep a cookie, sent back with each later request.
+# days is how long to keep it (0: until the browser closes).
+fn set_cookie(request, name, value, days = 0):
+    var cookie = "{http.encode(name)}={http.encode(text(value))}; Path=/; HttpOnly; SameSite=Lax"
+    if days > 0:
+        cookie += "; Max-Age={round(days * 86400)}"
+    request.new_cookies.add(cookie)
+
+# Ask the browser to forget a cookie.
+fn delete_cookie(request, name):
+    request.new_cookies.add("{http.encode(name)}=; Path=/; Max-Age=0")
+
+fn read_cookies(header):
+    var cookies = {}
+    for pair in header.split(";"):
+        let at = pair.find("=")
+        if at != nothing:
+            cookies[http.decode(pair.slice(0, at).trim(), false)] = http.decode(pair.slice(at + 1, pair.length).trim(), false)
+    return cookies
+
+# ---- Answers ----
+
+# What harbor sends back. Routes make these with the functions below, or
+# give back plain values (see the top of this file).
+type Reply:
+    status: number = 200
+    headers: dict = {}
+    body: text = ""
+    # A file to send as the body, straight from the disk.
+    file: text = ""
+
+# A page made from a template file and your values (see template.rv):
+#   harbor.page("pages/note.html", {"note": note})
+fn page(path, values = {}) = html(template.fill_file(path, values))
+
+# Fill in a template written as text, not in a file.
+fn fill(source, values = {}) = template.fill(source, values)
+
+# Make text safe to put in HTML yourself.
+fn escape(t) = template.escape(text(t))
+
+fn html(body, status = 200) = Reply(status, {"Content-Type": "text/html; charset=utf-8"}, body)
+fn plain(body, status = 200) = Reply(status, {"Content-Type": "text/plain; charset=utf-8"}, body)
+fn as_json(value, status = 200) = Reply(status, {"Content-Type": "application/json"}, json.text(value))
+
+# Send the browser to another address. With live pages, the whole page
+# moves there.
+fn redirect(to, status = 303) = Reply(status, {"Location": to}, "")
+
+fn not_found(message = "Not found") = plain(message, 404)
+
+# Any status with a message, like harbor.status(403, "Members only").
+fn status(code, message = "") = plain(message, code)
+
+# A file from the disk, with its type worked out from its name.
+fn file(path):
+    if not files.exists(path) or files.is_folder(path):
+        return not_found()
+    return Reply(200, {"Content-Type": type_of_file(path)}, "", path)
+
+# The kind of content a file holds, from the end of its name.
+let TYPES = {"html": "text/html; charset=utf-8", "htm": "text/html; charset=utf-8", "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "json": "application/json", "txt": "text/plain; charset=utf-8", "md": "text/markdown; charset=utf-8", "csv": "text/csv; charset=utf-8", "xml": "application/xml", "svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "ico": "image/x-icon", "pdf": "application/pdf", "zip": "application/zip", "wasm": "application/wasm", "mp3": "audio/mpeg", "mp4": "video/mp4", "woff": "font/woff", "woff2": "font/woff2"}
+
+fn type_of_file(path):
+    let parts = path.split(".")
+    return TYPES.get(parts[parts.length - 1].lower(), "application/octet-stream")
+
+# Turn whatever a route gave back into a Reply.
+fn reply_for(value):
+    match value:
+        Reply(status: _) => return value
+        ok(inner) => return reply_for(inner)
+        err(why) => return plain(text(why), 400)
+        nothing => return Reply(204)
+        _ =>
+            # json.text tells text apart from other values: text is written
+            # in quotes.
+            let as_json = json.text(value)
+            if as_json.starts_with("\""):
+                return html(value)
+            return Reply(200, {"Content-Type": "application/json"}, as_json)
+
+# ---- Serving ----
+
+# Start answering requests, until the program is stopped (Ctrl+C).
+# host "localhost" lets only this computer visit; "" lets any computer on
+# the network visit. With <mode: production>, error pages don't show
+# what went wrong inside, only that something did.
+fn serve(app, port = 8000, host = "localhost") <mode: develop | production = develop, log: requests | quiet = requests>:
+    let server = net.listen(host, port)
+    var shown_host = host
+    if host == "":
+        shown_host = "localhost"
+    cli.show("[bold]harbor[/] is serving at [cyan]http://{shown_host}:{net.port(server)}[/]  (Ctrl+C stops it)")
+    while true:
+        let connection = net.accept(server, 0)
+        answer(app, connection, settings.mode == "production", settings.log == "requests")
+        net.close(connection)
+
+# Answer one connection. Kept apart from serve so tests can use it.
+fn answer(app, connection, production, log):
+    let started = time.now()
+    let read = http.read_request(connection)
+    if read == nothing:
+        return
+    match read:
+        err(why) =>
+            send(connection, plain("Bad request: {why}", 400), "")
+            return
+        ok(asked) =>
+            var request = request_from(app, asked, net.peer(connection))
+            var reply = respond(app, request, production)
+            add_session_cookie(app, request, reply)
+            for cookie in request.new_cookies:
+                add_header(reply, "Set-Cookie", cookie)
+            send(connection, reply, request.method)
+            if log:
+                log_line(request, reply, time.now() - started)
+
+# A harbor Request from what http read.
+fn request_from(app, asked, ip):
+    var request = Request(asked.method, asked.path, query: asked.query, headers: asked.headers, body: asked.body, ip: text(ip))
+    request.cookies = read_cookies(asked.headers.get("cookie", ""))
+    request.live = asked.headers.get("live-request", "") == "true"
+    if asked.headers.get("content-type", "").starts_with("application/x-www-form-urlencoded"):
+        request.form = http.parse_query(asked.body)
+    request.session = session_for(app, request)
+    return request
+
+# Find the route for a request, and call it.
+fn respond(app, request, production):
+    if request.path == "/_harbor/live.js":
+        return Reply(200, {"Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "max-age=3600"}, live.SCRIPT)
+    var method = request.method
+    if method == "HEAD":
+        method = "GET"
+    let parts = split_path(request.path)
+    var wrong_method = false
+    for r in app.routes:
+        let params = match_path(r.parts, parts)
+        if params != nothing:
+            if r.method != method:
+                wrong_method = true
+                continue
+            request.params = params
+            return call(r.handler, request, production)
+    let from_folder = served_file(app, request.path)
+    if from_folder != nothing:
+        return from_folder
+    if wrong_method:
+        return status(405, "{request.path} doesn't take {request.method} requests")
+    if app.missing != nothing:
+        return call(app.missing, request, production)
+    return not_found("Nothing here: {request.path}")
+
+# Call a route's function. A stop inside it becomes a 500 answer, and the
+# server carries on.
+fn call(handler, request, production):
+    match attempt(fn() = reply_for(handler(request))):
+        ok(reply) => return finish(reply, request)
+        err(why) =>
+            cli.show("[red]  error in {request.method} {request.path}:[/] {why}")
+            if production:
+                return status(500, "Something went wrong on our side.")
+            return status(500, "Something went wrong in this route:\n\n{why}")
+
+# Last touches: live pages get their script, and redirects for live
+# requests become an instruction for the script.
+fn finish(reply, request):
+    if reply.headers.get("Content-Type", "").starts_with("text/html"):
+        reply.body = live.add_to(reply.body)
+    if request.live and reply.status >= 300 and reply.status < 400:
+        return Reply(200, {"Live-Redirect": reply.headers["Location"]}, "")
+    return reply
+
+# Do a route's parts fit a path's parts? The :params if they do, nothing
+# if they don't.
+fn match_path(pattern, parts):
+    var params = {}
+    var i = 0
+    for want in pattern:
+        if want.starts_with("*"):
+            params[want.slice(1, want.length)] = join(parts.slice(i, parts.length)) <with: "/">
+            return params
+        if i >= parts.length:
+            return nothing
+        if want.starts_with(":"):
+            params[want.slice(1, want.length)] = parts[i]
+        else if want != parts[i]:
+            return nothing
+        i += 1
+    if i != parts.length:
+        return nothing
+    return params
+
+# A file from one of the app's folders, or nothing. Paths with .. are
+# refused, so nobody can reach files outside the folder.
+fn served_file(app, path):
+    for pair in app.folders:
+        let prefix = pair[0]
+        if path == prefix or path.starts_with(prefix + "/") or prefix == "/":
+            var rest = path.slice(prefix.length, path.length)
+            if rest.contains(".."):
+                return not_found()
+            var full = pair[1] + "/" + rest
+            if files.is_folder(full):
+                full = full + "/index.html"
+            if files.exists(full):
+                return file(full)
+    return nothing
+
+fn add_header(reply, name, value):
+    if reply.headers.contains(name):
+        var values = reply.headers[name]
+        match values:
+            [...all] => all.add(value)
+            _ => reply.headers[name] = [values, value]
+    else:
+        reply.headers[name] = [value]
+
+# Send a reply. A HEAD request gets the headers without the body.
+fn send(connection, reply, method):
+    if reply.file != "":
+        net.send(connection, http.response_head(http.Response(reply.status, reply.headers), files.size(reply.file)))
+        if method != "HEAD":
+            net.send_file(connection, reply.file)
+        return
+    let head = http.response_head(http.Response(reply.status, reply.headers), http.byte_size(reply.body))
+    if method == "HEAD":
+        net.send(connection, head)
+    else:
+        net.send(connection, head + reply.body)
+
+fn log_line(request, reply, seconds):
+    var color = "green"
+    if reply.status >= 500:
+        color = "red"
+    else if reply.status >= 400:
+        color = "yellow"
+    else if reply.status >= 300:
+        color = "cyan"
+    cli.show("  [{color}]{reply.status}[/] {request.method} {request.path} [dim]{seconds * 1000 <digits: 1>}ms[/]")
+
+# ---- Sessions ----
+#
+# Each visitor gets a random id in a cookie called harbor_session. Their
+# session dictionary is kept here, under that id, and handed to each of
+# their requests. It's in memory, so it's gone when the server restarts.
+
+fn session_for(app, request):
+    let id = request.cookies.get("harbor_session", "")
+    if id != "" and app.sessions.contains(id):
+        return app.sessions[id]
+    return {}
+
+# A session that has something in it, and no id yet, gets one.
+fn add_session_cookie(app, request, reply):
+    let id = request.cookies.get("harbor_session", "")
+    if id != "" and app.sessions.contains(id):
+        return
+    if request.session.length == 0:
+        return
+    let new_id = random.token(24)
+    app.sessions[new_id] = request.session
+    request.new_cookies.add("harbor_session={new_id}; Path=/; HttpOnly; SameSite=Lax")
+
+# Forget everything in this visitor's session, like when they log out.
+fn end_session(request):
+    for key in request.session.keys():
+        request.session.remove(key)
+
+test "paths match routes":
+    expect match_path(split_path("/notes/:id"), split_path("/notes/7")) == {"id": "7"}
+    expect match_path(split_path("/notes/:id"), split_path("/notes")) == nothing
+    expect match_path(split_path("/"), split_path("/")) == {}
+    expect match_path(split_path("/docs/*page"), split_path("/docs/a/b")) == {"page": "a/b"}
+    expect match_path(split_path("/a"), split_path("/a/b")) == nothing
+
+test "values become replies":
+    expect reply_for("<h1>Hi</h1>").headers["Content-Type"] == "text/html; charset=utf-8"
+    expect reply_for({"a": 1}).body == "\{\"a\":1\}"
+    expect reply_for(nothing).status == 204
+    expect reply_for(err("no name")).status == 400
+    expect reply_for(ok([1, 2])).body == "[1,2]"
+
+test "cookies are read":
+    expect read_cookies("a=1; theme=dark%20blue") == {"a": "1", "theme": "dark blue"}
+
+# Send one request to an app over a real connection, and read the answer.
+fn try_request(app, raw):
+    let server = net.listen("localhost", 0)
+    let client = net.connect("localhost", net.port(server), 5)
+    net.send(client, raw)
+    let connection = net.accept(server, 5)
+    answer(app, connection, false, false)
+    net.close(connection)
+    var got = ""
+    while true:
+        let more = net.receive(client, 5)
+        if more == nothing or more == "":
+            break
+        got += more
+    net.close(client)
+    net.close(server)
+    return http.read_response(got)
+
+fn hello(request) = "<p>Hi {request.params["name"]}</p>"
+fn broken(request) = stop("oh no")
+fn remember(request):
+    request.session["seen"] = true
+    return nothing
+
+test "an app answers over a real connection":
+    var app = app()
+    get(app, "/hi/:name", hello)
+    get(app, "/broken", broken)
+    post(app, "/remember", remember)
+    match try_request(app, "GET /hi/Mia HTTP/1.1\r\nHost: x\r\n\r\n"):
+        ok(r) =>
+            expect r.status == 200
+            expect r.body == "<p>Hi Mia</p>"
+        err(why) => expect why == ""
+    expect status_of(try_request(app, "GET /nowhere HTTP/1.1\r\n\r\n")) == 404
+    expect status_of(try_request(app, "DELETE /hi/x HTTP/1.1\r\n\r\n")) == 405
+    expect status_of(try_request(app, "GET /broken HTTP/1.1\r\n\r\n")) == 500
+    match try_request(app, "POST /remember HTTP/1.1\r\nContent-Length: 0\r\n\r\n"):
+        ok(r) =>
+            expect r.status == 204
+            expect r.headers["set-cookie"].starts_with("harbor_session=")
+        err(why) => expect why == ""
+
+fn status_of(result):
+    match result:
+        ok(r) => return r.status
+        err(why) => return why
