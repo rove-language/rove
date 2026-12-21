@@ -1338,8 +1338,15 @@ impl Checker {
                 self.scopes.find(target_name)
             {
                 let function = &self.info.functions[&k];
-                if function.settings.iter().any(|s| s.name == name.text) {
-                    return Ok(Ty::Text);
+                if let Some(setting) = function.settings.iter().find(|s| s.name == name.text) {
+                    // Choice words are read as text. A number or text
+                    // setting without a default may be nothing.
+                    return Ok(match (&setting.kind, &setting.default) {
+                        (Kind::Choice(_) | Kind::Text, Some(_)) => Ty::Text,
+                        (Kind::Number | Kind::Count, Some(_)) => Ty::Number,
+                        (Kind::Function, _) => Ty::Function,
+                        _ => Ty::Unknown,
+                    });
                 }
                 let names: Vec<&str> = function.settings.iter().map(|s| s.name.as_str()).collect();
                 let mut err = error(
