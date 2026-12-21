@@ -597,7 +597,7 @@ pub static JSON: &[Builtin] = &[
 /// The `net` module: talking to other programs over the network with TCP,
 /// the plain connection the web and most services are built on. Servers
 /// and connections are whole numbers. The standard library's `http` and
-/// the `web` package are built on it.
+/// the `harbor` package are built on it.
 pub static NET: &[Builtin] = &[
     tool(
         "listen",

@@ -27,7 +27,7 @@
 #   <h1>Hi!</h1>
 #
 # This file reads and writes that text, and fetches pages. It has no
-# opinions about how a web app is laid out: the `web` package builds a
+# opinions about how a web app is laid out: the `harbor` package builds a
 # server framework on top of it. It is written in Rove, on the built-in
 # `net` library. "https://" addresses go through the curl program, which
 # comes with macOS, Windows and most Linux systems.
