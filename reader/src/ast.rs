@@ -114,8 +114,8 @@ pub enum StmtKind {
 pub struct Function {
     pub name: Name,
     pub params: Vec<Param>,
-    /// The settings this function offers, from `<style: friendly | formal = friendly>`.
-    pub settings: Vec<SettingChoices>,
+    /// The settings this function offers, like `<style: friendly | formal = friendly>`.
+    pub settings: Vec<SettingDecl>,
     pub body: Vec<Stmt>,
     /// Written as `fn double(x) = x * 2`. The body is then a single `return`.
     pub one_line: bool,
@@ -128,13 +128,22 @@ pub struct Param {
     pub default: Option<Expr>,
 }
 
-/// A setting declared by a function: its name, the choices, and the default.
-/// Without an explicit `= ...`, the first choice is the default.
+/// A setting declared by a function, like `<style: friendly | formal>`,
+/// `<port: number = 8000>` or `<host: text = "localhost">`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SettingChoices {
+pub struct SettingDecl {
     pub name: Name,
-    pub choices: Vec<Name>,
-    pub default: Name,
+    pub kind: DeclaredKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeclaredKind {
+    /// Choice words. Without an explicit `= ...`, the first is the default.
+    Choice { choices: Vec<Name>, default: Name },
+    /// Any number. Without a default it's nothing until set.
+    Number { default: Option<Expr> },
+    /// Any text. Without a default it's nothing until set.
+    Text { default: Option<String> },
 }
 
 /// One `name: value` pair inside a settings tag.

@@ -189,7 +189,8 @@ with `expect` lines, run by `rove test`), and calling C (`use c` and
 
 Built-ins: `print`, `sort`, `average`, `sum`, `min`, `max`, `round`,
 `filter`, `map`, `take`, `join`, `text`, `number`, `character`, `input`,
-`stop`, plus `.length`.
+`stop`, `kind` (what kind of value: `"number"`, `"text"`, `"list"`, `"dict"`,
+a type's name...), plus `.length`.
 
 Text has `.upper()`, `.lower()`, `.contains()`, `.starts_with()`,
 `.ends_with()`, `.find()`, `.slice(from, to)`, `.replace(old, new)`,

@@ -47,6 +47,10 @@ impl Token {
         matches!(self.kind, TokenKind::Name(_))
     }
 
+    pub fn is_name_of(&self, name: &str) -> bool {
+        matches!(&self.kind, TokenKind::Name(n) if n == name)
+    }
+
     /// True for anything that ends a line of code.
     pub fn ends_statement(&self) -> bool {
         matches!(self.kind, TokenKind::Newline | TokenKind::Dedent | TokenKind::End)

@@ -62,7 +62,10 @@ impl Checker {
                 }
                 Ok(())
             }
-            Kind::Number => {
+            Kind::Number => self.value_of_type(value, Ty::Number, || {
+                format!("the {name} setting needs a number, like <{name}: 30>.")
+            }),
+            Kind::Count => {
                 let needs = || {
                     format!("the {name} setting needs a whole number that is 0 or more, like <{name}: 2>.")
                 };

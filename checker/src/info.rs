@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use rove_library::{Builtin, BuiltinModule, SettingKind, SettingSpec};
-use rove_reader::ast::{Function, SettingChoices};
+use rove_reader::ast::{DeclaredKind, Expr, ExprKind, Function, SettingDecl};
 use rove_reader::Span;
 
 /// A position in the file, `(line, column)`.
@@ -118,6 +118,9 @@ pub struct SettingInfo {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
     Choice(Vec<String>),
+    /// A whole number, 0 or more, like a built-in's `<digits: 2>`.
+    Count,
+    /// Any number, like a function's `<seconds: number = 1.5>`.
     Number,
     Text,
     Function,
@@ -127,19 +130,23 @@ impl SettingInfo {
     pub fn from_builtin(spec: &SettingSpec) -> SettingInfo {
         let kind = match spec.kind {
             SettingKind::Choice(choices) => Kind::Choice(choices.iter().map(|c| c.to_string()).collect()),
-            SettingKind::Number => Kind::Number,
+            SettingKind::Number => Kind::Count,
             SettingKind::Text => Kind::Text,
             SettingKind::Function => Kind::Function,
         };
         SettingInfo { name: spec.name.to_string(), kind, default: spec.default.map(str::to_string) }
     }
 
-    pub fn from_declared(declared: &SettingChoices) -> SettingInfo {
-        SettingInfo {
-            name: declared.name.text.clone(),
-            kind: Kind::Choice(declared.choices.iter().map(|c| c.text.clone()).collect()),
-            default: Some(declared.default.text.clone()),
-        }
+    pub fn from_declared(declared: &SettingDecl) -> SettingInfo {
+        let (kind, default) = match &declared.kind {
+            DeclaredKind::Choice { choices, default } => {
+                (Kind::Choice(choices.iter().map(|c| c.text.clone()).collect()), Some(default.text.clone()))
+            }
+            DeclaredKind::Number { default } => (Kind::Number, default.as_ref().map(number_text)),
+            // Quoted, like a built-in's text default.
+            DeclaredKind::Text { default } => (Kind::Text, default.as_ref().map(|t| format!("\"{t}\""))),
+        };
+        SettingInfo { name: declared.name.text.clone(), kind, default }
     }
 
     pub fn choices(&self) -> &[String] {
@@ -147,6 +154,16 @@ impl SettingInfo {
             Kind::Choice(choices) => choices,
             _ => &[],
         }
+    }
+}
+
+/// A number default written out plainly, like 8000 or -1.5.
+fn number_text(expr: &Expr) -> String {
+    match &expr.kind {
+        ExprKind::Whole(n) => n.to_string(),
+        ExprKind::Decimal(n) => format!("{n:?}"),
+        ExprKind::Unary { operand, .. } => format!("-{}", number_text(operand)),
+        _ => unreachable!("the parser only takes a number written out"),
     }
 }
 

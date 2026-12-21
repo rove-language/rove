@@ -67,6 +67,17 @@ greet("Mia") <style: formal>    # Good day, Mia.
 
 `friendly | formal` lists the allowed values, and `= friendly` is the default. Rove checks every tag before the program runs, so `<style: formel>` is caught immediately with a suggestion.
 
+A setting can also hold any number or any text:
+
+```
+fn serve(app) <port: number = 8000, host: text = "localhost">:
+    print("serving on {settings.host}:{settings.port}")
+
+serve(app) <port: 9000>
+```
+
+Without a default, such a setting is `nothing` until a caller sets it.
+
 ### Finding settings without reading manuals
 
 - In the editor, typing `sort(x) <` pops up every setting `sort` has, its choices, its default, and a one-line explanation.

@@ -25,7 +25,7 @@ mod captures;
 
 use std::collections::HashMap;
 
-use rove_checker::{key, Callee, Checked, Key, TypeInfo};
+use rove_checker::{key, Callee, Checked, Key, Kind, SettingInfo, TypeInfo};
 use rove_library::catalog::{DICT_METHODS, LIST_METHODS, TEXT_METHODS};
 use rove_library::{SettingKind, SettingSpec, FORMAT_SETTINGS, RUNTIME_C};
 use rove_reader::ast::*;
@@ -893,8 +893,16 @@ impl<'a> Gen<'a> {
         self.params(&function.params, &mut body);
 
         if !function.settings.is_empty() {
-            let defaults: Vec<String> =
-                function.settings.iter().map(|s| self.literal(&s.default.text)).collect();
+            let defaults: Vec<String> = function
+                .settings
+                .iter()
+                .map(|s| match &s.kind {
+                    DeclaredKind::Choice { default, .. } => self.literal(&default.text),
+                    DeclaredKind::Number { default: Some(n) } => self.expr(n).code,
+                    DeclaredKind::Text { default: Some(t) } => self.literal(t),
+                    _ => "rv_nothing()".to_string(),
+                })
+                .collect();
             body.line(format!("const RV *S = settings ? settings : (RV[]){{{}}};", defaults.join(", ")));
             let decl = settings_decl(function);
             let cell = if self.captures.captured.contains(&decl) {
@@ -1346,6 +1354,28 @@ impl<'a> Gen<'a> {
             .collect()
     }
 
+    /// The value for one setting of a function written in Rove.
+    fn user_setting(&mut self, setting: &SettingInfo, chosen: &Chosen, span: Span) -> String {
+        match (&setting.kind, &chosen.value) {
+            (Kind::Choice(_), _) => {
+                let word = chosen.word().expect("choice settings are words").to_string();
+                self.literal(&word)
+            }
+            (_, Value::Word(name)) => self.read_name(name, span).code,
+            (_, Value::Expr(expr)) => self.expr(expr).code,
+            (_, Value::Default(None)) => "rv_nothing()".to_string(),
+            // Defaults are written out, like 8000, -1.5 or "localhost".
+            (Kind::Text, Value::Default(Some(text))) => {
+                let text = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
+                self.literal(text)
+            }
+            (_, Value::Default(Some(number))) => match number.parse::<i64>() {
+                Ok(n) => format!("rv_whole({n}LL)"),
+                Err(_) => format!("rv_decimal({})", c::double(number.parse().unwrap_or(0.0))),
+            },
+        }
+    }
+
     fn default_value(&mut self, spec: &SettingSpec, default: &str) -> String {
         match spec.kind {
             SettingKind::Number => format!("rv_whole({default}LL)"),
@@ -1443,14 +1473,10 @@ impl<'a> Gen<'a> {
                 let settings = if info.settings.is_empty() {
                     "NULL".to_string()
                 } else {
-                    let words: Vec<String> = self
-                        .resolved
-                        .call(key(call.span))
-                        .iter()
-                        .map(|c| c.word().expect("choice settings are words").to_string())
-                        .collect();
-                    let literals: Vec<String> = words.iter().map(|w| self.literal(w)).collect();
-                    format!("(RV[]){{{}}}", literals.join(", "))
+                    let chosen = self.resolved.call(key(call.span)).to_vec();
+                    let values: Vec<String> =
+                        info.settings.iter().zip(&chosen).map(|(setting, c)| self.user_setting(setting, c, call.span)).collect();
+                    format!("(RV[]){{{}}}", values.join(", "))
                 };
                 // Functions at the top of a file are called straight away;
                 // others through the value that holds them.

@@ -178,9 +178,19 @@ fn show_function(function: &Function, depth: usize, out: &mut String) {
         let settings: Vec<String> = function
             .settings
             .iter()
-            .map(|s| {
-                let choices: Vec<&str> = s.choices.iter().map(|c| c.text.as_str()).collect();
-                format!("{}: {} = {}", s.name.text, choices.join(" | "), s.default.text)
+            .map(|s| match &s.kind {
+                DeclaredKind::Choice { choices, default } => {
+                    let choices: Vec<&str> = choices.iter().map(|c| c.text.as_str()).collect();
+                    format!("{}: {} = {}", s.name.text, choices.join(" | "), default.text)
+                }
+                DeclaredKind::Number { default } => match default {
+                    Some(n) => format!("{}: number = {}", s.name.text, show_expr(n)),
+                    None => format!("{}: number", s.name.text),
+                },
+                DeclaredKind::Text { default } => match default {
+                    Some(t) => format!("{}: text = {}", s.name.text, show_expr(&Expr { kind: ExprKind::Text(t.clone()), span: s.name.span })),
+                    None => format!("{}: text", s.name.text),
+                },
             })
             .collect();
         head = format!("{head} {TAG_OPEN}{}{TAG_CLOSE}", settings.join(", "));

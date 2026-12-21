@@ -786,7 +786,7 @@ impl Parser {
         let keyword = self.advance();
         let name = self.expect_name("after fn")?;
         let params = self.parameters()?;
-        let settings = if self.is_sym(TAG_OPEN) { self.setting_choices()? } else { Vec::new() };
+        let settings = if self.is_sym(TAG_OPEN) { self.setting_decls()? } else { Vec::new() };
 
         let (body, one_line) = if let Some(equals) = self.take_sym("=") {
             let value = self.expression()?;
@@ -835,10 +835,11 @@ impl Parser {
         })
     }
 
-    /// The settings a function offers: `<style: friendly | formal = friendly>`.
-    fn setting_choices(&mut self) -> ParseResult<Vec<SettingChoices>> {
+    /// The settings a function offers, like `<style: friendly | formal = friendly>`,
+    /// `<port: number = 8000>` or `<host: text = "localhost">`.
+    fn setting_decls(&mut self) -> ParseResult<Vec<SettingDecl>> {
         self.advance(); // the opening bracket
-        let mut declared: Vec<SettingChoices> = Vec::new();
+        let mut declared: Vec<SettingDecl> = Vec::new();
         loop {
             let name =
                 self.expect_name(&format!("for a setting name, like {TAG_OPEN}style: ...{TAG_CLOSE}"))?;
@@ -849,48 +850,85 @@ impl Parser {
                 ));
             }
             self.expect_sym(":", &format!("after the setting name {}", name.text))?;
-
-            let mut choices = vec![self.choice_word()?];
-            while self.take_sym("|").is_some() {
-                let choice = self.choice_word()?;
-                if choices.iter().any(|c| c.text == choice.text) {
-                    return Err(RoveError::new(
-                        format!("the choice \"{}\" is listed twice.", choice.text),
-                        choice.span,
-                    ));
-                }
-                choices.push(choice);
-            }
-
-            let default = if self.take_sym("=").is_some() {
-                let default = self.choice_word()?;
-                if !choices.iter().any(|c| c.text == default.text) {
-                    let names: Vec<&str> = choices.iter().map(|c| c.text.as_str()).collect();
-                    let mut err = RoveError::new(
-                        format!(
-                            "the default \"{}\" isn't one of the choices ({}).",
-                            default.text,
-                            names.join(", ")
-                        ),
-                        default.span,
-                    );
-                    if let Some(guess) = did_you_mean(&default.text, names) {
-                        err = err.with_pointer(format!("did you mean \"{guess}\"?"));
-                    }
-                    return Err(err);
-                }
-                default
+            // `number` or `text` on its own is a kind of value; followed by
+            // `|` it's the first of some choice words.
+            let kind_word = self.peek().is_name_of("number") || self.peek().is_name_of("text");
+            let kind = if kind_word && !self.peek_ahead(1).is_symbol("|") {
+                self.value_setting(&name)?
             } else {
-                choices[0].clone()
+                self.choice_setting()?
             };
-
-            declared.push(SettingChoices { name, choices, default });
+            declared.push(SettingDecl { name, kind });
             if self.take_sym(",").is_none() {
                 break;
             }
         }
         self.expect_sym(TAG_CLOSE, "to close the settings tag")?;
         Ok(declared)
+    }
+
+    /// `number = 8000` or `text = "localhost"`, after a setting's name.
+    fn value_setting(&mut self, name: &Name) -> ParseResult<DeclaredKind> {
+        let number = self.peek().is_name_of("number");
+        self.advance();
+        if self.take_sym("=").is_none() {
+            return Ok(if number {
+                DeclaredKind::Number { default: None }
+            } else {
+                DeclaredKind::Text { default: None }
+            });
+        }
+        let default = self.unary()?;
+        let is_number = |e: &Expr| matches!(e.kind, ExprKind::Whole(_) | ExprKind::Decimal(_));
+        match default.kind {
+            ExprKind::Text(text) if !number => Ok(DeclaredKind::Text { default: Some(text) }),
+            _ if !number => Err(RoveError::new(
+                format!("the default for {} needs to be text in quotes.", name.text),
+                default.span,
+            )
+            .with_fix(format!("like {TAG_OPEN}{}: text = \"hello\"{TAG_CLOSE}", name.text))),
+            ExprKind::Unary { op: UnaryOp::Negative, ref operand } if is_number(operand) => {
+                Ok(DeclaredKind::Number { default: Some(default) })
+            }
+            _ if is_number(&default) => Ok(DeclaredKind::Number { default: Some(default) }),
+            _ => Err(RoveError::new(
+                format!("the default for {} needs to be a number written out, like 30.", name.text),
+                default.span,
+            )),
+        }
+    }
+
+    /// `friendly | formal = friendly`, after a setting's name.
+    fn choice_setting(&mut self) -> ParseResult<DeclaredKind> {
+        let mut choices = vec![self.choice_word()?];
+        while self.take_sym("|").is_some() {
+            let choice = self.choice_word()?;
+            if choices.iter().any(|c| c.text == choice.text) {
+                return Err(RoveError::new(
+                    format!("the choice \"{}\" is listed twice.", choice.text),
+                    choice.span,
+                ));
+            }
+            choices.push(choice);
+        }
+        let default = if self.take_sym("=").is_some() {
+            let default = self.choice_word()?;
+            if !choices.iter().any(|c| c.text == default.text) {
+                let names: Vec<&str> = choices.iter().map(|c| c.text.as_str()).collect();
+                let mut err = RoveError::new(
+                    format!("the default \"{}\" isn't one of the choices ({}).", default.text, names.join(", ")),
+                    default.span,
+                );
+                if let Some(guess) = did_you_mean(&default.text, names) {
+                    err = err.with_pointer(format!("did you mean \"{guess}\"?"));
+                }
+                return Err(err);
+            }
+            default
+        } else {
+            choices[0].clone()
+        };
+        Ok(DeclaredKind::Choice { choices, default })
     }
 
     fn choice_word(&mut self) -> ParseResult<Name> {
