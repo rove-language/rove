@@ -333,42 +333,47 @@ fn write_response(connection, response):
 # ---- Fetching from other servers ----
 
 # Ask a server for something. method is "GET", "POST" and so on; headers is
-# a dictionary like {"Accept": "application/json"}; seconds is the most
-# to wait. Gives back
+# a dictionary like {"Accept": "application/json"}. <seconds: 10> sets
+# the most to wait (30 unless you say). Gives back
 # ok(response), or err(why) if no answer came. Any status, 404 included,
 # is an answer: check response.status.
-fn request(method, url, body = "", headers = {}, seconds = 30):
-    let parts = parse_url(url)?
-    if parts["scheme"] == "https":
-        return through_curl(method, url, body, headers, seconds)
-    return attempt(fn() = plain_request(method, parts, body, headers, seconds))
+fn request(method, url, body = "", headers = {}) <seconds: number = 30>:
+    return fetch(method, url, body, headers, settings.seconds)
 
-fn get(url, headers = {}, seconds = 30):
-    return request("GET", url, "", headers, seconds)
+fn get(url, headers = {}) <seconds: number = 30>:
+    return fetch("GET", url, "", headers, settings.seconds)
 
-fn post(url, body, headers = {}, seconds = 30):
-    return request("POST", url, body, headers, seconds)
+fn post(url, body, headers = {}) <seconds: number = 30>:
+    return fetch("POST", url, body, headers, settings.seconds)
 
 # Send a value as JSON, and read the answer's JSON: ok(value) or err(why).
-fn post_json(url, value, headers = {}, seconds = 30):
+fn post_json(url, value, headers = {}) <seconds: number = 30>:
     var all = {"Content-Type": "application/json", "Accept": "application/json"}
     for name in headers:
         all[name] = headers[name]
-    let response = request("POST", url, json.text(value), all, seconds)?
+    let response = fetch("POST", url, json.text(value), all, settings.seconds)?
     return json_of(response)
 
 # Fetch an address and read its JSON: ok(value) or err(why).
-fn get_json(url, headers = {}, seconds = 30):
+fn get_json(url, headers = {}) <seconds: number = 30>:
     var all = {"Accept": "application/json"}
     for name in headers:
         all[name] = headers[name]
-    let response = request("GET", url, "", all, seconds)?
+    let response = fetch("GET", url, "", all, settings.seconds)?
     return json_of(response)
 
 fn json_of(response):
     if response.status >= 400:
         return err("the server answered {response.status} {status_text(response.status)}: {response.body.slice(0, 200)}")
     return attempt(fn() = json.parse(response.body))
+
+# What request and the others share: fetch an address, waiting at most
+# seconds.
+fn fetch(method, url, body, headers, seconds):
+    let parts = parse_url(url)?
+    if parts["scheme"] == "https":
+        return through_curl(method, url, body, headers, seconds)
+    return attempt(fn() = plain_request(method, parts, body, headers, seconds))
 
 # An http:// request, sent straight over a connection. It asks in
 # HTTP/1.0, so the server sends the whole body and then hangs up: the end

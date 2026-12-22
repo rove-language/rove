@@ -30,12 +30,12 @@ fn home(request) = "<h1>Hello from Rove!</h1>"
 
 var app = harbor.app()
 harbor.get(app, "/", home)
-harbor.serve(app, 8000)
+harbor.serve(app)
 ```
 
 `rove run hello.rv`, then open http://localhost:8000. Each visit prints a
-line like `200 GET / 0.3ms` (`harbor.serve(app, 8000) <log: quiet>`
-turns that off).
+line like `200 GET / 0.3ms`. Settings change the rest:
+`harbor.serve(app) <port: 3000, log: quiet>`.
 
 A route is a method (`get`, `post`, `put`, `patch`, `delete`), a path and
 a function. The function gets the request and gives back the answer.

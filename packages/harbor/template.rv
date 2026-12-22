@@ -294,7 +294,7 @@ fn names(values):
         return "no values"
     return join(values.keys())
 
-fn is_dict(value) = value != nothing and json.text(value).starts_with("\{")
+fn is_dict(value) = kind(value) == "dict"
 
 # What counts as false in an if.
 fn truthy(value):

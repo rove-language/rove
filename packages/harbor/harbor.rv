@@ -9,7 +9,7 @@
 #   harbor.get(app, "/", home)
 #   harbor.get(app, "/notes/:id", note)
 #   harbor.folder(app, "/static", "public")
-#   harbor.serve(app, 8000)
+#   harbor.serve(app)
 #
 # Then open http://localhost:8000 in a browser.
 #
@@ -205,23 +205,26 @@ fn reply_for(value):
         err(why) => return plain(text(why), 400)
         nothing => return Reply(204)
         _ =>
-            # json.text tells text apart from other values: text is written
-            # in quotes.
-            let as_json = json.text(value)
-            if as_json.starts_with("\""):
+            if kind(value) == "text":
                 return html(value)
-            return Reply(200, {"Content-Type": "application/json"}, as_json)
+            return as_json(value)
 
 # ---- Serving ----
 
 # Start answering requests, until the program is stopped (Ctrl+C).
-# host "localhost" lets only this computer visit; "" lets any computer on
-# the network visit. With <mode: production>, error pages don't show
-# what went wrong inside, only that something did.
-fn serve(app, port = 8000, host = "localhost") <mode: develop | production = develop, log: requests | quiet = requests>:
-    let server = net.listen(host, port)
-    var shown_host = host
-    if host == "":
+# Its settings:
+#   port      where to listen: 8000 means http://localhost:8000
+#   host      "localhost" lets only this computer visit; "" lets any
+#             computer on the network visit
+#   mode      production keeps error pages from showing what went wrong
+#             inside, only that something did
+#   log       quiet stops the line printed for each request
+#
+#   harbor.serve(app) <port: 3000, mode: production>
+fn serve(app) <port: number = 8000, host: text = "localhost", mode: develop | production = develop, log: requests | quiet = requests>:
+    let server = net.listen(settings.host, settings.port)
+    var shown_host = settings.host
+    if shown_host == "":
         shown_host = "localhost"
     cli.show("[bold]harbor[/] is serving at [cyan]http://{shown_host}:{net.port(server)}[/]  (Ctrl+C stops it)")
     while true:

@@ -81,4 +81,4 @@ harbor.get(app, "/api/notes", all_notes)
 harbor.get(app, "/api/notes/:id", one_note)
 harbor.post(app, "/api/notes", add_note_json)
 harbor.folder(app, "/static", "public")
-harbor.serve(app, 8000)
+harbor.serve(app) <port: 8000>

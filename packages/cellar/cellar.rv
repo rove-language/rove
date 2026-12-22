@@ -195,22 +195,19 @@ fn prepared(db, sql, values):
         n += 1
     return statement
 
-# Put one Rove value into the nth ?. json.text tells the kinds apart.
+# Put one Rove value into the nth ?, in the SQL kind that fits it.
 fn bind(statement, n, v):
-    let as_json = json.text(v)
-    if v == nothing:
-        sqlite3_bind_null(statement, n)
-    else if v == true or v == false:
-        sqlite3_bind_int64(statement, n, if_true(v))
-    else if as_json.starts_with("\""):
-        cellar_bind_text(statement, n, v)
-    else if as_json.starts_with("[") or as_json.starts_with("\{"):
+    match kind(v):
+        "nothing" => sqlite3_bind_null(statement, n)
+        "bool" => sqlite3_bind_int64(statement, n, if_true(v))
+        "text" => cellar_bind_text(statement, n, v)
+        "number" =>
+            if v == math.floor(v):
+                sqlite3_bind_int64(statement, n, v)
+            else:
+                sqlite3_bind_double(statement, n, v)
         # Lists, dictionaries and records are kept as JSON text.
-        cellar_bind_text(statement, n, as_json)
-    else if v == math.floor(v):
-        sqlite3_bind_int64(statement, n, v)
-    else:
-        sqlite3_bind_double(statement, n, v)
+        _ => cellar_bind_text(statement, n, json.text(v))
 
 fn if_true(v):
     if v:
