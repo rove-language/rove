@@ -1054,16 +1054,18 @@
           return id;
         },
         say(id, data) {
+          if (!sockets.has(id)) throw new Error("there's no socket " + id);
           const ws = sockets.get(id);
-          if (!ws) throw new Error("there's no socket " + id);
-          if (ws.readyState !== 1) return false;
+          if (!ws || ws.readyState !== 1) return false;
           ws.send(typeof data === "string" ? data : JSON.stringify(data));
           return true;
         },
         close(id) {
           const ws = sockets.get(id);
-          if (ws) ws.close();
-          sockets.delete(id);
+          if (ws) {
+            ws.close();
+            sockets.set(id, null); // hung up: say gives false from now on
+          }
           return null;
         },
       },

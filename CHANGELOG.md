@@ -41,6 +41,9 @@ change the language.
   program ran: `"IST"` natively but `"GMT+5:30"` in a browser.
 
 ### Fixed
+- In a browser, `wire.say(socket, data)` after `wire.close(socket)` gives
+  `false`, as it does for any socket that isn't open. It used to stop the
+  program with "there's no socket 1".
 - `time.sleep` in a WebAssembly build (`rove build --wasm`) returned at
   once without waiting. It now stops with the same message as the
   JavaScript build: a browser page mustn't freeze. Its Fix: line now
