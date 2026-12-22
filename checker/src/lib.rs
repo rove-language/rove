@@ -1339,13 +1339,11 @@ impl Checker {
             {
                 let function = &self.info.functions[&k];
                 if let Some(setting) = function.settings.iter().find(|s| s.name == name.text) {
-                    // Choice words are read as text. A number or text
-                    // setting without a default may be nothing.
-                    return Ok(match (&setting.kind, &setting.default) {
-                        (Kind::Choice(_) | Kind::Text, Some(_)) => Ty::Text,
-                        (Kind::Number | Kind::Count, Some(_)) => Ty::Number,
-                        (Kind::Function, _) => Ty::Function,
-                        _ => Ty::Unknown,
+                    // Choice words are read as text.
+                    return Ok(match setting.kind {
+                        Kind::Choice(_) | Kind::Text => Ty::Text,
+                        Kind::Number | Kind::Count => Ty::Number,
+                        Kind::Function => Ty::Function,
                     });
                 }
                 let names: Vec<&str> = function.settings.iter().map(|s| s.name.as_str()).collect();

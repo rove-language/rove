@@ -142,9 +142,9 @@ impl SettingInfo {
             DeclaredKind::Choice { choices, default } => {
                 (Kind::Choice(choices.iter().map(|c| c.text.clone()).collect()), Some(default.text.clone()))
             }
-            DeclaredKind::Number { default } => (Kind::Number, default.as_ref().map(number_text)),
+            DeclaredKind::Number { default } => (Kind::Number, Some(number_text(default))),
             // Quoted, like a built-in's text default.
-            DeclaredKind::Text { default } => (Kind::Text, default.as_ref().map(|t| format!("\"{t}\""))),
+            DeclaredKind::Text { default } => (Kind::Text, Some(format!("\"{default}\""))),
         };
         SettingInfo { name: declared.name.text.clone(), kind, default }
     }

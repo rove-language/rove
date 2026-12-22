@@ -77,7 +77,7 @@ impl Checker {
                 self.value_of_type(value, Ty::Number, needs)
             }
             Kind::Text => self.value_of_type(value, Ty::Text, || {
-                format!("the {name} setting needs text in quotes, like <{name}: \", \">.")
+                format!("the {name} setting needs text in quotes, like <{name}: \"hello\">.")
             }),
             Kind::Function => {
                 let needs = || format!("the {name} setting needs a function, like <{name}: fn(x) = x * 2>.");

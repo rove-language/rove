@@ -898,9 +898,8 @@ impl<'a> Gen<'a> {
                 .iter()
                 .map(|s| match &s.kind {
                     DeclaredKind::Choice { default, .. } => self.literal(&default.text),
-                    DeclaredKind::Number { default: Some(n) } => self.expr(n).code,
-                    DeclaredKind::Text { default: Some(t) } => self.literal(t),
-                    _ => "rv_nothing()".to_string(),
+                    DeclaredKind::Number { default } => self.expr(default).code,
+                    DeclaredKind::Text { default } => self.literal(default),
                 })
                 .collect();
             body.line(format!("const RV *S = settings ? settings : (RV[]){{{}}};", defaults.join(", ")));

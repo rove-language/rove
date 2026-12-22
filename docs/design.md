@@ -76,7 +76,7 @@ fn serve(app) <port: number = 8000, host: text = "localhost">:
 serve(app) <port: 9000>
 ```
 
-Without a default, such a setting is `nothing` until a caller sets it.
+Number and text settings always have a default, so they always hold a value.
 
 ### Finding settings without reading manuals
 

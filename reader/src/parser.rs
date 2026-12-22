@@ -872,25 +872,25 @@ impl Parser {
         let number = self.peek().is_name_of("number");
         self.advance();
         if self.take_sym("=").is_none() {
-            return Ok(if number {
-                DeclaredKind::Number { default: None }
-            } else {
-                DeclaredKind::Text { default: None }
-            });
+            let example = if number { "30" } else { "\"hello\"" };
+            let kind = if number { "number" } else { "text" };
+            return Err(self
+                .error_here(format!("the setting {} needs a default, so it always has a value.", name.text))
+                .with_fix(format!("like {TAG_OPEN}{}: {kind} = {example}{TAG_CLOSE}", name.text)));
         }
         let default = self.unary()?;
         let is_number = |e: &Expr| matches!(e.kind, ExprKind::Whole(_) | ExprKind::Decimal(_));
         match default.kind {
-            ExprKind::Text(text) if !number => Ok(DeclaredKind::Text { default: Some(text) }),
+            ExprKind::Text(text) if !number => Ok(DeclaredKind::Text { default: text }),
             _ if !number => Err(RoveError::new(
                 format!("the default for {} needs to be text in quotes.", name.text),
                 default.span,
             )
             .with_fix(format!("like {TAG_OPEN}{}: text = \"hello\"{TAG_CLOSE}", name.text))),
             ExprKind::Unary { op: UnaryOp::Negative, ref operand } if is_number(operand) => {
-                Ok(DeclaredKind::Number { default: Some(default) })
+                Ok(DeclaredKind::Number { default })
             }
-            _ if is_number(&default) => Ok(DeclaredKind::Number { default: Some(default) }),
+            _ if is_number(&default) => Ok(DeclaredKind::Number { default }),
             _ => Err(RoveError::new(
                 format!("the default for {} needs to be a number written out, like 30.", name.text),
                 default.span,

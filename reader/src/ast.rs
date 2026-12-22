@@ -140,10 +140,10 @@ pub struct SettingDecl {
 pub enum DeclaredKind {
     /// Choice words. Without an explicit `= ...`, the first is the default.
     Choice { choices: Vec<Name>, default: Name },
-    /// Any number. Without a default it's nothing until set.
-    Number { default: Option<Expr> },
-    /// Any text. Without a default it's nothing until set.
-    Text { default: Option<String> },
+    /// Any number, with its default written out.
+    Number { default: Expr },
+    /// Any text, with its default.
+    Text { default: String },
 }
 
 /// One `name: value` pair inside a settings tag.
