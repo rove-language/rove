@@ -43,12 +43,32 @@ const USAGE: &str = "Rove
 /// needs a deeper stack than the main thread's. Run everything on a thread
 /// with room, or right here if that thread can't start.
 fn main() -> ExitCode {
+    quiet_when_output_closes();
     const STACK: usize = 64 * 1024 * 1024;
     match std::thread::Builder::new().stack_size(STACK).spawn(rove) {
         Ok(worker) => worker.join().unwrap_or(ExitCode::FAILURE),
         Err(_) => rove(),
     }
 }
+
+/// `rove c hello.rv | head` closes our output early. Rust would then
+/// panic with "Broken pipe"; like other command-line tools, just stop.
+#[cfg(unix)]
+fn quiet_when_output_closes() {
+    extern "C" {
+        fn signal(signal: i32, handler: usize) -> usize;
+    }
+    const SIGPIPE: i32 = 13; // the same on Linux and macOS
+    const SIG_DFL: usize = 0;
+    // SAFETY: setting a signal back to its default action, before any
+    // other thread starts.
+    unsafe {
+        signal(SIGPIPE, SIG_DFL);
+    }
+}
+
+#[cfg(not(unix))]
+fn quiet_when_output_closes() {}
 
 fn rove() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
