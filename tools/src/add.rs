@@ -139,6 +139,7 @@ const PACKAGES: &[(&str, &str)] = &[
     ("harbor", "web apps and sites: routes, pages, forms, sessions and live pages"),
     ("kit", "tabs, dialogs, toasts and more, for page apps"),
     ("markdown", "turn Markdown into HTML, safely"),
+    ("motion", "animation for page apps: tweens, springs, reveals and turning in 3D"),
     ("page", "web apps that run in the browser, built from plain values"),
     ("robot", "building blocks for robot programs"),
     ("robot_sim", "a simulated 2D robot to try robot programs on"),
@@ -283,4 +284,19 @@ fn is_name(name: &str) -> bool {
 
 fn io_failure(path: &Path, e: io::Error) -> Failure {
     Failure::Other(format!("Error: couldn't write {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PACKAGES;
+
+    /// The compiler written in Rove keeps its own list of the names, for
+    /// its Fix: lines. A package added to one list must be in the other.
+    #[test]
+    fn both_compilers_know_the_same_packages() {
+        let names: Vec<String> = PACKAGES.iter().map(|(name, _)| format!("\"{name}\"")).collect();
+        let line = format!("let PACKAGES = [{}]", names.join(", "));
+        let load = include_str!("../../selfhost/load.rv");
+        assert!(load.lines().any(|l| l == line), "selfhost/load.rv should have the line:\n{line}");
+    }
 }

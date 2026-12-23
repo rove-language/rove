@@ -41,6 +41,10 @@ change the language.
   program ran: `"IST"` natively but `"GMT+5:30"` in a browser.
 
 ### Fixed
+- `rove add motion` knows the `motion` package (animation for `page`
+  apps), and `rove add` lists it. It used to say there's no package
+  called that. A program that says `use motion` without having it is
+  now told to run `rove add motion`.
 - In a browser, `wire.say(socket, data)` after `wire.close(socket)` gives
   `false`, as it does for any socket that isn't open. It used to stop the
   program with "there's no socket 1".

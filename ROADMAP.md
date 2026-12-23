@@ -13,7 +13,7 @@ process, cli, compare, http, js). Programs also run in web browsers,
 built as WebAssembly, in place of JavaScript or TypeScript. Everything for
 one kind of program is a package in its own repository, added with
 `rove add`: `harbor` and `cellar` for servers, `page`, `wire`, `kit`,
-`shape`, `markdown` and `chart` for apps in the browser, and `robot` and
+`motion`, `shape`, `markdown` and `chart` for apps in the browser, and `robot` and
 `robot_sim`. The Rove Book and full docs are
 written, and every example in them is run on each change.
 

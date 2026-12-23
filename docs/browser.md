@@ -65,6 +65,7 @@ for you, each in its own repository:
 | [page](https://github.com/rove-language/page) | apps built from plain values: a `view` function describes the page, and the page follows your variables |
 | [wire](https://github.com/rove-language/wire) | asking servers for data, and WebSockets |
 | [kit](https://github.com/rove-language/kit) | tabs, dialogs, toasts, page numbers and more, for page apps |
+| [motion](https://github.com/rove-language/motion) | animation for page apps: tweens, springs, reveals and turning in 3D |
 | [shape](https://github.com/rove-language/shape) | checking data from forms and servers, with clear messages |
 | [markdown](https://github.com/rove-language/markdown) | turning Markdown into HTML, safely |
 | [chart](https://github.com/rove-language/chart) | bar, line, pie and spark charts, as SVG |

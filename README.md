@@ -129,9 +129,11 @@ package, in its own repository, added to a project with `rove add`:
 | [page](https://github.com/rove-language/page) | web apps that run in the browser, built from plain values |
 | [wire](https://github.com/rove-language/wire) | asking servers for data from the browser, and WebSockets |
 | [kit](https://github.com/rove-language/kit) | tabs, dialogs, toasts and more, for page apps |
+| [motion](https://github.com/rove-language/motion) | animation for page apps: tweens, springs, reveals and turning in 3D |
 | [shape](https://github.com/rove-language/shape) | checking that data has the shape you expect |
 | [markdown](https://github.com/rove-language/markdown) | turning Markdown into HTML, safely |
 | [chart](https://github.com/rove-language/chart) | bar, line, pie and spark charts, as SVG |
+| [data](https://github.com/rove-language/data) | numbers and tables: statistics, CSV files, grouping, lines of best fit |
 | [robot](https://github.com/rove-language/robot) | building blocks for robot programs |
 | [robot_sim](https://github.com/rove-language/robot_sim) | a simulated 2D robot to try them on |
 

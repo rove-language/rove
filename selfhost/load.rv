@@ -28,7 +28,7 @@ use embedded
 let ROVE_EXTENSIONS = ["rv", "rove"]
 let STANDARD_LIBRARY = ["process", "cli", "compare", "http"]
 # Rove's packages, each in its own repository.
-let PACKAGES = ["cellar", "chart", "data", "harbor", "kit", "markdown", "page", "robot", "robot_sim", "shape", "web", "wire"]
+let PACKAGES = ["cellar", "chart", "data", "harbor", "kit", "markdown", "motion", "page", "robot", "robot_sim", "shape", "web", "wire"]
 
 # A file of Rove code: where it is, the name to show in reports, and
 # its text.
