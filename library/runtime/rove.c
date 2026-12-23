@@ -1112,9 +1112,17 @@ static void rv_show_number(RV v, RvBuf *b) {
         rv_buf_cstr(b, "0");
         return;
     }
-    for (int precision = 1; precision <= 17; precision++) {
+    int precision = 1;
+    for (; precision <= 17; precision++) {
         snprintf(buf, sizeof buf, "%.*g", precision, rounded);
         if (strtod(buf, NULL) == rounded) break;
+    }
+    /* %g turns to 1.1e+02 once the digits run out; write ordinary sizes
+     * with a point instead, like Python: 110, 0.0001. */
+    int exponent = (int)floor(log10(fabs(rounded)));
+    if (exponent >= -4 && exponent < 15) {
+        int decimals = precision - 1 - exponent;
+        snprintf(buf, sizeof buf, "%.*f", decimals > 0 ? decimals : 0, rounded);
     }
     rv_buf_cstr(b, buf);
 }
