@@ -16,7 +16,8 @@
 # A route is a method, a path and a function. The function gets a Request
 # and gives back what to answer with:
 #
-#   text                  an HTML page (harbor.plain() for plain text)
+#   text                  plain text, shown as it is (harbor.html() or
+#                         harbor.page() for a page: see "Safe by default")
 #   a dictionary or list  JSON, for apps and other programs
 #   a record              JSON too, with its fields as names
 #   nothing               204 No Content: done, nothing to show
@@ -29,14 +30,20 @@
 # If a route stops with an error, the app keeps running: that request gets
 # 500 Internal Server Error, and the error is printed.
 #
+# Safe by default: text a route gives back is sent as plain text, never
+# as HTML. So "Hello, {request.query["name"]}" can't be turned into a page
+# that runs someone's script. For HTML, use a template with harbor.page(),
+# which makes every value safe, or harbor.html() for HTML you put
+# together yourself (with harbor.escape() around anything a visitor sent).
+#
 # Inside the package:
 #   harbor.rv     this file: apps, routes, requests, answers, serving
 #   template.rv   the template language for pages
 #   live.rv       live pages: parts that update without JavaScript
 #
-# Built on the standard library's http and net. harbor answers one
-# request at a time, which keeps everything simple and is plenty for
-# learning, tools and small sites.
+# Built on the standard library's http and net. harbor reads many
+# requests at once, so a slow visitor doesn't hold up the others, and
+# runs routes one at a time, so they never trip over each other's data.
 
 use cli
 use files
@@ -61,8 +68,10 @@ type App:
     routes: list = []
     # Folders served as they are: [address prefix, folder] pairs.
     folders: list = []
-    # Each visitor's session, by the id in their harbor_session cookie.
+    # Each visitor's session, by the id in their harbor_session cookie,
+    # and when each was last used.
     sessions: dict = {}
+    session_used: dict = {}
     # Shown for a page nobody has a route for.
     missing: any = nothing
 
@@ -206,7 +215,7 @@ fn reply_for(value):
         nothing => return Reply(204)
         _ =>
             if kind(value) == "text":
-                return html(value)
+                return plain(value)
             return as_json(value)
 
 # ---- Serving ----
@@ -227,22 +236,81 @@ fn serve(app) <port: number = 8000, host: text = "localhost", mode: develop | pr
     if shown_host == "":
         shown_host = "localhost"
     cli.show("[bold]harbor[/] is serving at [cyan]http://{shown_host}:{net.port(server)}[/]  (Ctrl+C stops it)")
+    let production = settings.mode == "production"
+    let log = settings.log == "requests"
+    var waiting = []
+    var last_tidy = time.now()
     while true:
-        let connection = net.accept(server, 0)
-        answer(app, connection, settings.mode == "production", settings.log == "requests")
-        net.close(connection)
+        # Wait until a new visitor connects, or one already connected has
+        # sent more of their request.
+        var watch = [server]
+        for w in waiting:
+            watch.add(w.connection)
+        let ready = net.ready(watch, 1)
+        var still = []
+        for w in waiting:
+            if ready.contains(w.connection):
+                if not read_more(app, w, production, log):
+                    still.add(w)
+            else if time.now() - w.since > READ_SECONDS:
+                send(w.connection, plain("You took too long to send your request.", 408), "")
+                net.close(w.connection)
+            else:
+                still.add(w)
+        if ready.contains(server):
+            let connection = net.accept(server, 0.01)
+            if connection != nothing:
+                still.add(Waiting(connection, since: time.now()))
+        waiting = still
+        if time.now() - last_tidy > 600:
+            forget_old_sessions(app)
+            last_tidy = time.now()
 
-# Answer one connection. Kept apart from serve so tests can use it.
+# How long a visitor has to send a whole request.
+let READ_SECONDS = 10
+
+# A visitor whose request is still arriving.
+type Waiting:
+    connection: number
+    # What has arrived so far, and its size in bytes.
+    got: text = ""
+    bytes: number = 0
+    since: number = 0
+
+# Read what has arrived from a waiting visitor. Answers and hangs up once
+# their request is all here, and gives back true when they're done.
+fn read_more(app, w, production, log):
+    let more = net.receive(w.connection, 1)
+    if more == nothing:
+        return false
+    if more == "":
+        net.close(w.connection)
+        return true
+    w.got += more
+    w.bytes += http.byte_size(more)
+    let read = http.parse_request(w.got, w.bytes)
+    if read == nothing:
+        return false
+    reply_to(app, w.connection, read, w.since, production, log)
+    net.close(w.connection)
+    return true
+
+# Read one request from a connection and answer it, waiting for it alone.
+# Tests use this; serve reads many at once instead.
 fn answer(app, connection, production, log):
     let started = time.now()
-    let read = http.read_request(connection)
-    if read == nothing:
-        return
+    let read = http.read_request(connection, READ_SECONDS)
+    if read != nothing:
+        reply_to(app, connection, read, started, production, log)
+
+# Answer a request that has been read.
+fn reply_to(app, connection, read, started, production, log):
     match read:
-        err(why) =>
-            send(connection, plain("Bad request: {why}", 400), "")
-            return
+        err(why) => send(connection, plain("Bad request: {why}", 400), "")
         ok(asked) =>
+            if asked.headers.contains("transfer-encoding"):
+                send(connection, plain("harbor can't read a body sent in chunks yet: send it with a Content-Length.", 501), "")
+                return
             var request = request_from(app, asked, net.peer(connection))
             var reply = respond(app, request, production)
             add_session_cookie(app, request, reply)
@@ -335,7 +403,7 @@ fn served_file(app, path):
         let prefix = pair[0]
         if path == prefix or path.starts_with(prefix + "/") or prefix == "/":
             var rest = path.slice(prefix.length, path.length)
-            if rest.contains(".."):
+            if rest.split("/").contains(".."):
                 return not_found()
             var full = pair[1] + "/" + rest
             if files.is_folder(full):
@@ -344,27 +412,41 @@ fn served_file(app, path):
                 return file(full)
     return nothing
 
+# Add a header to a reply, keeping any it has already with that name (a
+# reply can set several cookies, each on its own Set-Cookie line).
 fn add_header(reply, name, value):
+    var values = []
     if reply.headers.contains(name):
-        var values = reply.headers[name]
-        match values:
-            [...all] => all.add(value)
-            _ => reply.headers[name] = [values, value]
-    else:
-        reply.headers[name] = [value]
+        let old = reply.headers[name]
+        if kind(old) == "list":
+            for one in old:
+                values.add(one)
+        else:
+            values.add(old)
+    values.add(value)
+    reply.headers[name] = values
 
-# Send a reply. A HEAD request gets the headers without the body.
+# Send a reply. A HEAD request gets the headers without the body. If the
+# reply's headers can't be sent (one has a new line in it, which could
+# let a visitor add headers of their own), a 500 goes instead.
 fn send(connection, reply, method):
+    var size = http.byte_size(reply.body)
     if reply.file != "":
-        net.send(connection, http.response_head(http.Response(reply.status, reply.headers), files.size(reply.file)))
-        if method != "HEAD":
-            net.send_file(connection, reply.file)
-        return
-    let head = http.response_head(http.Response(reply.status, reply.headers), http.byte_size(reply.body))
-    if method == "HEAD":
-        net.send(connection, head)
-    else:
-        net.send(connection, head + reply.body)
+        size = files.size(reply.file)
+    let head = attempt(fn() = http.response_head(http.Response(reply.status, reply.headers), size))
+    match head:
+        err(why) =>
+            cli.show("[red]  refused to send a reply:[/] {why}")
+            let safe = plain("Something went wrong on our side.", 500)
+            net.send(connection, http.response_head(http.Response(500, safe.headers), http.byte_size(safe.body)) + safe.body)
+        ok(start) =>
+            if method == "HEAD":
+                net.send(connection, start)
+            else if reply.file != "":
+                net.send(connection, start)
+                net.send_file(connection, reply.file)
+            else:
+                net.send(connection, start + reply.body)
 
 fn log_line(request, reply, seconds):
     var color = "green"
@@ -385,8 +467,19 @@ fn log_line(request, reply, seconds):
 fn session_for(app, request):
     let id = request.cookies.get("harbor_session", "")
     if id != "" and app.sessions.contains(id):
+        app.session_used[id] = time.now()
         return app.sessions[id]
     return {}
+
+# Sessions nobody has used for a day are forgotten, so they don't pile up.
+let SESSION_SECONDS = 86400
+
+fn forget_old_sessions(app):
+    let now = time.now()
+    for id in app.session_used.keys():
+        if now - app.session_used[id] > SESSION_SECONDS:
+            app.sessions.remove(id)
+            app.session_used.remove(id)
 
 # A session that has something in it, and no id yet, gets one.
 fn add_session_cookie(app, request, reply):
@@ -397,6 +490,7 @@ fn add_session_cookie(app, request, reply):
         return
     let new_id = random.token(24)
     app.sessions[new_id] = request.session
+    app.session_used[new_id] = time.now()
     request.new_cookies.add("harbor_session={new_id}; Path=/; HttpOnly; SameSite=Lax")
 
 # Forget everything in this visitor's session, like when they log out.
@@ -412,7 +506,8 @@ test "paths match routes":
     expect match_path(split_path("/a"), split_path("/a/b")) == nothing
 
 test "values become replies":
-    expect reply_for("<h1>Hi</h1>").headers["Content-Type"] == "text/html; charset=utf-8"
+    expect reply_for("<h1>Hi</h1>").headers["Content-Type"] == "text/plain; charset=utf-8"
+    expect html("<h1>Hi</h1>").headers["Content-Type"] == "text/html; charset=utf-8"
     expect reply_for({"a": 1}).body == "\{\"a\":1\}"
     expect reply_for(nothing).status == 204
     expect reply_for(err("no name")).status == 400
@@ -439,7 +534,13 @@ fn try_request(app, raw):
     net.close(server)
     return http.read_response(got)
 
-fn hello(request) = "<p>Hi {request.params["name"]}</p>"
+fn hello(request) = html("<p>Hi {escape(request.params["name"])}</p>")
+fn go(request) = redirect(request.query["to"])
+fn two_cookies(request):
+    set_cookie(request, "a", "1")
+    set_cookie(request, "b", "2")
+    request.session["user"] = "mia"
+    return "ok"
 fn broken(request) = stop("oh no")
 fn remember(request):
     request.session["seen"] = true
@@ -450,6 +551,9 @@ test "an app answers over a real connection":
     get(app, "/hi/:name", hello)
     get(app, "/broken", broken)
     post(app, "/remember", remember)
+    get(app, "/go", go)
+    get(app, "/cookies", two_cookies)
+    folder(app, "/files", ".")
     match try_request(app, "GET /hi/Mia HTTP/1.1\r\nHost: x\r\n\r\n"):
         ok(r) =>
             expect r.status == 200
@@ -463,6 +567,19 @@ test "an app answers over a real connection":
             expect r.status == 204
             expect r.headers["set-cookie"].starts_with("harbor_session=")
         err(why) => expect why == ""
+    # Every cookie is sent, the session's too.
+    match try_request(app, "GET /cookies HTTP/1.1\r\n\r\n"):
+        ok(r) => expect r.headers["set-cookie"].split(", ").length == 3
+        err(why) => expect why == ""
+    # A new line can't sneak into a header from the address.
+    match try_request(app, "GET /go?to=/x%0d%0aSet-Cookie:%20evil=1 HTTP/1.1\r\n\r\n"):
+        ok(r) =>
+            expect r.status == 500
+            expect not r.headers.contains("set-cookie")
+        err(why) => expect why == ""
+    expect status_of(try_request(app, "GET /hi/%3Cb%3E HTTP/1.1\r\n\r\n")) == 200
+    expect status_of(try_request(app, "POST /remember HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n")) == 501
+    expect status_of(try_request(app, "GET /files/../x HTTP/1.1\r\n\r\n")) == 404
 
 fn status_of(result):
     match result:

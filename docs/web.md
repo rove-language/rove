@@ -26,7 +26,7 @@ rove add harbor
 ```
 use harbor
 
-fn home(request) = "<h1>Hello from Rove!</h1>"
+fn home(request) = harbor.html("<h1>Hello from Rove!</h1>")
 
 var app = harbor.app()
 harbor.get(app, "/", home)
@@ -37,9 +37,12 @@ harbor.serve(app)
 line like `200 GET / 0.3ms`. Settings change the rest:
 `harbor.serve(app) <port: 3000, log: quiet>`.
 
+The app is made with `var`, because adding routes changes it.
+
 A route is a method (`get`, `post`, `put`, `patch`, `delete`), a path and
 a function. The function gets the request and gives back the answer.
-Text is a page; a dictionary, list or record is JSON:
+`harbor.html(...)` is a page, plain text is shown as it is, and a
+dictionary, list or record is JSON:
 
 ```
 fn greet(request) = {"hello": request.query.get("name", "you")}
@@ -77,7 +80,9 @@ fn notes_page(request) = harbor.page("pages/notes.html", {"title": "Notes", "not
 ```
 
 Values are made safe for HTML on the way in: a note saying
-`<script>` shows as that text and doesn't run. `{raw x}` skips that, for
+`<script>` shows as that text and doesn't run. That's also why plain
+text from a route is never sent as HTML: if it holds something a visitor
+typed, it can't become a script on your page. `{raw x}` skips that, for
 HTML you made yourself. [template.rv](../packages/harbor/template.rv)
 lists every tag (`if`, `else`, `for`, `include`, comments).
 
@@ -194,11 +199,12 @@ match http.get_json("https://api.example.com/weather?city=Pune"):
 
 ## What's next
 
-harbor answers one request at a time. That's simple and plenty for
-learning, tools and small sites, but a visitor with a very slow
-connection makes the others wait (for up to 10 seconds). Answering many
-at once will come when Rove has `spawn`. Uploading files from forms,
-and Windows support for `net`, aren't there yet either.
+harbor reads many requests at once (with `net.ready`), so a slow visitor
+doesn't hold up the others, but it runs routes one at a time. A route
+that takes a long time, like one fetching from a slow server, makes the
+others wait. Running routes side by side will come when Rove has
+`spawn`. Uploading files from forms, bodies sent in chunks, and Windows
+support for `net` aren't there yet either.
 
 The whole example app is in
 [packages/harbor/examples/notes](../packages/harbor/examples/notes/notes.rv).

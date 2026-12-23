@@ -23,7 +23,8 @@
 # shows everyone's data. (That trick is called SQL injection.)
 #
 # Rove's whole numbers are SQL INTEGERs, decimals are REALs, text is TEXT,
-# true and false are 1 and 0, and nothing is NULL.
+# true and false are 1 and 0, and nothing is NULL. Text ends at a
+# \u{0} character, if it has one, because C ends text there.
 #
 # cellar needs SQLite's library, which comes with macOS. On Linux,
 # install it with:  sudo apt install libsqlite3-dev  (or your system's
@@ -96,7 +97,7 @@ fn query(db, sql, values = []):
     var names = []
     var n = 0
     while n < sqlite3_column_count(statement):
-        names.add(sqlite3_column_name(statement, n))
+        names.add(unique(sqlite3_column_name(statement, n), names))
         n += 1
     while true:
         let result = sqlite3_step(statement)
@@ -113,6 +114,18 @@ fn query(db, sql, values = []):
         rows.add(row)
     sqlite3_finalize(statement)
     return rows
+
+# A column name for a row's dictionary. Two columns with the same name
+# (like the ids of two joined tables) would share a key, so the second
+# becomes id_2, the third id_3. "SELECT a.id AS a_id, ..." names them
+# yourself.
+fn unique(name, taken):
+    if not taken.contains(name):
+        return name
+    var n = 2
+    while taken.contains("{name}_{n}"):
+        n += 1
+    return "{name}_{n}"
 
 # The first row a SELECT finds, or nothing if it finds none.
 fn first(db, sql, values = []):
@@ -161,14 +174,17 @@ fn delete(db, table, where, values = []):
 # Do several changes as one: either all of them happen, or, if anything
 # stops on the way, none do. Gives back what the function gave back.
 #   cellar.together(db, fn() = move_money(db, from, to, 10))
+# together can be used inside together: if the inner one stops, only its
+# own changes are undone. (SQLite calls each one a savepoint.)
 fn together(db, changes):
-    run(db, "BEGIN")
+    run(db, "SAVEPOINT cellar")
     match attempt(changes):
         ok(result) =>
-            run(db, "COMMIT")
+            run(db, "RELEASE cellar")
             return result
         err(why) =>
-            run(db, "ROLLBACK")
+            run(db, "ROLLBACK TO cellar")
+            run(db, "RELEASE cellar")
             stop(why)
 
 fn plain_name(name):
@@ -251,6 +267,27 @@ test "together is all or nothing":
     expect value(db, "SELECT count(*) FROM t") == 0
     together(db, fn() = insert(db, "t", {"n": 2}))
     expect value(db, "SELECT count(*) FROM t") == 1
+
+fn inner_fails(db):
+    insert(db, "t", {"name": "inner"})
+    stop("inner went wrong")
+
+fn outer(db):
+    insert(db, "t", {"name": "outer"})
+    let failed = attempt(fn() = together(db, fn() = inner_fails(db)))
+    if failed != err("inner went wrong"):
+        stop("the inner together should have failed, but gave {failed}")
+    return together(db, fn() = insert(db, "t", {"name": "inner ok"}))
+
+test "nested together undoes only the inner part":
+    let db = open(":memory:")
+    run(db, "CREATE TABLE t (name TEXT)")
+    expect together(db, fn() = outer(db)) == 2
+    expect query(db, "SELECT name FROM t") == [{"name": "outer"}, {"name": "inner ok"}]
+
+test "repeated column names are kept apart":
+    let db = open(":memory:")
+    expect first(db, "SELECT 1 AS id, 2 AS id, 3 AS id") == {"id": 1, "id_2": 2, "id_3": 3}
 
 test "mistakes are explained":
     let db = open(":memory:")

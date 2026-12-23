@@ -638,6 +638,13 @@ pub static NET: &[Builtin] = &[
         Returns::Bool,
         "send everything in a file, straight from the disk (pictures too); false if the other side has hung up",
     ),
+    tool(
+        "ready",
+        &["handles", "seconds"],
+        Returns::List,
+        "wait until any of a list of servers and connections has something to read, and give back those that do; \
+         [] if the seconds pass first (0 waits as long as it takes)",
+    ),
     tool("close", &["handle"], Returns::Nothing, "hang up a connection, or stop a server"),
     tool("port", &["server"], Returns::Number, "the port a server is listening on"),
     tool("peer", &["connection"], Returns::Unknown, "the address of who is on the other end, like \"127.0.0.1\""),

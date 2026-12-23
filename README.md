@@ -72,7 +72,8 @@ print("{math.sqrt(2) <digits: 3>}, turn {turn <digits: 1>}")
   - `system`: `run` another program, `run_all` for several at once, `args`,
     `env`, `exit`, `is_terminal`
   - `net`: connections over the network (TCP): `listen`, `accept`,
-    `connect`, `send`, `send_file`, `receive`, `close`, `port`, `peer`
+    `connect`, `send`, `send_file`, `receive`, `ready` (wait for any of
+    several), `close`, `port`, `peer`
 - **The standard library written in Rove**, built into the `rove` command
   so there's nothing to install, and [readable](library/std/) like any other
   Rove code:
@@ -98,7 +99,7 @@ print("{math.sqrt(2) <digits: 3>}, turn {turn <digits: 1>}")
   - `http`: the language of the web. `get`, `post`, `get_json` and
     `post_json` fetch from other servers (`https://` through the curl
     program); `read_request`, `write_response` and `response_head` for
-    servers; `encode`, `decode`, `parse_query`, `make_query`, `parse_url`
+    servers (and `parse_request`, for reading many at once); `encode`, `decode`, `parse_query`, `make_query`, `parse_url`
     and `status_text`
 
   `rove settings files` (or any library's name) lists what it has.

@@ -4794,7 +4794,7 @@ static int rv_net_wait_ms(RV seconds, const char *fn, RvWhere w) {
 }
 
 /* Wait until there's something to read. False if the time ran out. */
-static bool rv_net_ready(int fd, int ms) {
+static bool rv_net_wait_for(int fd, int ms) {
     struct pollfd p = {fd, POLLIN, 0};
     fflush(stdout); /* show what was printed before waiting */
     int got;
@@ -4856,7 +4856,7 @@ static RV rv_net_accept(RV server, RV seconds, RvWhere w) {
     int fd = rv_net_handle(server, "accept", w);
     int ms = rv_net_wait_ms(seconds, "accept", w);
     for (;;) {
-        if (!rv_net_ready(fd, ms)) return rv_nothing();
+        if (!rv_net_wait_for(fd, ms)) return rv_nothing();
         int conn = accept(fd, NULL, NULL);
         if (conn >= 0) {
             fcntl(conn, F_SETFD, FD_CLOEXEC);
@@ -4994,7 +4994,7 @@ static RV rv_net_send_file(RV conn, RV path, RvWhere w) {
 static RV rv_net_receive(RV conn, RV seconds, RvWhere w) {
     int fd = rv_net_handle(conn, "receive", w);
     int ms = rv_net_wait_ms(seconds, "receive", w);
-    if (!rv_net_ready(fd, ms)) return rv_nothing();
+    if (!rv_net_wait_for(fd, ms)) return rv_nothing();
     char chunk[1 << 16];
     ssize_t got;
     while ((got = recv(fd, chunk, sizeof chunk, 0)) < 0 && errno == EINTR) {}
@@ -5004,6 +5004,39 @@ static RV rv_net_receive(RV conn, RV seconds, RvWhere w) {
         return rv_text(""); /* reset by the other side: the same as hanging up */
     }
     return rv_text_n(chunk, (int64_t)got);
+}
+
+/* Wait until any of several servers or connections has something to
+ * read (a connection to accept, or text to receive), and give back the
+ * ones that do, in the order given. [] if the seconds pass first (0 waits
+ * as long as it takes). This is how one program serves many visitors at
+ * once without waiting on the slowest. */
+static RV rv_net_ready(RV handles, RV seconds, RvWhere w) {
+    if (handles.kind != RV_LIST)
+        rv_stop(w, NULL, "net.ready needs a list of servers and connections, but got %s.", rv_brief(handles));
+    int ms = rv_net_wait_ms(seconds, "ready", w);
+    int64_t n = handles.as.l->len;
+    if (n > 100000) rv_stop(w, NULL, "net.ready can watch at most 100000 at once, but was given %" PRId64 ".", n);
+    struct pollfd *watch = calloc((size_t)(n ? n : 1), sizeof *watch);
+    if (!watch) rv_out_of_memory();
+    for (int64_t i = 0; i < n; i++) {
+        watch[i].fd = rv_net_handle(handles.as.l->items[i], "ready", w);
+        watch[i].events = POLLIN;
+    }
+    fflush(stdout); /* show what was printed before waiting */
+    int got;
+    while ((got = poll(watch, (nfds_t)n, ms)) < 0 && errno == EINTR) {}
+    RvList *out = rv_list_new(0);
+    for (int64_t i = 0; got > 0 && i < n; i++) {
+        if (watch[i].revents & POLLNVAL) {
+            free(watch);
+            rv_stop(w, NULL, "net.ready was given %d, which isn't an open server or connection.", watch[i].fd);
+        }
+        /* A hang-up or error counts as ready: receive then gives "". */
+        if (watch[i].revents & (POLLIN | POLLHUP | POLLERR)) rv_list_push(out, handles.as.l->items[i]);
+    }
+    free(watch);
+    return rv_list_value(out);
 }
 
 /* Hang up a connection, or stop a server. */
@@ -5051,6 +5084,7 @@ static RV rv_net_send_file(RV c, RV p, RvWhere w) { (void)c; (void)p; return rv_
 static RV rv_net_close(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_port(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_peer(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
+static RV rv_net_ready(RV h, RV t, RvWhere w) { (void)h; (void)t; return rv_net_missing(w); }
 
 #endif
 
@@ -5068,7 +5102,7 @@ RV_LIB2(system, run) RV_LIB2(system, run_all)
 RV_LIB1(json, parse) RV_LIB1(json, text) RV_LIB1(json, pretty)
 #define RV_LIB3(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], argv[1], argv[2], RV_NOWHERE); }
 RV_LIB2(net, listen) RV_LIB2(net, accept) RV_LIB3(net, connect) RV_LIB2(net, send) RV_LIB2(net, send_file) RV_LIB2(net, receive)
-RV_LIB1(net, close) RV_LIB1(net, port) RV_LIB1(net, peer)
+RV_LIB1(net, close) RV_LIB1(net, port) RV_LIB1(net, peer) RV_LIB2(net, ready)
 RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(random, shuffle) RV_LIB1(random, seed) RV_LIB1(random, token)
 
 /* -------------------------------------------------------------- startup */

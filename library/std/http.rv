@@ -36,6 +36,7 @@ use json
 use math
 use net
 use system
+use time
 
 # ---- Requests and responses ----
 
@@ -252,13 +253,18 @@ fn parse_head(head):
 
 # Read one request from a connection. Gives back ok(request), err(why) if
 # what arrived isn't a request this can read, or nothing if the other side
-# hung up before sending anything. seconds is how long to wait for each
-# piece; most bodies over limit bytes are turned away.
+# hung up before sending anything. seconds is how long the whole request
+# may take to arrive, so a client sending one byte at a time can't keep
+# the server waiting forever. Bodies over limit bytes are turned away.
 fn read_request(connection, seconds = 10, limit = 10000000):
+    let deadline = time.now() + seconds
     var got = ""
-    var head_end = nothing
-    while head_end == nothing:
-        let more = net.receive(connection, seconds)
+    var bytes = 0
+    while true:
+        let left = deadline - time.now()
+        if left <= 0:
+            return err("it took too long to send its request")
+        let more = net.receive(connection, left)
         if more == nothing:
             return err("it took too long to send its request")
         if more == "":
@@ -266,9 +272,25 @@ fn read_request(connection, seconds = 10, limit = 10000000):
                 return nothing
             return err("it hung up in the middle of its request")
         got += more
-        head_end = got.find("\r\n\r\n")
-        if head_end == nothing and got.length > 65536:
+        bytes += byte_size(more)
+        let read = parse_request(got, bytes, limit)
+        if read != nothing:
+            return read
+
+# Read a request from the text that has arrived so far. bytes is that
+# text's size in bytes (kept by the caller, so it isn't counted again for
+# each new piece). Gives back nothing if more is still to come, ok(request)
+# once it's all here, or err(why) if it isn't a request this can read.
+#
+# A body sent in pieces (Transfer-Encoding: chunked) isn't read: the
+# request comes back with an empty body and that header, and a server
+# should answer 501 Not Implemented. Browsers don't send bodies that way.
+fn parse_request(got, bytes, limit = 10000000):
+    let head_end = got.find("\r\n\r\n")
+    if head_end == nothing:
+        if got.length > 65536:
             return err("its headers were too long")
+        return nothing
 
     let start = parse_head(got.slice(0, head_end))
     let words = start[0].split(" ")
@@ -277,20 +299,17 @@ fn read_request(connection, seconds = 10, limit = 10000000):
     let headers = start[1]
 
     # The body: as many bytes as Content-Length says.
-    var body = got.slice(head_end + 4, got.length)
-    let length_text = headers.get("content-length", "0")
-    if not length_text.matches("[0-9]+"):
-        return err("its Content-Length wasn't a number: {length_text}")
-    let wanted = number(length_text)
-    if wanted > limit:
-        return err("its body was too big ({wanted} bytes; the most is {limit})")
-    var size = byte_size(body)
-    while size < wanted:
-        let more = net.receive(connection, seconds)
-        if more == nothing or more == "":
-            return err("it stopped sending before the end of its body")
-        body += more
-        size += byte_size(more)
+    var body = ""
+    if not headers.contains("transfer-encoding"):
+        let length_text = headers.get("content-length", "0")
+        if not length_text.matches("[0-9]+"):
+            return err("its Content-Length wasn't a number: {length_text}")
+        let wanted = number(length_text)
+        if wanted > limit:
+            return err("its body was too big ({wanted} bytes; the most is {limit})")
+        if bytes - byte_size(got.slice(0, head_end + 4)) < wanted:
+            return nothing
+        body = got.slice(head_end + 4, got.length)
 
     let target = words[1]
     var path = target
@@ -313,18 +332,26 @@ fn response_head(response, body_size):
             continue
         if lower == "content-type":
             has_type = true
-        let value = response.headers[name]
         # A list of values (like several Set-Cookie lines) goes on several lines.
-        match value:
-            [...values] =>
-                for one in values:
-                    lines.add("{name}: {one}")
-            _ => lines.add("{name}: {value}")
+        var values = response.headers[name]
+        if kind(values) != "list":
+            values = [values]
+        for value in values:
+            lines.add(header_line(name, value))
     if not has_type and body_size > 0:
         lines.add("Content-Type: text/plain; charset=utf-8")
     lines.add("Content-Length: {body_size}")
     lines.add("Connection: close")
     return join(lines) <with: "\r\n"> + "\r\n\r\n"
+
+# One "Name: value" line. A new line inside a header would end it and
+# start another, so text from a visitor (like an address to redirect to)
+# could add headers of its own, like a cookie. That's refused.
+fn header_line(name, value):
+    let line = "{name}: {value}"
+    if line.contains("\r") or line.contains("\n"):
+        stop("a header can't have a new line in it, but {name} does: {line.replace("\r", "\\r").replace("\n", "\\n")}")
+    return line
 
 # Send a response. Gives back false if the other side hung up first.
 fn write_response(connection, response):
@@ -459,6 +486,27 @@ test "splitting addresses":
     expect parse_url("http://localhost:8000/a?b=1") == ok({"scheme": "http", "host": "localhost", "port": 8000, "target": "/a?b=1"})
     expect parse_url("https://example.com") == ok({"scheme": "https", "host": "example.com", "port": 443, "target": "/"})
     expect parse_url("example.com?x=1") == ok({"scheme": "http", "host": "example.com", "port": 80, "target": "/?x=1"})
+
+test "reading requests as they arrive":
+    let whole = "POST /a?x=1 HTTP/1.1\r\nContent-Length: 5\r\n\r\nhé!!"
+    expect parse_request("POST /a HTTP/1.1\r\nContent-Le", 26) == nothing
+    let part = "POST /a HTTP/1.1\r\nContent-Length: 5\r\n\r\nhé"
+    expect parse_request(part, byte_size(part)) == nothing
+    match parse_request(whole, byte_size(whole)):
+        ok(r) =>
+            expect r.body == "hé!!"
+            expect r.query == {"x": "1"}
+        _ => expect "a request" == ""
+    expect parse_request("hello\r\n\r\n", 9) == err("its first line wasn't an HTTP request: hello")
+
+test "headers can't hold new lines":
+    expect is_err(attempt(fn() = response_head(Response(303, {"Location": "/x\r\nSet-Cookie: evil=1"}), 0)))
+    expect response_head(Response(200, {"Set-Cookie": ["a=1", "b=2"]}), 0).contains("Set-Cookie: a=1\r\nSet-Cookie: b=2\r\n")
+
+fn is_err(result):
+    match result:
+        err(_) => return true
+        _ => return false
 
 test "reading responses":
     let got = read_response("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nnope")
