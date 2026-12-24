@@ -1,0 +1,28 @@
+# Changelog
+
+Every release of Rove is listed here, newest first. Versions follow
+[semantic versioning](https://semver.org): until 1.0, a `0.x` release may
+change the language.
+
+## [Unreleased]
+
+## [0.1.0], first public release
+
+### Added
+- The `rove` compiler: Rove to C to a native program, on Linux and macOS.
+- Settings tags on calls and in text slots, `using` blocks and lines, and
+  functions' own settings.
+- `let`/`var`, numbers that never silently overflow, text with `{slots}`,
+  lists, dictionaries, `type` records, `match`, closures.
+- Errors as values: `ok`, `err`, `?`, `attempt`.
+- `test` blocks, `.out` output tests and `rove test`.
+- `use c` and `c fn` for calling C.
+- Libraries: math, files, time, random, json, system, net, process, cli,
+  compare, http.
+- Official packages: harbor, cellar, robot, robot_sim.
+- Commands: `run`, `build` (`--static`, `--target`), `check`, `test`, `time`,
+  `settings`, `c`, `add`.
+- The Rove Book and the Rove docs.
+
+### Thanks
+Everyone who tried Rove early and reported what confused them.
