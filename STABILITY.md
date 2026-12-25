@@ -82,6 +82,7 @@ want them different. Use them, but expect to update code that uses them.
 | `time.date`'s `"zone"` field | named by its distance from UTC (`"UTC+05:30"`) so it is the same everywhere; short names like `"IST"` may come back as a separate field |
 | WebSockets (`net.websocket`, `net.send_message`, `net.receive_message`) | the server's side only, and text messages only; a client side and binary messages may come; `net.close` on a WebSocket sends a close (code 1000) first, and the names may still be adjusted |
 | HTTPS for `harbor` apps (`harbor.serve(app) <proxy: https>`) | harbor speaks plain HTTP and a proxy in front of it does the HTTPS; HTTPS inside Rove itself may come later, and the setting may then gain more choices |
+| Pages a server sends (`page.document`, `page.to_html`, and `page.form` with an address) | `harbor.html(page.document(piece))` keeps the two packages apart; a shorter `harbor.view(piece)` may come later, and buttons that call the server by themselves may too |
 | Limits | how deep functions can call themselves (100,000 on a computer, 8,000 in a browser, 200 on a board), and how much memory a program may use |
 | Packages (`harbor`, `cellar`, `page`, `robot`, ...) | each has its own version and its own changelog |
 
