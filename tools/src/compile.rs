@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
+use rove_translator::Tests;
+
 /// How hard the C compiler works. `run` wants a quick start, `build` a
 /// fast program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +71,16 @@ pub fn load(path: &Path) -> Result<Source, Failure> {
 /// Read, check, resolve settings and translate: the C for a Rove program
 /// and every library it uses.
 pub fn to_c(source: &Source) -> Result<String, Failure> {
+    to_c_with(source, Tests::Keep)
+}
+
+/// The C for a web page's WebAssembly. A page never runs `test` blocks, so
+/// they are left out.
+pub fn to_c_for_page(source: &Source) -> Result<String, Failure> {
+    to_c_with(source, Tests::LeaveOut)
+}
+
+fn to_c_with(source: &Source, tests: Tests) -> Result<String, Failure> {
     let main =
         Source { path: source.path.clone(), filename: source.filename.clone(), text: source.text.clone() };
     let loaded = crate::load::load_all(main)?;
@@ -91,18 +103,23 @@ pub fn to_c(source: &Source) -> Result<String, Failure> {
         let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
         folders.push_str(&format!("/* rove-include: {} */\n", folder.display()));
     }
-    Ok(folders + &rove_translator::translate_all(&units))
+    Ok(folders + &rove_translator::translate_all_with(&units, tests))
 }
 
 /// Read, check, resolve settings and translate to JavaScript: the program
 /// and every library it uses, as one file that runs under node or in a page.
 pub fn to_js(source: &Source) -> Result<String, Failure> {
-    Ok(to_js_mapped(source, "")?.0)
+    Ok(to_js_with(source, "", Tests::Keep)?.0)
 }
 
-/// The same, with its source map (see the translator's js.rs): the map
-/// names the JavaScript file as `file`.
-pub fn to_js_mapped(source: &Source, file: &str) -> Result<(String, String), Failure> {
+/// The JavaScript for a web page, and its source map (see the translator's
+/// js.rs), which names the JavaScript file as `file`. A page never runs
+/// `test` blocks, so they are left out.
+pub fn to_js_for_page(source: &Source, file: &str) -> Result<(String, String), Failure> {
+    to_js_with(source, file, Tests::LeaveOut)
+}
+
+fn to_js_with(source: &Source, file: &str, tests: Tests) -> Result<(String, String), Failure> {
     let main =
         Source { path: source.path.clone(), filename: source.filename.clone(), text: source.text.clone() };
     let loaded = crate::load::load_all(main)?;
@@ -118,7 +135,7 @@ pub fn to_js_mapped(source: &Source, file: &str) -> Result<(String, String), Fai
             uses: l.uses.clone(),
         })
         .collect();
-    rove_translator::translate_all_js_mapped(&units, file).map_err(|p| {
+    rove_translator::translate_all_js_mapped(&units, file, tests).map_err(|p| {
         let file = &loaded[p.file].source;
         let error = rove_reader::RoveError::new(p.message, p.span).with_fix(p.fix);
         Failure::Rove(error.report(&file.filename, &file.text))

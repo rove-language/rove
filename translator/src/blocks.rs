@@ -246,6 +246,7 @@ impl<'a> Gen<'a> {
             StmtKind::For { name, items, body } => self.for_loop(name, items, body, out),
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, stmt.span, out),
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
+            StmtKind::Test { .. } if self.tests == Tests::LeaveOut => {}
             StmtKind::Test { name, body } => {
                 // Only under `rove test`; a failed expect jumps back here.
                 out.open(format!("if (rv_testing && rv_test_begin({})) {{", c::string(name)));

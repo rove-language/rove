@@ -58,6 +58,16 @@ pub struct Unit<'a> {
     pub uses: HashMap<String, usize>,
 }
 
+/// What to do with the program's `test` blocks, and its libraries'.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tests {
+    /// Write them, for `rove test` to run.
+    Keep,
+    /// Leave them out, with every function only they call. For a page,
+    /// where nothing can ever run them.
+    LeaveOut,
+}
+
 /// Translate a single-file program into C. `filename` and `source` are
 /// used in the reports the program prints if it stops with an error.
 pub fn translate(
@@ -82,6 +92,11 @@ pub fn translate(
 /// the order their top-level code runs: every library before the files
 /// that use it, and the program itself last.
 pub fn translate_all(units: &[Unit]) -> String {
+    translate_all_with(units, Tests::Keep)
+}
+
+/// The same, with a choice about `test` blocks.
+pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
     // Each file's C names start with its own tag, so they never clash.
     // Two libraries in different folders can share a name, so a number is
     // added when a tag is taken.
@@ -122,6 +137,7 @@ pub fn translate_all(units: &[Unit]) -> String {
             tag: tags[file_id].clone(),
             tags: tags.clone(),
             file_id,
+            tests,
             filename: unit.filename.clone(),
             uses: unit.uses.clone(),
             builtin_uses,
@@ -215,6 +231,7 @@ struct Gen<'a> {
     /// Every file's tag, by its place in the list.
     tags: Vec<String>,
     file_id: usize,
+    tests: Tests,
     /// The file's name, as reports show it.
     filename: String,
     uses: HashMap<String, usize>,

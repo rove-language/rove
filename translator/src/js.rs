@@ -25,7 +25,7 @@ use rove_settings::{Chosen, Value};
 
 use crate::c::{ident, Code};
 use crate::captures::{self, settings_decl, Captures, DeclId};
-use crate::Unit;
+use crate::{Tests, Unit};
 
 /// Something in the program that can't be built as JavaScript.
 #[derive(Debug, Clone)]
@@ -40,14 +40,14 @@ pub struct Problem {
 /// Translate a program and its libraries into one JavaScript file. Under
 /// node it runs straight away; in a page, rove-web.js starts it.
 pub fn translate_all_js(units: &[Unit]) -> Result<String, Problem> {
-    Ok(translate_all_js_mapped(units, "")?.0)
+    Ok(translate_all_js_mapped(units, "", Tests::Keep)?.0)
 }
 
 /// The same, with a source map (version 3) that leads each line of the
 /// program back to the .rv line it came from, so a browser's developer
 /// tools show Rove lines in an error's stack and can stop on them.
 /// `file` is the JavaScript file's name, written into the map.
-pub fn translate_all_js_mapped(units: &[Unit], file: &str) -> Result<(String, String), Problem> {
+pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests) -> Result<(String, String), Problem> {
     let mut tags: Vec<String> = Vec::new();
     for u in units {
         let tag = if u.module.is_empty() {
@@ -82,6 +82,7 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str) -> Result<(String, St
             tag: tags[file_id].clone(),
             tags: tags.clone(),
             file_id,
+            tests,
             builtin_uses,
             wheres: Vec::new(),
             where_index: HashMap::new(),
@@ -166,6 +167,7 @@ struct Gen<'a> {
     tag: String,
     tags: Vec<String>,
     file_id: usize,
+    tests: Tests,
     builtin_uses: Vec<String>,
     /// Places in the file reports can point at: (line, col, len).
     wheres: Vec<(usize, usize, usize)>,
@@ -488,6 +490,7 @@ impl<'a> Gen<'a> {
             StmtKind::For { name, items, body } => self.for_loop(name, items, body, out),
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, stmt.span, out),
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
+            StmtKind::Test { .. } if self.tests == Tests::LeaveOut => {}
             StmtKind::Test { name, body } => {
                 out.open(format!("if (rv_testing && rv_test_begin({})) {{", js_string(name)));
                 out.open("try {");

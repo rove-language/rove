@@ -209,7 +209,7 @@ fn build_into(file: &Path, folder: &Path, live: bool, wasm: bool) -> Result<Stri
     // Build beside, then move into place, so a page never loads half a file.
     let partial = folder.join(format!(".{stem}.partial"));
     if wasm {
-        let c_code = compile::to_c(&source)?;
+        let c_code = compile::to_c_for_page(&source)?;
         make_folder(folder)?;
         // A source map left from a JavaScript build would be for an old file.
         let _ = fs::remove_file(folder.join(format!("{stem}.js.map")));
@@ -217,7 +217,7 @@ fn build_into(file: &Path, folder: &Path, live: bool, wasm: bool) -> Result<Stri
     } else {
         // The source map leads a browser's developer tools from a line of
         // the JavaScript back to the .rv line it came from.
-        let (js, map) = compile::to_js_mapped(&source, &program)?;
+        let (js, map) = compile::to_js_for_page(&source, &program)?;
         make_folder(folder)?;
         fs::write(&partial, format!("{js}//# sourceMappingURL={program}.map\n"))
             .and_then(|_| fs::write(folder.join(format!("{program}.map")), map))

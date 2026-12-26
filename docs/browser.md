@@ -172,7 +172,10 @@ is about 42 KB of JavaScript instead of 153 KB. The same goes for the
 program's libraries and packages: a top-level function stays only if
 code that stays names it, and the copy of a library's source kept for
 error reports keeps only the lines a report can point at (the others
-are left empty, so line numbers don't change). `rove run --js app.rv`
+are left empty, so line numbers don't change). `test` blocks are left
+out of a build for a page, which can never run them, so a function only
+tests call goes too (`Tests::LeaveOut`; a WebAssembly build does the
+same). `rove js`, and so `rove test --js`, keeps them. `rove run --js app.rv`
 runs that JavaScript with node, and `rove test --js` runs every test
 that way, which is how the two are kept the same.
 

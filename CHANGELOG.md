@@ -35,6 +35,12 @@ change the language.
   the program never reaches, and the lines of their source that no error
   report can show. The todo list went from 279 KB to 199 KB; the orrery
   site from 519 KB to 445 KB.
+- Builds for a page (`rove build --web`, with or without `--wasm`, and
+  `rove web`) leave out `test` blocks, the program's own and its
+  packages', with every function only they call. A page can't run them.
+  The todo list went from 208 KB to 139 KB of JavaScript, and from
+  583 KB to 509 KB of WebAssembly. `rove js` and `rove test --js` still
+  have them.
 - `time.date`'s `"zone"` now names the zone by its distance from UTC,
   like `"UTC+05:30"` or `"UTC-04:00"` (`"UTC"` when there is none),
   everywhere. It used to be a short name that depended on where the
