@@ -32,6 +32,12 @@ change the language.
   without waiting, and `http.more` gives the answer piece by piece as it's
   written. harbor uses them so that a server waiting for another server keeps
   serving everyone else.
+- **Files in browser apps.** page's `page.file_box` lets somebody choose
+  files, `page.on(piece, "drop", ...)` and `"paste"` hear about others, and
+  wire's `wire.form` sends them, to a harbor route's `request.files`.
+- What a harbor route refuses with, like `err("a note needs some words")`,
+  arrives in the browser as those words, without "400 Bad Request: " before
+  them.
 - **An `if` can give a value.** `let word = if late: "evening" else:
   "morning"` works anywhere a value goes: in a list, in `{ }` inside text,
   in a setting, after `return`. It always has an `else`, and `else if` adds

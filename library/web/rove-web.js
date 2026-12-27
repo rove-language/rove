@@ -817,6 +817,9 @@
       const info = { type: e.type };
       if (t && "value" in t) info.value = t.value;
       if (t && "checked" in t) info.checked = t.checked;
+      // Files picked, pasted or dropped: each with its own handle, to send.
+      const from = e.clipboardData || e.dataTransfer || (t && t.type === "file" ? t : null);
+      if (from && from.files) info.files = [...from.files].map((f) => ({ name: f.name, kind: f.type, size: f.size, file: f }));
       if ("key" in e) info.key = e.key;
       if ("clientX" in e) {
         info.x = e.clientX;
@@ -851,6 +854,8 @@
         const listening = name in heard;
         heard[name] = on[name];
         if (!listening) el.addEventListener(name, listener);
+        // A browser lets nothing be dropped where this isn't refused.
+        if (!listening && name === "drop") el.addEventListener("dragover", (e) => e.preventDefault());
       }
     }
 
@@ -859,12 +864,14 @@
       const el = this;
       const fn = el.__rove[e.type];
       if (!fn) return;
-      if (e.type === "submit") e.preventDefault();
+      // Without this, a browser opens a dropped file in place of the page.
+      if (e.type === "submit" || e.type === "drop") e.preventDefault();
       if (el.tagName === "A" && e.type === "click" && !(e.ctrlKey || e.metaKey)) {
         const href = el.getAttribute("href") || "";
         if (!href || href.startsWith("#")) e.preventDefault();
       }
       const refused = callHandler(fn, eventValues(e, el));
+      if (e.type === "change" && el.type === "file") el.value = ""; // so the same file can be chosen again
       if (e.type === "submit") {
         showRefused(el, refused);
         if (refused === undefined && el.reset) el.reset();
@@ -1174,7 +1181,7 @@
         send(method, url, data, headers, then) {
           const init = { method, headers: Object.assign({}, headers || {}) };
           if (data !== null && data !== undefined && method !== "GET" && method !== "HEAD") {
-            if (typeof data === "string") init.body = data;
+            if (typeof data === "string" || data instanceof FormData) init.body = data;
             else {
               init.body = JSON.stringify(data);
               if (!Object.keys(init.headers).some((h) => h.toLowerCase() === "content-type")) {
@@ -1195,6 +1202,8 @@
                 }
               }
               if (!r.ok) {
+                // What the server says to people, like harbor's err(why).
+                if (r.status < 500 && r.status !== 404 && type.startsWith("text/plain") && text.trim()) return { $err: text.slice(0, 300) };
                 const why = typeof body === "string" ? body.slice(0, 300) : JSON.stringify(body).slice(0, 300);
                 return { $err: `${r.status} ${r.statusText}${why ? ": " + why : ""}` };
               }
