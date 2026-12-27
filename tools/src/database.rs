@@ -72,6 +72,12 @@ impl Database {
             let message = format!("the database has no table called \"{name}\".");
             return Some(Trouble { message, name: name.to_string(), near });
         }
+        if let Some(name) = says.strip_prefix("no such function: ") {
+            // Another SQLite can have more of them.
+            let near = Some(closest(name, &FUNCTIONS.split(' ').map(str::to_string).collect())?);
+            let message = format!("SQLite has no function called \"{name}\".");
+            return Some(Trouble { message, name: name.to_string(), near });
+        }
         if says.ends_with("syntax error") || says == "incomplete input" {
             let name = says.split('"').nth(1).unwrap_or_default().to_string();
             return Some(Trouble { message: format!("SQLite can't read this SQL: {says}."), name, near: None });
@@ -79,6 +85,13 @@ impl Database {
         None
     }
 }
+
+/// SQLite's own functions that programs use most.
+const FUNCTIONS: &str = "abs avg changes char coalesce concat count date datetime dense_rank exp first_value floor format \
+group_concat hex highlight ifnull iif instr json json_array json_each json_extract json_group_array json_group_object \
+json_object julianday last_insert_rowid last_value length like lower ltrim match max min nullif printf quote random rank \
+replace round row_number rtrim sign snippet sqrt strftime string_agg substr substring sum time total trim typeof unicode \
+unixepoch upper";
 
 /// Something wrong with some SQL.
 pub struct Trouble {

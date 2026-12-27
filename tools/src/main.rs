@@ -24,6 +24,8 @@ mod new;
 mod files;
 mod pieces;
 mod project;
+mod reads;
+mod words;
 mod settings;
 mod examples;
 mod test;

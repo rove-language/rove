@@ -5,11 +5,14 @@
 //!   own tables, so a misspelt column is found before the line runs.
 //! - Words that go with a key, like the "done" in `{"state": "done"}`, are
 //!   often made in one program and looked at in another, like a server and
-//!   its page. One that nothing looks at, and that is one slip away from
-//!   one that nothing makes, is most likely a typing mistake.
+//!   its page. The same goes for the keys themselves. One that's made and
+//!   never looked at, or the other way around, and is one slip away from
+//!   one that is, is most likely a typing mistake: see words.rs.
 //! - What a key holds is said by its column, by a type with that field, and
 //!   by every place that makes it. When they all say text, `row.words - 1`
 //!   can't be right.
+//! - A dictionary written out in a call must have the keys the function
+//!   always reads from it: see reads.rs.
 //!
 //! All of these are notes. They keep quiet wherever something is unclear.
 
@@ -19,13 +22,15 @@ use std::path::{Path, PathBuf};
 use rove_checker::{expressions, key, parts, without_name, Callee, Checked, Shape};
 use rove_library::catalog::Returns;
 use rove_reader::ast::*;
-use rove_reader::error::{did_you_mean, edit_distance, When};
+use rove_reader::error::{did_you_mean, When};
 use rove_reader::lower::blocks;
 use rove_reader::{Program, RoveError, Span};
 
 use crate::compile::is_rove_file;
 use crate::database::{makes_tables, Database, Trouble};
 use crate::load::Loaded;
+use crate::reads::Reads;
+use crate::words::Words;
 
 /// Files in the program's folder looked at besides the ones it uses.
 const MOST_FILES: usize = 200;
@@ -61,8 +66,9 @@ pub fn notes(loaded: &[Loaded]) -> Vec<RoveError> {
 
     let mut out = Vec::new();
     if let Some(database) = &mut database {
+        let named = named_texts(&main.program);
         each_expr(&main.program.statements, &mut |e| {
-            let Some((sql, at)) = askers.asked(e, loaded.len() - 1, &main.checked) else { return };
+            let Some((sql, at)) = askers.asked(e, loaded.len() - 1, &main.checked, &named) else { return };
             if let Some(Trouble { message, name, near }) = database.trouble(&sql) {
                 let found = note(message, place_of(&name, e).unwrap_or(at));
                 out.push(match near {
@@ -77,23 +83,23 @@ pub fn notes(loaded: &[Loaded]) -> Vec<RoveError> {
     let mut keys = Keys::default();
     if let Some(database) = &database {
         for (name, kind) in database.columns() {
+            words.column(&name);
             keys.say(&name, kind);
         }
     }
     for unit in loaded {
-        // The words of packages and standard libraries are their own.
         let ours = home(&unit.source.path) == home(&main.source.path);
-        if ours {
-            words.look_through(&unit.program);
-        }
+        words.look_through(&unit.program, Some(&unit.checked), ours);
         keys.look_through(&unit.program, Some(&unit.checked), ours);
     }
     for program in &beside {
-        words.look_through(program);
+        words.look_through(program, None, true);
         keys.look_through(program, None, true);
     }
-    words.slips(&main.program, &mut out);
+    words.style_sheets(folder);
+    words.slips(main, &mut out);
     keys.wrong(&main.program, &main.checked, &mut out);
+    Reads::of(loaded).missing(main, loaded.len() - 1, &mut out);
     out
 }
 
@@ -102,7 +108,7 @@ fn home(path: &Path) -> Option<PathBuf> {
     path.canonicalize().ok()?.parent().map(Path::to_path_buf)
 }
 
-fn note(message: String, span: Span) -> RoveError {
+pub fn note(message: String, span: Span) -> RoveError {
     let mut note = RoveError::new(message, span);
     note.when = When::Note;
     note
@@ -130,7 +136,7 @@ fn files_beside(folder: &Path, loaded: &[Loaded]) -> Vec<Program> {
 }
 
 /// Every expression in these lines, the ones inside others too.
-fn each_expr<'a>(statements: &'a [Stmt], see: &mut impl FnMut(&'a Expr)) {
+pub fn each_expr<'a>(statements: &'a [Stmt], see: &mut impl FnMut(&'a Expr)) {
     for stmt in statements {
         for expr in expressions(stmt) {
             inside(expr, see);
@@ -141,7 +147,7 @@ fn each_expr<'a>(statements: &'a [Stmt], see: &mut impl FnMut(&'a Expr)) {
     }
 }
 
-fn inside<'a>(expr: &'a Expr, see: &mut impl FnMut(&'a Expr)) {
+pub fn inside<'a>(expr: &'a Expr, see: &mut impl FnMut(&'a Expr)) {
     see(expr);
     if let ExprKind::Lambda { body, .. } = &expr.kind {
         inside(body, see);
@@ -151,7 +157,7 @@ fn inside<'a>(expr: &'a Expr, see: &mut impl FnMut(&'a Expr)) {
     }
 }
 
-fn text_of(expr: &Expr) -> Option<&str> {
+pub fn text_of(expr: &Expr) -> Option<&str> {
     match &without_name(expr).kind {
         ExprKind::Text(text) => Some(text),
         _ => None,
@@ -159,7 +165,7 @@ fn text_of(expr: &Expr) -> Option<&str> {
 }
 
 /// The key in `row.state` or `row["state"]`.
-fn key_read(expr: &Expr) -> Option<&str> {
+pub fn key_read(expr: &Expr) -> Option<&str> {
     match &expr.kind {
         ExprKind::Field { name, .. } => Some(&name.text),
         ExprKind::Index { index, .. } => text_of(index),
@@ -259,7 +265,7 @@ impl Askers {
         Some((name, *places, checked.slots(callee, args)))
     }
 
-    fn asked(&self, expr: &Expr, at: usize, checked: &Checked) -> Option<(String, Span)> {
+    fn asked(&self, expr: &Expr, at: usize, checked: &Checked, named_texts: &HashMap<&str, &str>) -> Option<(String, Span)> {
         let ExprKind::Call { args, .. } = &expr.kind else { return None };
         let (name, places, slots) = self.call(expr, args, at, checked)?;
         let arg = |place: usize| slots.iter().position(|s| Some(*s) == places[place]).map(|i| without_name(&args[i]));
@@ -267,7 +273,7 @@ impl Askers {
         let named = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         match name {
             "run" | "query" | "first" | "only" | "value" => {
-                Some((text_of(second)?.to_string(), second.span))
+                Some((written_out(second, named_texts)?, second.span))
             }
             "insert" | "update" => {
                 let table = text_of(second).filter(|t| named(t))?;
@@ -300,8 +306,33 @@ impl Askers {
     }
 }
 
+/// `let CARD = "SELECT ..."` at the top of a file: its name and the text.
+fn named_texts(program: &Program) -> HashMap<&str, &str> {
+    let texts = program.statements.iter().filter_map(|s| match &s.kind {
+        StmtKind::Let { name, value, can_change: false } => Some((name.text.as_str(), text_of(value)?)),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// Text with nothing in it that's only known later: `"{CARD} WHERE id = ?"`.
+fn written_out(expr: &Expr, named: &HashMap<&str, &str>) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Text(text) => Some(text.clone()),
+        ExprKind::Name(name) => named.get(name.as_str()).map(|text| text.to_string()),
+        ExprKind::TextWithSlots(parts) => parts
+            .iter()
+            .map(|part| match part {
+                TextPart::Plain(text) => Some(text.clone()),
+                TextPart::Slot { expr, .. } => written_out(expr, named),
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
 /// The keys written out in `{"a": 1} + more`.
-fn written_keys(expr: &Expr, out: &mut Vec<String>) {
+pub fn written_keys(expr: &Expr, out: &mut Vec<String>) {
     match &expr.kind {
         ExprKind::Dict(pairs) => {
             for name in pairs.iter().filter_map(|(k, _)| text_of(k)) {
@@ -315,155 +346,6 @@ fn written_keys(expr: &Expr, out: &mut Vec<String>) {
             written_keys(right, out);
         }
         _ => {}
-    }
-}
-
-// ---- Words that go with a key ----
-
-#[derive(Default)]
-struct Words<'a> {
-    /// For each key, the words made for it, and the ones it's compared with.
-    made: HashMap<String, BTreeSet<String>>,
-    looked_for: HashMap<String, BTreeSet<String>>,
-    /// Where each is written, in the program itself.
-    places: Vec<(String, &'a str, Span, bool)>,
-    /// Text in SQL, where a word can be made and looked for.
-    others: HashSet<String>,
-}
-
-impl<'a> Words<'a> {
-    fn look_through(&mut self, program: &'a Program) {
-        self.places.clear();
-        self.block(&program.statements, &mut HashMap::new());
-    }
-
-    /// `held`: the text each name in this function can be.
-    fn block(&mut self, statements: &'a [Stmt], held: &mut HashMap<&'a str, Vec<&'a Expr>>) {
-        for stmt in statements {
-            match &stmt.kind {
-                StmtKind::Let { name, value, .. } => {
-                    held.insert(&name.text, vec![value]);
-                }
-                StmtKind::Assign { target, value, .. } => match &target.kind {
-                    ExprKind::Name(name) => held.entry(name).or_default().push(value),
-                    _ => {
-                        if let Some(key) = key_read(target) {
-                            self.makes(key, value, held);
-                        }
-                    }
-                },
-                StmtKind::Match { subject, arms } => {
-                    if let Some(key) = key_read(subject) {
-                        for arm in arms {
-                            self.pattern(key, &arm.pattern);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            for expr in expressions(stmt) {
-                let mut found = Vec::new();
-                inside(expr, &mut |e| found.push(e));
-                for expr in found {
-                    self.expr(expr, held);
-                }
-            }
-            if let StmtKind::Function(function) = &stmt.kind {
-                self.block(&function.body, &mut held.clone());
-            } else {
-                for block in blocks(stmt) {
-                    self.block(block, held);
-                }
-            }
-        }
-    }
-
-    fn pattern(&mut self, key: &str, pattern: &'a Pattern) {
-        match &pattern.kind {
-            PatternKind::Value(value) => self.looks_for(key, value),
-            PatternKind::Either(several) => several.iter().for_each(|p| self.pattern(key, p)),
-            _ => {}
-        }
-    }
-
-    fn expr(&mut self, expr: &'a Expr, held: &HashMap<&'a str, Vec<&'a Expr>>) {
-        match &expr.kind {
-            ExprKind::Dict(pairs) => {
-                for (key, value) in pairs {
-                    if let Some(key) = text_of(key) {
-                        self.makes(key, value, held);
-                    }
-                }
-            }
-            ExprKind::Binary { op: BinaryOp::Equal | BinaryOp::NotEqual, left, right } => {
-                for (one, other) in [(left, right), (right, left)] {
-                    if let Some(key) = key_read(one) {
-                        self.looks_for(key, other);
-                    }
-                }
-            }
-            ExprKind::Named { name, value } => self.makes(&name.text, value, held),
-            ExprKind::Text(text) if text.contains(' ') => {
-                self.others.extend(text.split('\'').skip(1).step_by(2).map(str::to_string));
-            }
-            _ => {}
-        }
-    }
-
-    fn makes(&mut self, key: &str, value: &'a Expr, held: &HashMap<&'a str, Vec<&'a Expr>>) {
-        match &value.kind {
-            ExprKind::Text(word) => {
-                self.made.entry(key.to_string()).or_default().insert(word.clone());
-                self.places.push((key.to_string(), word, value.span, true));
-            }
-            ExprKind::IfValue { yes, no, .. } => {
-                self.makes(key, yes, held);
-                self.makes(key, no, held);
-            }
-            ExprKind::Name(name) => {
-                for value in held.get(name.as_str()).into_iter().flatten() {
-                    // Only one step: `a = b` and `b = a` would go round.
-                    if !matches!(value.kind, ExprKind::Name(_)) {
-                        self.makes(key, value, held);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn looks_for(&mut self, key: &str, value: &'a Expr) {
-        if let ExprKind::Text(word) = &value.kind {
-            self.looked_for.entry(key.to_string()).or_default().insert(word.clone());
-            self.places.push((key.to_string(), word, value.span, false));
-        }
-    }
-
-    fn slips(&mut self, main: &'a Program, out: &mut Vec<RoveError>) {
-        // Once more, for where they are in this file.
-        self.look_through(main);
-        let none = BTreeSet::new();
-        let mut told = HashSet::new();
-        for (name, word, span, is_made) in &self.places {
-            let made = self.made.get(name).unwrap_or(&none);
-            let looked_for = self.looked_for.get(name).unwrap_or(&none);
-            let (mine, theirs) = if *is_made { (made, looked_for) } else { (looked_for, made) };
-            if theirs.contains(*word) || self.others.contains(*word) || !told.insert(key(*span)) {
-                continue;
-            }
-            let near = theirs.iter().find(|other| {
-                !mine.contains(*other) && !self.others.contains(*other) && word.len().min(other.len()) >= 3
-                    && edit_distance(word, other) == 1
-            });
-            if let Some(near) = near {
-                let message = if *is_made {
-                    format!("nothing looks for \"{word}\" in {name}, and nothing makes the \"{near}\" that is looked for.")
-                } else {
-                    format!("nothing makes {name} \"{word}\", and nothing looks for the \"{near}\" that is made.")
-                };
-                out.push(note(message, *span).with_pointer(format!("did you mean \"{near}\"?")));
-            }
-        }
     }
 }
 
@@ -687,7 +569,7 @@ impl Keys {
 }
 
 /// Is this name a library the file uses?
-fn checked_module(name: &str, main: &Program) -> bool {
+pub fn checked_module(name: &str, main: &Program) -> bool {
     main.statements.iter().any(|s| matches!(&s.kind, StmtKind::Use { module } if module.text == name))
 }
 

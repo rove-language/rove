@@ -86,6 +86,12 @@ fn sql_is_asked_of_the_projects_own_tables() {
     assert!(said.contains("no table called \"note\"."), "{said}");
     let said = check("print(all(\"SELECT id FORM notes\"))");
     assert!(said.contains("SQLite can't read this SQL"), "{said}");
+    let said = check("print(all(\"SELECT lowr(title) AS title FROM notes\"))");
+    assert!(said.contains("SQLite has no function called \"lowr\"."), "{said}");
+    // SQL put together from a text with a name.
+    assert_eq!(check("let LIST = \"SELECT id, title FROM notes\"\nprint(all(\"{LIST} ORDER BY stars\"))"), fine);
+    let said = check("let LIST = \"SELECT id, titel FROM notes\"\nprint(all(\"{LIST} ORDER BY stars\"))");
+    assert!(said.contains("no column called \"titel\""), "{said}");
 }
 
 #[test]
@@ -97,7 +103,7 @@ fn words_made_in_one_program_and_looked_for_in_another() {
     // Another word altogether is somebody else's business.
     assert_eq!(check("queued"), "No mistakes found in server.rv.\n");
     let said = check("waitign");
-    assert!(said.contains("nothing looks for \"waitign\" in state"), "{said}");
+    assert!(said.contains("nothing looks for state \"waitign\""), "{said}");
     assert!(said.contains("did you mean \"waiting\"?"), "{said}");
 }
 
@@ -116,4 +122,58 @@ fn what_a_key_holds_everywhere_else() {
     // It isn't clear what name is.
     assert_eq!(check("name", "print(one.words - 1)"), fine);
     assert_eq!(check("\"some\"", "print(one.name - 1)"), fine);
+}
+
+#[test]
+fn keys_one_slip_away() {
+    let page = "fn shown(job) = \"{job.state} {job.owner}\"\nprint(shown({\"state\": \"on\", \"owner\": \"Ana\"}))\n";
+    let check = |line: &str| Project::new("slips", &[("page.rv", page), ("server.rv", &format!("{line}\n"))]).check("server.rv");
+    let fine = "No mistakes found in server.rv.\n";
+    assert_eq!(check("print({\"state\": \"off\", \"owner\": \"Bo\"})"), fine);
+    let said = check("print({\"state\": \"off\", \"onwer\": \"Bo\"})");
+    assert!(said.contains("nothing reads the key \"onwer\"."), "{said}");
+    assert!(said.contains("did you mean \"owner\"?"), "{said}");
+    let said = check("fn f(sent) = sent.get(\"ownr\", \"\")\nprint(f({\"state\": \"off\"}))");
+    assert!(said.contains("nothing makes the key \"ownr\"."), "{said}");
+    // Written twice, or with the other one beside it: it's meant.
+    assert_eq!(check("print({\"onwer\": 1}, {\"onwer\": 2})"), fine);
+    assert_eq!(check("print({\"owner\": 1, \"onwer\": 2})"), fine);
+    // More than one letter, or only the last one, makes another word.
+    assert_eq!(check("print({\"states\": 1, \"power\": 2})"), fine);
+}
+
+#[test]
+fn words_of_a_page() {
+    let page = "fn element(tag, kids = [], attrs = {}) = [tag, kids, attrs]\nfn on(node, event, handler) = [node, event, handler]\n";
+    let css = ".composer { color: red } .lane.wide { margin: 1.5em }";
+    let check = |line: &str| {
+        Project::new("page", &[("app.rv", &format!("use page\n{line}\n")), ("page.rv", page), ("static/look.css", css)]).check("app.rv")
+    };
+    let fine = "No mistakes found in app.rv.\n";
+    assert_eq!(check("print(page.element(\"div\", [], {\"class\": \"composer wide\", \"href\": \"/\", \"data-x\": 1}))"), fine);
+    // Somebody's own tag, and a class that's styled somewhere else.
+    assert_eq!(check("print(page.element(\"my-clock\", [], {\"class\": \"sunny\"}))"), fine);
+    for (line, says) in [
+        ("page.element(\"dvi\")", ""),
+        ("page.element(\"spna\")", "a page has no tag called \"spna\"."),
+        ("page.element(\"a\", [], {\"herf\": \"/\"})", "a page has no attribute called \"herf\"."),
+        ("page.on(1, \"scorll\", 2)", "a page has no event called \"scorll\"."),
+        ("page.element(\"p\", [], {\"class\": \"wide compsoer\"})", "no style sheet has the class \"compsoer\"."),
+    ] {
+        let said = check(&format!("print({line})"));
+        assert!(if says.is_empty() { said == fine } else { said.contains(says) }, "{said}");
+    }
+}
+
+#[test]
+fn a_dictionary_without_a_key_thats_always_read() {
+    let functions = "fn change(chat, changes):\n    print(changes)\n    return chat.id\nfn rename(chat, title) = change(chat, {\"title\": title})\n\
+                     fn maybe(m):\n    if m.contains(\"x\"):\n        return m.x\n    return m.y\nfn both(m) = m.contains(\"a\") and m.a > 1\n";
+    let check = |line: &str| Project::new("reads", &[("app.rv", &format!("{functions}{line}\n"))]).check("app.rv");
+    let fine = "No mistakes found in app.rv.\n";
+    assert_eq!(check("print(change({\"id\": 1}, {\"a\": 2}), maybe({\"q\": 1}), both({\"q\": 1}))"), fine);
+    let said = check("print(change({\"title\": 1}, {\"id\": 1}))");
+    assert!(said.contains("change reads \"id\" from chat, but this dictionary doesn't have it."), "{said}");
+    let said = check("print(rename({\"title\": 1}, \"b\"))");
+    assert!(said.contains("rename reads \"id\" from chat"), "{said}");
 }
