@@ -198,6 +198,11 @@ impl Checker {
                     Returns::Bool => Ty::Bool,
                     Returns::List | Returns::SameList => Ty::List,
                     Returns::Dict => Ty::Dict,
+                    Returns::SameKind => match arg_types.first() {
+                        Some(Ty::List) => Ty::List,
+                        Some(Ty::Text) => Ty::Text,
+                        _ => Ty::Unknown,
+                    },
                     Returns::ItemOfFirst | Returns::Unknown => Ty::Unknown,
                 }
             }
@@ -262,10 +267,13 @@ impl Checker {
                 return Err(error(message, Span::new(name_span.line, name_span.col, name.len())));
             }
         }
-        let needs_list = ["sort", "average", "sum", "min", "max", "filter", "map", "take", "join"];
+        let needs_list = ["sort", "average", "sum", "min", "max", "filter", "map", "join"];
         if let (Some(&first), Some(arg)) = (types.first(), args.first()) {
             if needs_list.contains(&name) && first.is_known() && first != Ty::List {
                 return Err(error(format!("{name} needs a list, but got {first}."), arg.span));
+            }
+            if name == "take" && first.is_known() && !matches!(first, Ty::List | Ty::Text) {
+                return Err(error(format!("take needs a list or text, but got {first}."), arg.span));
             }
             if name == "round" && first.is_known() && first != Ty::Number {
                 return Err(error(format!("round needs a number, but got {first}."), arg.span));
@@ -325,12 +333,15 @@ impl Checker {
             }
             return Err(err);
         };
-        if args != method.args {
+        let can_stop_early = TO_THE_END.contains(&method.name);
+        if args != method.args && !(can_stop_early && args + 1 == method.args) {
+            let wanted = method.args.to_string();
+            let wanted = if can_stop_early { format!("{} or {wanted}", method.args - 1) } else { wanted };
             return Err(error(
                 format!(
                     ".{}() needs {}, but got {args}.",
                     name.text,
-                    values(&method.args.to_string(), method.args)
+                    values(&wanted, method.args)
                 ),
                 name.span,
             ));

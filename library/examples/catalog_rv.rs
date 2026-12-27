@@ -6,7 +6,7 @@
 //! library/src/catalog.rs stays the one place a built-in is described;
 //! this copies it, so the two compilers always know the same built-ins.
 
-use rove_library::catalog::{CHANGING_METHODS, DICT_METHODS, LIST_METHODS, TEXT_METHODS};
+use rove_library::catalog::{CHANGING_METHODS, DICT_METHODS, LIST_METHODS, TEXT_METHODS, TO_THE_END};
 use rove_library::{Builtin, Method, Returns, SettingKind, SettingSpec, BUILTINS, FORMAT_SETTINGS, MODULES};
 
 /// Text in quotes, as Rove writes it.
@@ -42,6 +42,7 @@ fn returns(r: Returns) -> &'static str {
         Returns::Bool => "\"bool\"",
         Returns::List => "\"list\"",
         Returns::SameList => "\"same_list\"",
+        Returns::SameKind => "\"same_kind\"",
         Returns::Dict => "\"dict\"",
         Returns::ItemOfFirst => "\"item_of_first\"",
         Returns::Unknown => "\"unknown\"",
@@ -112,8 +113,8 @@ type SettingSpec:
 
 # A built-in function. In `params`, a ? at the end marks one that can be
 # left out, and a * at the start means any number of values. `returns`
-# is "nothing", "number", "text", "bool", "list", "same_list", "dict",
-# "item_of_first" or "unknown". `module` is the built-in library it
+# is "nothing", "number", "text", "bool", "list", "same_list", "same_kind",
+# "dict", "item_of_first" or "unknown". `module` is the built-in library it
 # belongs to, like "math", or nothing.
 type Builtin:
     name: text
@@ -153,6 +154,9 @@ type BuiltinModule:
     print!("{}", methods("TEXT_METHODS", TEXT_METHODS));
     println!();
     let changing: Vec<String> = CHANGING_METHODS.iter().map(|m| quoted(m)).collect();
+    let to_the_end: Vec<String> = TO_THE_END.iter().map(|m| quoted(m)).collect();
+    println!("# Methods whose last value can be left out: xs.slice(2) goes to the end.");
+    println!("let TO_THE_END = {}\n", list(&to_the_end));
     println!("# Methods that change a list or dictionary, so a let one can't use them.");
     println!("let CHANGING_METHODS = {}\n", list(&changing));
     let modules: Vec<String> = MODULES

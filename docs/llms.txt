@@ -40,17 +40,20 @@ shows one, with its settings.
   mistakes.
 - Actions (methods) that do exist:
   - list: `.add(x)`, `.contains(x)`, `.pop()`, `.remove(x)`, `.find(x)`,
-    `.slice(a, b)`, and `.length` (no parentheses)
+    `.slice(a, b)` (or `.slice(a)`, to the end), and `.length` (no parentheses)
   - text: `.upper()`, `.lower()`, `.trim()`, `.split(sep)`, `.words()`,
     `.lines()`, `.replace(a, b)`, `.contains(t)`, `.starts_with(t)`,
     `.ends_with(t)`, `.find(t)`, `.slice(a, b)`, `.repeat(n)`,
     `.slice_bytes(a, b)` and `.bytes()` for files that aren't text,
     `.matches(pattern)`, `.find_all(pattern)`, `.code()`, `.length`
-  - dictionary: `.get(key, default)`, `.keys()`, `.values()`, `.items()`,
+  - dictionary: `row.total` is `row["total"]`, to read and to set;
+    `.get(key, default)`, `.keys()`, `.values()`, `.items()`,
     `.contains(key)`, `.remove(key)`
 - Ranges include both ends and only count up: `1...5` is 1, 2, 3, 4, 5.
   `for i in 0...list.length - 1` walks the positions. `5...1` is a
   mistake; count down with `sort(1...5) <order: high_first>`.
+- `take(xs, 3)` is the first three items, or letters of text;
+  `take(xs, 3) <from: end>` the last three.
 - Positions start at 0. Reading past the end stops the program with a
   report; it never gives `undefined`.
 - A program is the file's lines, top to bottom: there is no `main`.

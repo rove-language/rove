@@ -36,7 +36,7 @@ pub use js::{js_string, translate_all_js, translate_all_js_mapped, Problem as Js
 use std::collections::HashMap;
 
 use rove_checker::{key, Callee, Checked, Key, Kind, SettingInfo, TypeInfo};
-use rove_library::catalog::{DICT_METHODS, LIST_METHODS, TEXT_METHODS};
+use rove_library::catalog::{DICT_METHODS, LIST_METHODS, TEXT_METHODS, TO_THE_END};
 use rove_library::{SettingKind, SettingSpec, FORMAT_SETTINGS, RUNTIME_C};
 use rove_reader::ast::*;
 use rove_reader::Span;

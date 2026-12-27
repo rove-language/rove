@@ -21,7 +21,9 @@ impl Parser {
     /// else, so there's always a value.
     fn if_value(&mut self) -> ParseResult<Expr> {
         let word = self.advance(); // if
-        let condition = self.expression()?;
+        // The question ends at the `:`, so a `>` in it means "greater than",
+        // in a settings tag too.
+        let condition = self.outside_tag(|p| p.expression())?;
         self.expect_sym(":", "after the question, like if ready: \"yes\" else: \"no\"")?;
         let yes = self.expression()?;
         if !self.is_kw("else") {
@@ -264,7 +266,7 @@ impl Parser {
                         .error_here("Rove makes a range with three dots, and it includes both ends.")
                         .with_fix("like: for i in 0...2 counts 0, 1 and 2."));
                 }
-                let name = self.expect_name("after the dot")?;
+                let name = self.name_after_dot()?;
                 let span = name.span;
                 node = Expr { kind: ExprKind::Field { target: Box::new(node), name }, span };
             } else if let Some(mark) = self.take_sym("?") {

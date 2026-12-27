@@ -19,8 +19,8 @@ type SettingSpec:
 
 # A built-in function. In `params`, a ? at the end marks one that can be
 # left out, and a * at the start means any number of values. `returns`
-# is "nothing", "number", "text", "bool", "list", "same_list", "dict",
-# "item_of_first" or "unknown". `module` is the built-in library it
+# is "nothing", "number", "text", "bool", "list", "same_list", "same_kind",
+# "dict", "item_of_first" or "unknown". `module` is the built-in library it
 # belongs to, like "math", or nothing.
 type Builtin:
     name: text
@@ -63,7 +63,7 @@ let BUILTINS = [
     Builtin("round", ["number"], "round a number", [SettingSpec("digits", "number", [], "0", nothing, "how many digits to keep after the decimal point")], "number", nothing, nothing),
     Builtin("filter", ["list", "function"], "keep only the items where the function says true", [], "same_list", nothing, nothing),
     Builtin("map", ["list", "function"], "run the function on every item and collect the answers", [], "list", nothing, nothing),
-    Builtin("take", ["list", "count"], "take some items from a list", [SettingSpec("from", "choice", ["start", "end"], "start", nothing, "take from the start or from the end")], "same_list", nothing, nothing),
+    Builtin("take", ["list", "count"], "take some items from a list, or letters from text", [SettingSpec("from", "choice", ["start", "end"], "start", nothing, "take from the start or from the end")], "same_kind", nothing, nothing),
     Builtin("join", ["list"], "join a list into one piece of text", [SettingSpec("with", "text", [], "\", \"", nothing, "what goes between the items")], "text", nothing, nothing),
     Builtin("text", ["value"], "turn any value into text", [], "text", nothing, nothing),
     Builtin("kind", ["value"], "what kind of value this is: \"number\", \"text\", \"bool\", \"list\", \"dict\", \"nothing\", \"function\", \"result\", or a record's type name", [], "text", "if kind(reply) == \"dict\":", nothing),
@@ -114,6 +114,9 @@ let TEXT_METHODS = [
     Method("slice_bytes", 2, "text"),
     Method("bytes", 0, "list")
 ]
+
+# Methods whose last value can be left out: xs.slice(2) goes to the end.
+let TO_THE_END = ["slice", "slice_bytes"]
 
 # Methods that change a list or dictionary, so a let one can't use them.
 let CHANGING_METHODS = ["add", "pop", "remove"]

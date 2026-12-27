@@ -464,6 +464,15 @@ fn expect_name(where_text):
         fail(problems.with_fix(error_here("\"{token.value}\" is a special word in Rove, so it can't be used as a name."), "pick a different name."))
     fail(error_here("I expected a name {where_text}, but found {tokens.describe(token)}."))
 
+# The name in row.name. Nothing but a name can follow a dot, so a special
+# word is fine here: row.type.
+fn name_after_dot():
+    let token = peek()
+    if token.kind == "keyword":
+        advance()
+        return Label(token.value, token.span)
+    return expect_name("after the dot")
+
 # Run `read` with tag mode switched off. Inside ( ) and [ ], a > can only
 # mean "greater than", even when the brackets sit inside a tag.
 fn outside_tag(read):
@@ -1194,7 +1203,9 @@ fn expression():
 # so there's always a value.
 fn if_value():
     let word = advance()
-    let condition = expression()
+    # The question ends at the :, so a > in it means "greater than", in a
+    # settings tag too.
+    let condition = outside_tag(fn() = expression())
     expect_sym(":", "after the question, like if ready: \"yes\" else: \"no\"")
     let yes = expression()
     if not is_kw("else"):
@@ -1387,7 +1398,7 @@ fn postfix():
             advance()
             if is_sym("."):
                 fail(problems.with_fix(error_here("Rove makes a range with three dots, and it includes both ends."), "like: for i in 0...2 counts 0, 1 and 2."))
-            let name = expect_name("after the dot")
+            let name = name_after_dot()
             node = Field(node, name, name.span)
         else if is_sym("?"):
             let mark = advance()

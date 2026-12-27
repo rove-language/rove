@@ -33,11 +33,11 @@ mod types;
 use std::collections::{HashMap, HashSet};
 
 use rove_library::catalog::{
-    module_of, Method, Returns, CHANGING_METHODS, DICT_METHODS, LIST_METHODS, TEXT_METHODS,
+    module_of, Method, Returns, CHANGING_METHODS, DICT_METHODS, LIST_METHODS, TEXT_METHODS, TO_THE_END,
 };
 use rove_library::{builtin, FORMAT_SETTINGS};
 use rove_reader::ast::*;
-use rove_reader::error::did_you_mean;
+use rove_reader::error::{did_you_mean, edit_distance};
 use rove_reader::{RoveError, Span};
 
 pub use info::{

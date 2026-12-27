@@ -125,7 +125,7 @@ pub fn did_you_mean<'a>(word: &str, options: impl IntoIterator<Item = &'a str>) 
 /// another, or swap two letters next to each other) turn `a` into `b`.
 /// This is the "optimal string alignment" distance, so "srot" is one
 /// change away from "sort".
-fn edit_distance(a: &str, b: &str) -> usize {
+pub fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     // `d[i][j]` is the distance between a[..i] and b[..j].

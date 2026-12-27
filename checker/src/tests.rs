@@ -381,7 +381,6 @@ fn names_from_other_languages() {
     assert!(report("frobnicate(2)").contains("fn frobnicate(...):"));
     assert!(report("let l = [1]\nl.push(2)").contains("did you mean \".add()\"?"));
     assert!(report("let s = \"a\"\nprint(s.toUpperCase())").contains("did you mean \".upper()\"?"));
-    assert!(report("let d = {\"a\": 1}\nprint(d.a)").contains("like: d[\"a\"]"));
 }
 
 #[test]
@@ -425,10 +424,37 @@ fn fields_of_types_from_further_away() {
     let program = rove_reader::read("use near\nprint(near.make().query)").unwrap();
     assert!(check_with(&program, &imports).is_ok());
     let program = rove_reader::read("use near\nprint(near.make().qwery)").unwrap();
-    assert!(check_with(&program, &imports).is_err());
+    let info = check_with(&program, &imports).unwrap();
+    assert!(info.notes[0].pointer.as_deref().unwrap().contains("did you mean \".query\""), "{:?}", info.notes);
     // A file for others to use can be handed anything.
     let info = checked("fn show(x) = x.query").unwrap();
-    assert!(info.notes[0].message.contains("nothing this file can see has a \".query\""));
+    assert!(info.notes.is_empty(), "{:?}", info.notes);
+}
+
+#[test]
+fn keys_read_like_fields() {
+    ok("let d = {\"a\": 1, \"type\": 2}\nprint(d.a + d.type)");
+    ok("var d = {}\nd.a = 1\nd.a += 2");
+    ok("fn total(row) = row.price * row.count");
+    assert!(report("let d = {\"a\": 1}\nd.a = 2").contains("made with let"));
+    assert!(report("print([1].first)").contains("a list doesn't have anything called \".first\"."));
+    assert!(report("fn f(x) = x.lenght\nprint(f([1]))").contains("did you mean \".length\"?"));
+    // A slip in a field's name is pointed out. A key that's only close isn't.
+    let notes = |code: &str| checked(&format!("type P:\n    score\n    name\n{code}")).unwrap().notes.len();
+    assert_eq!(notes("fn f(p) = p.scoer"), 1);
+    assert_eq!(notes("fn f(p) = p.scpre"), 1);
+    assert_eq!(notes("fn f(p) = p.scores"), 0);
+    assert_eq!(notes("fn f(p) = p.game"), 0);
+}
+
+#[test]
+fn slices_to_the_end_and_letters_of_text() {
+    ok("print([1, 2].slice(1), \"abc\".slice(1).upper(), \"abc\".slice_bytes(1))");
+    assert!(report("print([1].slice())").contains(".slice() needs 1 or 2 values, but got 0."));
+    assert!(report("print(\"a\".repeat())").contains(".repeat() needs 1 value, but got 0."));
+    ok("print(take(\"abc\", 2).upper(), take([1], 1).length)");
+    assert!(report("print(take(5, 2))").contains("take needs a list or text, but got a number."));
+    assert!(report("print(take(\"abc\", 2).pop())").contains("text doesn't have an action called \".pop()\"."));
 }
 
 #[test]

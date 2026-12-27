@@ -1701,16 +1701,35 @@ function rv_record_new(t, values, w) {
 
 function rv_no_field(v, name, w) {
     if (v instanceof RvRecord) rv_stop(w, null, `${v.type.described} doesn't have a field called "${name}".`);
-    rv_stop(w, null, `${rv_type_name(v)} doesn't have anything called ".${name}".`);
+    const counts = ["len", "size", "count"].includes(name) && (v instanceof RvList || typeof v === "string");
+    rv_stop(
+        w,
+        counts ? "lists, text and dictionaries have .length" : null,
+        `${rv_type_name(v)} doesn't have anything called ".${name}".`
+    );
+}
+
+// `row.total` is row["total"] when row is a dictionary.
+function rv_dict_field(v, name, w) {
+    const value = v.get(name);
+    if (value !== undefined) return value;
+    if (name === "keys" || name === "values" || name === "items")
+        rv_stop(w, `to get all of them, add (), like d.${name}()`, `there's no key "${name}" in this dictionary.`);
+    rv_no_key(v, name, w);
 }
 
 function rv_get_field(v, name, w) {
+    if (v instanceof RvDict) return rv_dict_field(v, name, w);
     const i = v instanceof RvRecord ? v.type.fields.indexOf(name) : -1;
     if (i < 0) rv_no_field(v, name, w);
     return v.fields[i];
 }
 
 function rv_set_field(v, name, value, w) {
+    if (v instanceof RvDict) {
+        rv_dict_put(rv_changeable_dict(v, w), name, rv_owned(value));
+        return;
+    }
     const i = v instanceof RvRecord ? v.type.fields.indexOf(name) : -1;
     if (i < 0) rv_no_field(v, name, w);
     const t = v.type;
@@ -1925,6 +1944,12 @@ function rv_m_slice(target, from, to, w) {
     return chars ? chars.slice(a, b).join("") : target.slice(a, b);
 }
 
+// `xs.slice(2)`: from there to the end.
+function rv_m_slice_from(target, from, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "slice", [from], w);
+    return rv_m_slice(target, from, Number.MAX_SAFE_INTEGER, w);
+}
+
 // Positions count bytes. JavaScript's text is made of whole characters, so
 // it can't hold a part of one, as C's can.
 function rv_m_slice_bytes(target, from, to, w) {
@@ -1939,6 +1964,11 @@ function rv_m_slice_bytes(target, from, to, w) {
     } catch {
         rv_stop(w, "use .bytes(), which gives the numbers.", ".slice_bytes() would cut a character in half, and text can't hold half a character in JavaScript.");
     }
+}
+
+function rv_m_slice_bytes_from(target, from, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "slice_bytes", [from], w);
+    return rv_m_slice_bytes(target, from, Number.MAX_SAFE_INTEGER, w);
 }
 
 // Each byte as a number from 0 to 255.
@@ -2393,11 +2423,16 @@ function rv_map(list, f, w) {
     return new RvList(out);
 }
 
-// take: from_end is 0 for start, 1 for end
+// take: items of a list or letters of text; from_end is 0 for start, 1 for end
 function rv_take(list, count, from_end, w) {
-    rv_need_list(list, "take", w);
+    if (typeof list !== "string") rv_need_list(list, "take", w);
     if (!rv_is_number(count) || rv_as_double(count) < 0) rv_stop(w, null, "take needs a count that is 0 or more.");
     let n = Math.trunc(rv_as_double(count));
+    if (typeof list === "string") {
+        const letters = Array.from(list);
+        if (n >= letters.length) return list;
+        return (from_end ? letters.slice(letters.length - n) : letters.slice(0, n)).join("");
+    }
     const len = list.items.length;
     if (n > len) n = len;
     return new RvList(from_end ? list.items.slice(len - n) : list.items.slice(0, n));

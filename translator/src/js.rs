@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use rove_checker::{key, Callee, Checked, Key, Kind, SettingInfo, TypeInfo};
-use rove_library::catalog::{DICT_METHODS, LIST_METHODS, TEXT_METHODS};
+use rove_library::catalog::{DICT_METHODS, LIST_METHODS, TEXT_METHODS, TO_THE_END};
 use rove_library::{SettingKind, SettingSpec, FORMAT_SETTINGS};
 use rove_reader::ast::*;
 use rove_reader::Span;
@@ -1398,7 +1398,8 @@ impl<'a> Gen<'a> {
             let mut all = vec![target];
             all.extend(values);
             all.push(w);
-            format!("rv_m_{method}({})", all.join(", "))
+            let to_the_end = if TO_THE_END.contains(&method) && args.len() == 1 { "_from" } else { "" };
+            format!("rv_m_{method}{to_the_end}({})", all.join(", "))
         } else {
             format!("rv_call(rv_get_field({target}, {}, {w}), [{}], {w})", js_string(method), values.join(", "))
         }

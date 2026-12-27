@@ -28,6 +28,17 @@ change the language.
 - **`or else` gives another value when the first one failed or is
   missing.** `read_age(words) or else 0` is what's inside `ok(...)`, or 0
   for an `err(...)` or `nothing`. Values like 0, "" and false stay.
+- **A dictionary's values can be read with a dot.** `row.total` is
+  `row["total"]`, and `row.total = 5` sets it, so rows from a database or
+  answers from a website read like any other value. A key that isn't there
+  stops the program, as before. `.length` is still how many keys there are;
+  a key called "length" needs `row["length"]`. Special words are fine after
+  a dot, as in `row.type`.
+- `.slice(2)` goes from there to the end, for lists, text and
+  `.slice_bytes`.
+- `take(text, 10)` gives the first ten letters, and `<from: end>` the last.
+- An `if` in a settings tag can ask with `>`:
+  `<title: if n > 1: "Notes" else: "Note">`.
 - Two dictionaries can be added with `+`. The result is a new one, and where
   a key is in both, the second one's value is used.
 - `rove check` finds lines that would stop the program, before it runs: a
@@ -56,6 +67,9 @@ change the language.
 - The first `rove run` after installing or updating Rove takes under a
   second, down from more than two, and the first one after adding packages
   is several times shorter: more is compiled at the same time.
+- A name after a dot that no type in sight has was a mistake. It can be a
+  dictionary's key now, so `rove check` only shows a note, when it is one
+  slip away from a field: "did you mean .score?".
 - `rove test FILE` runs only that file's own tests. It used to run the
   tests of every file and package it uses as well. Give `rove test` a
   package's own file to run those.
@@ -71,8 +85,7 @@ change the language.
 - `.slice()` and positions lost the first bytes of a file that isn't text,
   like the first one of every PNG.
 - `me.request.query` was called a mistake when the type of `request` comes
-  from a library this file doesn't `use` itself. In a file made for others to
-  use, a field nothing in sight has is a note now, not a mistake.
+  from a library this file doesn't `use` itself.
 - A broken promise like `n > 1` with 1 on both sides no longer says the two
   "differ by a rounding too small to show".
 - A function kept in a field called `add`, `find` or another action's name

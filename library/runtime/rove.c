@@ -1839,6 +1839,29 @@ static RvDict *rv_tidy(RvDict *d) {
     return d;
 }
 
+/* Where the key called `name` is, or -1. For `row.total`, whose name is
+ * known when the program is built: it needs no text made for it. */
+static int64_t rv_dict_find_name(const RvDict *d, const char *name) {
+    int64_t len = (int64_t)strlen(name);
+    if (!d->slots) {
+        for (int64_t i = 0; i < d->len; i++) {
+            RV key = d->keys[i];
+            if (key.kind == RV_TEXT && key.as.t->len == len && memcmp(key.as.t->data, name, (size_t)len) == 0) return i;
+        }
+        return -1;
+    }
+    int64_t mask = d->nslots - 1;
+    uint64_t hash = 1469598103934665603ULL; /* as rv_key_hash does for text */
+    for (int64_t i = 0; i < len; i++) hash = (hash ^ (unsigned char)name[i]) * 1099511628211ULL;
+    for (int64_t h = (int64_t)(rv_mix(hash) & (uint64_t)mask); d->slots[h]; h = (h + 1) & mask) {
+        if (d->slots[h] < 0) continue;
+        RV key = d->keys[d->slots[h] - 1];
+        if (key.kind == RV_TEXT && key.as.t->len == len && memcmp(key.as.t->data, name, (size_t)len) == 0)
+            return d->slots[h] - 1;
+    }
+    return -1;
+}
+
 /* Where this key is in keys/values, or -1. */
 static int64_t rv_dict_find(const RvDict *d, RV key) {
     if (!d->slots) {
@@ -2848,7 +2871,7 @@ static RV rv_record_new(const RvType *t, const RV *values, RvWhere w) {
     return (RV){.kind = RV_RECORD, .as.r = r};
 }
 
-static int rv_field_index(RV v, const char *name) {
+static inline int rv_field_index(RV v, const char *name) {
     /* The same name written twice is usually one text in the finished
      * program, so its address alone finds most fields. */
     for (int i = 0; i < v.as.r->type->nfields; i++)
@@ -2861,20 +2884,52 @@ static int rv_field_index(RV v, const char *name) {
 static void rv_no_field(RV v, const char *name, RvWhere w) {
     if (v.kind == RV_RECORD)
         rv_stop(w, NULL, "%s doesn't have a field called \"%s\".", v.as.r->type->described, name);
-    rv_stop(w, NULL, "%s doesn't have anything called \".%s\".", rv_type_name(v), name);
+    bool counts = strcmp(name, "len") == 0 || strcmp(name, "size") == 0 || strcmp(name, "count") == 0;
+    rv_stop(w, counts && (v.kind == RV_LIST || v.kind == RV_TEXT) ? "lists, text and dictionaries have .length" : NULL,
+            "%s doesn't have anything called \".%s\".", rv_type_name(v), name);
+}
+
+/* `row.total` is row["total"] when row is a dictionary. */
+static RV_SLOW RV rv_dict_field(RV v, const char *name, RvWhere w) {
+    if (v.kind != RV_DICT) rv_no_field(v, name, w);
+    int64_t at = rv_dict_find_name(v.as.dict, name);
+    if (at >= 0) return v.as.dict->values[at];
+    if (strcmp(name, "keys") == 0 || strcmp(name, "values") == 0 || strcmp(name, "items") == 0) {
+        RvBuf fix;
+        rv_buf_init(&fix);
+        rv_buf_cstr(&fix, "to get all of them, add (), like d.");
+        rv_buf_cstr(&fix, name);
+        rv_buf_cstr(&fix, "()");
+        rv_stop(w, rv_buf_done(&fix).as.t->data, "there's no key \"%s\" in this dictionary.", name);
+    }
+    rv_no_key(v.as.dict, rv_text(name), w);
+    return rv_nothing();
 }
 
 /* `p.score` */
 static RV rv_get_field(RV v, const char *name, RvWhere w) {
-    int i = v.kind == RV_RECORD ? rv_field_index(v, name) : -1;
-    if (i < 0) rv_no_field(v, name, w);
-    return v.as.r->fields[i];
+    if (RV_LIKELY(v.kind == RV_RECORD)) {
+        int i = rv_field_index(v, name);
+        if (RV_LIKELY(i >= 0)) return v.as.r->fields[i];
+    }
+    return rv_dict_field(v, name, w);
+}
+
+static RV_SLOW void rv_set_dict_field(RV v, const char *name, RV value, RvWhere w) {
+    if (v.kind != RV_DICT) rv_no_field(v, name, w);
+    RvDict *d = rv_changeable_dict(v, w);
+    int64_t at = rv_dict_find_name(d, name);
+    if (at >= 0) d->values[at] = rv_owned(value);
+    else rv_dict_put(d, rv_text(name), rv_owned(value));
 }
 
 /* `p.score = 5` */
 static void rv_set_field(RV v, const char *name, RV value, RvWhere w) {
     int i = v.kind == RV_RECORD ? rv_field_index(v, name) : -1;
-    if (i < 0) rv_no_field(v, name, w);
+    if (i < 0) {
+        rv_set_dict_field(v, name, value, w);
+        return;
+    }
     const RvType *t = v.as.r->type;
     if (v.as.r->locked)
         rv_stop(w, "if it needs to change, make it with var instead of let.",
@@ -3166,6 +3221,12 @@ static RV rv_m_slice(RV target, RV from, RV to, RvWhere w) {
     return rv_text_n(s + start, end - start);
 }
 
+/* `xs.slice(2)`: from there to the end. */
+static RV rv_m_slice_from(RV target, RV from, RvWhere w) {
+    RV_FIELD_CALL(target, "slice", 1, from);
+    return rv_m_slice(target, from, rv_whole(INT64_MAX), w);
+}
+
 /* Positions count bytes: for what a file holds when it isn't text. */
 static RV rv_m_slice_bytes(RV target, RV from, RV to, RvWhere w) {
     RV_FIELD_CALL(target, "slice_bytes", 2, from, to);
@@ -3173,6 +3234,11 @@ static RV rv_m_slice_bytes(RV target, RV from, RV to, RvWhere w) {
     int64_t n = target.as.t->len;
     int64_t a = rv_slice_position(from, n, "slice_bytes", w), b = rv_slice_position(to, n, "slice_bytes", w);
     return b <= a ? rv_text_n("", 0) : rv_text_n(target.as.t->data + a, b - a);
+}
+
+static RV rv_m_slice_bytes_from(RV target, RV from, RvWhere w) {
+    RV_FIELD_CALL(target, "slice_bytes", 1, from);
+    return rv_m_slice_bytes(target, from, rv_whole(INT64_MAX), w);
 }
 
 /* Each byte as a number from 0 to 255. */
@@ -3897,11 +3963,18 @@ static RV rv_map(RV list, RV f, RvWhere w) {
     return rv_list_value(out);
 }
 
-/* take: from_end is 0 for start, 1 for end */
+/* take: items of a list or letters of text; from_end is 0 for start, 1 for end */
 static RV rv_take(RV list, RV count, int from_end, RvWhere w) {
-    rv_need_list(list, "take", w);
+    if (list.kind != RV_TEXT) rv_need_list(list, "take", w);
     if (!rv_is_number(count) || rv_as_double(count) < 0) rv_stop(w, NULL, "take needs a count that is 0 or more.");
-    int64_t n = count.kind == RV_WHOLE ? count.as.i : (int64_t)count.as.d;
+    int64_t n = count.kind == RV_WHOLE ? count.as.i : rv_as_double(count) >= 9e18 ? INT64_MAX : (int64_t)count.as.d;
+    if (list.kind == RV_TEXT) {
+        const char *s = list.as.t->data;
+        int64_t len = list.as.t->len, letters = rv_utf8_count(s, len);
+        if (n >= letters) return list;
+        int64_t cut = rv_utf8_offset(s, len, from_end ? letters - n : n);
+        return from_end ? rv_text_n(s + cut, len - cut) : rv_text_n(s, cut);
+    }
     RvList *src = list.as.l;
     if (n > src->len) n = src->len;
     return rv_list_value(rv_list_part(src, from_end ? src->len - n : 0, n));

@@ -2120,24 +2120,19 @@ fn field(target, name):
         return kind_ty(declared.kind)
     if name.text == "length" and ["list", "text", "dict", "unknown"].contains(ty):
         return "number"
-    # Any value the checker can't pin down might be made from a type with
-    # this field.
-    if ty == "unknown" and any_type_has_field(name.text):
+    # `row.total` is row["total"]. Any value the checker can't pin down might
+    # be a dictionary, or made from a type with this field.
+    if (ty == "dict" or ty == "unknown") and not same_letters(name.text, "length"):
+        note_near_field(ty, name)
         return "unknown"
     let p = error("{shown(ty)} doesn't have anything called \".{name.text}\".", name.span)
     var fix = nothing
     if ["len", "size", "count"].contains(name.text):
         fix = "lists, text and dictionaries have .length"
-    else if ty == "dict":
-        fix = "to get the value stored under a key, use [ ], like: d[\"{name.text}\"]"
     else:
         let guess = problems.did_you_mean(name.text, ["length"])
         if guess != nothing:
             fail(with_guess(p, guess, "\".", "\""))
-    # Another file can hand this one a value of a type it can't see.
-    if ty == "unknown" and for_others:
-        found_notes.add(note_at("nothing this file can see has a \".{name.text}\".", name.span, fix))
-        return "unknown"
     if fix != nothing:
         fail(problems.with_fix(p, fix))
     fail(p)
@@ -2344,6 +2339,7 @@ fn finish_call(c, callee, name, name_span, args, arg_types, tag):
             "text" => returns = "text"
             "bool" => returns = "bool"
             "list" | "same_list" => returns = "list"
+            "same_kind" => returns = if args.length > 0 and ["list", "text"].contains(arg_types[0]): arg_types[0] else: "unknown"
             "dict" => returns = "dict"
             _ => returns = "unknown"
     else if callee.kind == "c":
@@ -2371,11 +2367,13 @@ fn builtin_arg_types(name, arg_types, args, name_span):
         if name == "sort":
             message = "I can't sort this list, because it mixes kinds of values (like text and numbers)."
         fail_at(message, problems.span(name_span.line, name_span.col, name.length))
-    let needs_list = ["sort", "average", "sum", "min", "max", "filter", "map", "take", "join"]
+    let needs_list = ["sort", "average", "sum", "min", "max", "filter", "map", "join"]
     if arg_types.length > 0 and args.length > 0:
         let first = arg_types[0]
         if needs_list.contains(name) and known(first) and first != "list":
             fail_at("{name} needs a list, but got {shown(first)}.", args[0].span)
+        if name == "take" and known(first) and first != "list" and first != "text":
+            fail_at("take needs a list or text, but got {shown(first)}.", args[0].span)
         if name == "round" and known(first) and first != "number":
             fail_at("round needs a number, but got {shown(first)}.", args[0].span)
     if arg_types.length > 1 and args.length > 1:
@@ -2415,8 +2413,10 @@ fn method(target, name, arg_count):
         if guess == nothing:
             guess = problems.did_you_mean(name.text, method_names)
         fail(with_guess(p, guess, "\".", "()\""))
-    if arg_count != found.args:
-        fail_at(".{name.text}() needs {values("{found.args}", found.args)}, but got {arg_count}.", name.span)
+    let can_stop_early = catalog.TO_THE_END.contains(found.name)
+    if arg_count != found.args and not (can_stop_early and arg_count + 1 == found.args):
+        let wanted = if can_stop_early: "{found.args - 1} or {found.args}" else: "{found.args}"
+        fail_at(".{name.text}() needs {values(wanted, found.args)}, but got {arg_count}.", name.span)
     # On an unknown value, .slice() could be a list's or text's: the
     # result is only known when both would give back the same kind.
     for m in methods:
@@ -2451,6 +2451,32 @@ fn type_named(module, name):
     if guess != nothing:
         fail(problems.with_pointer(p, "did you mean \"{guess}\"?"))
     fail(problems.with_fix(p, "make it first, like:\n    type {name.text}:\n        name: text"))
+
+# A field nothing has, whose name is almost one that something has, is most
+# likely a typing mistake: player.scoer. It could also be a key of a
+# dictionary, so this is only a note.
+fn note_near_field(ty, name):
+    if ty != "unknown" or any_type_has_field(name.text):
+        return
+    for field in sort(fields.keys()):
+        if mistyped(name.text, field):
+            found_notes.add(problems.with_pointer(note_at("nothing this file can see has a \".{name.text}\".", name.span, nothing), "did you mean \".{field}\"?"))
+            return
+
+# Is `word` most likely `field` with one slip, like "scoer" or "scpre" for
+# "score"? A dictionary can hold any key, so a short word, or one that only
+# has a letter more or less at the end ("names" and "name"), may be right.
+fn mistyped(word, field):
+    if same_letters(word, field):
+        return word.length > 3
+    if word.starts_with(field) or field.starts_with(word):
+        return false
+    return word.length > 4 and field.length > 4 and problems.edit_distance(word, field) == 1
+
+# Are these two different words made of the same letters?
+fn same_letters(a, b) = a != b and a.length == b.length and letters_of(a) == letters_of(b)
+
+fn letters_of(word) = sort(word.find_all("."))
 
 # Does any type this file can see have a field called `name`?
 fn any_type_has_field(name) = fields.contains(name)

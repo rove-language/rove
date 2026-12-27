@@ -1658,7 +1658,8 @@ fn method(target, name, args):
     let c = o[0]
     if is_known_method(name.text):
         # xs.add(5) is rv_m_add(xs, 5, where) in the runtime.
-        return done(o, "rv_m_{name.text}({joined(c + [w])})")
+        let to_the_end = if catalog.TO_THE_END.contains(name.text) and args.length == 1: "_from" else: ""
+        return done(o, "rv_m_{name.text}{to_the_end}({joined(c + [w])})")
     # A function kept in a field, like button.on_click(3)
     var argv = "NULL"
     if c.length > 1:

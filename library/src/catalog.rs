@@ -68,6 +68,8 @@ pub enum Returns {
     /// A list. `SameList` means the same kind of list as the first argument.
     List,
     SameList,
+    /// The same kind of value as the first argument: text for text.
+    SameKind,
     Dict,
     /// The kind of thing inside the first argument (`min`, `max`).
     ItemOfFirst,
@@ -144,6 +146,10 @@ pub const DICT_METHODS: &[Method] = &[
     // Takes the key and its value out.
     Method { name: "remove", args: 1, returns: Returns::Nothing },
 ];
+
+/// Methods whose last value can be left out: `xs.slice(2)` goes to the end.
+/// The runtime has these as `rv_m_NAME_from`.
+pub const TO_THE_END: &[&str] = &["slice", "slice_bytes"];
 
 /// Methods that change a list or dictionary, so a `let` one can't use them.
 pub const CHANGING_METHODS: &[&str] = &["add", "pop", "remove"];
@@ -327,14 +333,14 @@ pub static BUILTINS: &[Builtin] = &[
     Builtin {
         name: "take",
         params: &["list", "count"],
-        about: "take some items from a list",
+        about: "take some items from a list, or letters from text",
         settings: &[setting(
             "from",
             SettingKind::Choice(&["start", "end"]),
             "start",
             "take from the start or from the end",
         )],
-        returns: Returns::SameList,
+        returns: Returns::SameKind,
         tip: None,
     },
     Builtin {

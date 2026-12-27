@@ -264,30 +264,39 @@ impl Checker {
         if name.text == "length" && matches!(ty, Ty::List | Ty::Text | Ty::Dict | Ty::Unknown) {
             return Ok(Ty::Number);
         }
-        // Any value the checker can't pin down might be made from a type
-        // with this field.
-        if ty == Ty::Unknown && self.any_type_has_field(&name.text) {
-            return Ok(Ty::Unknown);
+        // `row.total` is row["total"]. Any value the checker can't pin down
+        // might be a dictionary, or made from a type with this field.
+        if matches!(ty, Ty::Dict | Ty::Unknown) {
+            if !is_mixed_up_length(&name.text) {
+                self.note_near_field(&ty, name);
+                return Ok(Ty::Unknown);
+            }
         }
         let mut err = error(format!("{ty} doesn't have anything called \".{}\".", name.text), name.span);
         if ["len", "size", "count"].contains(&name.text.as_str()) {
             err = err.with_fix("lists, text and dictionaries have .length");
-        } else if ty == Ty::Dict {
-            err = err.with_fix(format!(
-                "to get the value stored under a key, use [ ], like: d[\"{}\"]",
-                name.text
-            ));
         } else if let Some(guess) = did_you_mean(&name.text, ["length"]) {
             return Err(err.with_pointer(format!("did you mean \".{guess}\"?")));
         }
-        // Another file can hand this one a value of a type it can't see.
-        if ty == Ty::Unknown && self.library {
-            err.message = format!("nothing this file can see has a \".{}\".", name.text);
-            err.when = rove_reader::error::When::Note;
-            self.notes.push(err);
-            return Ok(Ty::Unknown);
-        }
         Err(err)
+    }
+
+    /// A field nothing has, whose name is almost one that something has, is
+    /// most likely a typing mistake: `player.scoer`. It could also be a key of
+    /// a dictionary, so this is only a note.
+    fn note_near_field(&mut self, ty: &Ty, name: &Name) {
+        if *ty != Ty::Unknown || self.any_type_has_field(&name.text) {
+            return;
+        }
+        let mut names: Vec<&str> = self.info.fields.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        let near = names.into_iter().find(|field| mistyped(&name.text, field));
+        if let Some(near) = near {
+            let mut note = error(format!("nothing this file can see has a \".{}\".", name.text), name.span)
+                .with_pointer(format!("did you mean \".{near}\"?"));
+            note.when = rove_reader::error::When::Note;
+            self.notes.push(note);
+        }
     }
 
     pub(super) fn index_types(&self, target: Ty, index: Ty, span: Span) -> CheckResult<()> {
@@ -402,4 +411,28 @@ fn written_whole(e: &Expr) -> Option<i128> {
         ExprKind::Unary { op: UnaryOp::Negative, operand } => written_whole(operand).map(|v| -v),
         _ => None,
     }
+}
+
+/// `.lenght` can only be a mistyped `.length`.
+fn is_mixed_up_length(name: &str) -> bool {
+    same_letters(name, "length")
+}
+
+/// Is `word` most likely `field` with one slip, like "scoer" or "scpre" for
+/// "score"? A dictionary can hold any key, so a short word, or one that only
+/// has a letter more or less at the end ("names" and "name"), may be right.
+fn mistyped(word: &str, field: &str) -> bool {
+    let longer_at_the_end = word.starts_with(field) || field.starts_with(word);
+    same_letters(word, field) && word.len() > 3
+        || word.len() > 4 && field.len() > 4 && !longer_at_the_end && edit_distance(word, field) == 1
+}
+
+/// Are these two different words made of the same letters?
+fn same_letters(a: &str, b: &str) -> bool {
+    let sorted = |word: &str| {
+        let mut letters: Vec<char> = word.chars().collect();
+        letters.sort_unstable();
+        letters
+    };
+    a != b && a.len() == b.len() && sorted(a) == sorted(b)
 }

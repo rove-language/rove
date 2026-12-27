@@ -130,6 +130,17 @@ impl Parser {
         }
     }
 
+    /// The name in `row.name`. Nothing but a name can follow a dot, so a
+    /// special word is fine here: `row.type`.
+    fn name_after_dot(&mut self) -> ParseResult<Name> {
+        if let TokenKind::Keyword(word) = self.peek().kind {
+            let name = Name { text: word.to_string(), span: self.peek().span };
+            self.advance();
+            return Ok(name);
+        }
+        self.expect_name("after the dot")
+    }
+
     /// Run `read` with tag mode switched off. Inside ( ) and [ ], a `>` can
     /// only mean "greater than", even when the brackets sit inside a tag.
     fn outside_tag<T>(&mut self, read: impl FnOnce(&mut Self) -> ParseResult<T>) -> ParseResult<T> {

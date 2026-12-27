@@ -195,7 +195,8 @@ impl<'a> Gen<'a> {
             _ if known => {
                 let mut values = c.to_vec();
                 values.push(w.clone());
-                format!("rv_m_{method}({})", values.join(", "))
+                let to_the_end = if TO_THE_END.contains(&method.as_str()) && args.len() == 1 { "_from" } else { "" };
+                format!("rv_m_{method}{to_the_end}({})", values.join(", "))
             }
             // A function kept in a field, like button.on_click(3)
             field => {
