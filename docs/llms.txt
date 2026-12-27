@@ -210,12 +210,15 @@ A list from `view()` goes one piece under another. The short ways first:
   `var find = {"words": "", "stocked": false}`, then
   `page.edit(find, "words") <hint: "Search">` and
   `page.edit(find, "stocked", "Only in stock")` (a tick box, because it
-  holds a bool; a number makes a number box).
+  holds a bool; a number makes a number box). `<rows: 3>` makes it taller.
+  `page.pick(order, "to", [[1, "Mia"], [2, "Leo"]], "For")` is a list to
+  choose from; a choice is a value, or [value, words].
 - A box and an Add button: `page.entry("What needs doing?", add)` calls
   `add(words)` with trimmed words, and never with none.
 - A form: `page.form([page.field("email"), page.button("Join")], join)`
   calls `join(fields)`. `return err("That email needs an @")` from `join`
-  shows the words in the form and keeps what was typed.
+  shows the words in the form and keeps what was typed. A form for changing
+  something: `page.field("price", "Price", item["price"])`.
 - Remember between visits: `var todos = page.load("todos", [])` and
   `page.keep("todos", fn() = todos)`. Never save by hand after each change.
 - Data from a server (`rove add wire`, `use wire`):
