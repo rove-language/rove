@@ -1222,8 +1222,8 @@ impl<'a> Gen<'a> {
                         let settings = self.settings_args(&chosen, FORMAT_SETTINGS, expr.span);
                         let w = self.rw(expr.span);
                         pieces.push(format!(
-                            "rv_slot({value}, {}, {}, {}, {w})",
-                            settings[0], settings[1], settings[2]
+                            "rv_slot({value}, {}, {}, {}, {}, {w})",
+                            settings[0], settings[1], settings[2], settings[3]
                         ));
                     }
                 }

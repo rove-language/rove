@@ -15,9 +15,10 @@ impl Checker {
                         let declared: Vec<SettingInfo> =
                             FORMAT_SETTINGS.iter().map(SettingInfo::from_builtin).collect();
                         self.check_tag("text formatting", &declared, format)?;
-                        if ty.is_known() && ty != Ty::Number && format.iter().any(|s| s.name.text == "digits") {
+                        let for_numbers = format.iter().find(|s| ["digits", "commas"].contains(&s.name.text.as_str()));
+                        if let (true, Some(setting)) = (ty.is_known() && ty != Ty::Number, for_numbers) {
                             return Err(error(
-                                format!("<digits: ...> only works on numbers, but this is {ty}."),
+                                format!("<{}: ...> only works on numbers, but this is {ty}.", setting.name.text),
                                 expr.span,
                             ));
                         }

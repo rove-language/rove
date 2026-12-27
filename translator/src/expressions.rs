@@ -280,11 +280,12 @@ impl<'a> Gen<'a> {
                     } else {
                         let settings = self.settings_args(&chosen, FORMAT_SETTINGS, expr.span);
                         code.push_str(&format!(
-                            "rv_buf_slot(&{b}, {}, {}, {}, {}, {}); ",
+                            "rv_buf_slot(&{b}, {}, {}, {}, {}, {}, {}); ",
                             value.code,
                             settings[0],
                             settings[1],
                             settings[2],
+                            settings[3],
                             self.rw(expr.span)
                         ));
                     }

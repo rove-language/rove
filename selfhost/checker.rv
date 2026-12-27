@@ -2743,8 +2743,8 @@ fn expr(e):
                     check_tag("text formatting", format_settings(), part.format)
                     if known(ty) and ty != "number":
                         for s in part.format:
-                            if s.name.text == "digits":
-                                fail_at("<digits: ...> only works on numbers, but this is {shown(ty)}.", part.expr.span)
+                            if s.name.text == "digits" or s.name.text == "commas":
+                                fail_at("<{s.name.text}: ...> only works on numbers, but this is {shown(ty)}.", part.expr.span)
             return "text"
         "Bool" => return "bool"
         "NothingValue" => return "nothing"
@@ -3558,7 +3558,7 @@ fn whole_number(value):
 fn unknown_setting(owner, declared, name, at):
     if declared.length == 0:
         var fix = "remove this tag."
-        if ["digits", "width", "align"].contains(name):
+        if ["digits", "width", "align", "commas"].contains(name):
             fix = "to change how a value looks, put it inside text,\nlike \"\{{owner}(...) <{name}: ...>\}\""
         return problems.with_fix(error("{owner} doesn't have any settings.", at), fix)
     let names = map(declared, fn(d) = d.name)

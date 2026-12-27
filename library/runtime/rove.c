@@ -4340,10 +4340,28 @@ static RV rv_input(int argc, RV prompt) {
     return rv_buf_done(&b);
 }
 
-/* A value inside { } in text, with its digits, width and align settings.
+/* 1234567.5 as 1,234,567.5, or with lakhs as 12,34,567.5. A number with
+ * an e in it, like 1e+20, stays as it is. */
+static void rv_add_commas(RvBuf *number, bool lakhs) {
+    int64_t start = number->len > 0 && number->data[0] == '-', end = start;
+    while (end < number->len && number->data[end] >= '0' && number->data[end] <= '9') end++;
+    if (end - start < 4 || memchr(number->data, 'e', (size_t)number->len)) return;
+    RvBuf out;
+    rv_buf_init(&out);
+    for (int64_t i = 0; i < number->len; i++) {
+        int64_t left = end - i;
+        if (i > start && i < end && (left == 3 || (left > 3 && (lakhs ? (left - 3) % 2 == 0 : left % 3 == 0)))) rv_buf_cstr(&out, ",");
+        rv_buf_add(&out, number->data + i, 1);
+    }
+    number->len = 0;
+    rv_buf_add(number, out.data, out.len);
+    rv_buf_free(&out);
+}
+
+/* A value inside { } in text, with its digits, width, align and commas settings.
  * digits is nothing for "as many as needed". */
-static void rv_buf_slot(RvBuf *b, RV v, RV digits, RV width, int align_right, RvWhere w) {
-    if (digits.kind == RV_NOTHING && width.kind == RV_WHOLE && width.as.i == 0) {
+static void rv_buf_slot(RvBuf *b, RV v, RV digits, RV width, int align_right, int commas, RvWhere w) {
+    if (!commas && digits.kind == RV_NOTHING && width.kind == RV_WHOLE && width.as.i == 0) {
         rv_show_into(b, v, false);
         return;
     }
@@ -4355,6 +4373,10 @@ static void rv_buf_slot(RvBuf *b, RV v, RV digits, RV width, int align_right, Rv
         rv_fixed(v, places, &piece);
     } else {
         rv_show_into(&piece, v, false);
+    }
+    if (commas) {
+        if (!rv_is_number(v)) rv_stop(w, NULL, "<commas: ...> only works on numbers, but this is %s.", rv_type_name(v));
+        rv_add_commas(&piece, commas == 2);
     }
     int64_t wanted = rv_places(width, "width", w);
     int64_t have = rv_utf8_count(piece.data, piece.len);

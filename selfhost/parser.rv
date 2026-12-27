@@ -387,7 +387,7 @@ let ASSIGN_OPS = ["=", "+=", "-=", "*=", "/="]
 let COMPARISONS = ["==", "!=", "<=", ">=", "<", ">"]
 let C_TYPES = ["int", "long", "int64", "uint", "uint8", "double", "float", "bool", "text", "pointer", "void"]
 # Settings that change how a value looks in text rather than what a call does.
-let FORMAT_SETTINGS = ["digits", "width", "align"]
+let FORMAT_SETTINGS = ["digits", "width", "align", "commas"]
 
 var toks = []
 var pos = 0

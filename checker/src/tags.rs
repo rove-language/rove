@@ -134,7 +134,7 @@ fn number_literal(value: &rove_reader::ast::Expr) -> Option<f64> {
 fn unknown_setting(owner: &str, declared: &[SettingInfo], name: &str, span: Span) -> RoveError {
     if declared.is_empty() {
         let mut fix = "remove this tag.".to_string();
-        if ["digits", "width", "align"].contains(&name) {
+        if ["digits", "width", "align", "commas"].contains(&name) {
             fix = format!(
                 "to change how a value looks, put it inside text,\nlike \"{{{owner}(...) <{name}: ...>}}\""
             );

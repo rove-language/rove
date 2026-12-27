@@ -213,6 +213,12 @@ pub const FORMAT_SETTINGS: &[SettingSpec] = &[
         "left",
         "which side to line up on when padding",
     ),
+    setting(
+        "commas",
+        SettingKind::Choice(&["no", "yes", "lakhs"]),
+        "no",
+        "commas in a big number: yes is 1,234,567, and lakhs is 12,34,567",
+    ),
 ];
 
 pub static BUILTINS: &[Builtin] = &[

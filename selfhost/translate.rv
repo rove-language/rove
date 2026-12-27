@@ -1372,7 +1372,7 @@ fn text_with_slots(parts):
                 code += "rv_show_into(&{b}, {value.code}, false); "
             else:
                 let s = settings_args(chosen, catalog.FORMAT_SETTINGS, p.expr.span)
-                code += "rv_buf_slot(&{b}, {value.code}, {s[0]}, {s[1]}, {s[2]}, {rw(p.expr.span)}); "
+                code += "rv_buf_slot(&{b}, {value.code}, {s[0]}, {s[1]}, {s[2]}, {s[3]}, {rw(p.expr.span)}); "
     code += "rv_buf_done(&{b}); \})"
     return complex(code)
 

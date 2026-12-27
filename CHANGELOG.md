@@ -38,6 +38,8 @@ change the language.
 - What a harbor route refuses with, like `err("a note needs some words")`,
   arrives in the browser as those words, without "400 Bad Request: " before
   them.
+- **Commas in big numbers**: `{total <commas: yes>}` is 1,234,567, and
+  `<commas: lakhs>` is 12,34,567. They go with `digits` and `width`.
 - `.is_text()` says whether text is really text, and not the bytes of a
   picture or another file.
 - **An `if` can give a value.** `let word = if late: "evening" else:

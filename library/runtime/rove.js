@@ -2520,8 +2520,16 @@ function rv_input(argc, prompt) {
 }
 
 // A value inside { } in text, with its digits, width and align settings.
-function rv_slot(v, digits, width, align_right, w) {
-    if (digits === null && width === 0) return rv_show(v, false);
+// 1234567.5 as 1,234,567.5, or with lakhs as 12,34,567.5.
+function rv_add_commas(number, lakhs) {
+    if (number.includes("e")) return number;
+    const [whole, rest] = number.split(".");
+    const cut = lakhs ? whole.replace(/\B(?=(\d\d)*\d{3}$)/g, ",") : whole.replace(/\B(?=(\d{3})+$)/g, ",");
+    return rest === undefined ? cut : `${cut}.${rest}`;
+}
+
+function rv_slot(v, digits, width, align_right, commas, w) {
+    if (!commas && digits === null && width === 0) return rv_show(v, false);
     let piece;
     if (digits !== null) {
         const places = rv_places(digits, "digits", w);
@@ -2529,6 +2537,10 @@ function rv_slot(v, digits, width, align_right, w) {
         piece = rv_fixed(v, places);
     } else {
         piece = rv_show(v, false);
+    }
+    if (commas) {
+        if (!rv_is_number(v)) rv_stop(w, null, `<commas: ...> only works on numbers, but this is ${rv_type_name(v)}.`);
+        piece = rv_add_commas(piece, commas === 2);
     }
     const wanted = rv_places(width, "width", w);
     const have = rv_char_count(piece);

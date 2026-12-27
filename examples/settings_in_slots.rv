@@ -20,6 +20,11 @@ print("{money(price) <digits: 2>} or about {money(price)}")
 # A plain value has no call, so the whole tag lays it out
 print("Shown with 2 digits: {price <digits: 2>}")
 
+# Big numbers can have commas
+let people = 1450935791
+print("{people <commas: yes>} or {people <commas: lakhs>}, {-1234.5 <commas: yes, digits: 2>}, {999 <commas: yes>}")
+print("[{100000 <commas: lakhs, width: 12, align: right>}]")
+
 # using text lays out values, but not a setting the call took
 using text <digits: 3>
 print("{round(price) <digits: 1>} and {price}")

@@ -15,7 +15,7 @@ use crate::token::TokenKind;
 /// does. They are kept apart here; when the call takes one itself, like
 /// `round` and `digits` in `"{round(x) <digits: 1>}"`, the settings
 /// resolver gives it to the call instead.
-const FORMAT_SETTINGS: [&str; 3] = ["digits", "width", "align"];
+const FORMAT_SETTINGS: [&str; 4] = ["digits", "width", "align", "commas"];
 
 impl Parser {
     /// `raw` is the text between the quotes, and `span` covers the quotes too.

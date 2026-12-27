@@ -50,7 +50,8 @@ type BuiltinModule:
 let FORMAT_SETTINGS = [
     SettingSpec("digits", "number", [], nothing, "as many as needed", "how many digits to show after the decimal point"),
     SettingSpec("width", "number", [], "0", nothing, "pad with spaces so it takes at least this many characters"),
-    SettingSpec("align", "choice", ["left", "right"], "left", nothing, "which side to line up on when padding")
+    SettingSpec("align", "choice", ["left", "right"], "left", nothing, "which side to line up on when padding"),
+    SettingSpec("commas", "choice", ["no", "yes", "lakhs"], "no", nothing, "commas in a big number: yes is 1,234,567, and lakhs is 12,34,567")
 ]
 
 let BUILTINS = [
