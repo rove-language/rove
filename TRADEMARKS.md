@@ -1,7 +1,7 @@
 # The Rove name and logo
 
 Rove's code is open source: you can copy it, change it and share it under
-the MIT or Apache 2.0 license. The **name "Rove"** and the **Rove logo** are
+the Apache 2.0 license. The **name "Rove"** and the **Rove logo** are
 different. They tell people what the official Rove project is, so they're
 looked after by the project's Guide.
 

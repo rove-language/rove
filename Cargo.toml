@@ -4,7 +4,7 @@ members = ["reader", "library", "checker", "settings", "translator", "tools", "w
 
 [workspace.package]
 edition = "2021"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 
 # The compiler for web pages (rove-wasm) is downloaded, so it's built small.
 [profile.release.package.rove-wasm]

@@ -43,7 +43,7 @@ the compiler, in the order that's easiest to read.
 5. **Open a pull request** that says what changed and why. Link the issue.
 6. **Sign off your commits** with `git commit -s`. This adds a
    `Signed-off-by` line, which says you wrote the change (or have the right
-   to send it) and agree to offer it under Rove's licenses. See the
+   to send it) and agree to offer it under Rove's license. See the
    [Developer Certificate of Origin](https://developercertificate.org/).
 
 A Maintainer will review your pull request, usually within a few days. It's

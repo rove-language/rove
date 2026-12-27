@@ -10,7 +10,7 @@
 
 <p align="center">
   <img alt="version" src="https://img.shields.io/badge/version-0.1-orange">
-  <img alt="license" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-blue">
+  <img alt="license" src="https://img.shields.io/badge/license-Apache--2.0-blue">
   <img alt="platforms" src="https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS-lightgrey">
 </p>
 
@@ -161,10 +161,11 @@ new library functions.
 
 ## License
 
-Rove is free and open source, available under either the
-[MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at
-your choice. Unless you say otherwise, anything you contribute is offered
-under the same terms.
+Rove is free and open source, available under the
+[Apache License 2.0](LICENSE-APACHE). Unless you say otherwise, anything you
+contribute is offered under the same terms.
+
+Copyright 2026 The Rove Project Developers.
 
 The name "Rove" and the Rove logo are used by the project to mean the
 official language and tools; see [TRADEMARKS.md](TRADEMARKS.md).

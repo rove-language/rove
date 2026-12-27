@@ -27,6 +27,8 @@ change the language.
   line, the checker now says which line to add.
 
 ### Changed
+- Rove and its packages are now under the Apache License 2.0 only. They
+  used to be under either the MIT license or Apache 2.0, at your choice.
 - JavaScript builds (`rove build --web`, `rove web`, `rove js`, `rove run
   --js`) leave out the parts of the runtime a program never uses. "hello"
   went from 153 KB to 43 KB of JavaScript, and a `page` app like the todo
