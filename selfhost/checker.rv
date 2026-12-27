@@ -63,16 +63,13 @@ fn shown(ty):
         _ => return "a function"
 
 # "a Player", or "an Apple".
-fn described(name):
+fn described(whole):
+    let name = whole.split(".")[-1]
     var i = 0
     while i < name.length and not tokens.is_letter(name[i]):
         i += 1
     let vowel = i < name.length and "AEIOUaeiou".contains(name[i])
-    let parts = name.split(".")
-    let last = parts[-1]
-    if vowel:
-        return "an {last}"
-    return "a {last}"
+    return if vowel: "an {name}" else: "a {name}"
 
 # ---- What the checker learns ----
 
@@ -126,6 +123,8 @@ type TypeInfo:
     fields: list
     # `+ = plus`: each operator it has, and the function that does it.
     operators: dict
+    # Made with `dict`: it says which keys a dictionary has.
+    is_dict: bool = false
 
 # A setting as the later stages need it, whoever declared it. `kind` is
 # "choice", "count" (a whole number, 0 or more), "number", "text" or
@@ -191,6 +190,9 @@ type Checked:
     # uses: true for one made or used more than once, and false for a word
     # in some SQL, which can be a column.
     keys: dict
+    # What each `dict` holds in the libraries this file uses, and in the
+    # ones they use, by "UNIT NAME".
+    dicts: dict
 
 # A library a file can `use`: one that comes with Rove ("builtin", with
 # its catalog entry in `module`), or one written in Rove ("rove", with
@@ -207,10 +209,11 @@ type ModuleInterface:
     functions: dict
     values: list
     types: dict
-    # See Checked's operators, fields and keys.
+    # See Checked's operators, fields, keys and dicts.
     operators: bool
     fields: dict
     keys: dict
+    dicts: dict
 
 fn setting_from_builtin(spec):
     match spec.kind:
@@ -265,7 +268,7 @@ fn type_info_of(decl):
     var operators = {}
     for o in decl.operators:
         operators[o.op] = o.function.text
-    return TypeInfo(decl.name.text, fields, operators)
+    return TypeInfo(decl.name.text, fields, operators, decl.is_dict)
 
 fn kind_text(label):
     if label == nothing:
@@ -330,10 +333,11 @@ fn c_fn_info(f):
             params = [[after_colons(method[0]).lower(), "pointer"]] + params
     return CFnInfo(f.name.text, c_rove_name(f).text, params, returns, f.cpp, kind_text(f.free))
 
-# What each of a function's parameters says it takes, and from which library.
-fn kinds_of(f, units):
+# What each of a function's parameters says it takes, or each field of a type
+# holds, and from which library.
+fn kinds_of(params, units):
     var kinds = []
-    for p in f.params:
+    for p in params:
         var info = field_info(p)
         if p.kind != nothing:
             info.unit = units.get(key(p.kind.span), nothing)
@@ -343,9 +347,14 @@ fn kinds_of(f, units):
 # What a library's `f` holds, as the files that use it see it: its type
 # Point is geo.Point.
 fn seen_from_outside(f, module, unit, types):
-    if f.kind == nothing or not types.contains(f.kind):
+    if f.kind == nothing:
         return f
-    return FieldInfo(f.name, "{module}.{f.kind}", f.has_default, f.or_nothing, unit)
+    let of = parser.list_of(f.kind)
+    let name = of or f.kind
+    if not types.contains(name):
+        return f
+    let outside = "{if of == nothing: "" else: "list of "}{module}.{name}"
+    return FieldInfo(f.name, outside, f.has_default, f.or_nothing, unit)
 
 # What a checked library offers to the files that use it.
 fn interface(statements, checked, unit, module):
@@ -353,6 +362,7 @@ fn interface(statements, checked, unit, module):
     var functions = {}
     var values = []
     var types = {}
+    var dicts = {} + checked.dicts
     for stmt in statements:
         match kind(stmt):
             "Function" =>
@@ -360,14 +370,18 @@ fn interface(statements, checked, unit, module):
                 if not stmt.name.text.contains("'"):
                     let info = fn_info(stmt)
                     let made = checked.functions[key(stmt.name.span)]
-                    let kinds = map(kinds_of(stmt, checked.kind_units), fn(f) = seen_from_outside(f, module, unit, own))
+                    let kinds = map(kinds_of(stmt.params, checked.kind_units), fn(f) = seen_from_outside(f, module, unit, own))
                     functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings, info.needs, made.can_fail, made.can_be_nothing, made.changes, made.takes, made.likely, made.gives, kinds)
             "Let" => values.add(stmt.name.text)
             "TypeDecl" =>
                 let info = type_info_of(stmt)
-                types[stmt.name.text] = TypeInfo("{module}.{stmt.name.text}", map(info.fields, fn(f) = seen_from_outside(f, module, unit, own)), info.operators)
+                let held = map(kinds_of(stmt.fields, checked.kind_units), fn(f) = seen_from_outside(f, module, unit, own))
+                let seen = TypeInfo("{module}.{stmt.name.text}", held, info.operators, info.is_dict)
+                types[stmt.name.text] = seen
+                if info.is_dict:
+                    dicts["{unit} {stmt.name.text}"] = seen
             _ => nothing
-    return ModuleInterface(unit, functions, values, types, checked.operators, checked.fields, checked.keys)
+    return ModuleInterface(unit, functions, values, types, checked.operators, checked.fields, checked.keys, dicts)
 
 # ---- The names a piece of code can see: one dictionary per block ----
 
@@ -391,8 +405,20 @@ type Entry:
     mixed_list: bool = false
     # For a `type`: where its name is written.
     type_key = nothing
-    # For a parameter that lists the words it takes: its kind.
-    words = nothing
+    # What it says it holds, like `m: Message` or `state: writing | done`:
+    # a Said.
+    said = nothing
+    # It was made with that written next to it, so it always holds that.
+    keeps: bool = false
+
+# A kind that says more than which kind of value it is: the words a text can
+# be, the dictionaries made with `dict`, and what's in a list. `unit` is the
+# file a `dict` comes from, when `kind` comes from another file; `maybe`: it
+# can be nothing instead.
+type Said:
+    kind: text
+    unit
+    maybe: bool
 
 fn value_entry(made_with, ty) = Entry(made_with, ty)
 
@@ -512,9 +538,14 @@ var given_lets = []
 
 # Names after a dot that may be keys of a dictionary.
 var keys_read = []
-# Fields and settings that list the words they can be, by where they're
-# read, with their kinds.
-var worded = {}
+# What fields and settings say they hold, by where they're read.
+var said_at = {}
+# What the values written out in a list or a dictionary are.
+var parts_at = {}
+# What the function that's looked at next is given, one at a time.
+var each_item = nothing
+# See Checked's dicts.
+var dicts = {}
 
 # Every field a value could have: see Checked.
 var fields = {}
@@ -611,7 +642,14 @@ fn check(statements, given, library = false):
     passed_around = {}
     given_lets = []
     keys_read = []
-    worded = {}
+    said_at = {}
+    parts_at = {}
+    each_item = nothing
+    dicts = {}
+    for i in imports.values():
+        if i.kind == "rove":
+            for name in i.offers.dicts.keys():
+                dicts[name] = i.offers.dicts[name]
     found_notes = []
     # A file that only makes things is there for other files to use.
     for_others = library or not does_something(statements)
@@ -649,7 +687,7 @@ fn check(statements, given, library = false):
             kept.add(m)
         mistakes = kept
         fail(mistakes[0])
-    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes, operators, fields, kind_units, keys)
+    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes, operators, fields, kind_units, keys, dicts)
 
 # Can every call to this function be seen in the file? (After check.)
 fn followed(function) = not for_others and not passed_around.contains(function)
@@ -1070,6 +1108,10 @@ fn mistyped_keys(statements):
     var found = {}
     for field in fields.keys():
         found[field] = 2
+    for t in types.values():
+        if t.is_dict:
+            for field in t.fields:
+                count_name(found, field.name, 2)
     var words = {}
     var columns = {}
     names_used(statements, fn(name, times) = count_name(found, name, times), fn(t) = add_words(words, columns, t))
@@ -1423,7 +1465,7 @@ fn find_shapes(statements):
     all_functions(statements, all)
     for f in all:
         if functions.contains(key(f.name.span)):
-            functions[key(f.name.span)].kinds = kinds_of(f, kind_units)
+            functions[key(f.name.span)].kinds = kinds_of(f.params, kind_units)
     for _round in 1...10:
         var changed = false
         let top = names_held([], statements)
@@ -2408,7 +2450,7 @@ fn block_in_scope(statements):
     for stmt in statements:
         if kind(stmt) == "TypeDecl":
             if in_function or depth() > 1:
-                mistakes.add(error("type goes at the top level of the file, not inside a block.", stmt.span))
+                mistakes.add(error("{if stmt.is_dict: "dict" else: "type"} goes at the top level of the file, not inside a block.", stmt.span))
             let k = key(stmt.name.span)
             keep(fn() = define(stmt.name, Entry("type", "unknown", type_key: k)), nothing)
             types[k] = type_info_of(stmt)
@@ -2501,16 +2543,26 @@ fn define_if_allowed(name, entry):
 fn statement(stmt):
     match kind(stmt):
         "Let" =>
-            var ty = keep(fn() = expr(stmt.value), "unknown")
+            let ty_of_value = keep(fn() = expr(stmt.value), "unknown")
+            var ty = ty_of_value
+            var said = said_of(stmt.value)
             if stmt.can_change and reassigned.contains(stmt.name.text):
                 ty = "unknown"
+                said = nothing
+            if stmt.kind != nothing:
+                keep(fn() = kind_exists(stmt.kind, if stmt.can_change: "var" else: "let"), nothing)
+                let info = FieldInfo(stmt.name.text, stmt.kind.text, false, stmt.maybe, kind_units.get(key(stmt.kind.span), nothing))
+                keep(fn() = keeps_kind(info, stmt.value, ty_of_value), nothing)
+                ty = held_ty(info)
+                said = said_by(info)
+            let keeps = stmt.kind != nothing
             if stmt.can_change:
-                define(stmt.name, value_entry("var", ty))
+                define(stmt.name, Entry("var", ty, said: said, keeps: keeps))
             else:
                 var arity = nothing
                 if kind(stmt.value) == "Lambda":
                     arity = lambda_arity(stmt.value.params)
-                var entry = Entry("let", ty, nothing, nothing, arity)
+                var entry = Entry("let", ty, nothing, nothing, arity, said: said, keeps: keeps)
                 entry.mixed_list = is_mixed_list(stmt.value)
                 entry.second_name = function_named(stmt.value)
                 define(stmt.name, entry)
@@ -2533,11 +2585,15 @@ fn statement(stmt):
                 item_ty = "text"
             else if ["number", "bool", "nothing", "function"].contains(items_ty):
                 mistakes.add(error("for can only walk through a list, a range, text or a dictionary, not {shown(items_ty)}.", stmt.items.span))
-            if reassigned.contains(stmt.name.text):
+            let changes = reassigned.contains(stmt.name.text)
+            let item = if changes: nothing else: items_of(stmt.items)
+            if changes:
                 item_ty = "unknown"
+            else if item != nothing:
+                item_ty = held_ty(named_field(item, stmt.name.text))
             loop_depth += 1
             not_saved_for_later(stmt.name)
-            block(stmt.body, [[stmt.name.text, value_entry("var", item_ty)]])
+            block(stmt.body, [[stmt.name.text, Entry("var", item_ty, said: item)]])
             loop_depth -= 1
         "While" =>
             keep(fn() = expr(stmt.condition), "unknown")
@@ -2853,6 +2909,8 @@ fn check_pattern(p, subject):
                 return
             let callee = type_named(p.module, p.type_name)
             let info = type_info(callee)
+            if info.is_dict:
+                fail(dict_is_no_value(info, p.type_name.span))
             patterns[key(p.span)] = callee
             for pair in p.fields:
                 let declared = field_of(info, pair[0].text)
@@ -2894,7 +2952,7 @@ fn expr(e):
         "Word" => fail_at("\"{e.word}\" only makes sense as a setting's choice.", e.span)
         "ListValue" =>
             for item in e.items:
-                expr(item)
+                parts_at[key(item.span)] = expr(item)
             return "list"
         "DictValue" =>
             var written = []
@@ -2907,7 +2965,7 @@ fn expr(e):
                     written.add(text_of_key)
                 let key_ty = expr(k)
                 dict_key_type(key_ty, k.span)
-                expr(pair[1])
+                parts_at[key(pair[1].span)] = expr(pair[1])
             return "dict"
         "Unary" =>
             let ty = expr(e.operand)
@@ -2952,6 +3010,9 @@ fn expr(e):
             let target_ty = expr(e.target)
             let index_ty = expr(e.index)
             index_types(target_ty, index_ty, e.span)
+            let part = part_said(e.target, e.index)
+            if part != nothing:
+                return held_ty(part)
             if target_ty == "text":
                 return "text"
             return "unknown"
@@ -2991,7 +3052,11 @@ fn name_ty(name, at):
         match entry.made_with:
             "module" => fail_at("{name} is a library. Use something from it, like {name}.something.", at)
             "settings" => fail_at("settings holds this function's settings. Use one of them, like settings.style.", at)
-            "type" => fail_at("{name} is a type. To make one, call it, like {name}(...).", at)
+            "type" =>
+                let info = types[entry.type_key]
+                if info.is_dict:
+                    fail(dict_is_no_value(info, at))
+                fail_at("{name} is a type. To make one, call it, like {name}(...).", at)
             "cfn" => fail_with_fix("{name} is a C function, so it can only be called, like {name}(...).", at, "to pass it around, wrap it in a Rove function:\n    fn my_{name}(x) = {name}(x)")
             _ =>
                 if entry.function != nothing:
@@ -3041,7 +3106,7 @@ fn field(target, name):
             for s in f.settings:
                 if s.name == name.text:
                     if s.kind == "choice":
-                        worded[key(name.span)] = join(s.choices) <with: " | ">
+                        said_at[key(name.span)] = Said(join(s.choices) <with: " | ">, nothing, false)
                     # Choice words are read as text.
                     if s.kind == "choice" or s.kind == "text":
                         return "text"
@@ -3057,11 +3122,15 @@ fn field(target, name):
         let declared = field_of(info, name.text)
         if declared == nothing:
             fail(no_such_field(info, name))
-        if parser.kind_words(declared.kind) != nothing:
-            worded[key(name.span)] = declared.kind
+        note_said(name, declared)
         return held_ty(declared)
     if name.text == "length" and ["list", "text", "dict", "unknown"].contains(ty):
         return "number"
+    let info = dict_held(target)
+    if info != nothing:
+        let declared = key_of(info, name.text, name.span)
+        note_said(name, declared)
+        return held_ty(declared)
     # `row.total` is row["total"]. Any value the checker can't pin down might
     # be a dictionary, or made from a type with this field.
     if (ty == "dict" or ty == "unknown") and not is_mixed_up_length(name.text):
@@ -3160,11 +3229,11 @@ fn binary_types(op, left, right, at, right_expr):
 # [settings, where the tag is], or nothing.
 fn call(c, func, args, tag):
     var arg_types = []
+    let by_item = kind(func) == "Var" and (func.name == "map" or func.name == "filter")
     for arg in args:
-        if kind(arg) == "NamedArg":
-            arg_types.add(expr(arg.value))
-        else:
-            arg_types.add(expr(arg))
+        each_item = if by_item and arg_types.length == 1 and kind(arg) == "Lambda": items_of(args[0]) else: nothing
+        arg_types.add(expr(without_name(arg)))
+        each_item = nothing
 
     # Making a value of a type, like Player(name: "Zed") or geo.Point(1, 2)
     var type_call = nothing
@@ -3310,13 +3379,22 @@ fn finish_call(c, callee, name, name_span, args, arg_types, tag):
             let want = wrong_kind(param, arg_types[i])
             if want != nothing:
                 fail_at("{name} needs {want} for {param.name}, but this is {shown(arg_types[i])}.", without_name(arg).span)
-            known_words(param.kind, param.name, without_name(arg))
+            given_to(param, without_name(arg))
             i += 1
         given_let(callee, name, args, arg_types)
         returns = "unknown"
     if tag != nothing:
+        let by_item = callee.kind == "builtin" and callee.builtin.module == nothing and any_lambda(tag[0])
+        each_item = if by_item and args.length > 0: items_of(args[0]) else: nothing
         check_tag(name, settings_of(callee), tag[0])
+        each_item = nothing
     return returns
+
+fn any_lambda(settings):
+    for s in settings:
+        if kind(s.value) == "Lambda":
+            return true
+    return false
 
 # Only the program's own functions and types take values by name.
 fn no_names(args):
@@ -3490,7 +3568,7 @@ fn all_fields(statements):
             for name in i.offers.fields.keys():
                 out[name] = true
     for stmt in statements:
-        if kind(stmt) == "TypeDecl":
+        if kind(stmt) == "TypeDecl" and not stmt.is_dict:
             for f in type_info_of(stmt).fields:
                 out[f.name] = true
     return out
@@ -3504,11 +3582,16 @@ fn no_such_field(info, field):
     return problems.with_fix(p, "the fields of {info.name} are: {join(names) <with: ", ">}")
 
 # The kind a field of this declared kind holds, as far as the checker knows.
-fn kind_ty(declared):
+# `unit`: the library the kind comes from, if it does.
+fn kind_ty(declared, unit):
     if declared == nothing:
         return "unknown"
     if parser.kind_words(declared) != nothing:
         return "text"
+    if parser.list_of(declared) != nothing:
+        return "list"
+    if dict_called(declared, unit) != nothing:
+        return "dict"
     if ["number", "text", "bool", "list", "dict", "function"].contains(declared):
         return declared
     let entry = find(declared)
@@ -3521,16 +3604,19 @@ fn kind_ty(declared):
 fn kind_clash(want, got) = known(want) and known(got) and want != got and not (is_record(want) and got == "nothing")
 
 # The type a value read from here has, as far as the checker knows.
-fn held_ty(f) = if f.or_nothing: "unknown" else: kind_ty(f.kind)
+fn held_ty(f) = if f.or_nothing: "unknown" else: kind_ty(f.kind, f.unit)
 
 # What `f` should be given, when a `got` can surely not go there.
 fn wrong_kind(f, got):
     if f.kind == nothing or (f.or_nothing and got == "nothing"):
         return nothing
     # A record made from a library's type is unknown here.
-    if f.kind.contains(".") and parser.kind_words(f.kind) == nothing:
+    let info = dict_called(f.kind, f.unit)
+    if info != nothing:
+        return if kind_clash("dict", got): described(info.name) else: nothing
+    if f.kind.contains(".") and parser.kind_words(f.kind) == nothing and parser.list_of(f.kind) == nothing:
         return if known(got) and got != "nothing": described(f.kind) else: nothing
-    let want = kind_ty(f.kind)
+    let want = kind_ty(f.kind, f.unit)
     return if kind_clash(want, got): shown(want) else: nothing
 
 # What other languages call the kinds of value.
@@ -3572,13 +3658,12 @@ fn known_words_in(declared, name, p):
 # The kind of a value that lists the words it can be, and its name, or
 # nothing. Asked after `expr` was looked at.
 fn lists_words(e):
-    if kind(e) == "Var":
-        let entry = find(e.name)
-        return if entry == nothing or entry.words == nothing: nothing else: [entry.words, e.name]
-    if kind(e) == "Field":
-        let said = worded.get(key(e.name.span), nothing)
-        return if said == nothing: nothing else: [said, e.name.text]
-    return nothing
+    if kind(e) != "Var" and kind(e) != "Field":
+        return nothing
+    let said = said_of(e)
+    if said == nothing or parser.kind_words(said.kind) == nothing:
+        return nothing
+    return [said.kind, if kind(e) == "Var": e.name else: e.name.text]
 
 # `state == "done"`, and the other way around.
 fn compared_words(held, other):
@@ -3586,9 +3671,204 @@ fn compared_words(held, other):
     if said != nothing:
         known_words(said[0], said[1], other)
 
-# The kind of value a field or a parameter says it holds must exist.
+# ---- What dictionaries and lists say they hold (dicts.rs) ----
+#
+# `dict Message:` with a key on each line, and `list of Message`. Such a
+# dictionary is still a plain one, and may have more keys than its `dict`
+# lists. But every key on the list has to be there, and a key that isn't on
+# it can't be read with a dot.
+
+# What a field or a parameter says, or nothing.
+fn said_by(f) = if f.kind == nothing: nothing else: Said(f.kind, f.unit, f.or_nothing)
+
+# The same, as something called `name` that holds it.
+fn named_field(said, name) = FieldInfo(name, said.kind, false, said.maybe, said.unit)
+
+# Keep what the field read at `name` says it holds.
+fn note_said(name, declared):
+    let said = said_by(declared)
+    if said != nothing:
+        said_at[key(name.span)] = said
+
+# What the `dict` called `declared` holds, or nothing if it isn't one.
+fn dict_called(declared, unit):
+    if parser.list_of(declared) != nothing or parser.kind_words(declared) != nothing:
+        return nothing
+    var info = nothing
+    let dot = declared.find(".")
+    if dot != nothing:
+        let name = declared.slice(dot + 1)
+        if unit != nothing:
+            info = dicts.get("{unit} {name}", nothing)
+        else if is_module(declared.slice(0, dot)):
+            let i = imports[declared.slice(0, dot)]
+            info = if i.kind == "rove": i.offers.types.get(name, nothing) else: nothing
+    else:
+        let entry = peek(declared)
+        if entry != nothing and entry.type_key != nothing:
+            info = types.get(entry.type_key, nothing)
+    return if info != nothing and info.is_dict: info else: nothing
+
+# The same, for the dictionary that `e` gives.
+fn dict_held(e):
+    let said = said_of(e)
+    return if said == nothing: nothing else: dict_called(said.kind, said.unit)
+
+# What a value says it holds, or nothing. Asked after `e` was looked at.
+fn said_of(e):
+    match kind(e):
+        "Var" =>
+            let entry = peek(e.name)
+            return if entry == nothing: nothing else: entry.said
+        "Field" => return said_at.get(key(e.name.span), nothing)
+        "Index" =>
+            match attempt(fn() = part_said(e.target, e.index)):
+                ok(nothing) => return nothing
+                ok(part) => return said_by(part)
+                err(_) => return nothing
+        "Tagged" => return said_of(e.expr)
+        "IfValue" =>
+            let yes = said_of(e.yes)
+            let no = said_of(e.no)
+            if yes == nothing or no == nothing or yes.kind != no.kind or yes.unit != no.unit:
+                return nothing
+            return Said(yes.kind, yes.unit, yes.maybe or no.maybe)
+        "Binary" =>
+            # What comes after `or else` is only used in place of nothing.
+            let left = if e.op == "or else": said_of(e.left) else: nothing
+            if left == nothing:
+                return nothing
+            var fits = false
+            if kind(e.right) == "Call":
+                fits = kind(e.right.func) == "Var" and e.right.func.name == "stop"
+            else:
+                let right = said_of(e.right)
+                fits = right != nothing and right.kind == left.kind and not right.maybe
+            return if fits: Said(left.kind, left.unit, false) else: nothing
+        "Call" =>
+            let callee = calls.get(key(e.span), nothing)
+            if callee == nothing or callee.kind != "builtin" or e.args.length == 0:
+                return nothing
+            let b = callee.builtin
+            let same = ["same_list", "same_kind"].contains(b.returns) or (b.module == nothing and b.name == "filter")
+            return if same: said_of(e.args[0]) else: nothing
+        _ => return nothing
+
+# What each thing in a list says it holds.
+fn items_of(list):
+    let said = said_of(list)
+    let of = if said == nothing: nothing else: parser.list_of(said.kind)
+    return if of == nothing: nothing else: Said(of, said.unit, false)
+
+# The same for `target[index]`: a thing in a list, or a key of a dictionary
+# that says which it has.
+fn part_said(target, index):
+    let item = items_of(target)
+    if item != nothing:
+        return named_field(item, "this")
+    let info = if kind(index) == "Text": dict_held(target) else: nothing
+    return if info == nothing: nothing else: key_of(info, index.value, index.span)
+
+# The key called `name` of a dictionary, which must be on its list.
+fn key_of(info, name, at):
+    let declared = field_of(info, name)
+    if declared != nothing:
+        return declared
+    let p = error("{described(info.name)} doesn't have a key called \"{name}\".", at)
+    let guess = problems.did_you_mean(name, map(info.fields, fn(f) = f.name))
+    if guess != nothing:
+        fail(problems.with_pointer(p, "did you mean \"{guess}\"?"))
+    fail(problems.with_fix(p, "its keys are: {keys_of_dict(info)}\nTo read one that may be there too, use .get(\"{name}\")"))
+
+fn keys_of_dict(info) = join(map(info.fields, fn(f) = f.name)) <with: ", ">
+
+fn dict_is_no_value(info, at):
+    let written = join(map(info.fields, fn(f) = "\"{f.name}\": ...")) <with: ", ">
+    return problems.with_fix(error("{info.name} says what a dictionary holds, so it isn't a value itself.", at), "write the dictionary out, like: \{{written}\}")
+
+# `value` has to be what `name: kind` says, where that's certain.
+fn keeps_kind(f, value, ty):
+    let want = wrong_kind(f, ty)
+    if want != nothing:
+        fail_at("{f.name} should be {want}, but this is {shown(ty)}.", value.span)
+    given_to(f, value)
+
+# A value given to something that says what it holds, as far as that's
+# written out: one of its words, or a list or a dictionary with the right
+# things in it. That it's the right kind of value is known.
+fn given_to(f, value):
+    if f.kind == nothing:
+        return
+    if parser.kind_words(f.kind) != nothing:
+        known_words(f.kind, f.name, value)
+        return
+    if kind(value) == "IfValue":
+        given_to(f, value.yes)
+        given_to(f, value.no)
+        return
+    let of = parser.list_of(f.kind)
+    if of != nothing:
+        if kind(value) == "ListValue":
+            let item = FieldInfo("each thing in this list", of, false, false, f.unit)
+            for part in value.items:
+                part_fits(item, part)
+            return
+        let want = dict_called(of, f.unit)
+        let held = if want == nothing: nothing else: items_of(value)
+        let got = if held == nothing: nothing else: dict_called(held.kind, held.unit)
+        if got != nothing:
+            keys_fit(want, got, value.span)
+        return
+    let want = dict_called(f.kind, f.unit)
+    if want == nothing:
+        return
+    if kind(value) == "DictValue":
+        written_dict(want, value)
+        return
+    let got = dict_held(value)
+    if got != nothing:
+        keys_fit(want, got, value.span)
+
+# A list's or a dictionary's part that's written out.
+fn part_fits(f, part):
+    keeps_kind(f, part, parts_at.get(key(part.span), "unknown"))
+
+fn written_dict(want, value):
+    var has = []
+    for pair in value.entries:
+        if kind(pair[0]) != "Text":
+            return
+        has.add(pair[0])
+        let declared = field_of(want, pair[0].value)
+        if declared != nothing:
+            part_fits(declared, pair[1])
+    let names = map(has, fn(k) = k.value)
+    let lacks = filter(want.fields, fn(f) = not names.contains(f.name))
+    if lacks.length == 0:
+        return
+    let name = lacks[0].name
+    # A key with a slip in it is most likely this one.
+    for k in has:
+        if field_of(want, k.value) == nothing and problems.did_you_mean(k.value, [name]) != nothing:
+            fail(problems.with_pointer(error("{described(want.name)} doesn't have a key called \"{k.value}\".", k.span), "did you mean \"{name}\"?"))
+    fail_with_fix("this dictionary has no \"{name}\", so it isn't {described(want.name)}.", value.span, "{described(want.name)} has: {keys_of_dict(want)}")
+
+# A dictionary that says it's `got` goes where a `want` is needed.
+fn keys_fit(want, got, at):
+    for f in want.fields:
+        if field_of(got, f.name) == nothing:
+            fail_at("this is {described(got.name)}, not {described(want.name)}: it has no \"{f.name}\".", at)
+
+# The kind of value a field, a parameter or a name says it holds must exist.
 fn kind_exists(label, holder):
     if parser.kind_words(label.text) != nothing:
+        return
+    let of = parser.list_of(label.text)
+    if of != nothing:
+        let at = problems.span(label.span.line, label.span.col + label.span.len - of.length, of.length)
+        kind_exists(parser.Label(of, at), holder)
+        if kind_units.contains(key(at)):
+            kind_units[key(label.span)] = kind_units[key(at)]
         return
     let dot = label.text.find(".")
     if dot != nothing:
@@ -3610,16 +3890,24 @@ fn kind_exists(label, holder):
         fail(problems.with_pointer(p, "did you mean \"{guess}\"?"))
     fail(problems.with_fix(p, "a {holder} can hold: {join(FIELD_KINDS) <with: ", ">}, or a type"))
 
+# The same as field_info, with the library the kind comes from.
+fn held_info(f):
+    var info = field_info(f)
+    if f.kind != nothing:
+        info.unit = kind_units.get(key(f.kind.span), nothing)
+    return info
+
 # What a field or a parameter says it holds, and its default.
 fn kind_and_default(f, holder):
     if f.kind != nothing:
         kind_exists(f.kind, holder)
     if f.default != nothing:
         let ty = expr(f.default)
-        let want = wrong_kind(field_info(f), ty)
+        let info = held_info(f)
+        let want = wrong_kind(info, ty)
         if want != nothing:
             fail_at("{f.name.text} should be {want}, but its default is {shown(ty)}.", f.default.span)
-        known_words(kind_text(f.kind), f.name.text, f.default)
+        given_to(info, f.default)
 
 # The fields of a `type` line: their kinds must exist, and defaults are
 # checked like any value.
@@ -3645,12 +3933,14 @@ fn type_operators(decl):
 fn type_fields(decl):
     for f in decl.fields:
         kind_and_default(f, "field")
-        define(f.name, value_entry("var", held_ty(field_info(f))))
+        define(f.name, value_entry("var", held_ty(held_info(f))))
 
 # Player(name: "Zed"): every field is given or has a default, no field is
 # given twice, and values are the right kind when that's sure.
 fn construct(c, callee, name_span, args, arg_types, tag):
     let info = type_info(callee)
+    if info.is_dict:
+        fail(dict_is_no_value(info, name_span))
     if tag != nothing:
         fail_with_fix("making {described(info.name)} doesn't have any settings.", tag[1], "remove this tag.")
     var given = map(info.fields, fn(f) = nothing)
@@ -3681,7 +3971,7 @@ fn construct(c, callee, name_span, args, arg_types, tag):
         let want = wrong_kind(info.fields[index], ty)
         if want != nothing:
             fail_at("{info.name}'s {info.fields[index].name} should be {want}, but this is {shown(ty)}.", at)
-        known_words(info.fields[index].kind, info.fields[index].name, without_name(arg))
+        given_to(info.fields[index], without_name(arg))
         i += 1
     var missing = []
     var k = 0
@@ -3703,9 +3993,12 @@ fn params(list, changed_names):
     for p in list:
         keep(fn() = kind_and_default(p, "parameter"), nothing)
         let changes = changed_names.contains(p.name.text)
-        let ty = if changes: "unknown" else: held_ty(field_info(p))
-        let words = if changes or p.kind == nothing or parser.kind_words(p.kind.text) == nothing: nothing else: p.kind.text
-        define(p.name, Entry("var", ty, words: words))
+        var info = held_info(p)
+        if p.kind == nothing and each_item != nothing:
+            info = named_field(each_item, p.name.text)
+        each_item = nothing
+        let ty = if changes: "unknown" else: held_ty(info)
+        define(p.name, Entry("var", ty, said: if changes: nothing else: said_by(info)))
 
 fn assign(target, op, value):
     let value_ty = expr(value)
@@ -3728,6 +4021,8 @@ fn assign(target, op, value):
             let b = op_of(op)
             if b != nothing:
                 binary_types(b, entry.ty, value_ty, target.span, value)
+            else if entry.keeps:
+                keeps_kind(named_field(entry.said, name), value, value_ty)
         "Index" =>
             let items = target.target
             let locked_name = locked(items)
@@ -3738,6 +4033,9 @@ fn assign(target, op, value):
             index_types(items_ty, index_ty, target.span)
             if items_ty == "text":
                 fail_with_fix("text can't be changed one letter at a time.", target.span, "build new text instead, with + or \{\}")
+            let part = if op == "=": part_said(items, target.index) else: nothing
+            if part != nothing:
+                keeps_kind(part, value, value_ty)
         "Field" =>
             let record = target.target
             let name = target.name
@@ -3753,7 +4051,9 @@ fn assign(target, op, value):
             else if kind_clash(field_ty, value_ty):
                 fail_at("{name.text} should be {shown(field_ty)}, but this is {shown(value_ty)}.", value.span)
             else:
-                compared_words(target, value)
+                let said = said_of(target)
+                if said != nothing:
+                    given_to(named_field(said, name.text), value)
         _ => fail_at("I can only store a value in a name, a list position or a field, like x = 1, items[0] = 1 or p.score = 1.", target.span)
 
 # The name of the `let` that `e` is, or is an item inside of, like xs for

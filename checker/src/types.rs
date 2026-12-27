@@ -60,9 +60,9 @@ impl fmt::Display for Ty {
 
 /// "a Player", or "an Apple".
 pub fn described(name: &str) -> String {
+    let name = name.rsplit('.').next().unwrap_or(name);
     let vowel = name
         .trim_start_matches(|c: char| !c.is_alphabetic())
         .starts_with(['A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u']);
-    let name = name.rsplit('.').next().unwrap_or(name);
     format!("{} {name}", if vowel { "an" } else { "a" })
 }

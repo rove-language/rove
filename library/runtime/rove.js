@@ -151,13 +151,16 @@ class RvFunc {
 // A `type` written in Rove: kinds are "any", "number", "text", "bool",
 // "list", "dict", "function" or another RvType.
 class RvType {
-    constructor(name, described, fields, kinds) {
+    // `is_dict`: it was made with `dict`, and `fields` are keys that a
+    // dictionary has.
+    constructor(name, described, fields, kinds, is_dict = false) {
         this.name = name;
         this.described = described;
         this.fields = fields;
         this.kinds = kinds;
         this.operators = null; // what +, -, *, / and % call: see rv_by_type
-        rv_known_type(this);
+        this.is_dict = is_dict;
+        if (!is_dict) rv_known_type(this);
     }
 }
 
@@ -1708,7 +1711,34 @@ function rv_fits_kind(v, k) {
             return true;
     }
     if (k instanceof RvWords) return k.words.includes(v);
+    if (k.is_dict) return v instanceof RvDict && k.fields.every((name, i) => rv_fits_key(v, name, k.kinds[i]));
     return v === null || (v instanceof RvRecord && v.type === k);
+}
+
+// That key is there, and holds what it says. A dictionary inside this one is
+// looked at where it's used itself.
+function rv_fits_key(d, name, kind) {
+    const value = d.get(name);
+    if (value === undefined) return false;
+    const [one, maybe] = Array.isArray(kind) ? [kind[0], true] : [kind, false];
+    return one.is_dict ? value instanceof RvDict || (maybe && value === null) : rv_fits_kind(value, kind);
+}
+
+// What's wrong with a dictionary that doesn't fit, to go after the
+// dictionary itself in a report.
+function rv_why_not(v, k) {
+    if (Array.isArray(k)) k = k[0];
+    if (!k.is_dict || !(v instanceof RvDict)) return "";
+    const i = k.fields.findIndex((name, i) => !rv_fits_key(v, name, k.kinds[i]));
+    if (v.get(k.fields[i]) === undefined) return `, which has no "${k.fields[i]}"`;
+    return `, where ${k.fields[i]} should be ${rv_kind_word(k.kinds[i])}`;
+}
+
+// A value for a name that says what it holds, like `let price: number = x`.
+function rv_keeps_kind(v, k, name, w) {
+    if (!rv_fits_kind(v, k))
+        rv_stop(w, null, `${name} should be ${rv_kind_word(k)}, but it was given ${rv_brief(v)}${rv_why_not(v, k)}.`);
+    return v;
 }
 
 // A value that isn't the kind a function's parameter says it takes. The
@@ -1716,7 +1746,7 @@ function rv_fits_kind(v, k) {
 function rv_wrong_kind(name, param, k, v, from, w) {
     rv_broke = "needs";
     rv_broke_depth = rv_depth;
-    rv_stop(from ? from : w, null, `${name} needs ${rv_kind_word(k)} for ${param}, but it was given ${rv_brief(v)}.`);
+    rv_stop(from ? from : w, null, `${name} needs ${rv_kind_word(k)} for ${param}, but it was given ${rv_brief(v)}${rv_why_not(v, k)}.`);
 }
 
 // A new record; every field's value is checked against its kind.
@@ -1726,7 +1756,7 @@ function rv_record_new(t, values, w) {
             rv_stop(
                 w,
                 null,
-                `${t.name}'s ${t.fields[i]} should be ${rv_kind_word(t.kinds[i])}, but it was given ${rv_brief(values[i])}.`
+                `${t.name}'s ${t.fields[i]} should be ${rv_kind_word(t.kinds[i])}, but it was given ${rv_brief(values[i])}${rv_why_not(values[i], t.kinds[i])}.`
             );
     return new RvRecord(t, values);
 }
@@ -1768,7 +1798,7 @@ function rv_set_field(v, name, value, w) {
     if (v.locked)
         rv_stop(w, "if it needs to change, make it with var instead of let.", `this ${t.name} was made with let, so its fields can't change.`);
     if (!rv_fits_kind(value, t.kinds[i]))
-        rv_stop(w, null, `${t.name}'s ${t.fields[i]} should be ${rv_kind_word(t.kinds[i])}, but it was given ${rv_brief(value)}.`);
+        rv_stop(w, null, `${t.name}'s ${t.fields[i]} should be ${rv_kind_word(t.kinds[i])}, but it was given ${rv_brief(value)}${rv_why_not(value, t.kinds[i])}.`);
     v.fields[i] = rv_owned(value);
 }
 

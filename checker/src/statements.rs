@@ -28,7 +28,7 @@ impl Checker {
             if let StmtKind::Type(decl) = &stmt.kind {
                 if self.in_function || self.scopes.depth() > 1 {
                     self.mistakes.push(error(
-                        "type goes at the top level of the file, not inside a block.",
+                        format!("{} goes at the top level of the file, not inside a block.", if decl.dict { "dict" } else { "type" }),
                         stmt.span,
                     ));
                 }
@@ -180,14 +180,32 @@ impl Checker {
 
     pub(super) fn statement(&mut self, stmt: &Stmt) -> CheckResult<()> {
         match &stmt.kind {
-            StmtKind::Let { name, value, can_change } => {
+            StmtKind::Let { name, value, can_change, kind, maybe } => {
                 let found = self.expr(value);
                 let mut ty = self.keep(found, Ty::Unknown);
+                let ty_of_value = ty;
+                let mut said = self.said_of(value).map(said_for_good);
                 if *can_change && self.reassigned.contains(&name.text) {
                     ty = Ty::Unknown;
+                    said = None;
+                }
+                if let Some(kind) = kind {
+                    let known = self.kind_exists(kind, if *can_change { "var" } else { "let" });
+                    self.keep(known, ());
+                    let info = FieldInfo {
+                        name: name.text.clone(),
+                        kind: Some(kind.text.clone()),
+                        has_default: false,
+                        or_nothing: *maybe,
+                        unit: self.info.kind_units.get(&key(kind.span)).copied(),
+                    };
+                    let fits = self.keeps_kind(&info, value, ty_of_value);
+                    self.keep(fits, ());
+                    ty = self.held_ty(&info);
+                    said = Some(said_for_good(Said { kind: kind.text.clone(), unit: info.unit, maybe: *maybe }));
                 }
                 let made_with = if *can_change { MadeWith::Var } else { MadeWith::Let };
-                let mut entry = Entry::value(made_with, ty);
+                let mut entry = Entry { said, keeps: kind.is_some(), ..Entry::value(made_with, ty) };
                 if !*can_change {
                     if let ExprKind::Lambda { params, .. } = &value.kind {
                         entry.arity = Some(lambda_arity(params));
@@ -234,14 +252,21 @@ impl Checker {
                     }
                     _ => Ty::Unknown,
                 };
-                let item_ty = if self.reassigned.contains(&name.text) { Ty::Unknown } else { item_ty };
+                let changes = self.reassigned.contains(&name.text);
+                let item = self.items_of(items).filter(|_| !changes);
+                let item_ty = match &item {
+                    _ if changes => Ty::Unknown,
+                    Some(item) => self.held_ty(&item.field(&name.text)),
+                    None => item_ty,
+                };
+                let said = item.map(said_for_good);
                 not_saved_for_later(name)?;
                 self.loop_depth += 1;
                 let name_text = name.text.clone();
                 let result = self.block(
                     body,
                     Some(&move |scopes: &mut Scopes| {
-                        scopes.define(&name_text, Entry::value(MadeWith::Var, item_ty))
+                        scopes.define(&name_text, Entry { said, ..Entry::value(MadeWith::Var, item_ty) })
                     }),
                 );
                 self.loop_depth -= 1;
@@ -723,6 +748,9 @@ impl Checker {
             PatternKind::Record { module, type_name, fields } => {
                 let callee = self.type_named(module.as_ref(), type_name)?;
                 let info = self.info.type_info(&callee).cloned().expect("type_named records it");
+                if info.dict {
+                    return Err(self.dict_is_no_value(&info, type_name.span));
+                }
                 self.info.patterns.insert(key(pattern.span), callee.clone());
                 for (field, inner) in fields {
                     let Some(declared) = info.field(&field.text) else {

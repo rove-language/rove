@@ -219,6 +219,26 @@ the place at every call, as a function with a `needs` line has done, made
 `fib(40)` 38% slower. A value left out before one that's given by name is
 `RV_UNSET` (`undefined` in JavaScript), which the default replaces.
 
+### What dictionaries and lists hold
+
+`dict Message:` is a `TypeDecl` with `dict` set, and the name is a kind like a
+type's. The value stays a dictionary, so the translator only writes the
+description (`RvType.is_dict`) and no function that makes one. `dicts.rs` in
+the checker has the rest. `Said` is a kind that a value is known to have, with
+the file it comes from: `Entry.said` for a name, `said_at` for a field that's
+read, and `said_of` puts them together for `m`, `chat.messages[0]`, `a or else
+stop(...)` and what `sort` and `filter` give back. `given_to` compares what is
+given with what is said, as far as it's written out or known. A `dict` from
+another file is found in `Checked.dicts`, by file and name, since `use` only
+names the file next to this one.
+
+While the program runs, `rv_fits_kind` looks for each key and at its value,
+where a function is called, a record is made or a `let` with a kind runs. It
+goes one level down. What's in a list is not looked at, and neither are the
+keys of a dictionary inside the dictionary: a call must not cost more when a
+list is longer. They are looked at when one of them is given to something that
+says what it takes.
+
 ## Running soon after an edit
 
 Every program starts with the runtime, about 7,800 lines of C. `rove build`

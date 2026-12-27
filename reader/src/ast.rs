@@ -41,6 +41,10 @@ pub enum StmtKind {
         name: Name,
         value: Expr,
         can_change: bool,
+        /// `let price: number = 5`: the kind of value it holds, and whether it
+        /// says `or nothing`.
+        kind: Option<Name>,
+        maybe: bool,
     },
     /// `x = 1`, `x += 1`, `items[0] = 1`
     Assign {
@@ -192,10 +196,13 @@ impl Param {
     }
 }
 
-fn said(name: &Name, kind: &Option<Name>, maybe: bool) -> String {
+pub fn said(name: &Name, kind: &Option<Name>, maybe: bool) -> String {
+    let text = &name.text;
+    let plain = text.chars().all(|c| c.is_alphanumeric() || c == '_') && !text.starts_with(|c: char| c.is_ascii_digit());
+    let name = if plain { text.clone() } else { format!("\"{text}\"") };
     match kind {
-        Some(kind) => format!("{}: {}{}", name.text, kind.text, if maybe { " or nothing" } else { "" }),
-        None => name.text.clone(),
+        Some(kind) => format!("{name}: {}{}", kind.text, if maybe { " or nothing" } else { "" }),
+        None => name,
     }
 }
 
@@ -207,6 +214,11 @@ pub const VALUE_KINDS: [&str; 7] = ["number", "text", "bool", "list", "dict", "f
 pub fn kind_words(kind: &str) -> Option<Vec<&str>> {
     let lists = kind.starts_with('"') || kind.contains(" | ");
     lists.then(|| kind.split(" | ").map(|word| word.trim_matches('"')).collect())
+}
+
+/// The kind of what's in the list, for a kind like `list of Message`.
+pub fn list_of(kind: &str) -> Option<&str> {
+    kind.strip_prefix("list of ")
 }
 
 fn starts_as_nothing(default: &Option<Expr>) -> bool {
@@ -296,6 +308,9 @@ pub const C_TYPES: [&str; 11] =
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeDecl {
     pub name: Name,
+    /// `dict Message:`: it says what the dictionaries called that hold, and
+    /// `fields` are their keys.
+    pub dict: bool,
     pub fields: Vec<FieldDecl>,
     pub operators: Vec<OperatorDecl>,
 }

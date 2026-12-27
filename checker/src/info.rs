@@ -104,6 +104,8 @@ pub struct CUse {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeInfo {
     pub name: String,
+    /// Made with `dict`: it says which keys a dictionary has.
+    pub dict: bool,
     pub fields: Vec<FieldInfo>,
     /// `+ = plus`: each operator it has, and the function that does it.
     pub operators: Vec<(BinaryOp, String)>,
@@ -149,8 +151,11 @@ impl FieldInfo {
 
     /// As the files that use `module` see it: its type `Point` is `geo.Point`.
     fn seen_from_outside(&mut self, module: &str, unit: usize, types: &[&str]) {
-        if let Some(kind) = self.kind.as_mut().filter(|k| types.contains(&k.as_str())) {
-            *kind = format!("{module}.{kind}");
+        let Some(kind) = &self.kind else { return };
+        let of = rove_reader::ast::list_of(kind);
+        let name = of.unwrap_or(kind);
+        if types.contains(&name) {
+            self.kind = Some(format!("{}{module}.{name}", if of.is_some() { "list of " } else { "" }));
             self.unit = Some(unit);
         }
     }
@@ -160,6 +165,7 @@ impl TypeInfo {
     pub fn new(decl: &rove_reader::ast::TypeDecl) -> TypeInfo {
         TypeInfo {
             name: decl.name.text.clone(),
+            dict: decl.dict,
             fields: decl.fields.iter().map(FieldInfo::of_field).collect(),
             operators: decl.operators.iter().map(|o| (o.op, o.function.text.clone())).collect(),
         }
@@ -323,6 +329,9 @@ pub struct Checked {
     /// uses: true for one made or used more than once, and false for a
     /// word in some SQL, which can be a column.
     pub keys: HashMap<String, bool>,
+    /// What each `dict` holds in the libraries this file uses, and in the
+    /// ones they use, by file and name.
+    pub dicts: HashMap<(usize, String), TypeInfo>,
     /// Things worth a look that don't stop the program from running, like
     /// a value a function is given but never uses.
     pub notes: Vec<RoveError>,
@@ -413,6 +422,8 @@ pub struct ModuleInterface {
     pub fields: HashSet<String>,
     /// See [`Checked::keys`].
     pub keys: HashMap<String, bool>,
+    /// See [`Checked::dicts`].
+    pub dicts: HashMap<(usize, String), TypeInfo>,
 }
 
 /// The libraries a file can use, by name.
@@ -431,6 +442,7 @@ pub fn interface(
         operators: checked.operators,
         fields: checked.fields.clone(),
         keys: checked.keys.clone(),
+        dicts: checked.dicts.clone(),
         ..ModuleInterface::default()
     };
     let types: Vec<&str> = program
@@ -463,7 +475,13 @@ pub fn interface(
             StmtKind::Type(decl) => {
                 let mut info = TypeInfo::new(decl);
                 info.name = format!("{module}.{}", decl.name.text);
-                info.fields.iter_mut().for_each(|f| f.seen_from_outside(module, unit, &types));
+                for (field, written) in info.fields.iter_mut().zip(&decl.fields) {
+                    field.unit = written.kind.as_ref().and_then(|k| checked.kind_units.get(&key(k.span)).copied());
+                    field.seen_from_outside(module, unit, &types);
+                }
+                if info.dict {
+                    out.dicts.insert((unit, decl.name.text.clone()), info.clone());
+                }
                 out.types.insert(decl.name.text.clone(), info);
             }
             _ => {}

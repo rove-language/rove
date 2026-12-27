@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use rove_library::{Builtin, BuiltinModule};
 use rove_reader::ast::{
+    list_of,
     DeclaredKind, Expr, ExprKind, FieldDecl, Function, Name, Param, Pattern, PatternKind, Program, Setting,
     SettingDecl, Stmt, StmtKind, TextPart,
 };
@@ -39,6 +40,8 @@ pub enum DefKind {
         settings: Vec<SettingDecl>,
     },
     Type {
+        /// Made with `dict`: its fields are a dictionary's keys.
+        dict: bool,
         fields: Vec<FieldDecl>,
     },
     /// `let` (can_change false) or `var`.
@@ -130,6 +133,9 @@ impl Library {
 pub struct Index {
     pub defs: Vec<Def>,
     pub mentions: Vec<Mention>,
+    /// The kinds that names say they hold, like `m: Message`, by where each
+    /// name is made.
+    pub says: HashMap<Span, String>,
     /// The libraries named in `use` lines, by name.
     pub uses: Vec<String>,
     /// The lines of the file, for doc comments and showing definitions.
@@ -281,7 +287,7 @@ impl Walker {
                     let lines = decl.fields.iter().map(|f| f.name.span.line);
                     let lines = lines.chain(decl.operators.iter().map(|o| o.span.line));
                     let end = lines.max().unwrap_or(stmt.span.line);
-                    self.define(&decl.name, DefKind::Type { fields: decl.fields.clone() }, end);
+                    self.define(&decl.name, DefKind::Type { dict: decl.dict, fields: decl.fields.clone() }, end);
                 }
                 StmtKind::CFunction(c) => {
                     let name = c.rove_name.as_ref().unwrap_or(&c.name);
@@ -316,7 +322,8 @@ impl Walker {
 
     fn stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::Let { name, value, can_change } => {
+            StmtKind::Let { name, value, can_change, kind, .. } => {
+                self.kind_said(name, kind);
                 self.expr(value);
                 self.define(name, DefKind::Value { can_change: *can_change }, stmt.span.line);
             }
@@ -332,6 +339,13 @@ impl Walker {
                 }
             }
             StmtKind::For { name, items, body } => {
+                // Each thing in a `list of Message` is a Message.
+                if let ExprKind::Name(list) = &items.kind {
+                    let list = self.find(list).and_then(|at| self.index.says.get(&self.index.defs[at].span));
+                    if let Some(kind) = list.and_then(|kind| list_of(kind)).map(String::from) {
+                        self.index.says.insert(name_span(name), kind);
+                    }
+                }
                 self.expr(items);
                 self.open(last_line(body, stmt.span.line));
                 self.define(name, DefKind::LoopValue, stmt.span.line);
@@ -406,11 +420,7 @@ impl Walker {
             }
             StmtKind::Type(decl) => {
                 for field in &decl.fields {
-                    if let Some(kind) = &field.kind {
-                        if let Some(at) = self.find(&kind.text) {
-                            self.mention(name_span(kind), Target::Def(at));
-                        }
-                    }
+                    self.kind_said(&field.name, &field.kind);
                     if let Some(default) = &field.default {
                         self.expr(default);
                     }
@@ -434,13 +444,23 @@ impl Walker {
         self.function = outer;
     }
 
+    /// `m: Message`, `m: chats.Message` or `all: list of Message`.
+    fn kind_said(&mut self, name: &Name, kind: &Option<Name>) {
+        let Some(kind) = kind else { return };
+        self.index.says.insert(name_span(name), kind.text.clone());
+        let of = list_of(&kind.text).unwrap_or(&kind.text);
+        let len = of.chars().count();
+        let of = Name { text: of.to_string(), span: Span::new(kind.span.line, kind.span.col + kind.span.len.saturating_sub(len), len) };
+        if of.text.contains('.') {
+            self.owner_dotted(&of);
+        } else if let Some(at) = self.find(&of.text) {
+            self.mention(name_span(&of), Target::Def(at));
+        }
+    }
+
     fn params(&mut self, params: &[Param], function: &str) {
         for param in params {
-            if let Some(kind) = &param.kind {
-                if let Some(at) = self.find(&kind.text) {
-                    self.mention(name_span(kind), Target::Def(at));
-                }
-            }
+            self.kind_said(&param.name, &param.kind);
             if let Some(default) = &param.default {
                 self.expr(default);
             }

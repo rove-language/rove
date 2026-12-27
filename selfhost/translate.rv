@@ -135,6 +135,8 @@ var functions = []
 # The C for each `type`: forward declarations, then definitions.
 var type_forward = []
 var type_defs = []
+# The kinds of the names that say what they hold, as code.
+var keeps = {}
 var scopes = []
 var bindings = {}
 var contexts = []
@@ -184,6 +186,7 @@ fn translate_all(units, runtime):
         functions = []
         type_forward = []
         type_defs = []
+        keeps = {}
         scopes = []
         bindings = {}
         contexts = [Context([], nothing)]
@@ -577,6 +580,9 @@ fn kind_c(k, unit, or_nothing):
         let listed = join(map(words, fn(word) = "{ccode.string(word)} \"\\0\"")) <with: " ">
         return "\{RVK_TEXT, NULL, {or_nothing}, {listed}\}"
     let maybe = if or_nothing: ", true" else: ""
+    # What's in it is looked at where that's used, not each time.
+    if parser.list_of(k) != nothing:
+        return "\{RVK_LIST, NULL{maybe}\}"
     match k:
         "number" => return "\{RVK_NUMBER, NULL{maybe}\}"
         "text" => return "\{RVK_TEXT, NULL{maybe}\}"
@@ -616,7 +622,11 @@ fn type_decl(decl):
             codes.add(code)
         type_defs.add("static const RvCode TO_{id}[] = \{{joined(codes)}\};")
         operators = ", TO_{id}"
+    if decl.is_dict:
+        operators = ", NULL, true"
     type_defs.add("static const char *const TF_{id}[] = \{{names}\};\nstatic const RvFieldKind TK_{id}[] = \{{kinds}\};\nstatic RvType T_{id} = \{{ccode.string(decl.name.text)}, {ccode.string(described)}, {n}, TF_{id}, TK_{id}{operators}\};")
+    if decl.is_dict:
+        return
     var body = ccode.code(1)
     ccode.line(body, "RV f[{max([n, 1])}];")
     # A default can use the fields above it.
@@ -789,6 +799,10 @@ fn let_statement(stmt, out, early):
         # var of a let list: a copy that can change.
         value = "rv_unlocked({value})"
     let decl = key(name.span)
+    if checker.checks_kind(stmt):
+        let held = kind_c(stmt.kind.text, checked.kind_units.get(key(stmt.kind.span), nothing), stmt.maybe)
+        keeps[decl] = "(RvFieldKind){held}, {ccode.string(name.text)}"
+        value = "rv_keeps_kind({value}, {keeps[decl]}, {rw(name.span)})"
     if scopes.length == 1 and depth() == 0:
         let g = "g_{tag}{ccode.ident(name.text)}"
         globals.add("static RV {g};")
@@ -816,8 +830,12 @@ fn assign(target, op, value_expr, out):
     let w = rw(target.span)
     match kind(target):
         "Var" =>
-            let p = place(lookup(target.name))
-            if op == "=":
+            let decl = lookup(target.name)
+            let p = place(decl)
+            let held = keeps.get(decl, nothing)
+            if op == "=" and held != nothing:
+                ccode.line(out, "{p} = rv_keeps_kind({value.code}, {held}, {w});")
+            else if op == "=":
                 ccode.line(out, "{p} = {value.code};")
             else if op == "+=":
                 ccode.open(out, "\{")
@@ -829,6 +847,8 @@ fn assign(target, op, value_expr, out):
                 ccode.line(out, "RV _v = {value.code};")
                 ccode.line(out, "{p} = {combine(op, p, "_v", w)};")
                 ccode.close(out, "\}")
+            if op != "=" and held != nothing:
+                ccode.line(out, "rv_keeps_kind({p}, {held}, {w});")
         "Index" =>
             ccode.open(out, "\{")
             ccode.line(out, "RV _v = {value.code};")

@@ -337,7 +337,7 @@ impl<'a> Walk<'a> {
                 self.expr(expr, &names);
             }
             match &stmt.kind {
-                StmtKind::Let { name, value: made, can_change } => {
+                StmtKind::Let { name, value: made, can_change, .. } => {
                     let known = value(made, &names);
                     names.remove(name.text.as_str());
                     match known {

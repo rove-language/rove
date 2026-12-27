@@ -22,6 +22,18 @@ pub enum MadeWith {
     CFn,
 }
 
+/// A kind that says more than which kind of value it is: the words a text
+/// can be, the dictionaries made with `dict`, and what's in a list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Said {
+    pub kind: String,
+    /// The file a `dict` comes from, when it isn't this one and `kind` comes
+    /// from there.
+    pub unit: Option<usize>,
+    /// It can be nothing instead.
+    pub maybe: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Entry {
     pub made_with: MadeWith,
@@ -42,8 +54,10 @@ pub struct Entry {
     pub mixed_list: bool,
     /// For a `type`: where its name is written.
     pub type_key: Option<Key>,
-    /// For a parameter that lists the words it takes: its kind.
-    pub words: Option<&'static str>,
+    /// What it says it holds, like `m: Message` or `state: writing | done`.
+    pub said: Option<&'static Said>,
+    /// It was made with that written next to it, so it always holds that.
+    pub keeps: bool,
 }
 
 impl Entry {
@@ -57,7 +71,8 @@ impl Entry {
             second_name: None,
             mixed_list: false,
             type_key: None,
-            words: None,
+            said: None,
+            keeps: false,
         }
     }
 
@@ -71,7 +86,8 @@ impl Entry {
             second_name: None,
             mixed_list: false,
             type_key: None,
-            words: None,
+            said: None,
+            keeps: false,
         }
     }
 
@@ -93,7 +109,8 @@ impl Entry {
             second_name: None,
             mixed_list: false,
             type_key: None,
-            words: None,
+            said: None,
+            keeps: false,
         }
     }
 }

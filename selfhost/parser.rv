@@ -42,11 +42,14 @@ type Label:
 # -- Statements --
 
 # `let x = 1` makes a value that stays the same; `var x = 1` one that can change.
+# `kind` and `maybe` are what it says it holds, like `let price: number = 5`.
 type Let:
     name
     value
     can_change: bool
     span
+    kind = nothing
+    maybe: bool = false
 
 # `x = 1`, `x += 1`, `items[0] = 1`. `op` is the symbol, like "+=".
 type Assign:
@@ -163,6 +166,8 @@ type TypeDecl:
     fields: list
     span
     operators: list
+    # Written `dict Message:`, it says which keys a dictionary has.
+    is_dict: bool = false
 
 type OperatorDecl:
     op
@@ -524,6 +529,8 @@ fn statement():
     if start.kind == "indent":
         let next = peek_ahead(1).span
         fail_with_fix("this line is indented more than the line above it, but nothing opened a block there.", next, "remove the extra spaces, or end the line above with : to start a block.")
+    if tokens.is_name(start) and start.value == "dict" and tokens.is_name(peek_ahead(1)) and tokens.is_symbol(peek_ahead(2), ":"):
+        return type_statement(true)
     if start.kind == "keyword":
         let word = start.value
         if word == "let" or word == "var":
@@ -539,7 +546,7 @@ fn statement():
         if word == "match":
             return match_statement()
         if word == "type":
-            return type_statement()
+            return type_statement(false)
         if word == "using":
             return using_statement()
         if word == "use" and at_use_c():
@@ -694,10 +701,15 @@ fn let_statement():
     if can_change:
         word = "var"
     let name = expect_name("after {word}")
+    var its_kind = nothing
+    var maybe = false
+    if take_sym(":") != nothing:
+        its_kind = kind_said()
+        maybe = or_nothing(its_kind)
     expect_sym("=", "after the name, like: {word} {name.text} = 5")
-    let value = expression()
+    let value = default_for(its_kind)
     end_of_statement()
-    return Let(name, value, can_change, keyword.span)
+    return Let(name, value, can_change, keyword.span, its_kind, maybe)
 
 fn if_statement():
     let keyword = advance()
@@ -729,39 +741,45 @@ fn while_statement():
     return While(condition, body, keyword.span)
 
 # `type Player:` then one field per line: `name`, `name: kind`,
-# `name = default` or `name: kind = default`.
-fn type_statement():
+# `name = default` or `name: kind = default`. `dict Message:` is written the
+# same way, with a key on each line.
+fn type_statement(is_dict):
     let keyword = advance()
     let name = expect_name("after type, like: type Player:")
     let first = name.text.slice(0, 1)
     if not (first >= "A" and first <= "Z" and first.length == 1):
-        fail(problems.problem("a type's name starts with a capital letter, like {capitalized(name.text)}.", name.span))
+        fail(problems.problem("a {if is_dict: "dict" else: "type"}'s name starts with a capital letter, like {capitalized(name.text)}.", name.span))
     expect_sym(":", "at the end of the type line")
     if peek().kind != "newline":
         fail(error_here("a type's fields go on the lines under it, indented."))
     advance()
     if peek().kind != "indent":
+        if is_dict:
+            fail(problems.with_fix(error_here("I expected keys under this line, like:  name: text"), "indent each key by 4 spaces."))
         fail(problems.with_fix(error_here("I expected fields under this type, like:  name: text"), "indent each field by 4 spaces."))
     advance()
     var fields = []
     var operators = []
     while peek().kind != "dedent" and peek().kind != "end":
-        let operator = type_operator()
+        let operator = if is_dict: nothing else: type_operator()
         if operator != nothing:
             for o in operators:
                 if o.op == operator.op:
                     fail(problems.problem("the operator {operator.op} is listed twice.", operator.span))
             operators.add(operator)
             continue
-        let field = expect_name("for a field, like:  name: text")
+        let what = if is_dict: "key" else: "field"
+        let field = if is_dict: key_name() else: expect_name("for a field, like:  name: text")
         for f in fields:
             if f.name.text == field.text:
-                fail(problems.problem("the field \"{field.text}\" is listed twice.", field.span))
+                fail(problems.problem("the {what} \"{field.text}\" is listed twice.", field.span))
         var field_kind = nothing
         var maybe = false
         if take_sym(":") != nothing:
             field_kind = kind_said()
             maybe = or_nothing(field_kind)
+        if is_dict and is_sym("="):
+            fail(problems.with_fix(error_here("every {name.text} has its own {field.text}, so there's no default for it here."), "if it can hold nothing, say so:  {field.text}: text or nothing"))
         var default = nothing
         if take_sym("=") != nothing:
             default = default_for(field_kind)
@@ -769,7 +787,20 @@ fn type_statement():
         fields.add(FieldDecl(field, field_kind, default, maybe))
     if peek().kind == "dedent":
         advance()
-    return TypeDecl(name, fields, keyword.span, operators)
+    return TypeDecl(name, fields, keyword.span, operators, is_dict)
+
+# A key of a `dict`. It can be a special word, like `type`, and one that
+# isn't a plain name is written in quotes: `"content-type": text`.
+fn key_name():
+    let token = peek()
+    if token.kind == "keyword":
+        return name_after_dot()
+    if tokens.is_text(token):
+        let raw = token.value
+        if raw != "" and not raw.contains("\{") and not raw.contains("\\") and not raw.contains("\""):
+            advance()
+            return Label(raw, token.span)
+    return expect_name("for a key, like:  name: text")
 
 # `+ = plus` among a type's fields: which function `+` calls.
 fn type_operator():
@@ -1105,6 +1136,13 @@ fn fn_statement():
 # geo.Point for a type from a library.
 fn kind_name():
     let word = expect_name("for the kind of value, like: number")
+    # `list of Message`: `of` is only a word here.
+    if word.text == "list" and tokens.is_name(peek()) and peek().value == "of":
+        advance()
+        let of = kind_name()
+        if list_of(of.text) != nothing:
+            fail(problems.with_fix(problems.problem("what is inside the lists of a list can't be said.", of.span), "leave that part out: list of list"))
+        return Label("list of {of.text}", problems.span(word.span.line, word.span.col, of.span.col + of.span.len - word.span.col))
     if take_sym(".") == nothing:
         return word
     let name = expect_name("after the dot, for a type in {word.text}")
@@ -1121,6 +1159,10 @@ fn kind_words(written):
     if written == nothing or not (written.starts_with("\"") or written.contains(" | ")):
         return nothing
     return map(written.split(" | "), bare)
+
+# What's in the list for a kind like `list of Message`, or nothing for any
+# other.
+fn list_of(written) = if written != nothing and written.starts_with("list of "): written.slice(8) else: nothing
 
 fn bare(word) = word.replace("\"", "")
 
@@ -1175,7 +1217,7 @@ fn or_nothing(word):
     if is_sym("?"):
         fail(problems.with_fix(error_here("a value that may be missing isn't written with a ? here."), "write it like this: {word.text} or nothing"))
     if is_sym("[") or is_sym("<"):
-        fail(problems.with_fix(error_here("{word.text} can't say what kind of values are inside it."), "leave that part out."))
+        fail(problems.with_fix(error_here("{word.text} can't say what kind of values are inside it this way."), "for a list, write it like this: list of number"))
     if not is_kw("or"):
         return false
     advance()

@@ -1,0 +1,9 @@
+The moon, private, read by Mia
+user: How far is the moon?
+assistant: About 384,400 km.
+user: And the sun? (not sent)
+2
+3: 12
+2: 29
+1: 49
+err("shown needs a Message for m, but it was given {\"id\": 4, \"role\": \"user\"}, which has no \"said\".")

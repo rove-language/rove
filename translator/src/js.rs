@@ -92,6 +92,7 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests, small: 
             functions: Vec::new(),
             types: Vec::new(),
             type_kinds: Vec::new(),
+            keeps: HashMap::new(),
             scopes: Vec::new(),
             bindings: HashMap::new(),
             contexts: vec![Context { section: None, passes_up: false }],
@@ -185,6 +186,8 @@ struct Gen<'a> {
     functions: Vec<TopFunction>,
     types: Vec<String>,
     type_kinds: Vec<String>,
+    /// The kinds of the names that say what they hold, as code.
+    keeps: HashMap<DeclId, String>,
     scopes: Vec<HashMap<String, DeclId>>,
     bindings: HashMap<DeclId, Binding>,
     contexts: Vec<Context>,
@@ -354,10 +357,11 @@ impl<'a> Gen<'a> {
         let names: Vec<String> = decl.fields.iter().map(|f| js_string(&f.name.text)).collect();
         let described = rove_checker::described(&decl.name.text);
         self.types.push(format!(
-            "const T_{id} = new RvType({}, {}, [{}], null);",
+            "const T_{id} = new RvType({}, {}, [{}], null{});",
             js_string(&decl.name.text),
             js_string(&described),
-            names.join(", ")
+            names.join(", "),
+            if decl.dict { ", true" } else { "" }
         ));
         let kinds: Vec<String> = decl
             .fields
@@ -384,6 +388,7 @@ impl<'a> Gen<'a> {
         let code = match kind.map(|k| (k.text.as_str(), k.span)) {
             Some((k @ ("number" | "text" | "bool" | "list" | "dict" | "function"), _)) => js_string(k),
             Some(("any", _)) | None => "\"any\"".to_string(),
+            Some((k, _)) if list_of(k).is_some() => "\"list\"".to_string(),
             Some((k, _)) if kind_words(k).is_some() => {
                 let words: Vec<String> = kind_words(k).unwrap_or_default().into_iter().map(js_string).collect();
                 format!("rv_words({})", js_string(&words.join(", ")))
@@ -398,6 +403,9 @@ impl<'a> Gen<'a> {
 
     /// The function that fills in defaults for fields that weren't given.
     fn type_decl(&mut self, decl: &TypeDecl) {
+        if decl.dict {
+            return;
+        }
         let id = format!("{}{}", self.tag, ident(&decl.name.text));
         let mut body = Code { indent: 1, ..Code::default() };
         body.line("const f = [];");
@@ -469,7 +477,7 @@ impl<'a> Gen<'a> {
     fn statement_with(&mut self, stmt: &Stmt, out: &mut Code, early: &HashMap<DeclId, String>) {
         self.mark(stmt.span, out);
         match &stmt.kind {
-            StmtKind::Let { name, value, can_change } => {
+            StmtKind::Let { name, value, can_change, kind, maybe } => {
                 let shared = !certainly_new(value);
                 let literal = matches!(value.kind, ExprKind::List(_) | ExprKind::Dict(_));
                 let mut code = if literal { self.container(value, !*can_change) } else { self.expr(value) };
@@ -484,6 +492,11 @@ impl<'a> Gen<'a> {
                     code = format!("rv_unlocked({code})");
                 }
                 let decl = key(name.span);
+                if let Some(kind) = kind.as_ref().filter(|kind| kind.text != "any") {
+                    let kind = format!("{}, {}", self.kind(Some(kind), *maybe), js_string(&name.text));
+                    code = format!("rv_keeps_kind({code}, {kind}, {})", self.rw(name.span));
+                    self.keeps.insert(decl, kind);
+                }
                 if self.scopes.len() == 1 && self.depth() == 0 {
                     let global = format!("g_{}{}", self.tag, ident(&name.text));
                     let line = format!("let {global};");
@@ -609,12 +622,19 @@ impl<'a> Gen<'a> {
                 let decl = self.lookup(name).expect("the checker makes sure assigned names exist");
                 let place = self.place(decl);
                 if op == AssignOp::Set {
-                    out.line(format!("{place} = {value};"));
+                    let new = match self.keeps.get(&decl) {
+                        Some(kind) => format!("rv_keeps_kind({value}, {kind}, {w})"),
+                        None => value,
+                    };
+                    out.line(format!("{place} = {new};"));
                 } else {
                     out.open("{");
                     out.line(format!("const _v = {value};"));
                     out.line(format!("{place} = {};", combine(&place, "_v")));
                     out.close("}");
+                }
+                if let Some(kind) = self.keeps.get(&decl).filter(|_| op != AssignOp::Set) {
+                    out.line(format!("rv_keeps_kind({place}, {kind}, {w});"));
                 }
             }
             ExprKind::Index { target: items, index } => {

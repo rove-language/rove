@@ -151,6 +151,7 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
             prototypes: Vec::new(),
             functions: Vec::new(),
             type_forward: Vec::new(),
+            keeps: HashMap::new(),
             type_defs: Vec::new(),
             scopes: Vec::new(),
             bindings: HashMap::new(),
@@ -251,6 +252,8 @@ struct Gen<'a> {
     functions: Vec<String>,
     /// The C for each `type`: forward declarations, then definitions.
     type_forward: Vec<String>,
+    /// The kinds of the names that say what they hold, as code.
+    keeps: HashMap<DeclId, String>,
     type_defs: Vec<String>,
     scopes: Vec<HashMap<String, DeclId>>,
     bindings: HashMap<DeclId, Binding>,

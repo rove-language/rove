@@ -32,11 +32,12 @@ impl Checker {
         tag: Option<(&[Setting], Span)>,
     ) -> CheckResult<Ty> {
         let mut arg_types = Vec::with_capacity(args.len());
-        for arg in args {
-            arg_types.push(match &arg.kind {
-                ExprKind::Named { value, .. } => self.expr(value)?,
-                _ => self.expr(arg)?,
-            });
+        for (i, arg) in args.iter().enumerate() {
+            let by_item = i == 1 && matches!(arg.kind, ExprKind::Lambda { .. }) && matches!(&func.kind, ExprKind::Name(n) if n == "map" || n == "filter");
+            self.items = if by_item { self.items_of(&args[0]) } else { None };
+            let found = self.expr(without_name(arg));
+            self.items = None;
+            arg_types.push(found?);
         }
 
         // Making a value of a type, like Player(name: "Zed") or geo.Point(1, 2)
@@ -267,7 +268,7 @@ impl Checker {
                     if let Some(want) = self.wrong_kind(param, *ty) {
                         return Err(error(format!("{name} needs {want} for {}, but this is {ty}.", param.name), without_name(arg).span));
                     }
-                    self.known_words(param.kind.as_deref(), &param.name, without_name(arg))?;
+                    self.given_to(param, without_name(arg))?;
                 }
                 self.given_let(&callee, name, args, arg_types);
                 Ty::Unknown
@@ -276,7 +277,12 @@ impl Checker {
 
         if let Some((settings, _)) = tag {
             let declared = self.info.settings_of(&callee);
-            self.check_tag(name, &declared, settings)?;
+            let by_item = matches!(&callee, Callee::Builtin(b) if module_of(b).is_none())
+                && settings.iter().any(|s| matches!(s.value.kind, ExprKind::Lambda { .. }));
+            self.items = args.first().filter(|_| by_item).and_then(|items| self.items_of(items));
+            let checked = self.check_tag(name, &declared, settings);
+            self.items = None;
+            checked?;
         }
         Ok(returns)
     }

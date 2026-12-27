@@ -274,8 +274,8 @@ fn describe_def(index: &Index, def: &Def) -> String {
             }
             sig
         }
-        DefKind::Type { fields } => {
-            let mut out = format!("type {}:", def.name);
+        DefKind::Type { dict, fields } => {
+            let mut out = format!("{} {}:", if *dict { "dict" } else { "type" }, def.name);
             for field in fields {
                 out.push_str(&format!("\n    {}", field.said()));
             }
@@ -776,6 +776,7 @@ fn def_kind(def: &Def) -> (usize, String) {
             (kind::FUNCTION, format!("fn {}({})", def.name, params.join(", ")))
         }
         DefKind::CFunction { .. } => (kind::FUNCTION, "c fn".into()),
+        DefKind::Type { dict: true, .. } => (kind::STRUCT, "dict".into()),
         DefKind::Type { .. } => (kind::STRUCT, "type".into()),
         DefKind::Value { can_change: true } => (kind::VARIABLE, "var".into()),
         DefKind::Value { can_change: false } => (kind::VARIABLE, "let".into()),
@@ -787,15 +788,21 @@ fn def_kind(def: &Def) -> (usize, String) {
     }
 }
 
-/// If `name` was made like `let name = Player(...)`, Player's fields.
+/// The fields of `Player` when `name` was made like `let name = Player(...)`
+/// or says it's one, like `name: Player`.
 fn type_fields_of(index: &Index, name: &str, line: usize) -> Option<Vec<(String, String)>> {
     let def = index.visible_at(line).into_iter().find(|d| d.name == name)?;
-    let source = index.line(def.span.line);
-    let (_, value) = source.split_once('=')?;
-    let type_name: String = value.trim().chars().take_while(|c| text::is_name_char(*c)).collect();
+    let type_name = match index.says.get(&def.span) {
+        Some(kind) => kind.clone(),
+        None => {
+            let source = index.line(def.span.line);
+            let (_, value) = source.split_once('=')?;
+            value.trim().chars().take_while(|c| text::is_name_char(*c)).collect()
+        }
+    };
     let type_def = index.defs.iter().find(|d| d.top && d.name == type_name)?;
     match &type_def.kind {
-        DefKind::Type { fields } => Some(
+        DefKind::Type { fields, .. } => Some(
             fields
                 .iter()
                 .map(|f| (f.name.text.clone(), f.kind.as_ref().map(|k| k.text.clone()).unwrap_or_default()))
@@ -888,7 +895,7 @@ fn def_parts(index: &Index, def: &Def, shown: &str) -> Option<(String, Vec<Strin
             }
             Some((label, params.clone(), doc))
         }
-        DefKind::Type { fields } => {
+        DefKind::Type { dict: false, fields } => {
             let names: Vec<String> = fields.iter().map(|f| f.name.text.clone()).collect();
             Some((format!("{shown}({})", names.join(", ")), names, doc))
         }

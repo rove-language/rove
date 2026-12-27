@@ -34,7 +34,8 @@ impl Checker {
             }
             ExprKind::List(items) => {
                 for item in items {
-                    self.expr(item)?;
+                    let ty = self.expr(item)?;
+                    self.parts_at.insert(key(item.span), ty);
                 }
                 Ty::List
             }
@@ -51,7 +52,8 @@ impl Checker {
                     }
                     let key_ty = self.expr(key)?;
                     self.dict_key_type(key_ty, key.span)?;
-                    self.expr(value)?;
+                    let ty = self.expr(value)?;
+                    self.parts_at.insert(crate::key(value.span), ty);
                 }
                 Ty::Dict
             }
@@ -122,10 +124,10 @@ impl Checker {
                 let target_ty = self.expr(target)?;
                 let index_ty = self.expr(index)?;
                 self.index_types(target_ty, index_ty, expr.span)?;
-                if target_ty == Ty::Text {
-                    Ty::Text
-                } else {
-                    Ty::Unknown
+                match self.part_said(target, index)? {
+                    Some(part) => self.held_ty(&part),
+                    None if target_ty == Ty::Text => Ty::Text,
+                    None => Ty::Unknown,
                 }
             }
             ExprKind::Field { target, name } => self.field(target, name)?,
@@ -175,7 +177,10 @@ impl Checker {
             }
             if entry.made_with == MadeWith::Type {
                 return Err(error(
-                    format!("{name} is a type. To make one, call it, like {name}(...)."),
+                    match entry.type_key.and_then(|k| self.info.types.get(&k)) {
+                        Some(info) if info.dict => return Err(self.dict_is_no_value(info, span)),
+                        _ => format!("{name} is a type. To make one, call it, like {name}(...)."),
+                    },
                     span,
                 ));
             }
@@ -239,7 +244,8 @@ impl Checker {
                 let function = &self.info.functions[&k];
                 if let Some(setting) = function.settings.iter().find(|s| s.name == name.text) {
                     if !setting.choices().is_empty() {
-                        self.worded.insert(key(name.span), setting.choices().join(" | "));
+                        let kind = setting.choices().join(" | ");
+                        self.said_at.insert(key(name.span), Said { kind, unit: None, maybe: false });
                     }
                     // Choice words are read as text.
                     return Ok(match setting.kind {
@@ -269,8 +275,8 @@ impl Checker {
             let info = self.info.types[&k].clone();
             return match info.field(&name.text) {
                 Some(field) => {
-                    if let Some(kind) = field.kind.as_ref().filter(|kind| kind_words(kind).is_some()) {
-                        self.worded.insert(key(name.span), kind.clone());
+                    if let Some(said) = said_by(field) {
+                        self.said_at.insert(key(name.span), said.clone());
                     }
                     Ok(self.held_ty(field))
                 }
@@ -279,6 +285,13 @@ impl Checker {
         }
         if name.text == "length" && matches!(ty, Ty::List | Ty::Text | Ty::Dict | Ty::Unknown) {
             return Ok(Ty::Number);
+        }
+        if let Some(info) = self.dict_held(target) {
+            let field = self.key_of(&info, &name.text, name.span)?;
+            if let Some(said) = said_by(&field) {
+                self.said_at.insert(key(name.span), said.clone());
+            }
+            return Ok(self.held_ty(&field));
         }
         // `row.total` is row["total"]. Any value the checker can't pin down
         // might be a dictionary, or made from a type with this field.

@@ -61,6 +61,18 @@ change the language.
   `SELECT titel FROM notes` gets a note, with "did you mean "title"?", and so
   does a misspelt key in `cellar.insert`. It follows functions of your own
   that pass SQL on. It needs SQLite on the computer, as cellar does.
+- **A program can write down what a dictionary holds.** `dict Message:` with a
+  key on each line, like `id: number` and `role: user | assistant`, and then
+  `fn shown(m: Message)`. It's still a plain dictionary and may hold more, but
+  the keys on the list have to be there, and `m.roel` is a mistake before
+  running, with "did you mean "role"?". It works for data from a database, a
+  file or another website, which is checked where it's said what it should be.
+- **`list of Message`**: a list can say what's in it, also `list of text`.
+  Rove then knows what `m` is in `for m in messages`, in `messages[0]` and in
+  `map(messages, fn(m) = m.id)`.
+- **`let` and `var` can say what they hold:** `var last: Message or nothing =
+  nothing`. A `var` keeps to it: another kind of value is a mistake, before
+  running where Rove can tell.
 - **A function or a type can list the words it takes.**
   `state: writing | done | failed = writing` in a type, or
   `fn part(tag: div | p | span, class: text)`: any other word stops the

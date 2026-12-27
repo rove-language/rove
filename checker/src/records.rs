@@ -64,9 +64,12 @@ impl Checker {
     }
 
     /// The type a field of this kind holds, as far as the checker knows.
-    pub(super) fn kind_ty(&self, kind: Option<&str>) -> Ty {
+    /// `unit`: the library the kind comes from, if it does.
+    pub(super) fn kind_ty(&self, kind: Option<&str>, unit: Option<usize>) -> Ty {
         match kind {
             Some(kind) if kind_words(kind).is_some() => Ty::Text,
+            Some(kind) if list_of(kind).is_some() => Ty::List,
+            Some(kind) if self.dict_called(kind, unit).is_some() => Ty::Dict,
             Some("number") => Ty::Number,
             Some("text") => Ty::Text,
             Some("bool") => Ty::Bool,
@@ -83,7 +86,7 @@ impl Checker {
 
     /// The type a value read from here has, as far as the checker knows.
     pub(super) fn held_ty(&self, field: &FieldInfo) -> Ty {
-        if field.or_nothing { Ty::Unknown } else { self.kind_ty(field.kind.as_deref()) }
+        if field.or_nothing { Ty::Unknown } else { self.kind_ty(field.kind.as_deref(), field.unit) }
     }
 
     /// What `field` should be given, when a `got` can surely not go there.
@@ -93,10 +96,14 @@ impl Checker {
             return None;
         }
         // A record made from a library's type is unknown here.
-        if kind.contains('.') && kind_words(kind).is_none() {
+        let whole = kind_words(kind).is_some() || list_of(kind).is_some();
+        if let Some(info) = self.dict_called(kind, field.unit) {
+            return kind_clash(Ty::Dict, got).then(|| described(&info.name));
+        }
+        if kind.contains('.') && !whole {
             return (got.is_known() && got != Ty::Nothing).then(|| described(kind));
         }
-        let want = self.kind_ty(Some(kind));
+        let want = self.kind_ty(Some(kind), field.unit);
         kind_clash(want, got).then(|| want.to_string())
     }
 
@@ -135,17 +142,28 @@ impl Checker {
     /// The kind of a value that lists the words it can be, and its name.
     /// Asked after `expr` was looked at.
     pub(super) fn lists_words(&self, expr: &Expr) -> Option<(String, String)> {
-        match &expr.kind {
-            ExprKind::Name(name) => Some((self.scopes.find(name)?.words?.to_string(), name.clone())),
-            ExprKind::Field { name, .. } => Some((self.worded.get(&key(name.span))?.clone(), name.text.clone())),
-            _ => None,
-        }
+        let name = match &expr.kind {
+            ExprKind::Name(name) => name,
+            ExprKind::Field { name, .. } => &name.text,
+            _ => return None,
+        };
+        let said = self.said_of(expr).filter(|said| kind_words(&said.kind).is_some())?;
+        Some((said.kind, name.clone()))
     }
 
     /// The kind of value a field or a parameter says it holds must exist.
-    fn kind_exists(&mut self, kind: &Name, holder: &str) -> CheckResult<()> {
+    pub(super) fn kind_exists(&mut self, kind: &Name, holder: &str) -> CheckResult<()> {
         if kind_words(&kind.text).is_some() {
             return Ok(());
+        }
+        if let Some(of) = list_of(&kind.text) {
+            let len = of.chars().count();
+            let span = Span::new(kind.span.line, (kind.span.col + kind.span.len).saturating_sub(len), len);
+            return self.kind_exists(&Name { text: of.to_string(), span }, holder).map(|()| {
+                if let Some(unit) = self.info.kind_units.get(&key(span)).copied() {
+                    self.info.kind_units.insert(key(kind.span), unit);
+                }
+            });
         }
         if let Some((module, name)) = kind.text.split_once('.') {
             let part = |text: &str, after: usize| Name {
@@ -198,7 +216,7 @@ impl Checker {
                         default.span,
                     ));
                 }
-                self.known_words(info.kind.as_deref(), &info.name, default)?;
+                self.given_to(&info, default)?;
             }
             let ty = self.held_ty(&info);
             self.define(&field.name, Entry::value(MadeWith::Var, ty))?;
@@ -245,6 +263,9 @@ impl Checker {
         tag: Option<(&[Setting], Span)>,
     ) -> CheckResult<Ty> {
         let info = self.info.type_info(&callee).cloned().expect("known type");
+        if info.dict {
+            return Err(self.dict_is_no_value(&info, name_span));
+        }
         if let Some((_, tag_span)) = tag {
             return Err(error(
                 format!("making {} doesn't have any settings.", described(&info.name)),
@@ -289,7 +310,7 @@ impl Checker {
                 ));
             }
             let field = &info.fields[index];
-            self.known_words(field.kind.as_deref(), &field.name, without_name(&args[i]))?;
+            self.given_to(field, without_name(&args[i]))?;
         }
         let missing: Vec<&str> = info
             .fields
@@ -325,7 +346,7 @@ impl Checker {
                 format!("{} should be {want}, but its default is {ty}.", param.name.text),
                 default.span,
             )),
-            None => self.known_words(info.kind.as_deref(), &info.name, default),
+            None => self.given_to(info, default),
         }
     }
 
@@ -336,10 +357,17 @@ impl Checker {
             let info = FieldInfo::of_param(param);
             let said = self.param(param, &info);
             self.keep(said, ());
+            let unit = param.kind.as_ref().and_then(|kind| self.info.kind_units.get(&key(kind.span)).copied());
+            let info = FieldInfo { unit, ..info };
             let changes = changed.contains(&param.name.text);
+            let item = self.items.take().filter(|_| info.kind.is_none());
+            let info = match item {
+                Some(item) => FieldInfo { kind: Some(item.kind), or_nothing: item.maybe, unit: item.unit, ..info },
+                None => info,
+            };
             let ty = if changes { Ty::Unknown } else { self.held_ty(&info) };
-            let words = info.kind.filter(|kind| !changes && kind_words(kind).is_some()).map(|kind| leak(&kind));
-            self.define(&param.name, Entry { words, ..Entry::value(MadeWith::Var, ty) })?;
+            let said = if changes { None } else { said_by(&info) };
+            self.define(&param.name, Entry { said, ..Entry::value(MadeWith::Var, ty) })?;
         }
         Ok(())
     }
@@ -398,6 +426,8 @@ impl Checker {
                 }
                 if let Some(binary) = op_of(op) {
                     self.binary_types(binary, entry.ty, value_ty, target.span, value)?;
+                } else if let Some(said) = entry.said.filter(|_| entry.keeps) {
+                    self.keeps_kind(&said.field(name), value, value_ty)?;
                 }
                 Ok(())
             }
@@ -417,6 +447,9 @@ impl Checker {
                 if items_ty == Ty::Text {
                     return Err(error("text can't be changed one letter at a time.", target.span)
                         .with_fix("build new text instead, with + or {}"));
+                }
+                if let (AssignOp::Set, Some(said)) = (op, self.part_said(items, index)?) {
+                    self.keeps_kind(&said, value, value_ty)?;
                 }
                 Ok(())
             }
@@ -443,8 +476,8 @@ impl Checker {
                     self.binary_types(binary, field_ty, value_ty, target.span, value)?;
                 } else if kind_clash(field_ty, value_ty) {
                     return Err(error(format!("{} should be {field_ty}, but this is {value_ty}.", name.text), value.span));
-                } else if let Some((kind, name)) = self.lists_words(target) {
-                    self.known_words(Some(&kind), &name, value)?;
+                } else if let Some(said) = self.said_of(target) {
+                    self.given_to(&said.field(&name.text), value)?;
                 }
                 Ok(())
             }

@@ -42,6 +42,15 @@ shows one, with its settings.
   type's name, or `lib.Type`. It can also list the words it takes, and so can
   a type's field: `state: writing | done | failed = writing`. Mix-ups are then found by `rove check`. There is
   no `int`, `str`, `text?`, `list[text]`, and no `->` for what it gives back.
+- Say what's in a dictionary that several functions use, with `dict` and a key
+  on each line, at the top level (no defaults):
+  `dict Message:` / `id: number` / `role: user | assistant` /
+  `problem: text or nothing`. Then `fn shown(m: Message)`,
+  `messages: list of Message`, `let first: Message or nothing = ...`. Make one
+  by writing the dictionary out, `{"id": 1, ...}`, never `Message(...)`. Every
+  listed key has to be there; read others with `m.get("other", nothing)`. Use
+  `type` when the program makes the values itself, and `dict` for rows, JSON
+  and other data that comes as dictionaries.
 - Values can be given by name: `add("tea", 3, note: nothing, count: 2)`. Do
   that when two values next to each other are the same kind.
 - `filter`, `map`, `sort`, `sum`, `min`, `max`, `average`, `join`, `take`,

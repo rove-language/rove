@@ -641,6 +641,67 @@ fn listed_words() {
 }
 
 #[test]
+fn what_a_dictionary_holds() {
+    let with = |line: &str| {
+        format!(
+            "dict Message:\n    id: number\n    role: user | assistant\n    problem: text or nothing\n    type: any\n\
+             dict Chat:\n    messages: list of Message\n    \"read-by\": list\n\
+             fn shown(m: Message) = m.role\nfn newest(c: Chat) = c.messages[-1]\n\
+             let one = {{\"id\": 1, \"role\": \"user\", \"problem\": nothing, \"type\": 1}}\n\
+             var chat: Chat = {{\"messages\": [one], \"read-by\": []}}\nprint(shown(one), newest(chat))\n{line}\n"
+        )
+    };
+    for line in [
+        "print(chat.messages[0].problem or else \"none\", chat.get(\"other\", 1), chat[\"read-by\"])",
+        "for m in chat.messages:\n    print(m.id + 1, m.type)",
+        "print(shown(one + {\"more\": 1}))",
+        "chat.messages[0].role = \"assistant\"",
+        "let last: Message or nothing = nothing\nprint(last)",
+        "let dict = 3\nprint(dict)",
+        "print(map(chat.messages, fn(m) = m.id), sort(chat.messages) <by: fn(m) = m.id>)",
+        "fn f(m: Message):\n    m = 3\n    return m.anything\nprint(f)",
+    ] {
+        ok(&with(line));
+    }
+    let lacks = "a Message doesn't have a key called";
+    for (line, says) in [
+        ("fn f(m: Message) = m.roel\nprint(f)", "did you mean \"role\"?"),
+        ("fn f(m: Message) = m[\"stamp\"]\nprint(f)", "use .get(\"stamp\")"),
+        ("for m in chat.messages:\n    print(m.idd)", lacks),
+        ("print(chat.messages[0].idd)", lacks),
+        ("print(map(chat.messages, fn(m) = m.idd))", lacks),
+        ("print(sort(chat.messages) <by: fn(m) = m.idd>)", lacks),
+        ("print(filter(chat.messages, fn(m) = m.id > 1)[0].idd)", lacks),
+        ("let m = chat.messages[0]\nprint(m.idd)", lacks),
+        ("print(shown({\"id\": 1, \"role\": \"user\", \"problem\": nothing}))", "has no \"type\", so it isn't a Message."),
+        ("print(shown({\"id\": 1, \"rle\": \"user\", \"problem\": nothing, \"type\": 1}))", "did you mean \"role\"?"),
+        ("print(shown({\"id\": \"a\", \"role\": \"user\", \"problem\": nothing, \"type\": 1}))", "id should be a number, but this is text."),
+        ("print(shown(chat))", "this is a Chat, not a Message: it has no \"id\"."),
+        ("print(newest({\"messages\": [3], \"read-by\": []}))", "each thing in this list should be a Message, but this is a number."),
+        ("chat.messages[0].role = \"asistant\"", "did you mean \"assistant\"?"),
+        ("chat.messages[0] = 5", "this should be a Message, but this is a number."),
+        ("chat = 5", "chat should be a Chat, but this is a number."),
+        ("match chat.messages[0].role:\n    \"usr\" => print(1)", "did you mean \"user\"?"),
+        ("print(Message(1))", "Message says what a dictionary holds, so it isn't a value itself."),
+        ("print(Message)", "write the dictionary out, like: {\"id\": ..."),
+        ("fn f(m: list of Mesage) = m\nprint(f)", "did you mean \"Message\"?"),
+        ("var n: number = \"a\"\nprint(n)", "n should be a number, but this is text."),
+    ] {
+        let said = report(&with(line));
+        assert!(said.contains(says), "{line}\n{said}");
+    }
+}
+
+#[test]
+fn dictionaries_of_a_library() {
+    let lib = "dict Part:\n    size: number\ndict Whole:\n    parts: list of Part\nfn first(w: Whole) = w.parts[0]\n";
+    assert!(with_lib(lib, "use geo\nfn f(w: geo.Whole) = w.parts[0].size\nlet w = {\"parts\": [{\"size\": 1}]}\nprint(f(w), geo.first(w))").is_ok());
+    let wrong = |source: &str| with_lib(lib, source).expect_err("expected a mistake").message;
+    assert_eq!(wrong("use geo\nfn f(w: geo.Whole) = w.parts[0].sze\nprint(f)"), "a Part doesn't have a key called \"sze\".");
+    assert_eq!(wrong("use geo\nprint(geo.first({\"parts\": [{\"sise\": 1}]}))"), "a Part doesn't have a key called \"sise\".");
+}
+
+#[test]
 fn kinds_from_a_library() {
     let lib = "type Point:\n    x: number\nfn far(p: Point, by: number = 1):\n    return p.x * by\n";
     assert!(with_lib(lib, "use geo\nfn f(p: geo.Point) = geo.far(by: 2, p: p)\nprint(f(geo.Point(1)))").is_ok());

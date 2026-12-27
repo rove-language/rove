@@ -20,6 +20,7 @@
 mod calls;
 mod certain;
 mod changes;
+mod dicts;
 mod expressions;
 mod info;
 mod keys;
@@ -50,7 +51,8 @@ pub use info::{
 pub use shapes::Shape;
 pub use results::{expressions, parts};
 pub use tries::why_not_try;
-use scope::{Entry, MadeWith, Scopes};
+use dicts::{said_by, said_for_good};
+use scope::{Entry, MadeWith, Said, Scopes};
 pub use types::described;
 pub use types::Ty;
 
@@ -115,7 +117,9 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
         passed_around: HashSet::new(),
         given: Vec::new(),
         keys_read: Vec::new(),
-        worded: HashMap::new(),
+        said_at: HashMap::new(),
+        parts_at: HashMap::new(),
+        items: None,
         library: library || !does_something(&program.statements),
         notes: Vec::new(),
     };
@@ -124,6 +128,7 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
     for import in imports.values() {
         if let Import::Rove(offers) = import {
             checker.info.fields.extend(offers.fields.iter().cloned());
+            checker.info.dicts.extend(offers.dicts.iter().map(|(at, info)| (at.clone(), info.clone())));
         }
     }
     all_fields(&program.statements, &mut checker.info.fields);
@@ -181,7 +186,8 @@ fn does_something(statements: &[Stmt]) -> bool {
 /// The name of every field of every type made in these lines.
 fn all_fields(statements: &[Stmt], out: &mut HashSet<String>) {
     for stmt in statements {
-        if let StmtKind::Type(decl) = &stmt.kind {
+        if let StmtKind::Type(TypeDecl { dict: false, .. }) = &stmt.kind {
+            let StmtKind::Type(decl) = &stmt.kind else { continue };
             out.extend(decl.fields.iter().map(|f| f.name.text.clone()));
         }
     }
@@ -327,9 +333,12 @@ struct Checker {
     given: Vec<changes::Given>,
     /// Names after a dot that may be keys of a dictionary.
     keys_read: Vec<Name>,
-    /// Fields and settings that list the words they can be, by where
-    /// they're read, with their kinds.
-    worded: HashMap<Key, String>,
+    /// What fields and settings say they hold, by where they're read.
+    said_at: HashMap<Key, Said>,
+    /// What the values written out in a list or a dictionary are.
+    parts_at: HashMap<Key, Ty>,
+    /// What the function that's looked at next is given, one at a time.
+    items: Option<Said>,
     /// The file only makes things, for other files to use. They can hand it
     /// values of types it can't see.
     library: bool,

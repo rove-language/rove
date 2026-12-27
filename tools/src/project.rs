@@ -309,7 +309,7 @@ impl Askers {
 /// `let CARD = "SELECT ..."` at the top of a file: its name and the text.
 fn named_texts(program: &Program) -> HashMap<&str, &str> {
     let texts = program.statements.iter().filter_map(|s| match &s.kind {
-        StmtKind::Let { name, value, can_change: false } => Some((name.text.as_str(), text_of(value)?)),
+        StmtKind::Let { name, value, can_change: false, .. } => Some((name.text.as_str(), text_of(value)?)),
         _ => None,
     });
     texts.collect()
@@ -440,7 +440,7 @@ impl Keys {
                         }
                     }
                 }
-                StmtKind::Let { name, value, can_change: false } => {
+                StmtKind::Let { name, value, can_change: false, .. } => {
                     params.insert(name.text.clone(), holds(value, checked, params));
                 }
                 _ => {}

@@ -82,6 +82,9 @@ impl<'a> Gen<'a> {
                 .push(format!("static const RvCode TO_{id}[] = {{{}}};", codes.join(", ")));
             operators = format!(", TO_{id}");
         }
+        if decl.dict {
+            operators = ", NULL, true".to_string();
+        }
         self.type_defs.push(format!(
             "static const char *const TF_{id}[] = {{{}}};\nstatic const RvFieldKind TK_{id}[] = {{{}}};\n\
              static RvType T_{id} = {{{}, {}, {n}, TF_{id}, TK_{id}{operators}}};",
@@ -90,6 +93,9 @@ impl<'a> Gen<'a> {
             c::string(&decl.name.text),
             c::string(&described),
         ));
+        if decl.dict {
+            return;
+        }
         let mut body = Code { indent: 1, ..Code::default() };
         body.line(format!("RV f[{}];", n.max(1)));
         // A default can use the fields above it.
@@ -189,7 +195,7 @@ impl<'a> Gen<'a> {
 
     pub(super) fn statement_with(&mut self, stmt: &Stmt, out: &mut Code, early: &HashMap<DeclId, String>) {
         match &stmt.kind {
-            StmtKind::Let { name, value, can_change } => {
+            StmtKind::Let { name, value, can_change, kind, maybe } => {
                 // A value that might also be held somewhere else: read from
                 // a name, or given back by a call (`sort(xs)` gives back xs).
                 // Only values made right here are certainly new.
@@ -213,6 +219,11 @@ impl<'a> Gen<'a> {
                     value.code = format!("rv_unlocked({})", value.code);
                 }
                 let decl = key(name.span);
+                if let Some(kind) = kind.as_ref().filter(|kind| kind.text != "any") {
+                    let kind = format!("(RvFieldKind){}, {}", self.kind(Some(kind), *maybe), c::string(&name.text));
+                    value.code = format!("rv_keeps_kind({}, {kind}, {})", value.code, self.rw(name.span));
+                    self.keeps.insert(decl, kind);
+                }
                 if self.scopes.len() == 1 && self.depth() == 0 {
                     let global = format!("g_{}{}", self.tag, c::ident(&name.text));
                     self.globals.push(format!("static RV {global};"));
@@ -330,6 +341,8 @@ impl<'a> Gen<'a> {
             return format!("{{RVK_TEXT, NULL, {or_nothing}, {}}}", words.trim_end());
         }
         let (tag, made_from) = match kind.unwrap_or("any") {
+            // What's in it is looked at where that's used, not each time.
+            kind if list_of(kind).is_some() => ("LIST", None),
             "number" => ("NUMBER", None),
             "text" => ("TEXT", None),
             "bool" => ("BOOL", None),
@@ -362,7 +375,11 @@ impl<'a> Gen<'a> {
                 let decl = self.lookup(name).expect("the checker makes sure assigned names exist");
                 let place = self.place(decl);
                 if op == AssignOp::Set {
-                    out.line(format!("{place} = {};", value.code));
+                    let new = match self.keeps.get(&decl) {
+                        Some(kind) => format!("rv_keeps_kind({}, {kind}, {w})", value.code),
+                        None => value.code,
+                    };
+                    out.line(format!("{place} = {new};"));
                 } else if op == AssignOp::Add {
                     out.open("{");
                     out.line(format!("RV _v = {};", value.code));
@@ -373,6 +390,9 @@ impl<'a> Gen<'a> {
                     out.line(format!("RV _v = {};", value.code));
                     out.line(format!("{place} = {};", combine(&place, "_v")));
                     out.close("}");
+                }
+                if let Some(kind) = self.keeps.get(&decl).filter(|_| op != AssignOp::Set) {
+                    out.line(format!("rv_keeps_kind({place}, {kind}, {w});"));
                 }
             }
             ExprKind::Index { target: items, index } => {

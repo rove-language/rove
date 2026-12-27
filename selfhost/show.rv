@@ -27,7 +27,7 @@ fn show_stmt(stmt, depth, out):
             var word = "let"
             if stmt.can_change:
                 word = "var"
-            line(depth, "{word} {stmt.name.text} = {show_expr(stmt.value)}", out)
+            line(depth, "{word} {said(stmt)} = {show_expr(stmt.value)}", out)
         "Assign" => line(depth, "{show_expr(stmt.target)} {stmt.op} {show_expr(stmt.value)}", out)
         "If" => show_if("if", stmt, depth, out)
         "For" =>
@@ -92,7 +92,7 @@ fn show_stmt(stmt, depth, out):
             else:
                 line(depth, head, out)
         "TypeDecl" =>
-            line(depth, "type {stmt.name.text}:", out)
+            line(depth, "{if stmt.is_dict: "dict" else: "type"} {stmt.name.text}:", out)
             for field in stmt.fields:
                 var code = said(field)
                 if field.default != nothing:
@@ -172,9 +172,14 @@ fn show_function(f, depth, out):
 
 # `name: kind`, for a field or a parameter.
 fn said(p):
+    let text = p.name.text
+    var plain = not tokens.is_digit(text[0])
+    for c in text:
+        plain = plain and tokens.is_word_char(c)
+    let name = if plain: text else: "\"{text}\""
     if p.kind == nothing:
-        return p.name.text
-    return "{p.name.text}: {p.kind.text}{if p.maybe: " or nothing" else: ""}"
+        return name
+    return "{name}: {p.kind.text}{if p.maybe: " or nothing" else: ""}"
 
 fn show_param(p):
     var out = said(p)

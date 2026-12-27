@@ -39,9 +39,9 @@ fn line(depth: usize, text: &str, out: &mut String) {
 
 fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
     match &stmt.kind {
-        StmtKind::Let { name, value, can_change } => {
+        StmtKind::Let { name, value, can_change, kind, maybe } => {
             let word = if *can_change { "var" } else { "let" };
-            line(depth, &format!("{word} {} = {}", name.text, show_expr(value)), out);
+            line(depth, &format!("{word} {} = {}", said(name, kind, *maybe), show_expr(value)), out);
         }
         StmtKind::Assign { target, op, value } => {
             line(depth, &format!("{} {} {}", show_expr(target), op.symbol(), show_expr(value)), out);
@@ -113,7 +113,7 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
             }
         }
         StmtKind::Type(decl) => {
-            line(depth, &format!("type {}:", decl.name.text), out);
+            line(depth, &format!("{} {}:", if decl.dict { "dict" } else { "type" }, decl.name.text), out);
             for field in &decl.fields {
                 let mut text = field.said();
                 if let Some(default) = &field.default {

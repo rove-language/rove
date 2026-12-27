@@ -15,6 +15,9 @@ impl Parser {
                 )
                 .with_fix("remove the extra spaces, or end the line above with : to start a block."));
             }
+            TokenKind::Name(word) if word == "dict" && self.peek_ahead(1).is_name() && self.peek_ahead(2).is_symbol(":") => {
+                return self.type_statement(true);
+            }
             TokenKind::Keyword(word) => match *word {
                 "let" | "var" => return self.let_statement(),
                 "fn" if self.peek_ahead(1).is_name() => return self.function(),
@@ -22,7 +25,7 @@ impl Parser {
                 "for" => return self.for_statement(),
                 "while" => return self.while_statement(),
                 "match" => return self.match_statement(),
-                "type" => return self.type_statement(),
+                "type" => return self.type_statement(false),
                 "using" => return self.using_statement(),
                 "use" if self.at_use_c() => {
                     self.advance();
@@ -233,10 +236,11 @@ impl Parser {
         let can_change = keyword.is_keyword("var");
         let word = if can_change { "var" } else { "let" };
         let name = self.expect_name(&format!("after {word}"))?;
+        let (kind, maybe) = if self.take_sym(":").is_some() { self.kind_said()? } else { (None, false) };
         self.expect_sym("=", &format!("after the name, like: {word} {} = 5", name.text))?;
-        let value = self.expression()?;
+        let value = self.default_for(&kind)?;
         self.end_of_statement()?;
-        Ok(Stmt { kind: StmtKind::Let { name, value, can_change }, span: keyword.span })
+        Ok(Stmt { kind: StmtKind::Let { name, value, can_change, kind, maybe }, span: keyword.span })
     }
 
     pub(super) fn if_statement(&mut self) -> ParseResult<Stmt> {
@@ -279,13 +283,15 @@ impl Parser {
     }
 
     /// `type Player:` then one field per line: `name`, `name: kind`,
-    /// `name = default` or `name: kind = default`.
-    pub(super) fn type_statement(&mut self) -> ParseResult<Stmt> {
+    /// `name = default` or `name: kind = default`. `dict Message:` is written
+    /// the same way, with a key on each line.
+    pub(super) fn type_statement(&mut self, dict: bool) -> ParseResult<Stmt> {
         let keyword = self.advance();
+        let word = if dict { "dict" } else { "type" };
         let name = self.expect_name("after type, like: type Player:")?;
         if !name.text.starts_with(|c: char| c.is_ascii_uppercase()) {
             return Err(RoveError::new(
-                format!("a type's name starts with a capital letter, like {}.", capitalized(&name.text)),
+                format!("a {word}'s name starts with a capital letter, like {}.", capitalized(&name.text)),
                 name.span,
             ));
         }
@@ -296,14 +302,18 @@ impl Parser {
         self.advance();
         if !matches!(self.peek().kind, TokenKind::Indent) {
             return Err(self
-                .error_here("I expected fields under this type, like:  name: text")
-                .with_fix("indent each field by 4 spaces."));
+                .error_here(if dict {
+                    "I expected keys under this line, like:  name: text"
+                } else {
+                    "I expected fields under this type, like:  name: text"
+                })
+                .with_fix(if dict { "indent each key by 4 spaces." } else { "indent each field by 4 spaces." }));
         }
         self.advance();
         let mut fields: Vec<FieldDecl> = Vec::new();
         let mut operators: Vec<OperatorDecl> = Vec::new();
         while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::End) {
-            if let Some(operator) = self.type_operator()? {
+            if let Some(operator) = if dict { None } else { self.type_operator()? } {
                 if operators.iter().any(|o| o.op == operator.op) {
                     return Err(RoveError::new(
                         format!("the operator {} is listed twice.", operator.op.symbol()),
@@ -313,14 +323,19 @@ impl Parser {
                 operators.push(operator);
                 continue;
             }
-            let field = self.expect_name("for a field, like:  name: text")?;
+            let field = if dict { self.key_name()? } else { self.expect_name("for a field, like:  name: text")? };
             if fields.iter().any(|f| f.name.text == field.text) {
                 return Err(RoveError::new(
-                    format!("the field \"{}\" is listed twice.", field.text),
+                    format!("the {} \"{}\" is listed twice.", if dict { "key" } else { "field" }, field.text),
                     field.span,
                 ));
             }
             let (kind, maybe) = if self.take_sym(":").is_some() { self.kind_said()? } else { (None, false) };
+            if dict && self.is_sym("=") {
+                return Err(self
+                    .error_here(format!("every {} has its own {}, so there's no default for it here.", name.text, field.text))
+                    .with_fix(format!("if it can hold nothing, say so:  {}: text or nothing", field.text)));
+            }
             let default = if self.take_sym("=").is_some() { Some(self.default_for(&kind)?) } else { None };
             self.end_of_statement()?;
             fields.push(FieldDecl { name: field, kind, maybe, default });
@@ -328,7 +343,21 @@ impl Parser {
         if matches!(self.peek().kind, TokenKind::Dedent) {
             self.advance();
         }
-        Ok(Stmt { kind: StmtKind::Type(TypeDecl { name, fields, operators }), span: keyword.span })
+        Ok(Stmt { kind: StmtKind::Type(TypeDecl { name, dict, fields, operators }), span: keyword.span })
+    }
+
+    /// A key of a `dict`. It can be a special word, like `type`, and one that
+    /// isn't a plain name is written in quotes: `"content-type": text`.
+    fn key_name(&mut self) -> ParseResult<Name> {
+        match &self.peek().kind {
+            TokenKind::Keyword(_) => self.name_after_dot(),
+            TokenKind::Text(raw) if !raw.is_empty() && !raw.contains(['{', '\\', '"']) => {
+                let name = Name { text: raw.clone(), span: self.peek().span };
+                self.advance();
+                Ok(name)
+            }
+            _ => self.expect_name("for a key, like:  name: text"),
+        }
     }
 
     /// `+ = plus` among a type's fields: which function `+` calls.
@@ -765,6 +794,17 @@ impl Parser {
     /// `Player`, or `geo.Point` for a type from a library.
     fn kind_name(&mut self) -> ParseResult<Name> {
         let mut kind = self.expect_name("for the kind of value, like: number")?;
+        // `list of Message`: `of` is only a word here.
+        if kind.text == "list" && matches!(&self.peek().kind, TokenKind::Name(of) if of == "of") {
+            self.advance();
+            let of = self.kind_name()?;
+            if list_of(&of.text).is_some() {
+                return Err(RoveError::new("what is inside the lists of a list can't be said.", of.span)
+                    .with_fix("leave that part out: list of list"));
+            }
+            let len = of.span.col + of.span.len - kind.span.col;
+            return Ok(Name { text: format!("list of {}", of.text), span: Span::new(kind.span.line, kind.span.col, len) });
+        }
         if self.take_sym(".").is_some() {
             let name = self.expect_name(&format!("after the dot, for a type in {}", kind.text))?;
             kind.text = format!("{}.{}", kind.text, name.text);
@@ -819,8 +859,8 @@ impl Parser {
         }
         if self.is_sym("[") || self.is_sym("<") {
             return Err(self
-                .error_here(format!("{} can't say what kind of values are inside it.", kind.text))
-                .with_fix("leave that part out."));
+                .error_here(format!("{} can't say what kind of values are inside it this way.", kind.text))
+                .with_fix("for a list, write it like this: list of number"));
         }
         if !self.is_kw("or") {
             return Ok((Some(kind), false));

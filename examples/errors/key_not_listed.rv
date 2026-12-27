@@ -1,0 +1,11 @@
+# A dictionary that says what it holds has no other keys to read. The
+# checker finds this before the program runs.
+
+dict Order:
+    number: number
+    total: number
+    paid: bool
+
+fn line(o: Order) = "{o.number}: {o.totel}"
+
+print(line({"number": 7, "total": 1250, "paid": false}))

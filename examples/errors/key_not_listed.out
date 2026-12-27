@@ -1,0 +1,5 @@
+Error: an Order doesn't have a key called "totel".
+  --> key_not_listed.rv, line 9
+   |
+ 9 | fn line(o: Order) = "{o.number}: {o.totel}"
+   |                                     ^^^^^ did you mean "total"?

@@ -170,7 +170,7 @@ fn lower_function(f: &mut Function) -> Result<Option<Function>, RoveError> {
     let anything = |n: usize| Pattern { kind: PatternKind::Anything, span: place(n) };
     let mut body = vec![
         Stmt {
-            kind: StmtKind::Let { name: name("result", 2), value: read("given"), can_change: true },
+            kind: StmtKind::Let { name: name("result", 2), value: read("given"), can_change: true, kind: None, maybe: false },
             span: at,
         },
         Stmt {

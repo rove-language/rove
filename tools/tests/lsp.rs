@@ -208,3 +208,35 @@ print(time.date(0)[\"zone\"])
     assert!(editor.server.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn knows_the_keys_of_a_dictionary() {
+    let folder = std::env::temp_dir().join(format!("rove-lsp-dict-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("chat.rv");
+    let program = "\
+dict Message:
+    id: number
+    said: text
+fn shown(all: list of Message):
+    for m in all:
+        print(m.id)
+";
+    std::fs::write(&file, program).unwrap();
+    let uri = format!("file://{}", file.display());
+
+    let mut editor = Editor::start();
+    editor.ask("initialize", r#"{"capabilities":{}}"#);
+    editor.tell("initialized", "{}");
+    let open = format!(
+        r#"{{"textDocument":{{"uri":"{uri}","languageId":"rove","version":1,"text":"{}"}}}}"#,
+        quoted(program)
+    );
+    editor.tell("textDocument/didOpen", &open);
+    editor.mistakes();
+    let kind = editor.ask("textDocument/hover", &at(&uri, 3, 24));
+    assert!(kind.contains("dict Message:\\n    id: number"), "{kind}");
+    let keys = editor.ask("textDocument/completion", &at(&uri, 5, 16));
+    assert!(keys.contains(r#""label":"id""#) && keys.contains(r#""label":"said""#), "{keys}");
+    let _ = std::fs::remove_dir_all(&folder);
+}

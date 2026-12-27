@@ -36,6 +36,9 @@ pub(super) fn mistyped_keys(statements: &[Stmt], checker: &mut Checker) {
         // The type says it's right.
         *names.keys.entry(field.clone()).or_default() += 2;
     }
+    for name in checker.info.types.values().filter(|t| t.dict).flat_map(|t| &t.fields) {
+        *names.keys.entry(name.name.clone()).or_default() += 2;
+    }
     let mut known: HashMap<&String, usize> = names.keys.iter().map(|(name, times)| (name, *times)).collect();
     known.extend(elsewhere.iter().filter(|(_, sure)| **sure).map(|(name, _)| (name, 2)));
     let mut sorted: Vec<&String> = known.keys().copied().collect();

@@ -1,0 +1,53 @@
+# What a dictionary holds can be written down once, with a key on each line.
+# From then on a misspelt key is found before the program runs.
+#
+# Run it with: rove run examples/dictionary_kinds.rv
+
+use json
+
+dict Message:
+    id: number
+    role: user | assistant
+    said: text
+    problem: text or nothing
+
+dict Chat:
+    title: text
+    messages: list of Message
+    # A special word can be a key too, and one that isn't a name goes in quotes.
+    type: private | shared
+    "read-by": list of text
+
+# It's still a plain dictionary, and may have more in it than its `dict` says.
+fn message(id: number, role: user | assistant, said: text) = {"id": id, "role": role, "said": said, "problem": nothing, "seconds": 2}
+
+fn shown(m: Message) = "{m.role}: {m.said}{if m.problem: " ({m.problem})" else: ""}"
+
+fn last_from(chat: Chat, role: user | assistant):
+    let theirs = filter(chat.messages, fn(m) = m.role == role)
+    return if theirs.length > 0: theirs[-1] else: nothing
+
+let first = message(1, "user", "How far is the moon?")
+let second = message(2, "assistant", "About 384,400 km.")
+var chat: Chat = {"title": "The moon", "messages": [first, second], "type": "private", "read-by": ["Mia"]}
+
+print("{chat.title}, {chat.type}, read by {join(chat["read-by"])}")
+for m in chat.messages:
+    print(shown(m))
+
+chat.messages.add(message(3, "user", "And the sun?") + {"problem": "not sent"})
+let last: Message or nothing = last_from(chat, "user")
+print(if last: shown(last) else: "nothing yet")
+
+# More that it holds is read with .get, which says that it may not be there.
+print(chat.messages[0].get("seconds", 0))
+
+# A name can say what it holds too, and keeps to it.
+var total: number = 0
+for m in sort(chat.messages) <by: fn(m) = m.said.length>:
+    total += m.said.length
+    print("{m.id}: {total}")
+
+# What comes from outside is checked where it's said what it should be.
+let kept = attempt(fn() = shown(json.parse("\{\"id\": 4, \"role\": \"user\"\}")))
+print(kept)

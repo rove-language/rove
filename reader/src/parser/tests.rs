@@ -493,3 +493,22 @@ fn kinds_of_parameters() {
     assert_eq!(error("let f = fn(x: number) = x").message, "a function with no name doesn't say what kind of values it takes.");
     assert_eq!(error("fn f(x: text or number) = x").message, "a value here can be one kind, or nothing, like: text or nothing");
 }
+
+#[test]
+fn dictionaries_and_names_that_say_what_they_hold() {
+    let code = "dict Part:\n    type: \"text\" | image\n    \"content-type\": text or nothing\n    notes: list of geo.Note\n";
+    assert_eq!(shown(code), code);
+    let code = "let price: number = 5\nvar last: Part or nothing = nothing\nvar all: list of text = []\nlet dict = 5\n";
+    assert_eq!(shown(code), code);
+    assert_eq!(shown("var state: open | done = open\n"), "var state: open | done = \"open\"\n");
+    for (code, says) in [
+        ("dict note:\n    at: number", "a dict's name starts with a capital letter, like Note."),
+        ("dict Note:\n    at: number = 3", "every Note has its own at, so there's no default for it here."),
+        ("dict Note:\n    at\n    at", "the key \"at\" is listed twice."),
+        ("dict Note:\nprint(1)", "I expected keys under this line, like:  name: text"),
+        ("let x: list of list of text = []", "what is inside the lists of a list can't be said."),
+        ("let x: list[text] = []", "list can't say what kind of values are inside it this way."),
+    ] {
+        assert_eq!(error(code).message, says);
+    }
+}
