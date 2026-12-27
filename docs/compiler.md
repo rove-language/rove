@@ -174,6 +174,21 @@ can be repeated. `checker/src/tries.rs` decides which functions may be called
 this way: only those that can't reach a file, the network, input, C, or a
 top-level `var`.
 
+## Running soon after an edit
+
+Every program starts with the runtime, about 7,800 lines of C. `rove build`
+compiles the two together. `rove run` and `rove test` don't: the first time,
+`tools/src/pieces.rs` splits the runtime into a file of its own, compiled to
+`runtime.o`, and a header with the types, macros and short inline functions,
+which the C compiler reads ahead of time. Both stay in a `runtime-...` folder
+in the cache ($ROVE_CACHE, or `rove-cache-<user>` in the temporary folder).
+If a C compiler can't use them, the program is compiled whole. Programs with
+C++ always are.
+
+The split goes by how `rove.c` is laid out: top-level lines start at the
+edge, and a function or struct ends with a `}` there. A test in `pieces.rs`
+fails if that stops being true.
+
 ## Calling C
 
 `use c "h.h" <link: lib>` and `c fn name(p: type) -> type` are read into

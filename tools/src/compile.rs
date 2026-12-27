@@ -9,6 +9,8 @@ use std::{env, fs};
 use rove_reader::RoveError;
 use rove_translator::Tests;
 
+use crate::pieces;
+
 /// How hard the C compiler works. `run` wants a quick start, `build` a
 /// fast program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,7 +491,17 @@ pub fn cached_program(source: &Source) -> Result<Built, Failure> {
     } else {
         // Build under a temporary name, so a half-written file is never run.
         let partial = dir.join(format!("partial-{}-{:016x}", std::process::id(), hasher.finish()));
-        compile_c(&c_code, &partial, Speed::Quick)?;
+        // With C++ there are two compilers, so that's always done whole.
+        let cc = c_compiler()?;
+        let (folders, links) = c_marks(&c_code);
+        let with_pieces =
+            split_cpp(&c_code).1.is_none() && pieces::compile(&cc, &c_code, &partial, &dir, &folders, &links);
+        if !with_pieces {
+            compile_c(&c_code, &partial, Speed::Quick)?;
+            if !calls_c(&c_code) {
+                pieces::give_up(&cc, &dir);
+            }
+        }
         fs::rename(&partial, &program)
             .map_err(|e| Failure::Other(format!("Error: couldn't save the program: {e}")))?;
         let _ = fs::remove_file(partial.with_extension("c"));
@@ -517,6 +529,14 @@ fn clean_cache(dir: &Path) {
         .collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
     let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+    // Rove's own compiled pieces are folders. The ones in use stay.
+    let (folders, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|(_, path)| path.is_dir());
+    for (modified, path) in folders {
+        let ours = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(pieces::PREFIX));
+        if ours && modified.elapsed().is_ok_and(|age| age > week) {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
     for (i, (modified, path)) in files.iter().enumerate() {
         let old = modified.elapsed().is_ok_and(|age| age > week);
         if old || i >= 100 {

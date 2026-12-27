@@ -1495,7 +1495,7 @@ static inline RV rv_list_at(RV list, int64_t i) { return list.as.l->items[i]; }
 
 #define RV_LOCKED_FIX "if it needs to change, make it with var instead of let."
 
-static bool rv_equal(RV a, RV b);
+static inline bool rv_equal(RV a, RV b);
 static inline RV rv_dict_value(RvDict *d) { RV v; v.kind = RV_DICT; v.as.dict = d; return v; }
 
 /* Keys are values that can't change, so a key always finds its way back. */

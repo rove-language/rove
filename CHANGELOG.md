@@ -84,6 +84,10 @@ change the language.
   line, the checker now says which line to add.
 
 ### Changed
+- `rove run` and `rove test` start a program about 0.1 seconds after an
+  edit, down from 0.5. Rove's own C code is now compiled once and kept,
+  so only your program is compiled again. The first run after installing
+  or updating Rove takes a second or two longer while that happens.
 - Heavy number work is faster in native programs: a loop over a long list
   about twice as fast, decimals in lists of lists more than three times,
   and reading and changing a record's fields a third quicker. The
