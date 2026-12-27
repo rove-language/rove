@@ -40,6 +40,8 @@ change the language.
   whether it can fail, and `part` takes a settings tag and values by name.
 - **`rove add evals`**: a new package that asks a model many questions, saves
   every answer as it arrives, and gives no score when some are missing.
+- **`rove add talk`**: a new package for asking AI models, with answers word by
+  word, pictures, and functions of yours a model may call.
 - **`rove add photo`**: a new package for smaller copies of pictures, the
   right way up and without where they were taken.
 - **A program can hear another program, or another website, while it does

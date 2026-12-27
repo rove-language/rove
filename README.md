@@ -146,6 +146,7 @@ package, in its own repository, added to a project with `rove add`:
 | [money](https://github.com/rove-language/money) | exact amounts of money: prices, tax, discounts and splitting a bill |
 | [pay](https://github.com/rove-language/pay) | take payments in a harbor app, with Stripe or Razorpay |
 | [secrets](https://github.com/rove-language/secrets) | keep passwords safely, and sign messages |
+| [talk](https://github.com/rove-language/talk) | ask AI models: answers word by word, pictures, and functions of yours a model may call |
 | [tensor](https://github.com/rove-language/tensor) | fast number arrays that can learn: what neural networks are made of |
 | [page](https://github.com/rove-language/page) | web apps that run in the browser, built from plain values |
 | [wire](https://github.com/rove-language/wire) | asking servers for data from the browser, and WebSockets |

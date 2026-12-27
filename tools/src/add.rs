@@ -155,6 +155,7 @@ const PACKAGES: &[(&str, &str)] = &[
     ("robot_sim", "a simulated 2D robot to try robot programs on"),
     ("secrets", "keep passwords safely, and sign messages"),
     ("shape", "check that data has the shape you expect, with clear messages"),
+    ("talk", "ask AI models: answers word by word, pictures, and functions of yours a model may call"),
     ("tensor", "fast number arrays that can learn: what neural networks are made of"),
     ("web", "websites from folders of Markdown, with a sidebar and search (more of the web joins it next)"),
     ("wire", "ask servers for data from the browser, and WebSockets"),
