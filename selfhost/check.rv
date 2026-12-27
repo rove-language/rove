@@ -1,30 +1,106 @@
-# check: look for mistakes in a Rove program without running anything.
+# check: look for mistakes without running anything, in one file or in every
+# Rove file of a project.
 #
-#     rove run check.rv program.rv
+#     rove run check.rv [FILES or FOLDERS...]
 #
-# The Rove twin of `rove check`: it reads the program and every library
-# it uses, checks them all, and prints the same report.
+# The Rove twin of `rove check`: it reads each program and every library it
+# uses, checks them all, looks at the project around them, and prints the
+# same report. It has no --json.
 
 use system
+use files
 use load
+use project
+
+# What checking found: mistakes, which stop a program from being built, notes,
+# which don't, and what went wrong outside the programs, like a file that
+# isn't there.
+var mistakes = []
+var notes = []
+var others = []
 
 fn main():
-    let args = system.args()
-    if args.length == 0:
-        print("Error: tell me which file, like: rove check hello.rv") <to: errors>
+    let paths = system.args()
+    let one = paths.length == 1 and not files.is_folder(paths[0])
+    let found = if one: paths else: files_in(paths)
+    for path in found:
+        look_at(path, one)
+    for note in notes:
+        print("{load.shown(note)}\n")
+    let checked = if one: load.file_name(found[0]) else: counted(found.length, "file")
+    let problems = map(mistakes, load.shown) + others
+    if problems.length == 0:
+        print("No mistakes found in {checked}.")
+        system.exit(0)
+    print(join(problems) <with: "\n\n">) <to: errors>
+    if not one:
+        print("\n{counted(problems.length, "mistake")} in {checked}.") <to: errors>
+    else if problems.length > 1:
+        print("\nThat's {problems.length} mistakes.") <to: errors>
+    system.exit(1)
+
+fn counted(n, what) = if n == 1: "1 {what}" else: "{n} {what}s"
+
+# The files that were named, and every Rove file in the folders that were,
+# or in this one.
+fn files_in(paths):
+    var found = []
+    for path in if paths.length == 0: ["."] else: paths:
+        if files.is_folder(path):
+            found = found + inside(if path == ".": "" else: path)
+        else:
+            found.add(path)
+    if found.length == 0:
+        print("Error: there are no Rove files in {if paths.length == 0: "this folder" else: paths[0]}.") <to: errors>
         system.exit(1)
-    let path = args[0]
-    let tried = attempt(fn() = load.load_all(load.load_source(path)))
-    match tried:
+    return found
+
+# Every Rove file in a folder and the folders inside it, in order. Packages
+# are somebody else's to check.
+fn inside(folder):
+    var found = []
+    for name in sort(files.list(if folder == "": "." else: folder)):
+        let path = load.join_path(folder, name)
+        if files.is_folder(path):
+            if not name.starts_with(".") and name != "target" and name != "rove_packages":
+                found = found + inside(path)
+        else if load.is_rove_file(path):
+            found.add(path)
+    return found
+
+fn look_at(path, one):
+    var source = nothing
+    fn read():
+        source = load.load_source(path)
+        if not one:
+            source = load.Source(path, path, source.text)
+        return load.load_next(source)
+    match attempt(read):
         ok(loaded) =>
-            let source = loaded[-1].source
-            for note in load.notes(loaded[-1]):
-                print("{note}\n")
-            print("No mistakes found in {source.filename}.")
+            for note in project.all_notes(loaded):
+                keep(notes, load.Mistake(note, source))
         err(why) =>
             if load.failure == nothing:
                 stop(why)
-            print(load.failure) <to: errors>
-            system.exit(1)
+            for mistake in load.mistakes:
+                keep(mistakes, mistake)
+            if load.mistakes.length == 0:
+                others.add(load.failure)
+
+# A file that others use is read again for each of them, so the same mistake
+# comes back. It's kept once, under the file's whole path.
+fn keep(all, new):
+    for i in 0...all.length - 1:
+        let old = all[i]
+        if old.problem.message == new.problem.message and same_place(old.problem.span, new.problem.span) and old.source.text == new.source.text:
+            if old.source.filename.length < new.source.filename.length:
+                all[i] = new
+            return nothing
+    all.add(new)
+
+fn same_place(a, b):
+    if a == nothing or b == nothing:
+        return a == b
+    return a.line == b.line and a.col == b.col
 
 main()

@@ -281,13 +281,9 @@ fn read_text(line, start, line_no):
 
 fn read_symbol(line, i, line_no):
     let col = i + 1
-    var found = nothing
-    for sym in SYMBOLS:
-        if found == nothing and starts_at(line, i, sym):
-            found = sym
-    if found == nothing:
+    let sym = symbol_at(line, i)
+    if sym == nothing:
         problems.fail(unknown_character(line[i], problems.span(line_no, col, 1)))
-    let sym = found
     let at = problems.span(line_no, col, sym.length)
 
     if sym == "(" or sym == "[" or sym == "\{":
@@ -305,6 +301,13 @@ fn read_symbol(line, i, line_no):
             problems.fail(problems.with_fix(problems.problem("this \"{sym}\" is trying to close a \"{open}\".", at), "close the \"{open}\" with \"{closer_for(open)}\" first."))
     push("symbol", sym, at)
     return i + sym.length
+
+# The first of SYMBOLS that starts here, or nothing.
+fn symbol_at(line, i):
+    for sym in SYMBOLS:
+        if line[i] == sym[0] and starts_at(line, i, sym):
+            return sym
+    return nothing
 
 fn starts_at(line, i, sym):
     if i + sym.length > line.length:

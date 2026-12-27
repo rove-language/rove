@@ -1,0 +1,140 @@
+# An empty database with a project's tables, to ask whether its SQL fits
+# them.
+#
+# The Rove version of tools/src/database.rs. The database is only in
+# memory, and SQLite itself does the asking, so nothing here has to
+# understand SQL. Where SQLite isn't on the computer, or the tables can't be
+# told from the project's files, there is no database, and nothing is said.
+
+use c "sqlite.h" <link: dl>
+use files
+use load
+use looking
+
+c fn rvsql_open() -> int
+c fn rvsql_make(sql: text) -> int
+c fn rvsql_trouble(sql: text) -> text
+c fn rvsql_columns(sql: text) -> text
+c fn rvsql_rows(sql: text) -> text
+
+# In SQL, for a part that's only known later, like \{which\} in
+# "... WHERE \{which\}". It fits where a value or a condition can be, so a
+# part that's something else, like a table, makes SQL that can't be read,
+# and nothing is said about that.
+let UNKNOWN = "(7083197 || 0)"
+
+# SQLite's own functions that programs use most.
+let FUNCTIONS = "abs avg changes char coalesce concat count date datetime dense_rank exp first_value floor format group_concat hex highlight ifnull iif instr json json_array json_each json_extract json_group_array json_group_object json_object julianday last_insert_rowid last_value length like lower ltrim match max min nullif printf quote random rank replace round row_number rtrim sign snippet sqrt strftime string_agg substr substring sum time total trim typeof unicode unixepoch upper".split(" ")
+
+# Something wrong with some SQL: what to say, the word it's about, or "",
+# and what that most likely should be.
+type Trouble:
+    message: text
+    name: text
+    near: text or nothing = nothing
+
+# The names of the tables, each as a key, and every column as [name, what it
+# holds].
+var tables = {}
+var columns = []
+
+# Make the database. `folders`: the ones given to cellar.grow. `written`:
+# SQL in the program that makes tables. Gives false when there is none.
+fn make(beside, folders, written):
+    tables = {}
+    columns = []
+    var steps = []
+    for folder in folders:
+        let path = load.join_path(beside, folder)
+        if not files.is_folder(path):
+            return false
+        for name in sort(files.list(path)):
+            if load.extension(name) == "sql":
+                steps.add(files.read(load.join_path(path, name)))
+    steps = steps + written
+    if steps.length == 0 or rvsql_open() == 0:
+        return false
+    for step in steps:
+        if rvsql_make(step) == 0:
+            return false
+    for row in pairs(rvsql_rows("SELECT name, '' FROM sqlite_master WHERE type IN ('table', 'view')")):
+        tables[row[0]] = true
+    let all = pairs(rvsql_rows("SELECT c.name, c.type FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.type = 'table'"))
+    columns = map(all, fn(c) = [c[0], holds(c[1])])
+    return true
+
+# What sqlite.h gives back, as pairs of text.
+fn pairs(said) = map(filter((said or "").split("\u{1e}"), fn(part) = part != ""), fn(part) = part.split("\u{1f}"))
+
+# The columns a query gives, each as [name, what it holds], or nothing when it
+# can't be read. Two with the same name get a number, the way cellar does it.
+fn gives(sql):
+    var given = []
+    var taken = {}
+    for column in pairs(rvsql_columns(sql)):
+        var name = column[0]
+        var n = 2
+        while taken.contains(name):
+            name = "{column[0]}_{n}"
+            n += 1
+        if name.contains(UNKNOWN):
+            return nothing
+        taken[name] = true
+        given.add([name, holds(column[1])])
+    return if given.length > 0: given else: nothing
+
+# What's wrong with some SQL, as a Trouble, or nothing.
+fn trouble(sql):
+    let says = rvsql_trouble(sql)
+    if says == nothing:
+        return nothing
+    if says.starts_with("no such column: "):
+        let name = says.slice(16)
+        return Trouble("the database has no column called \"{name}\" here.", name, looking.closest(name.split(".")[-1], column_names()))
+    let missing = says.split(" has no column named ")
+    if missing.length > 1:
+        return Trouble("this table has no column called \"{missing[1]}\".", missing[1], looking.closest(missing[1], column_names()))
+    if sql.contains(UNKNOWN) and not says.starts_with("no such function: "):
+        return nothing
+    if says.starts_with("no such table: "):
+        # It can be made somewhere this doesn't look, unless it's no name.
+        let name = says.slice(15)
+        let near = looking.closest(name, tables)
+        if near == nothing and name.matches("\\w*"):
+            return nothing
+        return Trouble("the database has no table called \"{name}\".", name, near)
+    if says.starts_with("no such function: "):
+        # Another SQLite can have more of them.
+        let name = says.slice(18)
+        let near = looking.closest(name, as_keys(FUNCTIONS))
+        return if near == nothing: nothing else: Trouble("SQLite has no function called \"{name}\".", name, near)
+    if says.ends_with("syntax error") or says == "incomplete input":
+        let quoted = says.split("\"")
+        return Trouble("SQLite can't read this SQL: {says}.", if quoted.length > 1: quoted[1] else: "")
+    return nothing
+
+fn column_names() = as_keys(map(columns, fn(c) = c[0]))
+
+fn as_keys(names):
+    var keys = {}
+    for name in names:
+        keys[name] = true
+    return keys
+
+# Is this SQL that makes or changes tables?
+fn makes_tables(sql) = sql.contains(" ") and ["create", "alter"].contains(first_word(sql)) and sql.lower().contains("table")
+
+fn first_word(sql):
+    for line in sql.split("\n"):
+        let words = line.trim()
+        if words != "" and not words.starts_with("--"):
+            let found = words.find_all("^[A-Za-z]+")
+            return if found.length > 0: found[0].lower() else: ""
+    return ""
+
+# What a column made with this kind holds: see looking.rv.
+fn holds(written):
+    let kind_name = written.upper()
+    if kind_name.contains("INT") or kind_name.contains("REAL") or kind_name.contains("NUM"):
+        return "number"
+    return if kind_name.contains("TEXT") or kind_name.contains("CHAR"): "text" else: nothing

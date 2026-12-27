@@ -22,7 +22,6 @@ use problems
 use parser
 use lower
 use checker
-use certain
 use catalog
 use embedded
 
@@ -48,20 +47,30 @@ type Loaded:
     checked
     uses: dict
 
-# When loading stops, the report to show: set before stopping.
+# A mistake or a note, and the file it's in.
+type Mistake:
+    problem
+    source
+
+fn shown(mistake) = problems.report(mistake.problem, mistake.source.filename, mistake.source.text)
+
+# When loading stops, the report to show: set before stopping. When it's
+# about the program, `mistakes` holds each part of it.
 var failure = nothing
+var mistakes = []
 
 fn stop_with(report):
     failure = report
     stop(report)
 
-# The report for a mistake in `source`, then stop.
-fn fail_in(source, p):
-    stop_with(problems.report(p, source.filename, source.text))
+# The report for these mistakes in `source`, then stop.
+fn fail_with(source, found):
+    mistakes = map(found, fn(p) = Mistake(p, source))
+    let reports = join(map(mistakes, shown)) <with: "\n\n">
+    stop_with(if found.length > 1: reports + "\n\nThat's {found.length} mistakes." else: reports)
 
-# The reports for a file's notes: things worth a look that don't stop it
-# from running.
-fn notes(file) = map(checker.in_order(file.checked.notes + certain.find_certain(file.program, file.checked)), fn(n) = problems.report(n, file.source.filename, file.source.text))
+fn fail_in(source, p):
+    fail_with(source, [p])
 
 # ---- Paths ----
 
@@ -212,15 +221,51 @@ var loading = []
 fn load_all(main):
     done = []
     by_path = {}
-    loading = []
-    failure = nothing
-    load(main, "")
+    start(main)
     return done
 
-# Read and lower a file's text, or stop with its report.
+# The same for one more program of a project. The libraries loaded for the
+# ones before it are used again, and one that this program doesn't use has
+# UNUSED in its place.
+fn load_next(main):
+    if done.length > 0 and done[-1].module == "":
+        done.pop()
+    start(main)
+    var is_used = {}
+    find_used(done.length - 1, is_used)
+    var out = []
+    for i in 0...done.length - 1:
+        out.add(if is_used.contains(i): done[i] else: UNUSED)
+    return out
+
+let UNUSED = Loaded(Source("", "", ""), "", [], nothing, {})
+
+fn find_used(unit, is_used):
+    if not is_used.contains(unit):
+        is_used[unit] = true
+        for next in done[unit].uses.values():
+            find_used(next, is_used)
+
+fn start(main):
+    loading = []
+    failure = nothing
+    mistakes = []
+    load(main, "")
+
+# Every file that was read, by its full path, as the program in it. One can
+# be a program, a library and a file next to another program.
+var programs = {}
+
+# Read and lower a file's text.
+fn read_text(path, text):
+    let full = full_path(path)
+    if not programs.contains(full):
+        programs[full] = lower.lower(parser.read(text))
+    return programs[full]
+
+# The same, or stop with its report.
 fn read_program(source):
-    let tried = attempt(fn() = lower.lower(parser.read(source.text)))
-    match tried:
+    match attempt(fn() = read_text(source.path, source.text)):
         ok(program) => return program
         err(why) => report_problem(source, why)
 
@@ -266,13 +311,13 @@ fn load(source, module):
         ok(result) => checked = result
         err(why) =>
             if checker.mistakes.length > 1:
-                let reports = map(checker.mistakes, fn(p) = problems.report(p, source.filename, source.text))
-                stop_with(join(reports) <with: "\n\n"> + "\n\nThat's {reports.length} mistakes.")
+                fail_with(source, checker.mistakes)
             report_problem(source, why)
     loading.pop()
     done.add(Loaded(source, module, program, checked, uses))
     let unit = done.length - 1
-    by_path[full_path(source.path)] = unit
+    if module != "":
+        by_path[full_path(source.path)] = unit
     return unit
 
 # Where the standard library written in Rove is.

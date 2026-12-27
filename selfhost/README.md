@@ -36,10 +36,16 @@ agree.
 | `captures.rv` | finds the variables a function written inside another one uses, which then live in heap cells |
 | `ccode.rv` | small helpers for writing C: quoted text, safe names, indented lines |
 | `certain.rv` | finds lines that would stop the program whenever they run, for the notes of `rove check` |
+| `project.rv` | the notes that need a whole project: its SQL, what its keys hold, and what the next five find |
+| `looking.rv` | what those share: going through every expression, text that's written out |
+| `database.rv`, `sqlite.h` | an empty SQLite database with the project's tables, to ask whether its SQL fits them |
+| `words.rv` | slips of the finger in keys, states, tags, attributes, events and classes |
+| `reads.rv` | the keys a function always reads from what it's given |
+| `rows.rv` | the columns that the rows of a query have |
 | `tries.rv` | says whether `rove test` can safely call a function with made-up values |
 | `translate.rv` | turns checked programs into one C file, runtime included |
 | `read.rv` | the `read` program, the Rove twin of `rove-read` |
-| `check.rv` | the `check` program, the Rove twin of `rove check` |
+| `check.rv` | the `check` program, the Rove twin of `rove check`, for one file or a whole project (without `--json`) |
 | `compile.rv` | the `compile` program, the Rove twin of `rove c` and `rove build`: prints a program's C, or builds it |
 | `cbuild.rv` | hands the C to the computer's C compiler, with the same flags as `rove build` |
 | `embedded.rv` | the runtime's C and the standard library written in Rove, inside the compiler; made by `embed.rv`, never by hand |
@@ -61,6 +67,7 @@ target/release/rove run selfhost/compare.rv examples selfhost
 target/release/rove run selfhost/compare.rv --tokens examples selfhost
 target/release/rove build selfhost/check.rv -o target/selfhost-check
 target/release/rove run selfhost/compare.rv --check examples selfhost
+ROVE_SELFHOST_CHECK=$PWD/target/selfhost-check cargo test -p rove --test project
 target/release/rove build selfhost/compile.rv -o target/selfhost-c
 target/selfhost-c examples/hello.rv > hello.c
 target/release/rove run selfhost/compare.rv --c examples selfhost
@@ -138,3 +145,7 @@ are the same, byte for byte, as the Rust compiler's. Building the
 compiler with itself changes nothing, so from here on Rove can be built
 without Rust: keep a stage 1 (or just its C file) and it builds the
 rest.
+- **Keeping a part of something big in a `let` copies all of it.**
+  `let checked = file.checked` makes a copy that nothing else can change,
+  so in a loop it took most of the time of a whole check. `rows.rv` hands
+  such parts on to a function instead, which copies nothing. (Noted.)

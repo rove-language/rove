@@ -1,0 +1,536 @@
+# What the rows of a query hold.
+#
+# The Rove version of tools/src/rows.rs.
+#
+# The project's own tables say which columns `SELECT id, title FROM chats`
+# gives, so `row.owner` on one of its rows is a mistake, and so is giving
+# the row to something that needs a `Chat` with an owner. A row is followed
+# through names that don't change, loops, `map` and `filter`, and what
+# functions give back. Where it can't be followed, nothing is said.
+
+use checker
+use database
+use looking
+use parser
+use problems
+use reads
+use settings
+
+# The checker's answers are handed on, and never kept in a `let`: that would
+# copy all of them.
+
+# How far a row is followed from one function into the next.
+let DEEPEST = 4
+
+# A row, or a list of them.
+type Rows:
+    is_list: bool
+    # Inside an ok(...).
+    is_ok: bool
+    # They were given to the function that's looked at: see `lacks`.
+    given: bool
+    # Each column, as [name, what it holds where the table says so]. nothing
+    # while the SQL is the value number `sql` of the function it's in.
+    columns
+    sql = nothing
+
+# What's known where a line is: the rows each name holds, and the values of
+# the function that stay what they were given, by name.
+type Held:
+    rows: dict
+    params: dict
+    # Not every call gets here.
+    maybe: bool = false
+
+# What something can be, while more is found out: see `also`.
+type Either:
+    sure: bool = true
+    rows = nothing
+
+var loaded = []
+var texts = []
+# The functions of each file, by name.
+var functions = {}
+# What functions give back: see looking.about. What's found in a library is
+# kept for the next program, as long as that has the same tables.
+var gives = {}
+# Keys that are put in a dictionary somewhere after it's made.
+var added = {}
+var out = []
+
+# Notes about the last file, the program itself.
+fn wrong(all):
+    loaded = all
+    texts = map(all, fn(one) = looking.named_texts(one.program))
+    functions = {}
+    added = {}
+    for at in 0...all.length - 1:
+        keys_added(all[at].program)
+        functions[at] = {}
+        for stmt in all[at].program:
+            if kind(stmt) == "Function" and not functions[at].contains(stmt.name.text):
+                functions[at][stmt.name.text] = stmt
+    for at in 0...all.length - 1:
+        if gives.contains(at) or all[at].checked == nothing:
+            continue
+        gives[at] = {}
+        if all[at].module == "cellar":
+            gives[at]["query"] = Rows(true, false, false, nothing, 1)
+            gives[at]["first"] = Rows(false, false, false, nothing, 1)
+            gives[at]["only"] = Rows(false, false, false, nothing, 1)
+            continue
+        # One can give back what another that's further down gives.
+        for _ in 1...3:
+            for stmt in all[at].program:
+                if kind(stmt) == "Function":
+                    let rows = given_back(stmt, at)
+                    if rows != nothing:
+                        gives[at][stmt.name.text] = rows
+    out = []
+    let last = all.length - 1
+    var held = Held({}, {})
+    lines(all[last].program, last, held, look)
+    # One query can be used in many places: the first is enough.
+    var said = {}
+    var first = []
+    for n in out:
+        if not said.contains(n.message):
+            said[n.message] = true
+            first.add(n)
+    return first
+
+# The next program is in another folder, so it can have other tables.
+fn forget():
+    gives = {}
+
+fn given_back(stmt, at):
+    var either = Either()
+    in_function(stmt, at, Held({}, {}), fn(what, value, held) = if what == "returned": also(value, at, held, either) else: nothing)
+    return if either.sure: either.rows else: nothing
+
+# What's looked at in the program itself. `what` is "expr", "returned" or
+# "kept", for `let chat: Chat = value`.
+fn look(what, thing, held):
+    let at = loaded.length - 1
+    if what == "kept":
+        let rows = rows_of(thing.value, at, held)
+        if rows != nothing:
+            let unit = loaded[at].checked.kind_units.get(checker.key(thing.kind.span), nothing)
+            let _said = fits(rows, checker.FieldInfo("", thing.kind.text, false, thing.maybe, unit), thing.value.span)
+        return nothing
+    if what != "expr":
+        return nothing
+    match kind(thing):
+        "Field" =>
+            if thing.name.text != "length":
+                read(thing.target, thing.name.text, thing.name.span, held)
+        "Index" =>
+            let name = looking.text_of(thing.index)
+            if name != nothing:
+                read(thing.target, name, thing.index.span, held)
+        "Call" => look_at_call(thing, at, held, loaded[at].checked)
+        _ => nothing
+
+fn look_at_call(e, at, held, checked):
+    let callee = looking.callee_of(checked, e)
+    if callee == nothing:
+        return nothing
+    match callee.kind:
+        "user" | "module" =>
+            let slots = looking.slots(checked, callee, e.args)
+            for i in 0...e.args.length - 1:
+                let value = checker.without_name(e.args[i])
+                let rows = rows_of(value, at, held)
+                if rows != nothing:
+                    given_to(callee, slots[i], rows, value.span)
+        "from" | "list_from" =>
+            let rows = if callee.kind == "list_from": each_of(e.args[0], at, held) else: rows_of(e.args[0], at, held)
+            if rows != nothing:
+                dict_fits(rows, settings.type_of(checked, callee), true, e.args[0].span)
+        # map(rows, shown)
+        "builtin" =>
+            if goes_through(callee):
+                let rows = each_of(e.args[0], at, held)
+                let shown = named(e.args[1], at)
+                if rows != nothing and shown != nothing:
+                    given_to(shown, 0, rows, e.args[1].span)
+        _ => nothing
+
+fn goes_through(callee) = looking.is_plain_builtin(callee) and ["map", "filter"].contains(callee.builtin.name)
+
+# The function in this file that a plain name is.
+fn named(e, at):
+    let found = if kind(e) == "Var": functions[at].get(e.name, nothing) else: nothing
+    return if found == nothing: nothing else: checker.Callee("user", nothing, checker.key(found.name.span))
+
+# `row.owner`: is there such a column?
+fn read(target, name, at, held):
+    let rows = rows_of(target, loaded.length - 1, held)
+    if rows == nothing or rows.is_list or not is_known(rows) or has(rows, name):
+        return nothing
+    let found = looking.note("the query this row comes from has no \"{name}\".", at)
+    let guess = problems.did_you_mean(name, map(rows.columns, fn(c) = c[0]))
+    out.add(if guess == nothing: add_it(found, rows) else: problems.with_pointer(found, "did you mean \"{guess}\"?"))
+
+fn is_known(rows) = rows.columns != nothing and not rows.is_ok
+
+fn has(rows, name) = added.contains(name) or column(rows, name) != nothing
+
+fn column(rows, name):
+    for one in rows.columns:
+        if one[0] == name:
+            return one
+    return nothing
+
+fn add_it(found, rows) = problems.with_fix(found, "add it to the SELECT, which gives: {join(map(rows.columns, fn(c) = c[0])) <with: ", ">}")
+
+fn these(rows) = if rows.is_list: "these rows" else: "this row"
+
+# Rows given to a function: does it read something they don't have?
+fn given_to(callee, place, rows, span):
+    let at = loaded.length - 1
+    let function = settings.function_of(loaded[at].checked, callee)
+    if place != nothing and place < function.kinds.length and fits(rows, function.kinds[place], span):
+        return nothing
+    if not is_known(rows):
+        return nothing
+    let missing = lacks(callee, at, place, rows, 0)
+    if missing != nothing:
+        out.add(add_it(looking.note("{function.name} reads \"{missing}\" from {these(rows)}, but the query doesn't give it.", span), rows))
+
+# A key that a function reads from the rows it's given, whatever else
+# happens, and that they don't have.
+fn lacks(callee, from, place, rows, deep):
+    let at = if callee.kind == "module": callee.unit else: from
+    let function = looking.about(functions, callee, from, loaded[from].checked)
+    if function == nothing or place == nothing or place >= function.params.length or function.params[place].kind != nothing or deep == DEEPEST:
+        return nothing
+    let name = function.params[place].name.text
+    var changed = {}
+    names_changed(function.body, changed)
+    if changed.contains(name):
+        return nothing
+    var held = Held({}, {})
+    hold(held, name, Rows(rows.is_list, rows.is_ok, true, rows.columns, rows.sql))
+    var found = nothing
+    fn see(what, e, inner):
+        if what == "expr" and found == nothing and not inner.maybe:
+            found = lacking(e, at, inner, deep, loaded[at].checked)
+    lines(function.body, at, held, see)
+    return found
+
+fn lacking(e, at, held, deep, checked):
+    match kind(e):
+        "Field" | "Index" =>
+            let name = looking.key_read(e)
+            if name != nothing and name != "length":
+                let rows = rows_of(e.target, at, held)
+                if rows != nothing and rows.given and not rows.is_list and is_known(rows) and not has(rows, name):
+                    return name
+        "Call" =>
+            let callee = looking.callee_of(checked, e)
+            if callee == nothing:
+                return nothing
+            if looking.is_function(callee):
+                let slots = looking.slots(checked, callee, e.args)
+                for i in 0...e.args.length - 1:
+                    let rows = rows_of(checker.without_name(e.args[i]), at, held)
+                    let found = if rows != nothing and rows.given: lacks(callee, at, slots[i], rows, deep + 1) else: nothing
+                    if found != nothing:
+                        return found
+            else if goes_through(callee):
+                let rows = each_of(e.args[0], at, held)
+                let shown = named(e.args[1], at)
+                if rows != nothing and rows.given and shown != nothing:
+                    return lacks(shown, at, 0, rows, deep + 1)
+        _ => nothing
+    return nothing
+
+# Rows go where something says what it holds. true when a `dict` said so.
+fn fits(rows, wants, span):
+    let said = if rows.is_list: parser.list_of(wants.kind) else: wants.kind
+    let info = if said == nothing: nothing else: dict_called(said, wants.unit, loaded[-1].checked)
+    if info == nothing:
+        return false
+    dict_fits(rows, info, false, span)
+    return true
+
+fn dict_fits(rows, want, may_lack, span):
+    if not is_known(rows) or (may_lack and rows.is_list):
+        return nothing
+    let a = checker.described(want.name)
+    for field in want.fields:
+        if added.contains(field.name):
+            continue
+        let found = column(rows, field.name)
+        if found == nothing:
+            if may_lack and (field.or_nothing or field.has_default):
+                continue
+            out.add(add_it(looking.note("{a} needs \"{field.name}\", but the query {these(rows)} came from doesn't give it.", span), rows))
+            return nothing
+        let needs = looking.of_kind(field.kind)
+        if found[1] != nothing and needs != nothing and found[1] != needs:
+            out.add(looking.note("{a} needs {looking.described(needs)} for {field.name}, but in {these(rows)} it's {looking.described(found[1])}.", span))
+            return nothing
+
+fn dict_called(said, unit, checked):
+    let name = said.split(".")[-1]
+    if unit != nothing:
+        let info = checked.dicts.get("{unit} {name}", nothing)
+        return if info != nothing and info.is_dict: info else: nothing
+    for info in checked.types.values():
+        if info.name == name:
+            return if info.is_dict: info else: nothing
+    return nothing
+
+# ---- Following rows ----
+
+fn one_of(rows) = Rows(false, rows.is_ok, rows.given, rows.columns, rows.sql)
+
+fn with_ok(rows, is_ok) = Rows(rows.is_list, is_ok, rows.given, rows.columns, rows.sql)
+
+# It's either of these: a column can be there when one has it.
+fn either_of(a, b):
+    if a.columns == nothing or b.columns == nothing or a.is_list != b.is_list or a.is_ok != b.is_ok:
+        return nothing
+    var columns = map(a.columns, fn(one) = one + [])
+    for other in b.columns:
+        var known = nothing
+        for one in columns:
+            if one[0] == other[0]:
+                known = one
+        if known == nothing:
+            columns.add(other)
+        else if known[1] != other[1]:
+            known[1] = nothing
+    return Rows(a.is_list, a.is_ok, a.given and b.given, columns)
+
+# The rows that `e` gives, if it surely gives some, or nothing.
+fn rows_of(e, at, held):
+    match kind(e):
+        "Var" => return held.rows.get(e.name, nothing)
+        "Tagged" => return rows_of(e.expr, at, held)
+        "Try" =>
+            let rows = rows_of(e.inner, at, held)
+            return if rows == nothing: nothing else: with_ok(rows, false)
+        "Index" => return if looking.text_of(e.index) == nothing: each_of(e.target, at, held) else: nothing
+        "IfValue" => return one_or_other(e.yes, e.no, at, held)
+        "Binary" =>
+            match e.op:
+                "or else" => return one_or_other(e.left, e.right, at, held)
+                "+" => return both(e, at, held)
+                _ => return nothing
+        "Call" => return called(e, at, held, loaded[at].checked)
+        _ => return nothing
+
+fn one_or_other(a, b, at, held):
+    var either = Either()
+    also(a, at, held, either)
+    also(b, at, held, either)
+    return if either.sure: either.rows else: nothing
+
+# `row + {"mine": true}`, or two lists.
+fn both(e, at, held):
+    let left = rows_of(e.left, at, held)
+    if left == nothing:
+        return nothing
+    if kind(e.right) != "DictValue":
+        let right = rows_of(e.right, at, held)
+        return if right == nothing: nothing else: either_of(right, left)
+    if left.is_list or left.is_ok or left.columns == nothing:
+        return nothing
+    for pair in e.right.entries:
+        if looking.text_of(pair[0]) == nothing:
+            return nothing
+    var keys = []
+    looking.written_keys(e.right, keys)
+    let columns = filter(left.columns, fn(c) = not keys.contains(c[0])) + map(keys, fn(k) = [k, nothing])
+    return Rows(false, false, left.given, columns)
+
+fn called(e, at, held, checked):
+    let callee = looking.callee_of(checked, e)
+    if callee == nothing:
+        return nothing
+    if looking.is_plain_builtin(callee):
+        if e.args.length == 0:
+            return nothing
+        let first = checker.without_name(e.args[0])
+        if callee.builtin.name == "ok":
+            let rows = rows_of(first, at, held)
+            return if rows == nothing or rows.is_ok: nothing else: with_ok(rows, true)
+        return if callee.builtin.returns == "same_list" or callee.builtin.returns == "same_kind": rows_of(first, at, held) else: nothing
+    let rows = looking.about(gives, callee, at, checked)
+    if rows == nothing or rows.sql == nothing:
+        return rows
+    let slots = looking.slots(checked, callee, e.args)
+    var sql = nothing
+    for i in 0...slots.length - 1:
+        if slots[i] == rows.sql and sql == nothing:
+            sql = checker.without_name(e.args[i])
+    let written = if sql == nothing: nothing else: looking.written_out(sql, texts[at], database.UNKNOWN)
+    if written != nothing:
+        let columns = database.gives(written)
+        return if columns == nothing: nothing else: Rows(rows.is_list, rows.is_ok, rows.given, columns)
+    if sql != nothing and kind(sql) == "Var" and held.params.contains(sql.name):
+        return Rows(rows.is_list, rows.is_ok, rows.given, nothing, held.params[sql.name])
+    return nothing
+
+# `value` is one more thing that something can be. Not `sure` once it can be
+# something else than rows.
+fn also(value, at, held, either):
+    if not either.sure or is_empty(value):
+        return nothing
+    let rows = rows_of(value, at, held)
+    either.rows = if rows == nothing or either.rows == nothing: rows else: either_of(rows, either.rows)
+    either.sure = either.rows != nothing
+
+fn is_empty(value):
+    match kind(value):
+        "NothingValue" => return true
+        "ListValue" => return value.items.length == 0
+        "Call" => return kind(value.func) == "Var" and (value.func.name == "stop" or value.func.name == "err")
+        _ => return false
+
+fn each_of(list, at, held):
+    let rows = rows_of(list, at, held)
+    return if rows != nothing and rows.is_list and not rows.is_ok: one_of(rows) else: nothing
+
+# ---- Going through the lines ----
+
+fn copy_of(held, maybe) = Held(held.rows + {}, held.params + {}, maybe)
+
+fn hold(held, name, rows):
+    if held.params.contains(name):
+        held.params.remove(name)
+    if rows != nothing:
+        held.rows[name] = rows
+    else if held.rows.contains(name):
+        held.rows.remove(name)
+
+fn in_function(stmt, at, around, see):
+    var changed = {}
+    names_changed(stmt.body, changed)
+    var held = Held(around.rows + {}, {}, around.maybe)
+    for i in 0...stmt.params.length - 1:
+        let name = stmt.params[i].name.text
+        hold(held, name, nothing)
+        if not changed.contains(name):
+            held.params[name] = i
+    lines(stmt.body, at, held, see)
+
+fn lines(statements, at, held, see):
+    var changed = {}
+    for stmt in statements:
+        if kind(stmt) == "Let":
+            names_changed(statements, changed)
+            break
+    for stmt in statements:
+        if kind(stmt) == "Let" and stmt.kind != nothing:
+            see("kept", stmt, held)
+        if kind(stmt) == "Return" and stmt.value != nothing:
+            see("returned", stmt.value, held)
+        for e in checker.expressions_of(stmt):
+            expr(e, nothing, at, held, see)
+        line(stmt, at, held, changed, see)
+        if reads.may_end([stmt]):
+            held.maybe = true
+
+fn line(stmt, at, held, changed, see):
+    match kind(stmt):
+        "Let" => hold(held, stmt.name.text, if changed.contains(stmt.name.text): nothing else: rows_of(stmt.value, at, held))
+        # It may never be called.
+        "Function" => in_function(stmt, at, copy_of(held, true), see)
+        "For" =>
+            var inner = copy_of(held, held.maybe)
+            hold(inner, stmt.name.text, each_of(stmt.items, at, held))
+            lines(stmt.body, at, inner, see)
+        "Match" =>
+            let rows = rows_of(stmt.subject, at, held)
+            for arm in stmt.arms:
+                var inner = copy_of(held, true)
+                for name in parser.pattern_names(arm.pattern):
+                    hold(inner, name.text, nothing)
+                if rows != nothing:
+                    match_rows(arm.pattern, rows, inner)
+                lines(arm.body, at, inner, see)
+        _ =>
+            for block in parser.blocks(stmt):
+                var inner = copy_of(held, held.maybe or kind(stmt) != "Section")
+                lines(block, at, inner, see)
+
+fn match_rows(p, rows, held):
+    if kind(p) == "PBind":
+        hold(held, p.name.text, rows)
+    else if kind(p) == "PRecord" and p.module == nothing and rows.is_ok and p.type_name.text == "ok" and p.fields.length == 1 and kind(p.fields[0][1]) == "PBind":
+        hold(held, p.fields[0][1].name.text, with_ok(rows, false))
+
+# `row`: what a function with no name in here is given, if that's rows.
+fn expr(e, row, at, held, see):
+    see("expr", e, held)
+    match kind(e):
+        "Lambda" =>
+            # What's done with each row is done, if there are any.
+            var inner = copy_of(held, held.maybe or row == nothing)
+            for i in 0...e.params.length - 1:
+                hold(inner, e.params[i].name.text, if i == 0: row else: nothing)
+            expr(e.body, nothing, at, inner, see)
+        "Call" =>
+            # The name of an action isn't a key.
+            expr(if kind(e.func) == "Field": e.func.target else: e.func, nothing, at, held, see)
+            let each = is_called(e, "map") or is_called(e, "filter")
+            for i in 0...e.args.length - 1:
+                expr(e.args[i], if each and i == 1: each_of(e.args[0], at, held) else: nothing, at, held, see)
+        # sort(rows) <by: fn(row) = row.changed>
+        "Tagged" =>
+            expr(e.expr, nothing, at, held, see)
+            let sorted = kind(e.expr) == "Call" and is_called(e.expr, "sort") and e.expr.args.length > 0
+            for setting in e.settings:
+                expr(setting.value, if sorted: each_of(e.expr.args[0], at, held) else: nothing, at, held, see)
+        "IfValue" => first_then_maybe(e, at, held, see)
+        "Binary" =>
+            if ["and", "or", "or else"].contains(e.op):
+                first_then_maybe(e, at, held, see)
+            else:
+                expr(e.left, nothing, at, held, see)
+                expr(e.right, nothing, at, held, see)
+        _ =>
+            for part in checker.parts_of(e):
+                expr(part, nothing, at, held, see)
+
+fn is_called(e, name) = kind(e.func) == "Var" and e.func.name == name
+
+fn first_then_maybe(e, at, held, see):
+    let parts = checker.parts_of(e)
+    expr(parts[0], nothing, at, held, see)
+    let inner = Held(held.rows, held.params, true)
+    for part in parts.slice(1):
+        expr(part, nothing, at, inner, see)
+
+# Names given another value, or a list that gets something else added, as
+# keys of `changed`.
+fn names_changed(statements, changed):
+    for stmt in statements:
+        if kind(stmt) == "Assign":
+            let target = stmt.target
+            if kind(target) == "Var":
+                changed[target.name] = true
+            else if kind(target) == "Index" and kind(target.target) == "Var" and looking.text_of(target.index) == nothing:
+                changed[target.target.name] = true
+        fn see(e):
+            if adds_to_name(e):
+                changed[e.func.target.name] = true
+        for e in checker.expressions_of(stmt):
+            looking.inside(e, see)
+        for block in parser.blocks(stmt):
+            names_changed(block, changed)
+
+fn adds_to_name(e) = kind(e) == "Call" and kind(e.func) == "Field" and kind(e.func.target) == "Var" and ["add", "insert"].contains(e.func.name.text)
+
+# The keys in `row["words"] = ...` and `row.words = ...`.
+fn keys_added(statements):
+    for stmt in statements:
+        let name = if kind(stmt) == "Assign": looking.key_read(stmt.target) else: nothing
+        if name != nothing:
+            added[name] = true
+        for block in parser.blocks(stmt):
+            keys_added(block)

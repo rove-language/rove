@@ -1,0 +1,209 @@
+# The keys a function always reads from what it's given.
+#
+# The Rove version of tools/src/reads.rs.
+#
+# `fn rename(chat, title)` that starts with `chat.id` stops when chat is a
+# dictionary without an "id". When a call gives it one that's written out,
+# like `rename(\{"title": "Tea"\}, chat)`, that's certain before it runs.
+# Only what every call gets to is counted: nothing after a line that may
+# have ended the function, and nothing that's looked at only sometimes.
+
+use checker
+use looking
+use parser
+use settings
+
+# For each function (see looking.about) and each of its values: a dictionary
+# with the keys that are read from it. What's found in a library is kept for
+# the next program.
+var by_function = {}
+
+# What's known of the function that's looked at: the file it's in, what the
+# checker found there, and for each value that stays what it was given, the
+# keys read from it so far.
+var at = 0
+var checked = nothing
+var keys = {}
+
+fn find(loaded):
+    for i in 0...loaded.length - 1:
+        if by_function.contains(i) or loaded[i].checked == nothing:
+            continue
+        at = i
+        by_function[i] = {}
+        # A function can hand what it's given to one that's further down.
+        for _ in 1...3:
+            for stmt in loaded[i].program:
+                if kind(stmt) == "Function":
+                    by_function[i][stmt.name.text] = look_at(stmt, loaded[i].checked)
+
+fn look_at(function, found):
+    checked = found
+    var changed = {}
+    names_changed(function.body, changed)
+    keys = {}
+    for p in function.params:
+        if not changed.contains(p.name.text):
+            keys[p.name.text] = {}
+    let _ended = lines(function.body)
+    return map(function.params, fn(p) = keys.get(p.name.text, {}))
+
+# Notes for calls in the last file that give a dictionary without a key
+# that's always read.
+fn missing(loaded):
+    var out = []
+    let last = loaded.length - 1
+    let info = loaded[last].checked
+    fn look(e):
+        let callee = if kind(e) == "Call": looking.callee_of(info, e) else: nothing
+        let reads = if callee == nothing: nothing else: looking.about(by_function, callee, last, info)
+        if reads != nothing:
+            let function = settings.function_of(info, callee)
+            let slots = looking.slots(info, callee, e.args)
+            for i in 0...e.args.length - 1:
+                let value = checker.without_name(e.args[i])
+                let has = all_keys(value)
+                if has != nothing and slots[i] != nothing and slots[i] < reads.length:
+                    let lacks = filter(sort(reads[slots[i]].keys()), fn(k) = not has.contains(k))
+                    if lacks.length > 0:
+                        out.add(looking.note("{function.name} reads \"{lacks[0]}\" from {function.params[slots[i]]}, but this dictionary doesn't have it.", value.span))
+    looking.each_expr(loaded[last].program, look)
+    return out
+
+# The keys of a dictionary that's written out in full, or nothing.
+fn all_keys(e):
+    if kind(e) != "DictValue":
+        return nothing
+    var names = []
+    for pair in e.entries:
+        if kind(pair[0]) != "Text":
+            return nothing
+        names.add(pair[0].value)
+    return names
+
+# Names given another value, or that get a new key, as keys of `out`.
+fn names_changed(statements, out):
+    for stmt in statements:
+        match kind(stmt):
+            "Assign" =>
+                var root = stmt.target
+                while kind(root) == "Field" or kind(root) == "Index":
+                    root = root.target
+                if kind(root) == "Var":
+                    out[root.name] = true
+            "Let" | "For" => out[stmt.name.text] = true
+            "Match" =>
+                for arm in stmt.arms:
+                    for name in parser.pattern_names(arm.pattern):
+                        out[name.text] = true
+            _ => nothing
+        for block in parser.blocks(stmt):
+            names_changed(block, out)
+
+# Look at lines from the top. false: it may have ended on the way.
+fn lines(statements):
+    for stmt in statements:
+        if not line(stmt):
+            return false
+    return true
+
+fn line(stmt):
+    match kind(stmt):
+        "Let" => return expr(stmt.value)
+        "ExprStmt" => return expr(stmt.expr)
+        "Assign" =>
+            if not expr(stmt.value):
+                return false
+            match kind(stmt.target):
+                "Index" => return expr(stmt.target.target) and expr(stmt.target.index)
+                "Field" => return expr(stmt.target.target)
+                _ => return true
+        "Return" =>
+            if stmt.value != nothing:
+                let _ended = expr(stmt.value)
+            return false
+        "If" | "Match" | "For" | "While" => return expr(checker.expressions_of(stmt)[0]) and not blocks_may_end(stmt)
+        "Section" => return lines(stmt.body)
+        # A function in a function hasn't been called yet.
+        "Function" => return true
+        _ => return false
+
+# The same for the parts of an expression that are always worked out.
+fn expr(e):
+    match kind(e):
+        "Field" =>
+            if e.name.text != "length":
+                return read(e.target, e.name.text)
+        "Index" =>
+            if kind(e.index) == "Text":
+                return read(e.target, e.index.value)
+        "Binary" =>
+            if ["and", "or", "or else"].contains(e.op):
+                return expr(e.left)
+        "IfValue" => return expr(e.condition) and not ends(e.yes) and not ends(e.no)
+        "Try" =>
+            let _ended = expr(e.inner)
+            return false
+        "Call" => return call(e)
+        _ => nothing
+    for part in checker.parts_of(e):
+        if not expr(part):
+            return false
+    return true
+
+fn call(e):
+    # `chat.get("id")` asks nothing of the key "get".
+    if not expr(if kind(e.func) == "Field": e.func.target else: e.func):
+        return false
+    for arg in e.args:
+        if not expr(arg):
+            return false
+    let callee = looking.callee_of(checked, e)
+    let reads = if callee == nothing: nothing else: looking.about(by_function, callee, at, checked)
+    if reads == nothing:
+        return true
+    let slots = looking.slots(checked, callee, e.args)
+    for i in 0...e.args.length - 1:
+        let value = checker.without_name(e.args[i])
+        if kind(value) == "Var" and keys.contains(value.name) and slots[i] != nothing and slots[i] < reads.length:
+            for name in reads[slots[i]].keys():
+                keys[value.name][name] = true
+    return true
+
+fn read(target, name):
+    if kind(target) == "Var" and keys.contains(target.name):
+        keys[target.name][name] = true
+        return true
+    return expr(target)
+
+# Can these lines end the function they're in?
+fn may_end(statements):
+    for stmt in statements:
+        if line_may_end(stmt):
+            return true
+    return false
+
+fn line_may_end(stmt):
+    match kind(stmt):
+        "Return" | "Break" | "Continue" => return true
+        "Function" => return false
+        _ => nothing
+    for e in checker.expressions_of(stmt):
+        if ends(e):
+            return true
+    return blocks_may_end(stmt)
+
+fn blocks_may_end(stmt):
+    for block in parser.blocks(stmt):
+        if may_end(block):
+            return true
+    return false
+
+# A `?`, or a call to stop.
+fn ends(e):
+    if kind(e) == "Try" or (kind(e) == "Call" and kind(e.func) == "Var" and e.func.name == "stop"):
+        return true
+    for part in checker.parts_of(e):
+        if ends(part):
+            return true
+    return false

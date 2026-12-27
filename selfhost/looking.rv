@@ -1,0 +1,136 @@
+# Going through a whole program: what the notes about a project share.
+#
+# The Rove version of the first part of tools/src/project.rs.
+
+use checker
+use parser
+use problems
+use settings
+
+# Hand every expression in these lines to `see`, the ones inside others too.
+fn each_expr(statements, see):
+    for stmt in statements:
+        for e in checker.expressions_of(stmt):
+            inside(e, see)
+        for block in parser.blocks(stmt):
+            each_expr(block, see)
+
+fn inside(e, see):
+    see(e)
+    if kind(e) == "Lambda":
+        inside(e.body, see)
+    for part in checker.parts_of(e):
+        inside(part, see)
+
+fn note(message, at) = problems.Problem(message, at, nothing, nothing, "Note")
+
+# The text that's written out here, or nothing.
+fn text_of(e):
+    let value = checker.without_name(e)
+    return if kind(value) == "Text": value.value else: nothing
+
+# The key in `row.state` or `row["state"]`, or nothing.
+fn key_read(e):
+    match kind(e):
+        "Field" => return e.name.text
+        "Index" => return text_of(e.index)
+        _ => return nothing
+
+# Is `e` this name of a library the file uses? `used`: see libraries.
+fn is_library(e, used) = kind(e) == "Var" and used.contains(e.name)
+
+# The names of the libraries a file uses.
+fn libraries(program):
+    var used = {}
+    for stmt in program:
+        if kind(stmt) == "Use":
+            used[stmt.module.text] = true
+    return used
+
+# What a call is of: its Callee, or nothing.
+fn callee_of(checked, e) = checked.calls.get(checker.key(e.span), nothing)
+
+fn is_function(callee) = callee.kind == "user" or callee.kind == "module"
+
+# Is it one of Rove's own functions, like `map`, and not a library's?
+fn is_plain_builtin(callee) = callee.kind == "builtin" and callee.builtin.module == nothing
+
+# Which value of the function each of these is for: f(1, z: 2).
+fn slots(checked, callee, args):
+    if not checker.has_names(args):
+        return checker.slots_among([], args)
+    if is_function(callee):
+        return checker.slots_among(settings.function_of(checked, callee).params, args)
+    return checker.slots_among(map(settings.type_of(checked, callee).fields, fn(f) = f.name), args)
+
+# What `table` says about the function that's called, or nothing. The table
+# has a dictionary for each file, by its place, with the function's name as
+# the key. `at` is the place of the file with the call.
+fn about(table, callee, at, checked):
+    match callee.kind:
+        "module" => return in_table(table, callee.unit, callee.name)
+        "user" => return if checked.functions.contains(callee.key): in_table(table, at, checked.functions[callee.key].name) else: nothing
+        _ => return nothing
+
+# Take out what a table says about the program itself, the last file. What's
+# about the libraries can stay for the next program.
+fn keep_libraries(table, loaded):
+    if table.contains(loaded.length - 1):
+        table.remove(loaded.length - 1)
+
+fn in_table(table, at, name) = if table.contains(at): table[at].get(name, nothing) else: nothing
+
+# Some SQL, or nothing when it can't be told. A part that's only known later
+# becomes `unknown`: "\{CARD\} WHERE id = ?". `named`: see named_texts.
+fn written_out(e, named, unknown):
+    match kind(e):
+        "Text" => return e.value
+        "Var" => return named.get(e.name, nothing)
+        "TextWithSlots" =>
+            var out = ""
+            for part in e.parts:
+                out += if kind(part) == "Slot": written_out(part.expr, named, unknown) or unknown else: part
+            return out
+        _ => return nothing
+
+# `let CARD = "SELECT ..."` at the top of a file: the text of each name.
+fn named_texts(program):
+    var named = {}
+    for stmt in program:
+        if kind(stmt) == "Let" and not stmt.can_change and text_of(stmt.value) != nothing:
+            named[stmt.name.text] = text_of(stmt.value)
+    return named
+
+# Add the keys written out in `\{"a": 1\} + more` to `out`.
+fn written_keys(e, out):
+    if kind(e) == "DictValue":
+        for pair in e.entries:
+            let name = text_of(pair[0])
+            if name != nothing and not out.contains(name):
+                out.add(name)
+    else if kind(e) == "Binary" and e.op == "+":
+        written_keys(e.left, out)
+        written_keys(e.right, out)
+
+# The name closest to a misspelt one. `names` is a dictionary with a key for
+# each.
+fn closest(word, names) = problems.did_you_mean(word, sort(names.keys()))
+
+# ---- What a key holds ----
+#
+# "number", "text", "bool", "list" or "named" (a dictionary or a record),
+# or nothing when it isn't clear.
+
+let KINDS = ["number", "text", "bool", "list", "named"]
+
+fn of_shape(shape) = if KINDS.contains(shape): shape else: nothing
+
+fn of_kind(written) = of_shape(checker.shape_of_field(written))
+
+fn described(holds):
+    match holds:
+        "number" => return "a number"
+        "text" => return "text"
+        "bool" => return "true or false"
+        "list" => return "a list"
+        _ => return "a dictionary or a record"

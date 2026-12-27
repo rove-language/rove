@@ -1,0 +1,486 @@
+# Slips of the finger in words that are only text: a dictionary's keys, the
+# words that go with one, like "done" in {"state": "done"}, and the tags,
+# attributes, events and classes of a page.
+#
+# The Rove version of tools/src/words.rs.
+#
+# No single line shows such a mistake, but the whole project does. A key
+# that's made and never read, one letter away from a key that is read, is
+# most likely that key. So is a state that's compared with and never made.
+# A word with nothing near it is left alone: it may be for another program.
+# So is one that's written more than once: that's meant.
+
+use checker
+use files
+use load
+use looking
+use parser
+use problems
+use settings
+use tokens
+
+let TAGS = "a abbr address area article aside audio b base blockquote body br button canvas caption circle cite code col colgroup data datalist dd defs del details dfn dialog div dl dt ellipse em embed fieldset figcaption figure footer form g h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins kbd label legend li line link main map mark mask menu meta meter nav noscript object ol optgroup option output p path pattern picture polygon polyline pre progress q rect rp rt ruby s samp script search section select slot small source span stop strong style sub summary sup svg symbol table tbody td template text textarea tfoot th thead time title tr track tspan u ul use var video wbr"
+let ATTRIBUTES = "accept action align allow alt async autocapitalize autocomplete autofocus autoplay capture charset checked class color cols colspan content contenteditable controls coords crossorigin cursor data datetime default defer dir disabled download draggable enctype enterkeyhint fill focusable font for form formaction frameborder headers height hidden high href hreflang icon id inert inputmode integrity is itemprop kind label lang language list loading loop low max maxlength media method min minlength multiple muted name nonce novalidate opacity open optimum pattern placeholder points popover poster preload property radius readonly referrerpolicy rel required reversed role rows rowspan sandbox scope selected shape size sizes slot span spellcheck src srcdoc srclang srcset start step stroke style summary tabindex target text title transform translate type usemap value view viewbox width wrap"
+# What a browser says with each request.
+let HEADERS = "accept accept-encoding accept-language authorization cache-control content-length content-type cookie date etag forwarded from host if-modified-since if-none-match last-event-id origin referer user-agent x-forwarded-for x-forwarded-host x-forwarded-proto"
+let EVENTS = "abort animationend animationstart beforeinput beforeunload blur cancel canplay change click close contextmenu copy cut dblclick drag dragend dragenter dragleave dragover dragstart drop ended error focus focusin focusout hashchange input invalid keydown keypress keyup load loadeddata message mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup offline online paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerup popstate progress reset resize scroll scrollend select storage submit timeupdate toggle touchcancel touchend touchmove touchstart transitionend unload visibilitychange volumechange waiting wheel"
+
+# Words one letter apart that are both real, and both likely in a program.
+let BOTH_REAL = ["angel angle", "board broad", "causal casual", "dairy diary", "form from", "lost lots", "place plane", "price prize", "quiet quite", "signed singed", "text test", "tired tried", "title tile", "trail trial"]
+
+# Where words are made and looked for. Each has a key for every word.
+# `listed` counts how often it's written down as one there can be, in a
+# type, a `dict` or a list of words.
+type Seen:
+    made: dict
+    looked_for: dict
+    listed: dict
+
+# A word in the program itself. `role` says what it is:
+#   "key"        a key; `beside`: the others in the same dictionary
+#   "with"       it goes with the key `of`
+#   "listed"     a key that a `dict` lists, or a word listed for the key `of`;
+#                `beside`: the others on the list
+#   "tag", "attribute", "header", "event" or "class"
+type Place:
+    role: text
+    word: text
+    span
+    is_made: bool
+    of = nothing
+    beside: list = []
+
+var keys = Seen({}, {}, {})
+# The words that go with each key: a Seen for each.
+var with_key = {}
+# Text in SQL that goes with no column that can be told.
+var others = {}
+# Classes in the style sheets.
+var classes = {}
+# How often each word is written, in every file together.
+var times = {}
+var places = []
+
+# What's looked at: the libraries the file uses, what the checker found in
+# it, or nothing, whether it's a file of the project and not a package, and
+# whether it's looked at again, for where the words are.
+var used = {}
+var checked = nothing
+var ours = true
+var again = false
+
+fn start():
+    keys = Seen({}, {}, {})
+    with_key = {}
+    others = {}
+    classes = {}
+    times = {}
+
+# A column can be read and filled in by SQL.
+fn column(name):
+    keys.made[name] = true
+    keys.looked_for[name] = true
+
+fn look_through(program, found, is_ours):
+    looking.each_expr(program, count_words)
+    look(program, found, is_ours, false)
+
+fn count_words(e):
+    match kind(e):
+        "Text" =>
+            for word in e.value.find_all("[\\w-]+"):
+                times[word] = times.get(word, 0) + 1
+        "Field" => times[e.name.text] = times.get(e.name.text, 0) + 1
+        _ => nothing
+
+fn wrote_often(word) = times.get(word, 0) > 1
+
+fn look(program, found, is_ours, is_again):
+    used = looking.libraries(program)
+    checked = found
+    ours = is_ours
+    again = is_again
+    places = []
+    var held = {}
+    lines(program, held)
+
+# The classes in the .css files here and in the folders below.
+fn style_sheets(folder, deep = 0):
+    if not files.is_folder(folder):
+        return nothing
+    for name in files.list(folder):
+        let path = load.join_path(folder, name)
+        if files.is_folder(path):
+            if deep < 3 and not name.starts_with(".") and name != "rove_packages" and name != "node_modules":
+                style_sheets(path, deep + 1)
+        else if load.extension(name) == "css":
+            match attempt(fn() = files.read(path)):
+                ok(css) => styles(css)
+                err(_) => nothing
+
+fn styles(css):
+    for name in css.find_all("\\.[\\w-]+"):
+        if tokens.is_letter(name[1]):
+            classes[name.slice(1)] = true
+
+fn seen_with(name):
+    if not with_key.contains(name):
+        with_key[name] = Seen({}, {}, {})
+    return with_key[name]
+
+# ---- Finding the slips ----
+
+# Lists that `nearest` has already looked in, by name: see among.
+var sorted_lists = {}
+
+# Notes about the last file, the program itself.
+fn slips(main):
+    look(main.program, main.checked, true, true)
+    sorted_lists = {}
+    var out = []
+    var told = {}
+    let web = {"tag": words_of(TAGS), "attribute": words_of(ATTRIBUTES), "event": words_of(EVENTS), "header": words_of(HEADERS), "class": classes}
+    for place in places:
+        if wrote_often(place.word) or told.contains(checker.key(place.span)):
+            continue
+        let found = slip(place, web)
+        if found != nothing:
+            told[checker.key(place.span)] = true
+            out.add(problems.with_pointer(looking.note(found[0], place.span), "did you mean \"{found[1]}\"?"))
+    return out
+
+fn words_of(list):
+    var out = {}
+    for word in list.split(" "):
+        out[word] = true
+    return out
+
+# What to say about a word, and what it most likely should be. nothing when
+# it's fine.
+fn slip(place, web):
+    let word = place.word
+    let name = place.of
+    var message = ""
+    var near = nothing
+    match place.role:
+        "key" =>
+            if has(keys, word, place.is_made) or web["tag"].contains(word) or web["attribute"].contains(word) or web["event"].contains(word) or web["header"].contains(word):
+                return nothing
+            message = if place.is_made: "nothing reads the key \"{word}\"." else: "nothing makes the key \"{word}\"."
+            near = nearest(word, among("keys {place.is_made}", fn() = other_words(keys, place.is_made)), fn(other) = not place.beside.contains(other))
+        "with" =>
+            let with = with_key.get(name, Seen({}, {}, {}))
+            if has(with, word, place.is_made) or others.contains(word):
+                return nothing
+            message = if place.is_made: "nothing looks for {name} \"{word}\"." else: "nothing makes {name} \"{word}\"."
+            near = nearest(word, among("{place.is_made} {name}", fn() = other_words(with, place.is_made)), fn(other) = not others.contains(other))
+        "listed" =>
+            let seen = if name == nothing: keys else: with_key.get(name, Seen({}, {}, {}))
+            if seen.made.contains(word) or seen.looked_for.contains(word) or seen.listed.get(word, 0) > 1:
+                return nothing
+            message = "nothing else here has {name or "the key"} \"{word}\"."
+            near = nearest(word, among("both {name or ""}", fn() = other_words(seen, true) + other_words(seen, false)), fn(other) = not place.beside.contains(other))
+        _ =>
+            let known = web[place.role]
+            if known.contains(word):
+                return nothing
+            near = nearest(word, among(place.role, fn() = known), fn(_) = true)
+            match place.role:
+                "header" => message = "a browser sends no header called \"{word}\"."
+                "class" => message = "no style sheet has the class \"{word}\"."
+                _ => message = "a page has no {place.role} called \"{word}\"."
+    return if near == nothing: nothing else: [message, near]
+
+# Is a word among those it has to be: one that's made, the ones looked for?
+# One that's listed is both.
+fn has(seen, word, is_made) = seen.listed.contains(word) or (if is_made: seen.looked_for else: seen.made).contains(word)
+
+# Those, and the ones written more than once, so they're meant.
+fn other_words(seen, is_made):
+    var out = seen.listed + (if is_made: seen.looked_for else: seen.made)
+    for word in (if is_made: seen.made else: seen.looked_for).keys():
+        if wrote_often(word):
+            out[word] = true
+    return out
+
+# The words that `make` gives, for each first letter, in order. They're kept
+# under `name`.
+fn among(name, make):
+    if not sorted_lists.contains(name):
+        let made = make()
+        var by_letter = {}
+        for word in sort(made.keys()):
+            if word != "":
+                by_letter[word[0]] = by_letter.get(word[0], []) + [word]
+        sorted_lists[name] = by_letter
+    return sorted_lists[name]
+
+# The word that this one is a slip away from: two letters that changed
+# places, or one that's wrong, missing or there twice. Not one at the end,
+# which more often makes another word, like `item` and `items`.
+fn nearest(word, by_letter, fits):
+    if word.length < 3:
+        return nothing
+    for other in by_letter.get(word[0], []):
+        if is_slip(word, other) and fits(other):
+            return other
+    return nothing
+
+fn is_slip(word, other):
+    if other.length < word.length - 1 or other.length > word.length + 1 or word == other or other.starts_with(word):
+        return false
+    let starts = word.starts_with(other)
+    let last_is_doubled = starts and word[-1] == word[-2]
+    if other.length < 4 and not (other.length == 3 and last_is_doubled):
+        return false
+    if starts and not last_is_doubled:
+        return false
+    # `date` and `data`, `sent` and `send`: only the last letter isn't the same.
+    if word.length == other.length and word.slice(0, word.length - 1) == other.slice(0, other.length - 1):
+        return false
+    if problems.edit_distance(word, other) != 1 or word.find_all("[0-9]") != other.find_all("[0-9]"):
+        return false
+    return not (BOTH_REAL.contains("{word} {other}") or BOTH_REAL.contains("{other} {word}"))
+
+# ---- Finding the words ----
+
+fn add_place(role, word, at, is_made, of = nothing, beside = []):
+    if again:
+        places.add(Place(role, word, at, is_made, of, beside))
+
+# `held`: the text each name in this function can be.
+fn lines(statements, held):
+    for stmt in statements:
+        match kind(stmt):
+            "Let" => held[stmt.name.text] = [stmt.value]
+            "Assign" =>
+                let name = looking.key_read(stmt.target)
+                if kind(stmt.target) == "Var":
+                    held[stmt.target.name] = held.get(stmt.target.name, []) + [stmt.value]
+                else if name != nothing:
+                    keys.made[name] = true
+                    makes(name, stmt.value, held)
+            "Match" =>
+                let name = looking.key_read(stmt.subject)
+                if name != nothing:
+                    for arm in stmt.arms:
+                        in_pattern(name, arm.pattern)
+            "TypeDecl" => type_made(stmt)
+            "Function" =>
+                for p in stmt.params:
+                    lists(p.name.text, p.kind)
+            _ => nothing
+        for e in checker.expressions_of(stmt):
+            # The "trim" of `name.trim()` isn't a key.
+            var methods = {}
+            fn see(part):
+                if kind(part) == "Call" and kind(part.func) == "Field":
+                    methods[checker.key(part.func.span)] = true
+            looking.inside(e, see)
+            looking.inside(e, fn(part) = if kind(part) != "Field" or not methods.contains(checker.key(part.span)): expr(part, held) else: nothing)
+        if kind(stmt) == "Function":
+            var inner = held + {}
+            lines(stmt.body, inner)
+        else:
+            for block in parser.blocks(stmt):
+                lines(block, held)
+
+fn type_made(stmt):
+    let names = map(stmt.fields, fn(f) = f.name.text)
+    for field in stmt.fields:
+        list_one(keys, field.name.text)
+        if stmt.is_dict:
+            add_place("listed", field.name.text, field.name.span, true, nothing, names)
+    for field in stmt.fields:
+        lists(field.name.text, field.kind)
+
+fn list_one(seen, word):
+    seen.listed[word] = seen.listed.get(word, 0) + (if again: 0 else: 1)
+
+# A field or a parameter that lists its words makes and knows them all.
+fn lists(name, said):
+    let words = if said == nothing: nothing else: parser.kind_words(said.text)
+    if words == nothing:
+        return nothing
+    var at = said.span.col
+    let written = said.text.split(" | ")
+    for i in 0...words.length - 1:
+        var seen = seen_with(name)
+        list_one(seen, words[i])
+        # Written closer together or further apart, it's somewhere else.
+        if said.span.len == said.text.length:
+            add_place("listed", words[i], problems.Span(said.span.line, at, written[i].length), true, name, words)
+        at += written[i].length + 3
+
+fn in_pattern(name, p):
+    match kind(p):
+        "PValue" => looks_for(name, p.value)
+        "PEither" =>
+            for option in p.options:
+                in_pattern(name, option)
+        _ => nothing
+
+fn reads(name, at):
+    keys.looked_for[name] = true
+    add_place("key", name, at, false)
+
+fn expr(e, held):
+    match kind(e):
+        "DictValue" =>
+            let names = filter(map(e.entries, fn(pair) = looking.text_of(pair[0])), fn(name) = name != nothing)
+            for pair in e.entries:
+                let name = looking.text_of(pair[0])
+                if name != nothing:
+                    keys.made[name] = true
+                    add_place("key", name, pair[0].span, true, nothing, names)
+                    makes(name, pair[1], held)
+        "Field" =>
+            # `settings.mode` is the function's own, and not a key.
+            if not (kind(e.target) == "Var" and (e.target.name == "settings" or used.contains(e.target.name))):
+                reads(e.name.text, e.name.span)
+        "Index" =>
+            let name = looking.text_of(e.index)
+            if name != nothing:
+                reads(name, e.index.span)
+        "Binary" =>
+            if e.op == "==" or e.op == "!=":
+                compared(e.left, e.right)
+                compared(e.right, e.left)
+        "NamedArg" => makes(e.name.text, e.value, held)
+        "Text" =>
+            if e.value.contains(" "):
+                in_sql(e.value, e.span)
+        "Call" => call(e, held)
+        _ => nothing
+
+fn compared(one, other):
+    let name = looking.key_read(one)
+    if name != nothing:
+        looks_for(name, other)
+
+fn call(e, held):
+    if kind(e.func) == "Field":
+        action(e, if looking.is_library(e.func.target, used): e.func.target.name else: "")
+    # What's given for `state` goes with it, and for `key` is one.
+    let callee = if checked == nothing: nothing else: looking.callee_of(checked, e)
+    if callee == nothing:
+        return nothing
+    var names = []
+    var slots = []
+    match callee.kind:
+        "user" | "module" =>
+            names = settings.function_of(checked, callee).params
+            slots = looking.slots(checked, callee, e.args)
+        "type" | "module_type" =>
+            names = map(settings.type_of(checked, callee).fields, fn(f) = f.name)
+            slots = checker.slots_among([], map(e.args, checker.without_name))
+        _ => return nothing
+    for i in 0...e.args.length - 1:
+        if slots[i] == nothing or slots[i] >= names.length:
+            continue
+        let value = checker.without_name(e.args[i])
+        if names[slots[i]] == "key" and kind(value) == "Text":
+            reads(value.value, value.span)
+        else if kind(e.args[i]) != "NamedArg":
+            makes(names[slots[i]], value, held)
+
+fn action(e, library):
+    if library != "" and library != "page":
+        return nothing
+    let first = nth_text(e, 0)
+    match "{library}.{e.func.name.text}":
+        ".get" | ".contains" | ".remove" =>
+            if first != nothing and looking.key_read(e.func.target) == "headers":
+                add_place("header", first, nth(e, 0).span, false)
+            else if first != nothing:
+                reads(first, nth(e, 0).span)
+        "page.element" =>
+            if first != nothing:
+                add_place("tag", first, nth(e, 0).span, true)
+            attributes(nth(e, 2))
+        "page.with" => attributes(nth(e, 1))
+        "page.on" =>
+            let event = nth_text(e, 1)
+            if event != nothing:
+                add_place("event", event, nth(e, 1).span, true)
+        "page.style" =>
+            if first != nothing:
+                styles(first)
+        _ => nothing
+
+fn nth(e, i) = if i < e.args.length: checker.without_name(e.args[i]) else: nothing
+
+fn nth_text(e, i) = if i < e.args.length: looking.text_of(e.args[i]) else: nothing
+
+fn attributes(given):
+    if kind(given) != "DictValue":
+        return nothing
+    for pair in given.entries:
+        let name = looking.text_of(pair[0])
+        if name != nothing and not name.contains("-"):
+            # An attribute is read by the browser.
+            keys.looked_for[name] = true
+            add_place("attribute", name, pair[0].span, true)
+
+fn makes(name, value, held):
+    match kind(value):
+        "Text" =>
+            var seen = seen_with(name)
+            seen.made[value.value] = true
+            if name == "class":
+                for one in value.value.split(" "):
+                    add_place("class", one, value.span, true)
+            if name == "tag":
+                add_place("tag", value.value, value.span, true)
+            else:
+                add_place("with", value.value, value.span, true, name)
+        "IfValue" =>
+            makes(name, value.yes, held)
+            makes(name, value.no, held)
+        "Var" =>
+            for one in held.get(value.name, []):
+                # Only one step: `a = b` and `b = a` would go round.
+                if kind(one) != "Var":
+                    makes(name, one, held)
+        _ => nothing
+
+fn looks_for(name, value):
+    if kind(value) == "Text":
+        var seen = seen_with(name)
+        seen.looked_for[value.value] = true
+        add_place("with", value.value, value.span, false, name)
+
+# `state = 'done'` in SQL: after SET it makes one, after WHERE it looks for
+# one.
+fn in_sql(sql, at):
+    # `count(*) AS shown` makes the key "shown".
+    if ours and sql.contains("AS"):
+        var before = ""
+        for word in sql.find_all("[^\\s,()]+"):
+            if before == "AS" and word.matches("[a-z_]+"):
+                keys.made[word] = true
+                add_place("key", word, at, true)
+            before = word
+    if not sql.contains("'"):
+        return nothing
+    let pieces = sql.split("'")
+    var asking = true
+    for i in 0...pieces.length - 1:
+        if i % 2 == 0:
+            for word in pieces[i].upper().find_all("\\S+"):
+                match word:
+                    "SET" => asking = false
+                    "WHERE" | "ON" | "SELECT" => asking = true
+                    _ => nothing
+            continue
+        let column = pieces[i - 1].find_all("\\w+\\s*!*(=|<>)\\s*$")
+        if not ours or column.length == 0:
+            others[pieces[i]] = true
+            continue
+        let name = column[0].find_all("\\w+")[0]
+        var seen = seen_with(name)
+        if asking:
+            seen.looked_for[pieces[i]] = true
+        else:
+            seen.made[pieces[i]] = true
+        add_place("with", pieces[i], at, not asking, name)

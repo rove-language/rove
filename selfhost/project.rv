@@ -1,0 +1,440 @@
+# What can only be told by looking at a whole project: its other files, and
+# its database.
+#
+# The Rove version of tools/src/project.rs.
+#
+# - SQL given to cellar is asked of an empty database with the project's own
+#   tables, so a misspelt column is found before the line runs: see
+#   database.rv.
+# - Words that go with a key, like the "done" in {"state": "done"}, are often
+#   made in one program and looked at in another, like a server and its page.
+#   The same goes for the keys themselves: see words.rv.
+# - What a key holds is said by its column, by a type with that field, and by
+#   every place that makes it. When they all say text, `row.words - 1` can't
+#   be right.
+# - A dictionary written out in a call must have the keys the function always
+#   reads from it: see reads.rv.
+# - The rows of a query have the columns it asks for, and no others: see
+#   rows.rv.
+#
+# All of these are notes. They keep quiet wherever something is unclear.
+
+use certain
+use checker
+use database
+use files
+use load
+use looking
+use parser
+use problems
+use reads
+use rows
+use settings
+use words
+
+# Files in the program's folder looked at besides the ones it uses.
+let MOST_FILES = 200
+
+# Everything worth saying about the last file, the program itself, in the
+# order it's in there.
+fn all_notes(loaded):
+    let main = loaded[-1]
+    var out = []
+    # One place, one note: the first is the more certain one.
+    for one in checker.in_order(main.checked.notes + certain.find_certain(main.program, main.checked) + notes(loaded)):
+        if out.length == 0 or checker.key(out[-1].span) != checker.key(one.span):
+            out.add(one)
+    return out
+
+# Which folder the program before this one was in.
+var last_folder = nothing
+
+fn notes(loaded):
+    let main = loaded[-1]
+    let folder = load.folder_of(main.source.path)
+    let beside = files_beside(folder, loaded)
+    if folder != last_folder:
+        rows.forget()
+        last_folder = folder
+    let has_database = make_database(folder, loaded, beside)
+    var out = []
+    if has_database:
+        find_askers(loaded)
+        out = out + asked_wrong(loaded)
+
+    words.start()
+    known = {}
+    if has_database:
+        for column in database.columns:
+            words.column(column[0])
+            say(column[0], column[1])
+    let home = load.full_path(folder)
+    for one in loaded:
+        let is_ours = load.full_path(load.folder_of(one.source.path)) == home
+        words.look_through(one.program, one.checked, is_ours)
+        look_through(one.program, one.checked, is_ours)
+    for program in beside:
+        words.look_through(program, nothing, true)
+        look_through(program, nothing, true)
+    words.style_sheets(folder)
+    out = out + words.slips(main) + wrong_kinds(main)
+    reads.find(loaded)
+    out = out + reads.missing(loaded)
+    if has_database:
+        out = out + rows.wrong(loaded)
+    for table in [askers, reads.by_function, rows.gives]:
+        looking.keep_libraries(table, loaded)
+    return out
+
+# The other Rove files in the program's folder, read. One that has a mistake
+# is left out.
+fn files_beside(folder, loaded):
+    let taken = map(loaded, fn(one) = load.full_path(one.source.path))
+    var paths = []
+    for name in sort(files.list(folder)):
+        let path = load.join_path(folder, name)
+        if load.is_rove_file(path) and not taken.contains(load.full_path(path)):
+            paths.add(path)
+    var out = []
+    for path in take(paths, MOST_FILES):
+        match attempt(fn() = load.read_text(path, files.read(path))):
+            ok(program) => out.add(program)
+            err(_) => problems.forget()
+    return out
+
+# The database's tables: a folder of steps, or SQL written in the code.
+fn make_database(folder, loaded, beside):
+    var folders = {}
+    var tables = []
+    fn see(e):
+        if kind(e) == "Text" and database.makes_tables(e.value):
+            tables.add(e.value)
+        if kind(e) == "Call" and kind(e.func) == "Field" and e.func.name.text == "grow" and kind(e.func.target) == "Var" and e.func.target.name == "cellar":
+            let given = if e.args.length > 1: looking.text_of(e.args[1]) else: nothing
+            if given != nothing:
+                folders[given] = true
+    var uses_cellar = false
+    for one in loaded:
+        if one.module == "cellar":
+            uses_cellar = true
+        else:
+            looking.each_expr(one.program, see)
+    for program in beside:
+        looking.each_expr(program, see)
+    # The folder can be named by the environment: this is the usual one.
+    if uses_cellar and files.is_folder(load.join_path(folder, "schema")):
+        folders["schema"] = true
+    return database.make(folder, sort(folders.keys()), tables)
+
+# ---- What cellar is asked ----
+
+let ASKING = ["run", "query", "first", "only", "value", "insert", "update", "delete"]
+
+# Functions that ask a database something: cellar's own, and the ones a
+# project makes of them, like `fn first(sql, values = []) =
+# cellar.first(db, sql, values)`. For each (see looking.about): which of
+# cellar's it comes down to, and which of its own values are that one's first
+# four. What's found in a library is kept for the next program.
+var askers = {}
+
+fn find_askers(loaded):
+    for at in 0...loaded.length - 1:
+        if askers.contains(at) or loaded[at].checked == nothing:
+            continue
+        askers[at] = {}
+        if loaded[at].module == "cellar":
+            for name in ASKING:
+                askers[at][name] = [name, [0, 1, 2, 3]]
+            continue
+        # One of these can use another that's further down.
+        for _ in 1...3:
+            for stmt in loaded[at].program:
+                if kind(stmt) == "Function":
+                    let found = asks(stmt, at, loaded[at].checked)
+                    if found != nothing:
+                        askers[at][stmt.name.text] = found
+
+fn asks(function, at, checked):
+    var changed = {}
+    forget_changed(function.body, changed)
+    let params = map(function.params, fn(p) = p.name.text)
+    var found = nothing
+    fn see(e):
+        let asked = asker_of(e, at, checked)
+        if asked == nothing:
+            return nothing
+        let slots = looking.slots(checked, looking.callee_of(checked, e), e.args)
+        let given = map(asked[1], fn(place) = param_at(value_at(e, slots, place), params, changed))
+        if given[1] != nothing:
+            found = [asked[0], given]
+    looking.each_expr(function.body, see)
+    return found
+
+fn asker_of(e, at, checked):
+    let callee = if kind(e) == "Call": looking.callee_of(checked, e) else: nothing
+    return if callee == nothing: nothing else: looking.about(askers, callee, at, checked)
+
+# The value a call gives for this place, or nothing.
+fn value_at(e, slots, place):
+    let i = if place == nothing: nothing else: checker.first_place(slots, place)
+    return if i == nothing: nothing else: checker.without_name(e.args[i])
+
+fn param_at(value, params, changed):
+    if value == nothing or kind(value) != "Var" or changed.contains(value.name):
+        return nothing
+    return checker.first_place(params, value.name)
+
+fn asked_wrong(loaded):
+    let main = loaded[-1]
+    let named = looking.named_texts(main.program)
+    var out = []
+    fn see(e):
+        let asker = asker_of(e, loaded.length - 1, main.checked)
+        let asked = if asker == nothing: nothing else: sql_of(e, asker, looking.slots(main.checked, looking.callee_of(main.checked, e), e.args), named)
+        let trouble = if asked == nothing: nothing else: database.trouble(asked[0])
+        if trouble != nothing:
+            let found = looking.note(trouble.message, place_in(trouble.name, e) or asked[1])
+            out.add(if trouble.near == nothing: found else: problems.with_pointer(found, "did you mean \"{trouble.near}\"?"))
+    looking.each_expr(main.program, see)
+    return out
+
+# The SQL that a call comes down to, and where it is, or nothing.
+fn sql_of(e, asker, slots, named):
+    let values = map(asker[1], fn(place) = value_at(e, slots, place))
+    let second = values[1]
+    if second == nothing:
+        return nothing
+    if ["run", "query", "first", "only", "value"].contains(asker[0]):
+        let sql = looking.written_out(second, named, database.UNKNOWN)
+        return if sql == nothing: nothing else: [sql, second.span]
+    let row = values[2]
+    let table = looking.text_of(second)
+    if table == nothing or row == nothing:
+        return nothing
+    let quoted = in_quotes(table)
+    if asker[0] == "delete":
+        let which = looking.text_of(row)
+        return if which == nothing: nothing else: ["DELETE FROM {quoted} WHERE {which}", row.span]
+    var keys = []
+    looking.written_keys(row, keys)
+    let columns = map(filter(keys, fn(k) = k.matches("[A-Za-z0-9_]+")), in_quotes)
+    if asker[0] == "update":
+        let changes = if columns.length == 0: "rowid = rowid" else: join(map(columns, fn(c) = "{c} = ?")) <with: ", ">
+        let which = if values[3] == nothing: nothing else: looking.text_of(values[3])
+        return ["UPDATE {quoted} SET {changes} WHERE {which or "1"}", row.span]
+    # An INSERT that leaves some out is fine to prepare.
+    if columns.length == 0:
+        return ["INSERT INTO {quoted} DEFAULT VALUES", row.span]
+    return ["INSERT INTO {quoted} ({join(columns) <with: ", ">}) VALUES ({join(map(columns, fn(_) = "?")) <with: ", ">})", row.span]
+
+fn in_quotes(name) = "\"" + name.replace("\"", "\"\"") + "\""
+
+# Where a name is written in a call that asks something: a key of the row, or
+# a word of the SQL.
+fn place_in(name, call):
+    if name == "":
+        return nothing
+    var found = nothing
+    fn see(e):
+        # With an escape in it, the letters aren't where they seem.
+        if found == nothing and kind(e) == "Text" and e.span.len == e.value.length + 2:
+            let at = if e.value == name: nothing else: word_at(name, e.value)
+            if e.value == name:
+                found = e.span
+            else if at != nothing:
+                found = problems.Span(e.span.line, e.span.col + 1 + at, name.length)
+    looking.inside(call, see)
+    return found
+
+fn word_at(name, sql):
+    let pieces = sql.split(name)
+    var at = 0
+    for i in 0...pieces.length - 2:
+        at += pieces[i].length
+        if not is_word_part(sql, at - 1) and not is_word_part(sql, at + name.length):
+            return at
+        at += name.length
+    return nothing
+
+fn is_word_part(sql, at) = at >= 0 and at < sql.length and sql[at].matches("[A-Za-z0-9_]")
+
+# ---- What a key holds ----
+
+# What each key is known to hold: a dictionary with a key for each kind, or
+# nothing once something about it is unclear.
+var known = {}
+# Looking at the project's own files. In a package's, a value that isn't
+# clear says nothing: most of them never get here.
+var ours = true
+var checked_here = nothing
+
+fn say(name, holds):
+    if holds == nothing:
+        known[name] = nothing
+    else if not known.contains(name):
+        known[name] = {holds: true}
+    else if known[name] != nothing:
+        known[name][holds] = true
+
+fn look_through(program, checked, is_ours):
+    ours = is_ours
+    checked_here = checked
+    var held = {}
+    lines(program, held)
+
+# `held`: what each name here holds.
+fn lines(statements, held):
+    for stmt in statements:
+        match kind(stmt):
+            "TypeDecl" =>
+                for field in stmt.fields:
+                    say(field.name.text, if field.kind == nothing: nothing else: looking.of_kind(field.kind.text))
+            "Assign" =>
+                let name = looking.key_read(stmt.target)
+                if name != nothing and stmt.op == "=":
+                    given(name, stmt.value, held)
+            "Let" =>
+                if not stmt.can_change:
+                    held[stmt.name.text] = holds_of(stmt.value, checked_here, held)
+            _ => nothing
+        for e in checker.expressions_of(stmt):
+            looking.inside(e, fn(part) = made_in(part, held))
+        if kind(stmt) == "Function":
+            var inner = held + {}
+            for p in stmt.params:
+                inner[p.name.text] = if p.kind == nothing or can_be_nothing(p): nothing else: looking.of_kind(p.kind.text)
+            forget_changed(stmt.body, inner)
+            lines(stmt.body, inner)
+        else:
+            for block in parser.blocks(stmt):
+                lines(block, held)
+
+fn can_be_nothing(p) = p.maybe or (p.default != nothing and kind(p.default) == "NothingValue")
+
+fn made_in(e, held):
+    match kind(e):
+        "DictValue" =>
+            for pair in e.entries:
+                let name = looking.text_of(pair[0])
+                if name != nothing:
+                    given(name, pair[1], held)
+        "Text" =>
+            if ours:
+                renamed(e.value)
+        "TextWithSlots" =>
+            if ours:
+                for part in e.parts:
+                    if kind(part) != "Slot":
+                        renamed(part)
+        _ => nothing
+
+# `count(*) AS words`: a column can be called anything there.
+fn renamed(sql):
+    if not sql.lower().contains("as"):
+        return nothing
+    var after = false
+    for word in sql.find_all("[A-Za-z0-9_]+"):
+        if after:
+            known[word] = nothing
+        after = word.lower() == "as"
+
+fn given(name, value, held):
+    match kind(value):
+        # Handed on, or not there: nothing new.
+        "NothingValue" => return nothing
+        "IfValue" =>
+            given(name, value.yes, held)
+            given(name, value.no, held)
+        _ =>
+            if looking.key_read(value) != name:
+                let holds = holds_of(value, checked_here, held)
+                if ours or holds != nothing:
+                    say(name, holds)
+
+fn wrong_kinds(main):
+    let used = looking.libraries(main.program)
+    var out = []
+    fn see(e):
+        if kind(e) == "Binary" and ["-", "*", "/"].contains(e.op) and not main.checked.operators:
+            for side in [e.left, e.right]:
+                let kinds = kinds_of(side, used)
+                if kinds.length == 1 and kinds[0] != "number":
+                    let name = checker.without_name(side).name.text
+                    let is = looking.described(kinds[0])
+                    out.add(problems.with_pointer(looking.note("{e.op} needs numbers, but {name} is {is} everywhere else.", side.span), "{name} is {is}"))
+        let callee = if kind(e) == "Call": looking.callee_of(main.checked, e) else: nothing
+        if callee != nothing and looking.is_function(callee):
+            wrong_given(e, callee, main.checked, used, out)
+    looking.each_expr(main.program, see)
+    return out
+
+fn wrong_given(e, callee, checked, used, out):
+    let function = settings.function_of(checked, callee)
+    let slots = looking.slots(checked, callee, e.args)
+    for i in 0...e.args.length - 1:
+        if slots[i] == nothing or slots[i] >= function.kinds.length:
+            continue
+        let takes = function.kinds[slots[i]]
+        let want = looking.of_kind(takes.kind)
+        let value = checker.without_name(e.args[i])
+        let kinds = kinds_of(value, used)
+        if want != nothing and kinds.length > 0 and not kinds.contains(want):
+            let is = join(map(kinds, looking.described)) <with: " or ">
+            out.add(looking.note("{function.name} needs {looking.described(want)} for {takes.name}, but {value.name.text} is {is} everywhere else.", value.span))
+
+# What `row.words` can hold, or an empty list when that isn't clear.
+fn kinds_of(e, used):
+    let value = checker.without_name(e)
+    # A library's value, like math.pi, isn't in a dictionary.
+    if kind(value) != "Field" or looking.is_library(value.target, used):
+        return []
+    let kinds = known.get(value.name.text, nothing)
+    return if kinds == nothing: [] else: filter(looking.KINDS, fn(one) = kinds.contains(one))
+
+# A name that gets another value later can hold something else.
+fn forget_changed(statements, held):
+    for stmt in statements:
+        match kind(stmt):
+            "Assign" =>
+                if kind(stmt.target) == "Var":
+                    held[stmt.target.name] = nothing
+            "Let" | "For" => held[stmt.name.text] = nothing
+            _ => nothing
+        for block in parser.blocks(stmt):
+            forget_changed(block, held)
+
+# What a value surely is, or nothing.
+fn holds_of(e, checked, held):
+    match kind(e):
+        "Whole" | "Decimal" => return "number"
+        "Text" | "TextWithSlots" => return "text"
+        "Bool" => return "bool"
+        "ListValue" => return "list"
+        "DictValue" => return "named"
+        "Var" => return held.get(e.name, nothing)
+        "Unary" => return if e.op == "not": "bool" else: "number"
+        "Binary" =>
+            match e.op:
+                "==" | "!=" => return "bool"
+                "+" =>
+                    let left = holds_of(e.left, checked, held)
+                    return if left != nothing and holds_of(e.right, checked, held) == left: left else: nothing
+                _ => return nothing
+        "Tagged" => return holds_of(e.expr, checked, held)
+        "Call" => return given_back(e, checked, held)
+        _ => return nothing
+
+fn given_back(e, checked, held):
+    let callee = if checked == nothing: nothing else: looking.callee_of(checked, e)
+    if callee == nothing:
+        # Only text has these.
+        return if kind(e.func) == "Field" and ["trim", "upper", "lower", "repeat"].contains(e.func.name.text): "text" else: nothing
+    match callee.kind:
+        "builtin" =>
+            # Part of some text is text, and part of a list a list.
+            if callee.builtin.name == "take":
+                return if e.args.length == 0: nothing else: holds_of(checker.without_name(e.args[0]), checked, held)
+            return if callee.builtin.returns == "same_list": nothing else: checker.shape_of_returns(callee.builtin.returns)
+        "type" | "module_type" => return "named"
+        "user" | "module" => return looking.of_shape(settings.function_of(checked, callee).gives)
+        _ => return nothing

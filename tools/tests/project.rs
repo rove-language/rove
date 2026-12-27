@@ -19,8 +19,22 @@ impl Project {
     }
 
     fn check(&self, file: &str) -> String {
-        let out = Command::new(env!("CARGO_BIN_EXE_rove")).args(["check", file]).current_dir(&self.0).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+        self.run(&["check", file]).1
+    }
+
+    /// Whether it went well, and what was said. With ROVE_SELFHOST_CHECK set
+    /// to the check of the compiler written in Rove, built, that one must say
+    /// the same.
+    fn run(&self, args: &[&str]) -> (bool, String) {
+        let run = |mut command: Command, args: &[&str]| {
+            let out = command.args(args).current_dir(&self.0).output().unwrap();
+            (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+        };
+        let said = run(Command::new(env!("CARGO_BIN_EXE_rove")), args);
+        if let Some(other) = std::env::var_os("ROVE_SELFHOST_CHECK").filter(|_| !args.contains(&"--json")) {
+            assert_eq!(run(Command::new(other), &args[1..]), said, "the two compilers differ");
+        }
+        said
     }
 }
 
@@ -257,10 +271,7 @@ fn the_whole_project_at_once() {
         ("tools/fill.rv", "fn unused_here():\n    let spare = 1\n\nunused_here()\n"),
         ("rove_packages/other/other.rv", "let broken =\n"),
     ]);
-    let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_rove")).args(args).current_dir(&project.0).output().unwrap();
-        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
-    };
+    let run = |args: &[&str]| project.run(args);
     let (fine, said) = run(&["check"]);
     assert!(fine && said.contains("--> tools/fill.rv, line 2") && said.ends_with("No mistakes found in 4 files.\n"), "{said}");
     assert_eq!(run(&["check", "."]).1, said);
