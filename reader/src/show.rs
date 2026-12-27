@@ -278,6 +278,9 @@ pub fn show_expr(expr: &Expr) -> String {
         ExprKind::Binary { op, left, right } => {
             format!("({} {} {})", show_expr(left), op.symbol(), show_expr(right))
         }
+        ExprKind::IfValue { condition, yes, no } => {
+            format!("(if {}: {} else: {})", show_expr(condition), show_expr(yes), show_expr(no))
+        }
         ExprKind::Range { start, end } => format!("({}...{})", show_expr(start), show_expr(end)),
         ExprKind::Call { func, args } => match (&func.kind, args.as_slice()) {
             // Running a section: `<setup>`, or `data |> <step>`.

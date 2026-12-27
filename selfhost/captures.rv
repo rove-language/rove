@@ -209,6 +209,10 @@ fn expr(e):
         "Binary" =>
             expr(e.left)
             expr(e.right)
+        "IfValue" =>
+            expr(e.condition)
+            expr(e.yes)
+            expr(e.no)
         "Range" =>
             expr(e.start)
             expr(e.end)

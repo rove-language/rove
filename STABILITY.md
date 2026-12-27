@@ -90,6 +90,7 @@ want them different. Use them, but expect to update code that uses them.
 | Pages a server sends (`page.document`, `page.to_html`, and `page.form` with an address) | `harbor.html(page.document(piece))` keeps the two packages apart; `harbor.serve(routes, page.reply)` is the short way since December 2026, and buttons that call the server by themselves may come |
 | What a function needs and promises (`needs`, `promises`) | new; which values `rove test` makes up will grow (whole numbers, text, true or false, and lists of numbers or text today), a way to turn the checks off for speed may come, and `rove check` may start proving simple promises |
 | Limits | how deep functions can call themselves (100,000 on a computer, 8,000 in a browser, 200 on a board), and how much memory a program may use |
+| An `if` that gives a value, `or else`, and adding dictionaries | new; what they do is settled, but their error messages may improve |
 | Short web apps (`page.edit`, `page.entry`, `page.keep`, `page.reply`, `wire.ask`, `wire.show`, `harbor.fields`, routes in a dictionary) | new in December 2026; names may still change |
 | Packages (`harbor`, `cellar`, `page`, `robot`, ...) | each has its own version and its own changelog |
 

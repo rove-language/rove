@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use rove_reader::read;
 use rove_reader::show::show_program;
 
-const READER_ERRORS: [&str; 1] = ["missing_colon.rv"];
+const READER_ERRORS: [&str; 2] = ["missing_colon.rv", "if_without_else.rv"];
 
 fn rove_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = fs::read_dir(dir)

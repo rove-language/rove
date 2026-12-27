@@ -506,6 +506,9 @@ fn c_type(t):
 # Values made right where they're written, so no one else holds them.
 # (A list or dictionary written out is new too, but its parts may not be.)
 fn certainly_new(e):
+    # These give back one of their two values, which may be held elsewhere.
+    if kind(e) == "Binary" and ["and", "or", "or else"].contains(e.op):
+        return false
     match kind(e):
         "Whole" | "Decimal" | "Text" | "TextWithSlots" | "Bool" | "NothingValue" | "Binary" | "Unary" | "Lambda" => return true
         _ => return false
@@ -518,7 +521,7 @@ fn certainly_new(e):
 fn lock_for(e):
     match kind(e):
         "Binary" | "Unary" =>
-            if checked.operators:
+            if checked.operators or (kind(e) == "Binary" and ["and", "or", "or else"].contains(e.op)):
                 return "rv_snapshot"
             return "rv_lock_new"
         _ =>
@@ -1248,6 +1251,11 @@ fn expr(e):
             if e.op == "-":
                 return complex("rv_neg({operand.code}, {rw(e.span)})")
             return complex("rv_bool(!rv_truthy({operand.code}))")
+        "IfValue" =>
+            let condition = expr(e.condition).code
+            let yes = expr(e.yes).code
+            let no = expr(e.no).code
+            return complex("(rv_truthy({condition}) ? {yes} : {no})")
         "Binary" => return binary(e.op, e.left, e.right, e.span)
         "Range" =>
             let o = in_order([expr(e.start), expr(e.end)])
@@ -1286,6 +1294,11 @@ fn binary(op, left, right, at):
         if op == "and":
             pick = "rv_truthy({t}) ? {r.code} : {t}"
         return complex("(\{ RV {t} = {l.code}; {pick}; \})")
+    if op == "or else":
+        let l = expr(left)
+        let r = expr(right)
+        let t = fresh("_t")
+        return complex("(\{ RV {t} = {l.code}; rv_passes_up({t}) ? {r.code} : rv_try_value({t}, {w}); \})")
     let f = binary_function(op)
     let o = in_order([expr(left), expr(right)])
     if op == "==" or op == "!=":

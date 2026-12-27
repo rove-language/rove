@@ -93,6 +93,8 @@ fn before_promises(value: &Expr) -> &Expr {
 pub(super) fn can_fail(expr: &Expr, info: &Checked) -> bool {
     match &expr.kind {
         ExprKind::Tagged { expr, .. } => can_fail(expr, info),
+        ExprKind::IfValue { yes, no, .. } => can_fail(yes, info) || can_fail(no, info),
+        ExprKind::Binary { op: BinaryOp::OrElse, right, .. } => can_fail(right, info),
         ExprKind::Call { .. } => match info.calls.get(&key(expr.span)) {
             Some(Callee::Builtin(b)) => module_of(b).is_none() && matches!(b.name, "err" | "attempt"),
             Some(Callee::User(k)) => info.functions.get(k).is_some_and(|f| f.can_fail),
@@ -148,6 +150,7 @@ pub(super) fn parts(expr: &Expr) -> Vec<&Expr> {
         ExprKind::Dict(pairs) => pairs.iter().flat_map(|(k, v)| [k, v]).collect(),
         ExprKind::Unary { operand, .. } => vec![operand],
         ExprKind::Binary { left, right, .. } => vec![left, right],
+        ExprKind::IfValue { condition, yes, no } => vec![condition, yes, no],
         ExprKind::Range { start, end } => vec![start, end],
         ExprKind::Call { func, args } => std::iter::once(&**func).chain(args).collect(),
         ExprKind::Index { target, index } => vec![target, index],

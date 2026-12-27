@@ -636,6 +636,10 @@ fn c_type(rove_c_type: &str) -> &'static str {
 /// Values made right where they're written, so no one else holds them.
 /// (A list or dictionary written out is new too, but its parts may not be.)
 fn certainly_new(expr: &Expr) -> bool {
+    // These give back one of their two values, which may be held elsewhere.
+    if let ExprKind::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::OrElse, .. } = expr.kind {
+        return false;
+    }
     matches!(
         expr.kind,
         ExprKind::Whole(_)
@@ -657,6 +661,7 @@ fn certainly_new(expr: &Expr) -> bool {
 /// give back anything.
 fn lock_for(expr: &Expr, operators: bool) -> &'static str {
     match &expr.kind {
+        ExprKind::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::OrElse, .. } => "rv_snapshot",
         ExprKind::Binary { .. } | ExprKind::Unary { .. } if operators => "rv_snapshot",
         ExprKind::Binary { .. } | ExprKind::Unary { .. } => "rv_lock_new",
         _ if certainly_new(expr) => "rv_lock",

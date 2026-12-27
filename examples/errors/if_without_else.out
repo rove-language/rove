@@ -1,0 +1,7 @@
+Error: an if that gives a value needs an else, so there's a value either way.
+  --> if_without_else.rv, line 2
+   |
+ 2 | let greeting = if late: "Good evening"
+   |                                       ^
+
+  Fix: like this: if ready: "yes" else: "no"

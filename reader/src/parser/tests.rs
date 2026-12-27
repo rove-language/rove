@@ -452,3 +452,35 @@ fn c_memory_that_rove_frees() {
     assert!(error("c fn f() -> pointer <fre: g>\n").message.contains("doesn't have a setting called \"fre\""));
     assert!(error("c fn f() -> pointer <free: 5>\n").message.contains("needs the name of the c fn"));
 }
+
+#[test]
+fn an_if_can_give_a_value() {
+    assert_eq!(shown("let x = if a: 1 else: 2"), "let x = (if a: 1 else: 2)\n");
+    assert_eq!(shown("x = if a: 1 else if b: 2 else: 3"), "x = (if a: 1 else: (if b: 2 else: 3))\n");
+    assert_eq!(shown("f(if a or b: 1 + 2 else: 3, 4)"), "f((if (a or b): (1 + 2) else: 3), 4)\n");
+    assert_eq!(error("let x = if a: 1").message, "an if that gives a value needs an else, so there's a value either way.");
+    assert_eq!(error("let x = 1 if a else 2").message, "an if that gives a value starts with the question.");
+    // It ends where the line does, so a block's if is still a statement.
+    assert!(shown("if a:\n    b()\nelse:\n    c()").starts_with("if a:"));
+}
+
+#[test]
+fn or_else_is_the_loosest_operator() {
+    assert_eq!(shown("a or b or else c"), "((a or b) or else c)\n");
+    assert_eq!(shown("a or else b or else c"), "((a or else b) or else c)\n");
+    assert_eq!(shown("xs |> first() or else 0"), "(first(xs) or else 0)\n");
+    assert_eq!(shown("f(x) <n: if a: 1 else: 2>"), "f(x) <n: (if a: 1 else: 2)>\n");
+}
+
+#[test]
+fn a_question_with_less_than_is_no_tag() {
+    assert_eq!(
+        shown("x = if a < b: \"low\" else if c > d: \"high\" else: \"same\""),
+        "x = (if (a < b): \"low\" else: (if (c > d): \"high\" else: \"same\"))\n"
+    );
+    assert_eq!(shown("x = if f(a) < b: 1 else: 2"), "x = (if (f(a) < b): 1 else: 2)\n");
+    assert_eq!(shown("x = if a < b: f(c) <n: 1> else: 2"), "x = (if (a < b): f(c) <n: 1> else: 2)\n");
+    assert_eq!(shown("x = if f(a) <n: 1> > b: 1 else: 2"), "x = (if (f(a) <n: 1> > b): 1 else: 2)\n");
+    assert_eq!(shown("f(a) <n: if b: 1 else: 2>"), "f(a) <n: (if b: 1 else: 2)>\n");
+    assert_eq!(shown("f(a) <n: b or else 2>"), "f(a) <n: (b or else 2)>\n");
+}

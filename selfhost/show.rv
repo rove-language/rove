@@ -210,6 +210,7 @@ fn show_expr(e):
             if e.op == "-":
                 return "(-{show_expr(e.operand)})"
             return "(not {show_expr(e.operand)})"
+        "IfValue" => return "(if {show_expr(e.condition)}: {show_expr(e.yes)} else: {show_expr(e.no)})"
         "Binary" => return "({show_expr(e.left)} {e.op} {show_expr(e.right)})"
         "Range" => return "({show_expr(e.start)}...{show_expr(e.end)})"
         "Call" =>

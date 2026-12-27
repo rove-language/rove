@@ -90,7 +90,10 @@ function makeProgram(seed) {
       case 4: return `${ints(d + 1)}.length`;
       case 5: return `sum(${ints(d + 1)})`;
       case 6: return `${text(d + 1)}.length`;
-      case 7: return `${r.pick(["min", "max"])}(${ints(d + 1)})`;
+      case 7: if (r.chance(0.6)) return r.chance(0.5)
+        ? `(if ${bool(d + 1)}: ${int(d + 1)} else: ${int(d + 1)})`
+        : `({"k": ${int(d + 1)}}.get(${text(d + 1)}, nothing) or else ${int(d + 1)})`;
+        return `${r.pick(["min", "max"])}(${ints(d + 1)})`;
       case 8: return `round(${dec(d + 1)})`;
       case 9: {
         const fs = functions.filter((f) => f.back === "int");

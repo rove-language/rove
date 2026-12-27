@@ -141,9 +141,15 @@ impl Walk<'_> {
     }
 
     fn expr(&mut self, expr: &Expr, given: &Names, always: bool) {
-        if let ExprKind::Binary { op: BinaryOp::And | BinaryOp::Or, left, right } = &expr.kind {
+        if let ExprKind::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::OrElse, left, right } = &expr.kind {
             self.expr(left, given, always);
             self.expr(right, given, false);
+            return;
+        }
+        if let ExprKind::IfValue { condition, yes, no } = &expr.kind {
+            self.expr(condition, given, always);
+            self.expr(yes, given, false);
+            self.expr(no, given, false);
             return;
         }
         for part in parts(expr) {

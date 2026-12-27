@@ -21,6 +21,15 @@ change the language.
   the program runs as before.
 
 ### Added
+- **An `if` can give a value.** `let word = if late: "evening" else:
+  "morning"` works anywhere a value goes: in a list, in `{ }` inside text,
+  in a setting, after `return`. It always has an `else`, and `else if` adds
+  more questions. Only the side that's picked runs.
+- **`or else` gives another value when the first one failed or is
+  missing.** `read_age(words) or else 0` is what's inside `ok(...)`, or 0
+  for an `err(...)` or `nothing`. Values like 0, "" and false stay.
+- Two dictionaries can be added with `+`. The result is a new one, and where
+  a key is in both, the second one's value is used.
 - `attempt(f) <place: shown>` ends the reason with the file and line where it
   stopped, for a log.
 - `text.slice_bytes(from, to)` counts positions in bytes, and `text.bytes()`
@@ -35,6 +44,8 @@ change the language.
   33 seconds to build takes 11 the first time and 1 to 4 after an edit.
 
 ### Fixed
+- `let b = a or []` made the list in `a` unchangeable too, because the two
+  were the same list. It is a copy now, as `let b = a` is.
 - `let all = xs + ys` locked the lists inside `xs` and `ys` too, so
   `xs[0].add(1)` stopped the program. It keeps copies of them now.
 - `.slice()` and positions lost the first bytes of a file that isn't text,

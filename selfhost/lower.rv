@@ -209,6 +209,7 @@ fn expr_uses_it(e):
             return false
         "Unary" => return expr_uses_it(e.operand)
         "Binary" => return expr_uses_it(e.left) or expr_uses_it(e.right)
+        "IfValue" => return expr_uses_it(e.condition) or expr_uses_it(e.yes) or expr_uses_it(e.no)
         "Range" => return expr_uses_it(e.start) or expr_uses_it(e.end)
         "Call" => return expr_uses_it(e.func) or any_expr_uses_it(e.args)
         "Index" => return expr_uses_it(e.target) or expr_uses_it(e.index)

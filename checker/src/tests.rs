@@ -402,7 +402,7 @@ fn let_values_given_to_functions_that_change_them() {
     let all = "fn all(os):\n    note(os[0], 1)\n";
     assert!(report(&format!("{note}{all}let os = [{{}}]\nall(os)")).contains("but all changes it"));
     // Only sometimes, or after a line that can leave: a note, and it runs.
-    for body in ["    if why:\n        o.add(1)", "    for x in o:\n        x.add(1)", "    let n = why?\n    o.add(n)"] {
+    for body in ["    if why:\n        o.add(1)", "    for x in o:\n        x.add(1)", "    let n = why?\n    o.add(n)", "    print(if why: o.add(1) else: 2)", "    print(why or else o.add(1))"] {
         let info = checked(&format!("fn f(o, why):\n{body}\nlet xs = [[1]]\nf(xs, true)")).unwrap();
         assert!(info.notes.iter().any(|n| n.message.contains("f can change it")), "{body}: {:?}", info.notes);
     }
@@ -429,4 +429,18 @@ fn fields_of_types_from_further_away() {
     // A file for others to use can be handed anything.
     let info = checked("fn show(x) = x.query").unwrap();
     assert!(info.notes[0].message.contains("nothing this file can see has a \".query\""));
+}
+
+#[test]
+fn choosing_a_value() {
+    ok("let n = if 1 > 2: \"a\" else: \"b\"\nprint(n.upper())");
+    assert!(report("let n = if 1 > 2: \"a\" else: \"b\"\nprint(n - 1)").contains("I can only subtract numbers"));
+    // Two kinds: it could be either.
+    ok("let n = if 1 > 2: \"a\" else: 1\nprint(n - 1)");
+    assert!(report("print([1] or else 2)").contains("this is always a list"));
+    ok("fn f(x) = if x: ok(1) else: err(\"no\")\nprint(f(true) or else 0)\nlet n = f(true) or else 0\nprint(n)");
+    // Each side can still fail.
+    assert!(report("fn f(x) = err(\"no\")\nf(1) or else f(2)").contains("this can fail"));
+    ok("print({\"a\": 1} + {\"b\": 2})");
+    assert!(report("print({\"a\": 1} + [2])").contains("I can't add"));
 }

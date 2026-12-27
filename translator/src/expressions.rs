@@ -106,6 +106,12 @@ impl<'a> Gen<'a> {
                 })
             }
             ExprKind::Binary { op, left, right } => self.binary(*op, left, right, expr.span),
+            ExprKind::IfValue { condition, yes, no } => {
+                let condition = self.expr(condition).code;
+                let yes = self.expr(yes).code;
+                let no = self.expr(no).code;
+                CExpr::complex(format!("(rv_truthy({condition}) ? {yes} : {no})"))
+            }
             ExprKind::Range { start, end } => {
                 let parts = vec![self.expr(start), self.expr(end)];
                 let w = self.rw_len(expr.span, 3);
@@ -142,6 +148,15 @@ impl<'a> Gen<'a> {
                 };
                 CExpr::complex(format!("({{ RV {t} = {}; {pick}; }})", left.code))
             }
+            BinaryOp::OrElse => {
+                let left = self.expr(left);
+                let right = self.expr(right);
+                let t = self.fresh("_t");
+                CExpr::complex(format!(
+                    "({{ RV {t} = {}; rv_passes_up({t}) ? {} : rv_try_value({t}, {w}); }})",
+                    left.code, right.code
+                ))
+            }
             _ => {
                 let function = match op {
                     BinaryOp::Add => "rv_add",
@@ -155,7 +170,7 @@ impl<'a> Gen<'a> {
                     BinaryOp::LessOrEqual => "rv_less_eq",
                     BinaryOp::Greater => "rv_greater",
                     BinaryOp::GreaterOrEqual => "rv_greater_eq",
-                    BinaryOp::And | BinaryOp::Or => unreachable!(),
+                    BinaryOp::And | BinaryOp::Or | BinaryOp::OrElse => unreachable!(),
                 };
                 let with_where = !matches!(op, BinaryOp::Equal | BinaryOp::NotEqual);
                 let parts = vec![self.expr(left), self.expr(right)];

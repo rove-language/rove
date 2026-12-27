@@ -233,6 +233,11 @@ impl<'a> Resolver<'a> {
                 self.expr(left);
                 self.expr(right);
             }
+            ExprKind::IfValue { condition, yes, no } => {
+                self.expr(condition);
+                self.expr(yes);
+                self.expr(no);
+            }
             ExprKind::Range { start, end } => {
                 self.expr(start);
                 self.expr(end);

@@ -359,6 +359,12 @@ pub enum ExprKind {
         start: Box<Expr>,
         end: Box<Expr>,
     },
+    /// `if ready: "yes" else: "no"`, where a value goes.
+    IfValue {
+        condition: Box<Expr>,
+        yes: Box<Expr>,
+        no: Box<Expr>,
+    },
     /// A pipeline `a |> f(b)` is read as the plain call `f(a, b)`.
     Call {
         func: Box<Expr>,
@@ -424,10 +430,12 @@ pub enum BinaryOp {
     GreaterOrEqual,
     And,
     Or,
+    /// `a or else b`: what `a` came to, or `b` if it failed or is nothing.
+    OrElse,
 }
 
 impl BinaryOp {
-    const ALL: [(BinaryOp, &'static str); 13] = [
+    const ALL: [(BinaryOp, &'static str); 14] = [
         (BinaryOp::Add, "+"),
         (BinaryOp::Subtract, "-"),
         (BinaryOp::Multiply, "*"),
@@ -441,6 +449,7 @@ impl BinaryOp {
         (BinaryOp::GreaterOrEqual, ">="),
         (BinaryOp::And, "and"),
         (BinaryOp::Or, "or"),
+        (BinaryOp::OrElse, "or else"),
     ];
 
     pub fn from_symbol(symbol: &str) -> Option<BinaryOp> {

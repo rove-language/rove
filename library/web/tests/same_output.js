@@ -18,7 +18,8 @@ const Rove = require("../rove-web.js");
 const repo = path.resolve(__dirname, "../../..");
 const rove = process.argv.slice(2).find((a) => !a.startsWith("--")) || path.join(repo, "target/release/rove");
 const kinds = process.argv.includes("--js-only") ? ["js"] : ["js", "wasm"];
-const SKIP = new Set(["checker.rv", "text_and_files.rv", "c_value_too_big.rv"]); // system.run, files, C
+const SKIP = new Set(["checker.rv", "command_line.rv", "text_and_files.rv", "c_value_too_big.rv"]); // system.run, files, C
+const NOT_AS_JS = new Set(["bytes.rv"]); // JavaScript text can't hold part of a letter
 
 async function runOne(file, kind) {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "rove-web-test-"));
@@ -51,6 +52,7 @@ async function runOne(file, kind) {
       if (!fs.existsSync(expected)) continue;
       const want = fs.readFileSync(expected, "utf8");
       for (const kind of kinds) {
+        if (kind === "js" && NOT_AS_JS.has(name)) continue;
         const got = await runOne(file, kind);
         if (got.trimEnd() === want.trimEnd()) {
           passed++;

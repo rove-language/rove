@@ -1299,6 +1299,12 @@ function rv_add(a, b, w) {
         tb = typeof b;
     if (ta === "string" && tb === "string") return a + b;
     if (a instanceof RvList && b instanceof RvList) return new RvList(a.items.concat(b.items));
+    if (a instanceof RvDict && b instanceof RvDict) {
+        // Both together; where a key is in both, the second one's value.
+        const both = new RvDict([]);
+        for (const from of [a, b]) for (const [key, value] of from.pairs()) both.put(key, value);
+        return both;
+    }
     const own = rv_by_type("+", a, b);
     if (own) return rv_in_library(w, own, [a, b], null);
     if (ta === "string" || tb === "string")
@@ -2551,7 +2557,16 @@ class RvPassUp {
 }
 
 function rv_try(v) {
-    if (v === null || (v instanceof RvResult && !v.ok)) throw new RvPassUp(v);
+    if (rv_passes_up(v)) throw new RvPassUp(v);
+    return rv_inside(v);
+}
+
+function rv_passes_up(v) {
+    return v === null || (v instanceof RvResult && !v.ok);
+}
+
+// What's inside an ok(...); any other value is itself.
+function rv_inside(v) {
     return v instanceof RvResult ? v.value : v;
 }
 

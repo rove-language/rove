@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use rove_checker::{check_with, Import, Imports};
 use rove_reader::read;
 
-const CHECKER_ERRORS: [&str; 12] = [
+const CHECKER_ERRORS: [&str; 13] = [
+    "or_else_not_needed.rv",
     "let_given.rv",
     "ignored_failure.rv",
     "result_never_read.rv",
@@ -27,7 +28,7 @@ const CHECKER_ERRORS: [&str; 12] = [
 ];
 /// Its report shows several mistakes; `rove test examples` checks it whole.
 const SEVERAL_MISTAKES: [&str; 1] = ["several_mistakes.rv"];
-const READER_ERRORS: [&str; 1] = ["missing_colon.rv"];
+const READER_ERRORS: [&str; 2] = ["missing_colon.rv", "if_without_else.rv"];
 /// Programs that use libraries written in Rove, which need the whole
 /// loader: `rove test examples` checks them.
 const USE_ROVE_LIBRARIES: [&str; 1] = ["checker.rv"];

@@ -1,0 +1,56 @@
+# Choosing a value in one line.
+
+# An if can give a value. It always has an else, so there's always one.
+fn grade(marks) = if marks >= 90: "A" else if marks >= 60: "B" else: "C"
+
+print("Grades: {map([95, 70, 20], grade)}")
+
+let late = true
+print("Good {if late: "evening" else: "morning"}, Zed")
+
+# It works anywhere a value goes: in a list, in a setting, after return.
+fn sign(name) <size: number = 1>:
+    return if settings.size > 1: name.upper() else: name
+
+print([if late: "lamp" else: "sun", sign("open") <size: if late: 2 else: 1>])
+
+# Only the side that's picked runs.
+var asked = 0
+fn ask():
+    asked += 1
+    return "asked"
+
+let answer = if late: "no need" else: ask()
+print("{answer}, and ask ran {asked} times")
+
+# `or else` gives another value when the first one failed or is nothing.
+fn read_age(words):
+    if words == "":
+        return err("there's no age here")
+    return ok(number(words))
+
+print(read_age("31") or else 0, read_age("") or else 0)
+
+let prices = {"tea": 20}
+print(prices.get("tea", nothing) or else "not sold", prices.get("jam", nothing) or else "not sold")
+
+# 0, "" and false are values like any other, so they stay.
+print(ok(0) or else 5, prices.get("jam", 0) or else 5)
+
+# The other value can be a failure of its own, handed on with ?.
+fn next_year(words):
+    let age = (read_age(words) or else err("Tell me your age."))?
+    return ok(age + 1)
+
+print(next_year("31"), next_year(""))
+
+# Two dictionaries added make a new one. The second one's values win.
+let usual = {"size": 12, "color": "black"}
+print(usual + {"color": "red"}, usual)
+
+# A value from one side is a copy under let, so the list itself can grow.
+var names = ["Ana"]
+let shown = names or []
+let picked = if late: names else: []
+names.add("Leo")
+print(names, shown, picked)

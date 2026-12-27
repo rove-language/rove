@@ -325,6 +325,13 @@ type Binary:
     right
     span
 
+# `if ready: "yes" else: "no"`, where a value goes.
+type IfValue:
+    condition
+    yes
+    no
+    span
+
 type Range:
     start
     end
@@ -1175,7 +1182,47 @@ fn choice_word():
 
 # ---- Expressions ----
 
-fn expression() = deeper(fn() = compared_pipelines())
+fn expression():
+    if is_kw("if"):
+        return deeper(fn() = if_value())
+    let value = deeper(fn() = or_else())
+    if is_kw("if"):
+        fail(problems.with_fix(error_here("an if that gives a value starts with the question."), "like this: if ready: \"yes\" else: \"no\""))
+    return value
+
+# `if ready: "yes" else: "no"`, where a value goes. It always has an else,
+# so there's always a value.
+fn if_value():
+    let word = advance()
+    let condition = expression()
+    expect_sym(":", "after the question, like if ready: \"yes\" else: \"no\"")
+    let yes = expression()
+    if not is_kw("else"):
+        fail(problems.with_fix(error_here("an if that gives a value needs an else, so there's a value either way."), "like this: if ready: \"yes\" else: \"no\""))
+    advance()
+    if is_kw("if"):
+        let more = deeper(fn() = if_value())
+        return IfValue(condition, yes, more, word.span)
+    expect_sym(":", "after else")
+    let no = expression()
+    return IfValue(condition, yes, no, word.span)
+
+# `read(x) or else 0`: what it came to, or the other value if it failed
+# (err) or is nothing.
+fn or_else():
+    var left = compared_pipelines()
+    var parts = 1
+    while at_or_else():
+        parts = chain_part(parts)
+        let op = advance()
+        advance()
+        let right = compared_pipelines()
+        left = binary("or else", op.span, left, right)
+    return left
+
+fn at_or_else():
+    let next = peek_ahead(1)
+    return is_kw("or") and next.kind == "keyword" and next.value == "else"
 
 # Read something nested one level deeper, unless that's too deep.
 fn deeper(read):
@@ -1232,7 +1279,7 @@ fn pipeline():
 fn or_expr():
     var left = and_expr()
     var parts = 1
-    while is_kw("or"):
+    while is_kw("or") and not at_or_else():
         parts = chain_part(parts)
         let op = advance()
         let right = and_expr()
@@ -1322,7 +1369,7 @@ fn postfix():
         let is_call = kind(node) == "Call"
         # After a call, `<name: value` can only be a tag, so a missing >
         # gets a message about the tag.
-        if (is_call and looks_like_tag_start()) or (not in_text_slot and at_settings_tag()):
+        if (is_call and looks_like_tag_start() and not an_else_comes_first()) or (not in_text_slot and at_settings_tag()):
             let tag_span = peek().span
             let settings = settings_tag()
             node = Tagged(node, settings, tag_span)
@@ -1416,7 +1463,7 @@ fn dict_entries(at):
 # opening bracket, a name, a colon, then the start of a value. In
 # `if a < b:` the colon is followed by the end of the line instead. A tag
 # also has to close on the same line.
-fn at_settings_tag() = looks_like_tag_start() and tag_closes_on_this_line()
+fn at_settings_tag() = looks_like_tag_start() and tag_closes_on_this_line() and not an_else_comes_first()
 
 # The start of a tag: the opening bracket, `name:`, and a value.
 fn looks_like_tag_start():
@@ -1427,7 +1474,7 @@ fn looks_like_tag_start():
     if k == "name" or k == "whole" or k == "decimal" or k == "text":
         return true
     if k == "keyword":
-        return ["true", "false", "nothing", "fn", "not"].contains(t.value)
+        return ["true", "false", "nothing", "fn", "not", "if"].contains(t.value)
     if k == "symbol":
         return t.value == "-" or t.value == "(" or t.value == "["
     return false
@@ -1451,6 +1498,42 @@ fn tag_closes_on_this_line():
                     level -= 1
             else if level == 0 and s == ">":
                 return true
+        i += 1
+    return false
+
+# In `if x < y: "low" else if z > 9: "high"` the < could start a tag that
+# the > closes. An else whose if came before the < says it means "less than".
+fn an_else_comes_first():
+    var level = 0    # brackets
+    var tags = 0     # tags inside this one
+    var ifs = 0      # ifs inside this one
+    var i = pos + 1
+    while i < toks.length:
+        let t = toks[i]
+        let k = t.kind
+        if k == "newline" or k == "end" or k == "indent" or k == "dedent":
+            return false
+        if k == "symbol" and (t.value == "(" or t.value == "["):
+            level += 1
+        else if k == "symbol" and (t.value == ")" or t.value == "]"):
+            if level == 0:
+                return false
+            level -= 1
+        else if level > 0:
+            i += 1
+            continue
+        else if tokens.is_symbol(t, "<") and i + 2 < toks.length and tokens.is_symbol(toks[i + 2], ":"):
+            tags += 1
+        else if tokens.is_symbol(t, ">"):
+            if tags == 0:
+                return false
+            tags -= 1
+        else if tokens.is_keyword(t, "if"):
+            ifs += 1
+        else if tokens.is_keyword(t, "else") and not tokens.is_keyword(toks[i - 1], "or"):
+            if ifs == 0:
+                return true
+            ifs -= 1
         i += 1
     return false
 
@@ -1479,7 +1562,7 @@ fn settings_tag():
             advance()
             value = Word(word, token.span)
         else:
-            value = or_expr()
+            value = expression()
 
         settings.add(Setting(name, value))
         if take_sym(",") == nothing:

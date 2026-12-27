@@ -188,6 +188,8 @@ else if count > 0:
 else:
     print("none")
 
+let word = if count == 1: "item" else: "items"    # an if can give a value
+
 for fruit in ["apple", "kiwi"]:
     print(fruit)
 

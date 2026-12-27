@@ -1036,6 +1036,12 @@ impl<'a> Gen<'a> {
                 }
             }
             ExprKind::Binary { op, left, right } => self.binary(*op, left, right, expr.span),
+            ExprKind::IfValue { condition, yes, no } => {
+                let condition = self.yes_or_no(condition);
+                let yes = self.expr(yes);
+                let no = self.expr(no);
+                format!("({condition} ? {yes} : {no})")
+            }
             ExprKind::Range { start, end } => {
                 let start = self.expr(start);
                 let end = self.expr(end);
@@ -1087,6 +1093,12 @@ impl<'a> Gen<'a> {
                     format!("(({t}) => (rv_truthy({t}) ? {t} : {right}))({left})")
                 }
             }
+            BinaryOp::OrElse => {
+                let left = self.expr(left);
+                let right = self.expr(right);
+                let t = self.fresh("_t");
+                format!("(({t}) => (rv_passes_up({t}) ? {right} : rv_inside({t})))({left})")
+            }
             _ => {
                 let function = match op {
                     BinaryOp::Add => "rv_add",
@@ -1100,7 +1112,7 @@ impl<'a> Gen<'a> {
                     BinaryOp::LessOrEqual => "rv_less_eq",
                     BinaryOp::Greater => "rv_greater",
                     BinaryOp::GreaterOrEqual => "rv_greater_eq",
-                    BinaryOp::And | BinaryOp::Or => unreachable!(),
+                    BinaryOp::And | BinaryOp::Or | BinaryOp::OrElse => unreachable!(),
                 };
                 // Nothing else is equal to a text or to nothing, so for those
                 // JavaScript's own comparison is right, and quicker.
@@ -1789,6 +1801,10 @@ fn js_number(n: f64) -> String {
 }
 
 fn certainly_new(expr: &Expr) -> bool {
+    // These give back one of their two values, which may be held elsewhere.
+    if let ExprKind::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::OrElse, .. } = expr.kind {
+        return false;
+    }
     matches!(
         expr.kind,
         ExprKind::Whole(_)

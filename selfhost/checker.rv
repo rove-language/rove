@@ -709,6 +709,10 @@ fn holds_failure(e, held) = kind(e) == "Var" and held.contains(e.name)
 fn can_fail(e):
     if kind(e) == "Tagged":
         return can_fail(e.expr)
+    if kind(e) == "IfValue":
+        return can_fail(e.yes) or can_fail(e.no)
+    if kind(e) == "Binary" and e.op == "or else":
+        return can_fail(e.right)
     if kind(e) != "Call":
         return false
     let callee = calls.get(key(e.span), nothing)
@@ -770,6 +774,7 @@ fn parts_of(e):
             return out
         "Unary" => return [e.operand]
         "Binary" => return [e.left, e.right]
+        "IfValue" => return [e.condition, e.yes, e.no]
         "Range" => return [e.start, e.end]
         "Call" => return [e.func] + e.args
         "Index" => return [e.target, e.index]
@@ -891,9 +896,14 @@ fn changes_in(statements, held, always, found):
         sure = sure and not can_leave(stmt)
 
 fn changes_by(e, held, always, found):
-    if kind(e) == "Binary" and (e.op == "and" or e.op == "or"):
+    if kind(e) == "Binary" and ["and", "or", "or else"].contains(e.op):
         changes_by(e.left, held, always, found)
         changes_by(e.right, held, false, found)
+        return
+    if kind(e) == "IfValue":
+        changes_by(e.condition, held, always, found)
+        changes_by(e.yes, held, false, found)
+        changes_by(e.no, held, false, found)
         return
     for part in parts_of(e):
         changes_by(part, held, always, found)
@@ -1970,6 +1980,11 @@ fn expr(e):
             if known(ty) and ty != "number":
                 fail_at("I can't make {shown(ty)} negative.", e.span)
             return arithmetic(known(ty))
+        "IfValue" =>
+            expr(e.condition)
+            let yes = expr(e.yes)
+            let no = expr(e.no)
+            return join_ty(yes, no)
         "Binary" =>
             let left = expr(e.left)
             let right = expr(e.right)
@@ -2160,7 +2175,7 @@ fn binary_types(op, left, right, at, right_expr):
             if left == right:
                 return left
             return "unknown"
-        if left == right and ["number", "text", "list"].contains(left):
+        if left == right and ["number", "text", "list", "dict"].contains(left):
             return left
         let message = "I can't add {shown(left)} and {shown(right)}."
         if left == "text" or right == "text":
@@ -2193,6 +2208,10 @@ fn binary_types(op, left, right, at, right_expr):
         if not comparable.contains(left) or not comparable.contains(right) or (both_known and left != right):
             fail_at("I can't compare {shown(left)} with {shown(right)} using {op}.", op_span)
         return "bool"
+    if op == "or else":
+        if known(left) and left != "nothing":
+            fail_with_fix("or else is for a value that can be an err(...) or nothing, but this is always {shown(left)}.", op_span, "take the or else part out; the value is always there.")
+        return "unknown"
     return join_ty(left, right)
 
 # ---- Calls ----

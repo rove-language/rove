@@ -1,0 +1,2 @@
+let total = 3 + 4 or else 0
+print(total)

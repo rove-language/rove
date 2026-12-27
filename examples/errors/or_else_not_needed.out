@@ -1,0 +1,7 @@
+Error: or else is for a value that can be an err(...) or nothing, but this is always a number.
+  --> or_else_not_needed.rv, line 1
+   |
+ 1 | let total = 3 + 4 or else 0
+   |                   ^^^^^^^
+
+  Fix: take the or else part out; the value is always there.

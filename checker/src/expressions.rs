@@ -67,6 +67,12 @@ impl Checker {
                     }
                 }
             }
+            ExprKind::IfValue { condition, yes, no } => {
+                self.expr(condition)?;
+                let yes = self.expr(yes)?;
+                let no = self.expr(no)?;
+                yes.join(no)
+            }
             ExprKind::Binary { op, left, right } => {
                 let left_ty = self.expr(left)?;
                 let right_ty = self.expr(right)?;
@@ -342,7 +348,7 @@ impl Checker {
                 if !both_known {
                     return Ok(if left == right { left } else { Ty::Unknown });
                 }
-                if left == right && matches!(left, Ty::Number | Ty::Text | Ty::List) {
+                if left == right && matches!(left, Ty::Number | Ty::Text | Ty::List | Ty::Dict) {
                     return Ok(left);
                 }
                 let message = format!("I can't add {left} and {right}.");
@@ -380,6 +386,11 @@ impl Checker {
                 Ok(Ty::Bool)
             }
             BinaryOp::And | BinaryOp::Or => Ok(left.join(right)),
+            BinaryOp::OrElse if left.is_known() && left != Ty::Nothing => fail(format!(
+                "or else is for a value that can be an err(...) or nothing, but this is always {left}."
+            ))
+            .map_err(|e| e.with_fix("take the or else part out; the value is always there.")),
+            BinaryOp::OrElse => Ok(Ty::Unknown),
         }
     }
 }

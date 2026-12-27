@@ -5,7 +5,60 @@ use super::*;
 
 impl Parser {
     pub(super) fn expression(&mut self) -> ParseResult<Expr> {
-        self.deeper(|p| p.compared_pipelines())
+        if self.is_kw("if") {
+            return self.deeper(|p| p.if_value());
+        }
+        let value = self.deeper(|p| p.or_else())?;
+        if self.is_kw("if") {
+            return Err(self
+                .error_here("an if that gives a value starts with the question.")
+                .with_fix("like this: if ready: \"yes\" else: \"no\""));
+        }
+        Ok(value)
+    }
+
+    /// `if ready: "yes" else: "no"`, where a value goes. It always has an
+    /// else, so there's always a value.
+    fn if_value(&mut self) -> ParseResult<Expr> {
+        let word = self.advance(); // if
+        let condition = self.expression()?;
+        self.expect_sym(":", "after the question, like if ready: \"yes\" else: \"no\"")?;
+        let yes = self.expression()?;
+        if !self.is_kw("else") {
+            return Err(self
+                .error_here("an if that gives a value needs an else, so there's a value either way.")
+                .with_fix("like this: if ready: \"yes\" else: \"no\""));
+        }
+        self.advance(); // else
+        let no = if self.is_kw("if") {
+            self.deeper(|p| p.if_value())?
+        } else {
+            self.expect_sym(":", "after else")?;
+            self.expression()?
+        };
+        Ok(Expr {
+            kind: ExprKind::IfValue { condition: Box::new(condition), yes: Box::new(yes), no: Box::new(no) },
+            span: word.span,
+        })
+    }
+
+    /// `read(x) or else 0`: what it came to, or the other value if it
+    /// failed (`err`) or is nothing.
+    fn or_else(&mut self) -> ParseResult<Expr> {
+        let mut left = self.compared_pipelines()?;
+        let mut parts = 1;
+        while self.at_or_else() {
+            self.chain_part(&mut parts)?;
+            let op = self.advance(); // or
+            self.advance(); // else
+            let right = self.compared_pipelines()?;
+            left = binary(BinaryOp::OrElse, op.span, left, right);
+        }
+        Ok(left)
+    }
+
+    fn at_or_else(&self) -> bool {
+        self.is_kw("or") && matches!(self.peek_ahead(1).kind, TokenKind::Keyword("else"))
     }
 
     /// Read something nested one level deeper, unless that's too deep.
@@ -73,7 +126,7 @@ impl Parser {
     pub(super) fn or_expr(&mut self) -> ParseResult<Expr> {
         let mut left = self.and_expr()?;
         let mut parts = 1;
-        while self.is_kw("or") {
+        while self.is_kw("or") && !self.at_or_else() {
             self.chain_part(&mut parts)?;
             let op = self.advance();
             let right = self.and_expr()?;
@@ -184,7 +237,7 @@ impl Parser {
             let is_call = matches!(node.kind, ExprKind::Call { .. });
             // After a call, `<name: value` can only be a tag, so a missing
             // `>` gets a message about the tag.
-            if (is_call && self.looks_like_tag_start()) || (!self.in_text_slot && self.at_settings_tag()) {
+            if (is_call && self.looks_like_tag_start() && !self.an_else_comes_first()) || (!self.in_text_slot && self.at_settings_tag()) {
                 let tag_span = self.peek().span;
                 let settings = self.settings_tag()?;
                 node = Expr { kind: ExprKind::Tagged { expr: Box::new(node), settings }, span: tag_span };
@@ -308,7 +361,7 @@ impl Parser {
     /// `if a < b:` the colon is followed by the end of the line instead.
     /// A tag also has to close on the same line.
     pub(super) fn at_settings_tag(&self) -> bool {
-        self.looks_like_tag_start() && self.tag_closes_on_this_line()
+        self.looks_like_tag_start() && self.tag_closes_on_this_line() && !self.an_else_comes_first()
     }
 
     /// The start of a tag: the opening bracket, `name:`, and a value.
@@ -318,7 +371,7 @@ impl Parser {
         }
         match &self.peek_ahead(3).kind {
             TokenKind::Name(_) | TokenKind::Whole(_) | TokenKind::Decimal(_) | TokenKind::Text(_) => true,
-            TokenKind::Keyword(word) => matches!(*word, "true" | "false" | "nothing" | "fn" | "not"),
+            TokenKind::Keyword(word) => matches!(*word, "true" | "false" | "nothing" | "fn" | "not" | "if"),
             TokenKind::Symbol(symbol) => matches!(*symbol, "-" | "(" | "["),
             _ => false,
         }
@@ -341,6 +394,33 @@ impl Parser {
                 depth = depth.saturating_sub(1);
             } else if depth == 0 && token.is_symbol(TAG_CLOSE) {
                 return true;
+            }
+        }
+        false
+    }
+
+    /// In `if x < y: "low" else if z > 9: "high"` the `<` could start a tag
+    /// that the `>` closes. An `else` whose `if` came before the `<` says it
+    /// means "less than".
+    fn an_else_comes_first(&self) -> bool {
+        let mut depth = 0usize; // brackets
+        let mut tags = 0usize; // tags inside this one
+        let mut ifs = 0usize; // ifs inside this one
+        for (i, token) in self.tokens.iter().enumerate().skip(self.pos + 1) {
+            match &token.kind {
+                TokenKind::Newline | TokenKind::End | TokenKind::Indent | TokenKind::Dedent => return false,
+                TokenKind::Symbol("(" | "[") => depth += 1,
+                TokenKind::Symbol(")" | "]") if depth == 0 => return false,
+                TokenKind::Symbol(")" | "]") => depth -= 1,
+                _ if depth > 0 => {}
+                TokenKind::Symbol(TAG_OPEN) if self.tokens.get(i + 2).is_some_and(|t| t.is_symbol(":")) => tags += 1,
+                TokenKind::Symbol(TAG_CLOSE) if tags == 0 => return false,
+                TokenKind::Symbol(TAG_CLOSE) => tags -= 1,
+                TokenKind::Keyword("if") => ifs += 1,
+                TokenKind::Keyword("else") if self.tokens[i - 1].is_keyword("or") => {}
+                TokenKind::Keyword("else") if ifs == 0 => return true,
+                TokenKind::Keyword("else") => ifs -= 1,
+                _ => {}
             }
         }
         false
@@ -375,7 +455,7 @@ impl Parser {
                     self.advance();
                     Expr { kind: ExprKind::Word(word), span: token.span }
                 }
-                _ => self.or_expr()?,
+                _ => self.expression()?,
             };
 
             settings.push(Setting { name, value });

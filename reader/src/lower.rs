@@ -273,6 +273,9 @@ fn expr_uses_it(expr: &Expr) -> bool {
         ExprKind::Dict(entries) => entries.iter().any(|(k, v)| expr_uses_it(k) || expr_uses_it(v)),
         ExprKind::Unary { operand, .. } => expr_uses_it(operand),
         ExprKind::Binary { left, right, .. } => expr_uses_it(left) || expr_uses_it(right),
+        ExprKind::IfValue { condition, yes, no } => {
+            expr_uses_it(condition) || expr_uses_it(yes) || expr_uses_it(no)
+        }
         ExprKind::Range { start, end } => expr_uses_it(start) || expr_uses_it(end),
         ExprKind::Call { func, args } => expr_uses_it(func) || args.iter().any(expr_uses_it),
         ExprKind::Index { target, index } => expr_uses_it(target) || expr_uses_it(index),
