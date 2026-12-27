@@ -224,11 +224,12 @@ fn near_known(word: &str, known: &BTreeSet<String>) -> Option<String> {
 /// which more often makes another word, like `item` and `items`.
 fn nearest(word: &str, among: &BTreeSet<String>, fits: impl Fn(&str) -> bool) -> Option<String> {
     let slip = |other: &str| {
+        let last_is_doubled = word.starts_with(other) && word.chars().rev().nth(1) == word.chars().next_back();
         word.chars().count() >= 3
-            && other.chars().count() >= 4
+            && (other.chars().count() >= 4 || other.chars().count() == 3 && last_is_doubled)
             && edit_distance(word, other) == 1
             && word.chars().next() == other.chars().next()
-            && (!word.starts_with(other) || word.chars().rev().nth(1) == word.chars().next_back())
+            && (!word.starts_with(other) || last_is_doubled)
             && !other.starts_with(word)
             && word.chars().filter(char::is_ascii_digit).eq(other.chars().filter(char::is_ascii_digit))
             && !BOTH_REAL.contains(&(word, other))

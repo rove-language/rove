@@ -177,3 +177,28 @@ fn a_dictionary_without_a_key_thats_always_read() {
     let said = check("print(rename({\"title\": 1}, \"b\"))");
     assert!(said.contains("rename reads \"id\" from chat"), "{said}");
 }
+
+/// `rove check` on its own looks at every file but the packages, and says
+/// each mistake once, also when several files use the one it's in.
+#[test]
+fn the_whole_project_at_once() {
+    let project = Project::new("whole", &[
+        ("main.rv", "use parts\n\nprint(parts.twice(2))\n"),
+        ("other.rv", "use parts\n\nprint(parts.twice(3))\n"),
+        ("parts.rv", "fn twice(n) = n * 2\n"),
+        ("tools/fill.rv", "fn unused_here():\n    let spare = 1\n\nunused_here()\n"),
+        ("rove_packages/other/other.rv", "let broken =\n"),
+    ]);
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rove")).args(args).current_dir(&project.0).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let (fine, said) = run(&["check"]);
+    assert!(fine && said.contains("--> tools/fill.rv, line 2") && said.ends_with("No mistakes found in 4 files.\n"), "{said}");
+    assert_eq!(run(&["check", "."]).1, said);
+    std::fs::write(project.0.join("parts.rv"), "fn twice(n) = m * 2\n").unwrap();
+    let (fine, said) = run(&["check"]);
+    assert!(!fine && said.matches("parts.rv, line 1").count() == 1 && said.ends_with("\n1 mistake in 4 files.\n"), "{said}");
+    let (fine, said) = run(&["check", "--json"]);
+    assert!(!fine && said.starts_with("{\"ok\":false") && said.lines().count() == 1, "{said}");
+}

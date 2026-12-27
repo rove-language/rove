@@ -70,6 +70,10 @@ change the language.
   kind, goes in quotes: `"in progress" | "text"`.
 - **A misspelt choice in a comparison is a mistake.** After
   `<look: plain | primary>`, `settings.look == "primry"` was never true.
+- **`rove check` on its own checks the whole project**: every Rove file in
+  the folder and the ones inside it, without the packages, and side by side.
+  `rove check FOLDER` does the same somewhere else. A mistake in a file that
+  several others use is shown once.
 - **`rove check` looks at the whole folder.** A word like "cutt" that's put
   in `state` in one program, where another one looks for "cut", gets a note,
   also inside SQL. So does `row.words - 1` when words is text everywhere

@@ -16,6 +16,7 @@
 
 mod add;
 mod board;
+mod check;
 mod compile;
 mod database;
 mod load;
@@ -35,7 +36,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use compile::{Failure, Speed};
-use lsp::json::{obj, Json};
 
 const USAGE: &str = "Rove
 
@@ -54,7 +54,7 @@ const USAGE: &str = "Rove
   rove test docs/              run every Rove example in the .md pages there, and check its output
   rove test PAGE.md --fix      the same, and rewrite output blocks that differ
   rove test --js [...]         the same, with every program run as JavaScript
-  rove check FILE.rv           look for mistakes without running anything
+  rove check [FILE or FOLDER]  look for mistakes without running anything: in one file, or in the whole project
       --json                   the same as JSON, for programs and AI tools to read
   rove settings [NAME]         list the built-ins, or the settings of one, like: rove settings sort
   rove c FILE.rv               show the C code Rove turns a program into
@@ -154,11 +154,7 @@ fn rove() -> ExitCode {
             Ok(test::run_tests(&rest))
         }
         "test" => Ok(test::run_tests(rest)),
-        "check" => {
-            let json = rest.iter().any(|a| a == "--json");
-            let rest: Vec<String> = rest.iter().filter(|a| *a != "--json").cloned().collect();
-            need_file(&rest, "check").and_then(|file| if json { check_json(&file) } else { check(&file) })
-        }
+        "check" => check::check(rest),
         "c" => need_file(rest, "c").and_then(|file| show_c(&file)),
         "js" => need_file(rest, "js").and_then(|file| show_js(&file)),
         "new" => new::new(rest),
@@ -359,47 +355,6 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
     let _ = std::fs::remove_file(output.with_extension("c"));
     println!("Built {}", output.display());
     Ok(ExitCode::SUCCESS)
-}
-
-fn check(path: &Path) -> Result<ExitCode, Failure> {
-    let source = compile::load(path)?;
-    for note in compile::notes(&source)? {
-        println!("{}\n", note.shown());
-    }
-    println!("No mistakes found in {}.", source.filename);
-    Ok(ExitCode::SUCCESS)
-}
-
-/// `rove check --json`: {"ok": ..., "mistakes": [...], "notes": [...]}, on
-/// one line of its own output, whatever was found.
-fn check_json(path: &Path) -> Result<ExitCode, Failure> {
-    let (mistakes, notes) = match compile::load(path).and_then(|source| compile::notes(&source)) {
-        Ok(notes) => (Vec::new(), notes.iter().map(mistake_json).collect()),
-        Err(Failure::Rove(report)) => (report.0.iter().map(mistake_json).collect(), Vec::new()),
-        Err(Failure::Other(message)) => (vec![obj([("message", message.as_str().into())])], Vec::new()),
-    };
-    let ok = mistakes.is_empty();
-    println!("{}", obj([("ok", Json::Bool(ok)), ("mistakes", Json::List(mistakes)), ("notes", Json::List(notes))]).to_string());
-    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
-}
-
-fn mistake_json(mistake: &compile::Mistake) -> Json {
-    let error = &mistake.error;
-    let or_null = |text: &Option<String>| text.as_deref().map_or(Json::Null, Json::from);
-    let place = |of: fn(&rove_reader::Span) -> usize| {
-        error.span.as_ref().map_or(Json::Null, |span| Json::Number(of(span) as f64))
-    };
-    let code = error.span.and_then(|span| mistake.text.split('\n').nth(span.line - 1));
-    obj([
-        ("file", mistake.filename.as_str().into()),
-        ("line", place(|s| s.line)),
-        ("column", place(|s| s.col)),
-        ("length", place(|s| s.len)),
-        ("message", error.message.as_str().into()),
-        ("hint", or_null(&error.pointer)),
-        ("fix", or_null(&error.fix)),
-        ("code", code.map_or(Json::Null, |c| c.trim_end().into())),
-    ])
 }
 
 fn show_js(path: &Path) -> Result<ExitCode, Failure> {

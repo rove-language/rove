@@ -120,7 +120,7 @@ Then put `target/release` on your `PATH`. Full steps are in the
 | `rove run app.rv` | compile and run |
 | `rove build app.rv` | make an optimised program to share (`--static`, `--target`, `--web`) |
 | `rove web app.rv` | try a program in the browser, reloading when you save |
-| `rove check app.rv` | look for mistakes without running, all of them at once (`--json` for tools) |
+| `rove check` | look for mistakes in the whole project without running, all of them at once (`rove check app.rv` for one file, `--json` for tools) |
 | `rove test` | run every `test` block and output test, and try to break each function's promises |
 | `rove settings sort` | list every setting `sort` has |
 | `rove time app.rv` | show how long each named section took |

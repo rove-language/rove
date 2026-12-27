@@ -38,8 +38,8 @@ const HOW_TO_WORK: &str = "# Working on this project
 
 This project is written in Rove. The program is `main.rv`.
 
-- After every change, run `rove check main.rv`. It lists every mistake at
-  once, and each says how to fix it. Fix them all before running.
+- After every change, run `rove check`. It lists every mistake in the project
+  at once, and each says how to fix it. Fix them all before running.
 - Then run `rove test`. Give each new function a test with `expect` lines.
 - Don't silence a failure to get past the checker. `let _ = ...` is only
   for a failure that really doesn't matter; say why in a comment.

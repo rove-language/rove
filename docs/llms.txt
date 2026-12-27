@@ -8,9 +8,9 @@
 
 This file is for AI tools and people writing Rove. It lists the rules
 that differ from Python and JavaScript, because that is where generated
-Rove goes wrong. After every change, run `rove check FILE.rv`: it lists every
-mistake at once, each with what to change (`rove check FILE.rv --json` is
-the same for tools). `rove settings` lists every built-in; `rove settings NAME`
+Rove goes wrong. After every change, run `rove check`: it lists every mistake
+in the project at once, each with what to change (`rove check FILE.rv` looks at
+one file, `--json` is the same for tools). `rove settings` lists every built-in; `rove settings NAME`
 shows one, with its settings.
 
 ## The rules that trip people up
@@ -424,7 +424,7 @@ Rove calls `close_it` once nothing holds the pointer.
 
 - `rove run app.rv` (or `rove app.rv`): run it
 - `rove new NAME`: a new project folder with a program, a test and this guide
-- `rove check app.rv`: find every mistake without running (`--json` for tools).
+- `rove check`: find every mistake in the project without running (`rove check app.rv` for one file, `--json` for tools).
   Lines starting with `Note:` (a value nothing uses) don't stop the program
 - `rove test`: run every test
 - `rove web app.rv`: try a browser app, reloading on save
