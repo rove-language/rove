@@ -153,6 +153,7 @@ package, in its own repository, added to a project with `rove add`:
 | [shape](https://github.com/rove-language/shape) | checking that data has the shape you expect |
 | [markdown](https://github.com/rove-language/markdown) | turning Markdown into HTML, safely |
 | [chart](https://github.com/rove-language/chart) | bar, line, pie and spark charts, as SVG |
+| [photo](https://github.com/rove-language/photo) | smaller copies of pictures, the right way up and without where they were taken |
 | [data](https://github.com/rove-language/data) | numbers and tables: statistics, CSV files, grouping, lines of best fit |
 | [robot](https://github.com/rove-language/robot) | building blocks for robot programs |
 | [robot_sim](https://github.com/rove-language/robot_sim) | a simulated 2D robot to try them on |

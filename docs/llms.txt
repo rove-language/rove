@@ -421,7 +421,8 @@ Rove calls `close_it` once nothing holds the pointer.
 - `rove test`: run every test
 - `rove web app.rv`: try a browser app, reloading on save
 - `rove build app.rv --web`: a folder for any web host
-- `rove add NAME`: add a package. Web: page, wire, kit, motion, harbor. Data:
+- `rove add NAME`: add a package. Web: page, wire, kit, motion, harbor,
+  photo (smaller copies of pictures). Data:
   cellar, data, shape, markdown, chart. Business: login (accounts), pay
   (Stripe, Razorpay), mail, money, calendar, secrets. AI: tensor, llm, grade.
   Jobs that run by themselves: clockwork. `rove add` lists all

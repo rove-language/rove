@@ -21,6 +21,8 @@ change the language.
   the program runs as before.
 
 ### Added
+- **`rove add photo`**: a new package for smaller copies of pictures, the
+  right way up and without where they were taken.
 - **An `if` can give a value.** `let word = if late: "evening" else:
   "morning"` works anywhere a value goes: in a list, in `{ }` inside text,
   in a setting, after `return`. It always has an `else`, and `else if` adds

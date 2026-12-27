@@ -149,6 +149,7 @@ const PACKAGES: &[(&str, &str)] = &[
     ("motion", "animation for page apps: tweens, springs, reveals and turning in 3D"),
     ("page", "web apps that run in the browser, built from plain values"),
     ("pay", "take payments in a harbor app, with Stripe or Razorpay"),
+    ("photo", "smaller copies of pictures, the right way up and without where they were taken"),
     ("robot", "building blocks for robot programs"),
     ("robot_sim", "a simulated 2D robot to try robot programs on"),
     ("secrets", "keep passwords safely, and sign messages"),
