@@ -12,7 +12,7 @@ Serving app.rv at http://localhost:8000
   It builds again, and the page reloads, when you save. Ctrl+C to stop.
 
 $ rove build app.rv --web
-Built app-web (42 KB of JavaScript)
+Built app-web (29 KB of JavaScript)
 ```
 
 The pieces:
@@ -84,11 +84,10 @@ var count = 0
 fn add():
     count += 1
 
-fn view():
-    return page.column([
-        page.heading("Clicks: {count}"),
-        page.button("Add one", add) <look: primary>,
-    ])
+fn view() = [
+    page.heading("Clicks: {count}"),
+    page.button("Add one", add) <look: primary>,
+]
 
 page.show(view)
 ```
@@ -168,7 +167,9 @@ same messages) followed by the program, translated by the translator's
 `js.rs` the way `lib.rs` translates it into C. Only the parts of the
 runtime the program uses go in (`js_trim.rs`): a piece of the runtime
 stays if the program names it, or a piece that stays does, so "hello"
-is about 42 KB of JavaScript instead of 153 KB. The same goes for the
+is about 29 KB of JavaScript instead of 153 KB. What stays is made
+smaller (`js_small.rs`): comments and spaces go, and names keep their
+spelling, so a report still makes sense. The same goes for the
 program's libraries and packages: a top-level function stays only if
 code that stays names it, and the copy of a library's source kept for
 error reports keeps only the lines a report can point at (the others

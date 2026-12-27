@@ -200,6 +200,21 @@ fn page_html(source_path: &Path, program: &str, live: bool) -> String {
     )
 }
 
+/// rove-web.js with only what this page needs: a program built as
+/// JavaScript needs nothing for WebAssembly, and only `rove web` reloads
+/// the page. Without its comments, which are for people reading it.
+fn rove_web_js(live: bool, wasm: bool) -> String {
+    use rove_translator::js_small::{smaller, without_part};
+    let mut js = ROVE_WEB_JS.to_string();
+    if !wasm {
+        js = without_part(&js, "wasm");
+    }
+    if !live {
+        js = without_part(&js, "live");
+    }
+    format!("// rove-web.js, part of Rove (Apache License 2.0): github.com/rove-language/rove\n{}", smaller(&js))
+}
+
 /// Build a program for the web into `folder`: as JavaScript, or with
 /// `wasm` as WebAssembly. Gives back the program file's name.
 fn build_into(file: &Path, folder: &Path, live: bool, wasm: bool) -> Result<String, Failure> {
@@ -230,7 +245,7 @@ fn build_into(file: &Path, folder: &Path, live: bool, wasm: bool) -> Result<Stri
             Failure::Other(format!("Error: couldn't write {name} into {}: {e}", folder.display()))
         })
     };
-    write("rove-web.js", ROVE_WEB_JS)?;
+    write("rove-web.js", &rove_web_js(live, wasm))?;
     write("index.html", &page_html(file, &program, live))?;
     Ok(program)
 }

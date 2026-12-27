@@ -46,12 +46,87 @@ class RvList {
     }
 }
 
-// A dictionary keeps its keys in the order they were added. `map` goes
-// from a key's tag (see rv_key_tag) to [key, value].
+// A dictionary keeps its keys in the order they were added. Most have a
+// few keys, and those are kept side by side, [key, value, key, value, ...]:
+// quicker to make and to look along than a Map. A dictionary with more
+// than RV_FEW keys has a Map instead, from a key's tag (see rv_key_tag) to
+// [key, value].
+const RV_FEW = 8;
 class RvDict {
-    constructor() {
-        this.map = new Map();
+    constructor(few) {
+        this.few = few; // or null once `many` has them
+        this.many = null;
         this.locked = false;
+    }
+    get size() {
+        return this.few !== null ? this.few.length / 2 : this.many.size;
+    }
+    // Where a key is in `few`, or -1.
+    place(tag) {
+        const few = this.few;
+        for (let i = 0; i < few.length; i += 2) if (few[i] === tag) return i;
+        // A number may be there as a decimal: 1.0 for 1.
+        if (typeof tag !== "string") for (let i = 0; i < few.length; i += 2) if (rv_key_tag(few[i]) === tag) return i;
+        return -1;
+    }
+    // A key's value, or undefined (which no Rove value is) without it.
+    get(tag) {
+        if (this.few !== null) {
+            const i = this.place(tag);
+            return i < 0 ? undefined : this.few[i + 1];
+        }
+        const pair = this.many.get(tag);
+        return pair === undefined ? undefined : pair[1];
+    }
+    put(key, value) {
+        const tag = rv_key_tag(key);
+        if (this.few !== null) {
+            const i = this.place(tag);
+            if (i >= 0) this.few[i + 1] = value;
+            else if (this.few.length < 2 * RV_FEW) this.few.push(key, value);
+            else {
+                this.many = new Map();
+                for (const pair of this.pairs()) this.many.set(rv_key_tag(pair[0]), pair);
+                this.few = null;
+                this.many.set(tag, [key, value]);
+            }
+            return;
+        }
+        const pair = this.many.get(tag);
+        if (pair) pair[1] = value;
+        else this.many.set(tag, [key, value]);
+    }
+    remove(tag) {
+        if (this.few !== null) this.few.splice(this.place(tag), 2);
+        else this.many.delete(tag);
+    }
+    keys() {
+        if (this.few === null) return Array.from(this.many.values(), (pair) => pair[0]);
+        const keys = [];
+        for (let i = 0; i < this.few.length; i += 2) keys.push(this.few[i]);
+        return keys;
+    }
+    values() {
+        if (this.few === null) return Array.from(this.many.values(), (pair) => pair[1]);
+        const values = [];
+        for (let i = 1; i < this.few.length; i += 2) values.push(this.few[i]);
+        return values;
+    }
+    // [key, value] for each, to read (changing a pair may change nothing).
+    pairs() {
+        if (this.few === null) return this.many.values();
+        const pairs = [];
+        for (let i = 0; i < this.few.length; i += 2) pairs.push([this.few[i], this.few[i + 1]]);
+        return pairs;
+    }
+    // Keys and values side by side, to read.
+    flat() {
+        return this.few !== null ? this.few : Array.from(this.many.values()).flat(1);
+    }
+    // Put change(value) in place of every value.
+    change(change) {
+        if (this.few === null) for (const pair of this.many.values()) pair[1] = change(pair[1]);
+        else for (let i = 1; i < this.few.length; i += 2) this.few[i] = change(this.few[i]);
     }
 }
 
@@ -964,45 +1039,40 @@ function rv_check_key(key, w) {
     rv_stop(w, "use text or a number as the key.", `a dictionary's key can't be ${rv_type_name(key)}.`);
 }
 
-// Equal keys get the same tag, so 1 and 1.0 are one key, as 1 == 1.0.
+// What a dictionary's Map finds a key by: the key itself, but one number
+// for equal numbers, so 1 and 1.0 are one key, as 1 == 1.0.
 function rv_key_tag(key) {
-    switch (typeof key) {
-        case "string":
-            return "t" + key;
-        case "bigint":
-            return "n" + key.toString();
-        case "number":
-            if (Number.isInteger(key)) return "n" + String(key);
-            return "d" + String(key);
-        case "boolean":
-            return key ? "b1" : "b0";
-    }
-    if (key instanceof RvDec) {
-        if (Math.abs(key.v) < 9.2e18) return "n" + BigInt(key.v).toString();
-        return "d" + String(key.v);
-    }
-    return "z";
+    if (!(key instanceof RvDec)) return key;
+    if (Number.isSafeInteger(key.v)) return key.v;
+    if (Math.abs(key.v) < 9.2e18) return BigInt(key.v);
+    return key.v;
 }
 
 function rv_dict_put(d, key, value) {
-    const tag = rv_key_tag(key);
-    const entry = d.map.get(tag);
-    if (entry) entry[1] = value;
-    else d.map.set(tag, [key, value]);
+    d.put(key, value);
 }
 
+// A key's value, or undefined if it isn't there.
 function rv_dict_find(d, key) {
-    return d.map.get(rv_key_tag(key));
+    return d.get(rv_key_tag(key));
 }
 
 // `{"a": 1, "b": 2}`: keys and values side by side.
 function rv_dict_of(pairs, w) {
-    const d = new RvDict();
-    for (let i = 0; i < pairs.length; i += 2) {
-        rv_check_key(pairs[i], w);
-        rv_dict_put(d, pairs[i], pairs[i + 1]);
-    }
+    for (let i = 0; i < pairs.length; i += 2) if (typeof pairs[i] !== "string") rv_check_key(pairs[i], w);
+    if (pairs.length <= 2 * RV_FEW && !rv_same_key_twice(pairs)) return new RvDict(pairs);
+    const d = new RvDict([]);
+    for (let i = 0; i < pairs.length; i += 2) d.put(pairs[i], pairs[i + 1]);
     return d;
+}
+
+function rv_same_key_twice(pairs) {
+    for (let i = 2; i < pairs.length; i += 2) {
+        const key = pairs[i];
+        if (typeof key !== "string") return true; // a number may equal another: let put look
+        for (let k = 0; k < i; k += 2) if (pairs[k] === key) return true;
+    }
+    return false;
 }
 
 function rv_changeable_dict(target, w) {
@@ -1011,7 +1081,7 @@ function rv_changeable_dict(target, w) {
 }
 
 function rv_no_key(d, key, w) {
-    if (d.map.size === 0)
+    if (d.size === 0)
         rv_stop(
             w,
             "use .get(key, default) when a key might be missing.",
@@ -1019,29 +1089,29 @@ function rv_no_key(d, key, w) {
         );
     let fix = "use .get(key, default) when a key might be missing. The keys are: ";
     let i = 0;
-    for (const [k] of d.map.values()) {
+    for (const k of d.keys()) {
         if (i === 8) break;
         if (i) fix += ", ";
         fix += rv_brief(k);
         i++;
     }
-    if (d.map.size > 8) fix += ", ...";
+    if (d.size > 8) fix += ", ...";
     rv_stop(w, fix, `there's no key ${rv_brief(key)} in this dictionary.`);
 }
 
 function rv_dict_get(dict, key, w) {
     rv_check_key(key, w);
-    const entry = rv_dict_find(dict, key);
-    if (!entry) rv_no_key(dict, key, w);
-    return entry[1];
+    const value = rv_dict_find(dict, key);
+    if (value === undefined) rv_no_key(dict, key, w);
+    return value;
 }
 
 function rv_dict_remove(dict, key, w) {
     const d = rv_changeable_dict(dict, w);
     rv_check_key(key, w);
     const tag = rv_key_tag(key);
-    if (!d.map.has(tag)) rv_no_key(d, key, w);
-    d.map.delete(tag);
+    if (d.get(tag) === undefined) rv_no_key(d, key, w);
+    d.remove(tag);
     return null;
 }
 
@@ -1107,7 +1177,7 @@ function rv_show_into(parts, v, inside) {
         rv_showing.add(v);
         parts.push("{");
         let first = true;
-        for (const [k, value] of v.map.values()) {
+        for (const [k, value] of v.pairs()) {
             if (!first) parts.push(", ");
             first = false;
             rv_show_into(parts, k, true);
@@ -1185,7 +1255,7 @@ function rv_truthy(v) {
     }
     if (v instanceof RvDec) return v.v !== 0;
     if (v instanceof RvList) return v.items.length !== 0;
-    if (v instanceof RvDict) return v.map.size !== 0;
+    if (v instanceof RvDict) return v.size !== 0;
     if (v instanceof RvResult) return v.ok;
     return true;
 }
@@ -1347,10 +1417,10 @@ function rv_equal(a, b) {
         return true;
     }
     if (a instanceof RvDict) {
-        if (!(b instanceof RvDict) || a.map.size !== b.map.size) return false;
-        for (const [tag, [, value]] of a.map) {
-            const other = b.map.get(tag);
-            if (!other || !rv_equal(value, other[1])) return false;
+        if (!(b instanceof RvDict) || a.size !== b.size) return false;
+        for (const [key, value] of a.pairs()) {
+            const other = b.get(rv_key_tag(key));
+            if (other === undefined || !rv_equal(value, other)) return false;
         }
         return true;
     }
@@ -1456,7 +1526,7 @@ const rv_norm = (k) => (typeof k === "number" ? k : rv_whole(k, RV_NOWHERE));
 function rv_iterate(items, w) {
     if (items instanceof RvList) return items.items.slice();
     if (typeof items === "string") return rv_chars(items);
-    if (items instanceof RvDict) return Array.from(items.map.values(), (e) => e[0]);
+    if (items instanceof RvDict) return items.keys();
     rv_stop(w, null, `for can only walk through a list, a range, text or a dictionary, not ${rv_type_name(items)}.`);
 }
 
@@ -1500,7 +1570,7 @@ function rv_lock(v) {
         for (const f of v.fields) rv_lock(f);
     } else if (v instanceof RvDict && !v.locked) {
         v.locked = true;
-        for (const e of v.map.values()) rv_lock(e[1]);
+        for (const value of v.values()) rv_lock(value);
     } else if (v instanceof RvList && !v.locked) {
         v.locked = true;
         for (const item of v.items) rv_lock(item);
@@ -1521,9 +1591,9 @@ function rv_copy_with(v, seen, lock) {
         copy.locked = lock;
         for (const item of v.items) copy.items.push(rv_copy_with(item, seen, lock));
     } else if (v instanceof RvDict) {
-        copy = new RvDict();
+        copy = new RvDict([]);
         seen.set(v, copy);
-        for (const [tag, [k, value]] of v.map) copy.map.set(tag, [k, rv_copy_with(value, seen, lock)]);
+        for (const [key, value] of v.pairs()) copy.put(key, rv_copy_with(value, seen, lock));
         copy.locked = lock;
     } else {
         copy = new RvRecord(v.type, []);
@@ -1548,7 +1618,7 @@ function rv_owned(v) {
 // `var ys = [a, b]`: the parts that were made with let become copies.
 function rv_unlock_parts(v) {
     if (v instanceof RvList) for (let i = 0; i < v.items.length; i++) v.items[i] = rv_owned(v.items[i]);
-    if (v instanceof RvDict) for (const e of v.map.values()) e[1] = rv_owned(e[1]);
+    if (v instanceof RvDict) v.change(rv_owned);
     return v;
 }
 
@@ -1672,7 +1742,7 @@ function rv_set_index(items, index, value, w) {
 function rv_length(v, w) {
     if (v instanceof RvRecord) return rv_get_field(v, "length", w);
     if (v instanceof RvList) return v.items.length;
-    if (v instanceof RvDict) return v.map.size;
+    if (v instanceof RvDict) return v.size;
     if (typeof v === "string") return rv_char_count(v);
     rv_stop(w, null, `${rv_type_name(v)} doesn't have anything called ".length".`);
 }
@@ -1775,26 +1845,26 @@ function rv_m_get(target, key, otherwise, w) {
     if (target instanceof RvRecord) return rv_field_call(target, "get", [key, otherwise], w);
     const d = rv_dict_target(target, "get", w);
     rv_check_key(key, w);
-    const entry = rv_dict_find(d, key);
-    return entry === undefined ? otherwise : entry[1];
+    const value = rv_dict_find(d, key);
+    return value === undefined ? otherwise : value;
 }
 
 function rv_m_keys(target, w) {
     if (target instanceof RvRecord) return rv_field_call(target, "keys", [], w);
     const d = rv_dict_target(target, "keys", w);
-    return new RvList(Array.from(d.map.values(), (e) => e[0]));
+    return new RvList(d.keys());
 }
 
 function rv_m_values(target, w) {
     if (target instanceof RvRecord) return rv_field_call(target, "values", [], w);
     const d = rv_dict_target(target, "values", w);
-    return new RvList(Array.from(d.map.values(), (e) => e[1]));
+    return new RvList(d.values());
 }
 
 function rv_m_items(target, w) {
     if (target instanceof RvRecord) return rv_field_call(target, "items", [], w);
     const d = rv_dict_target(target, "items", w);
-    return new RvList(Array.from(d.map.values(), (e) => new RvList([e[0], e[1]])));
+    return new RvList(Array.from(d.pairs(), (pair) => new RvList([pair[0], pair[1]])));
 }
 
 function rv_text_arg(v, method, w) {
@@ -3050,8 +3120,7 @@ const rv_system_is_terminal = (w) => rv_node && !!process.stdout.isTTY;
 const RV_RUN_OPTIONS = ["input", "seconds", "folder", "env", "memory", "keep_input_open", "terminal", "passthrough"];
 
 function rv_option(d, name) {
-    const entry = d.map.get("t" + name);
-    return entry === undefined ? undefined : entry[1];
+    return d.get(name);
 }
 
 function rv_simple_command(text) {
@@ -3076,7 +3145,7 @@ function rv_job_setup(command, options, w) {
     if (options === null) return job;
     if (!(options instanceof RvDict))
         rv_stop(w, 'like {"input": "Mia\\n", "seconds": 2}', `system.run needs its options as a dictionary, but got ${rv_brief(options)}.`);
-    for (const [key] of options.map.values())
+    for (const key of options.keys())
         if (typeof key !== "string" || !RV_RUN_OPTIONS.includes(key))
             rv_stop(w, 'the options are: "input", "seconds", "folder", "env", "memory", "keep_input_open", "terminal" and "passthrough".', `system.run doesn't have an option called ${rv_brief(key)}.`);
     const input = rv_option(options, "input"),
@@ -3105,7 +3174,7 @@ function rv_job_setup(command, options, w) {
     if (env !== undefined && env !== null) {
         if (!(env instanceof RvDict)) rv_stop(w, 'like "env": {"LANG": "C"}', `the "env" option needs a dictionary, but got ${rv_brief(env)}.`);
         job.env = Object.assign({}, process.env);
-        for (const [name, value] of env.map.values()) {
+        for (const [name, value] of env.pairs()) {
             if (typeof name !== "string" || name.length === 0 || name.includes("="))
                 rv_stop(w, null, `an environment variable's name must be text without "=", but got ${rv_brief(name)}.`);
             if (value === null) delete job.env[name];
@@ -3133,7 +3202,7 @@ function rv_run_job(job) {
     if (job.passthrough) rv_ask_main({rove_ask: "interrupts", on: false});
     const seconds = rv_now() - started;
     const timed_out = !!(got.error && got.error.code === "ETIMEDOUT");
-    const d = new RvDict();
+    const d = new RvDict([]);
     const put = (k, v) => rv_dict_put(d, k, v);
     put("output", got.stdout ? got.stdout.toString("utf8") : "");
     put("errors", got.stderr ? got.stderr.toString("utf8") : "");
@@ -3172,11 +3241,11 @@ function rv_system_run_all(jobs, at_once, w) {
         if (typeof item === "string" || item instanceof RvList) return rv_job_setup(item, null, w);
         if (!(item instanceof RvDict))
             rv_stop(w, 'like {"command": ["python3", "hello.py"], "input": "Mia\\n"}', `each job for system.run_all is a command or a dictionary, but job ${i} is ${rv_brief(item)}.`);
-        const command = item.map.get("tcommand");
-        if (!command) rv_stop(w, null, `job ${i} for system.run_all doesn't say its "command".`);
-        const options = new RvDict();
-        for (const [tag, entry] of item.map) if (tag !== "tcommand") options.map.set(tag, entry.slice());
-        return rv_job_setup(command[1], options, w);
+        const command = item.get("command");
+        if (command === undefined) rv_stop(w, null, `job ${i} for system.run_all doesn't say its "command".`);
+        const options = new RvDict([]);
+        for (const [key, value] of item.pairs()) if (key !== "command") options.put(key, value);
+        return rv_job_setup(command, options, w);
     });
     return new RvList(
         all.map((job) => {
@@ -3281,7 +3350,7 @@ function rv_wiring_setup(options, who, allowed, w) {
     const wiring = {from: null, to: null, errors_to: null, errors_with_output: false, append: false, capture: false, folder: null, env: null};
     if (options === null) return wiring;
     if (!(options instanceof RvDict)) rv_stop(w, 'like {"to": "out.txt"}, or {} for none', `${who} needs its options as a dictionary, but got ${rv_brief(options)}.`);
-    for (const [key] of options.map.values())
+    for (const key of options.keys())
         if (typeof key !== "string" || !allowed.includes(key)) {
             const listed = allowed.map((a) => `"${a}"`);
             rv_stop(w, `the options are: ${listed.slice(0, -1).join(", ")} and ${listed[listed.length - 1]}.`, `${who} doesn't have an option called ${rv_brief(key)}.`);
@@ -3312,7 +3381,7 @@ function rv_wiring_setup(options, who, allowed, w) {
 }
 
 function rv_fields_dict(fields) {
-    const d = new RvDict();
+    const d = new RvDict([]);
     for (const k in fields) rv_dict_put(d, k, fields[k]);
     return d;
 }
@@ -3790,7 +3859,7 @@ function rv_json_parse(text, w) {
         const c = s[at];
         if (c === "{") {
             at++;
-            v = new RvDict();
+            v = new RvDict([]);
             space();
             if (s[at] === "}") at++;
             else
@@ -3888,7 +3957,7 @@ function rv_json_write(parts, v, indent, depth, w) {
     } else if (v instanceof RvDict) {
         parts.push("{");
         let i = 0;
-        for (const [key, value] of v.map.values()) {
+        for (const [key, value] of v.pairs()) {
             if (typeof key !== "string")
                 rv_stop(w, 'JSON keys are text: use text keys, like {"1": ...}', `json.text can't write the key ${rv_brief(key)}.`);
             if (i++) parts.push(",");
@@ -3896,7 +3965,7 @@ function rv_json_write(parts, v, indent, depth, w) {
             parts.push(rv_json_quote(key), indent ? ": " : ":");
             rv_json_write(parts, value, indent, depth + 1, w);
         }
-        if (v.map.size) newline(depth);
+        if (v.size) newline(depth);
         parts.push("}");
     } else if (v instanceof RvRecord) {
         const t = v.type;
@@ -3940,6 +4009,11 @@ const rv_net_send_file = rv_net_missing("send_file");
 const rv_net_ready = rv_net_missing("ready");
 const rv_net_close = rv_net_missing("close");
 const rv_net_port = rv_net_missing("port");
+// This one needs no connection.
+function rv_net_byte_size(text, w) {
+    if (typeof text !== "string") rv_stop(w, null, `net.byte_size needs text, but got ${rv_type_name(text)}.`);
+    return rv_byte_length(text);
+}
 const rv_net_peer = rv_net_missing("peer");
 const rv_net_websocket = rv_net_missing("websocket");
 const rv_net_send_message = rv_net_missing("send_message");
@@ -3992,7 +4066,7 @@ function rv_web_write(parts, v, depth, w) {
     } else if (v instanceof RvDict) {
         parts.push("{");
         let i = 0;
-        for (const [key, value] of v.map.values()) {
+        for (const [key, value] of v.pairs()) {
             if (i++) parts.push(",");
             parts.push(rv_json_quote(typeof key === "string" ? key : rv_to_text(key)), ":");
             rv_web_write(parts, value, depth + 1, w);
@@ -4020,8 +4094,8 @@ function rv_web_unmark(v) {
         return v;
     }
     if (!(v instanceof RvDict)) return v;
-    if (v.map.size === 1) {
-        const [key, value] = v.map.values().next().value;
+    if (v.size === 1) {
+        const [[key, value]] = v.pairs();
         if (key === "$ok") return rv_ok(rv_web_unmark(value));
         if (key === "$err") return rv_err(rv_web_unmark(value));
         if (key === "$fn" && typeof value === "number" && Number.isInteger(value)) {
@@ -4029,7 +4103,7 @@ function rv_web_unmark(v) {
             if (f) return f;
         }
     }
-    for (const e of v.map.values()) e[1] = rv_web_unmark(e[1]);
+    v.change(rv_web_unmark);
     return rv_web_record(v);
 }
 
@@ -4037,15 +4111,15 @@ function rv_web_unmark(v) {
 // when its fields are exactly that type's and each fits its kind. Anything
 // else stays the dictionary it is.
 function rv_web_record(d) {
-    const mark = d.map.get("t$type");
-    if (!mark || typeof mark[1] !== "string") return d;
-    const t = rv_types_by_name.get(mark[1]);
-    if (!t || d.map.size !== t.fields.length + 1) return d;
+    const mark = d.get("$type");
+    if (!mark || typeof mark !== "string") return d;
+    const t = rv_types_by_name.get(mark);
+    if (!t || d.size !== t.fields.length + 1) return d;
     const values = [];
     for (let i = 0; i < t.fields.length; i++) {
-        const entry = d.map.get("t" + t.fields[i]);
-        if (!entry || !rv_fits_kind(entry[1], t.kinds[i])) return d;
-        values.push(entry[1]);
+        const value = d.get(t.fields[i]);
+        if (value === undefined || !rv_fits_kind(value, t.kinds[i])) return d;
+        values.push(value);
     }
     return new RvRecord(t, values);
 }
@@ -4214,21 +4288,116 @@ function rv_web_enter(body) {
 }
 
 // The page calls function number `id` with a JSON list of values, and
-// gets back JSON. A function that takes fewer values gets the first ones.
+// gets back JSON, or undefined if it stopped. A function that takes fewer values gets the first ones.
 function rv_web_call(id, json) {
     const f = rv_web_functions[id];
-    let reply = "null";
+    let reply; // undefined if it stopped
     rv_web_enter(() => {
         if (!(f instanceof RvFunc)) return;
-        const args = rv_web_read(json, RV_NOWHERE);
-        let values = args instanceof RvList ? args.items : [];
-        if (f.nparams >= 0 && values.length > f.nparams) values = values.slice(0, f.nparams);
-        const got = rv_call(f, values, RV_NOWHERE);
+        const got = rv_web_apply(f, json);
         const parts = [];
         rv_web_write(parts, got, 0, RV_NOWHERE);
         reply = parts.join("");
     });
     return reply;
+}
+
+function rv_web_apply(f, json) {
+    const args = rv_web_read(json, RV_NOWHERE);
+    let values = args instanceof RvList ? args.items : [];
+    if (f.nparams >= 0 && values.length > f.nparams) values = values.slice(0, f.nparams);
+    return rv_call(f, values, RV_NOWHERE);
+}
+
+// What a page's view function gives back, as the pieces rove-web.js draws:
+// text, or {tag, attrs, on, kids, key, html}. The same as turning it into
+// JSON and reading that, without the JSON. A function in `on` stays the
+// Rove function; rv_web_hear calls it.
+function rv_web_view(id) {
+    const f = rv_web_functions[id];
+    let pieces;
+    rv_web_enter(() => {
+        const found = [];
+        if (f instanceof RvFunc) rv_web_pieces(found, rv_call(f, [], RV_NOWHERE), 0);
+        pieces = found;
+    });
+    return pieces;
+}
+
+function rv_web_pieces(out, v, depth) {
+    if (typeof v === "string") {
+        out.push(v);
+        return;
+    }
+    if (v === null || v === undefined || v === false) return;
+    if (depth > 1000) rv_stop(RV_NOWHERE, null, "this value holds itself, or is nested more than 1000 levels, so it can't go to the page.");
+    if (v instanceof RvDict) {
+        const piece = { tag: null, attrs: rv_web_nothing_named, on: rv_web_nothing_named, key: null, kids: [], html: null, el: null };
+        let inside = null;
+        const parts = v.flat();
+        for (let i = 0; i < parts.length; i += 2) {
+            const name = parts[i];
+            const value = parts[i + 1];
+            if (name === "tag") piece.tag = value;
+            else if (name === "attrs") piece.attrs = rv_web_named(value, rv_web_plain);
+            else if (name === "on") piece.on = rv_web_named(value, rv_web_handler);
+            else if (name === "kids") inside = value;
+            else if (name === "key") piece.key = rv_web_plain(value);
+            else if (name === "html") piece.html = rv_web_plain(value);
+        }
+        if (piece.tag && piece.on && piece.kids) {
+            piece.tag = String(rv_web_plain(piece.tag));
+            rv_web_pieces(piece.kids, inside, depth + 1);
+            out.push(piece);
+            return;
+        }
+    } else if (v instanceof RvList) {
+        for (const item of v.items) rv_web_pieces(out, item, depth + 1);
+        return;
+    } else if (v instanceof RvResult) {
+        if (v.ok) rv_web_pieces(out, v.value, depth + 1);
+        else out.push(rv_web_words(v.value));
+        return;
+    }
+    out.push(rv_web_words(v));
+}
+
+const rv_web_nothing_named = Object.freeze({});
+
+function rv_web_named(d, change) {
+    if (!(d instanceof RvDict) || d.size === 0) return rv_web_nothing_named;
+    const named = {};
+    const parts = d.flat();
+    for (let i = 0; i < parts.length; i += 2) named[typeof parts[i] === "string" ? parts[i] : rv_to_text(parts[i])] = change(parts[i + 1]);
+    return named;
+}
+
+const rv_web_handler = (v) => (v instanceof RvFunc ? { rove: v } : null);
+
+// A value as plain JavaScript.
+function rv_web_plain(v) {
+    if (v === null || typeof v === "string" || typeof v === "boolean") return v;
+    if (typeof v === "number") return Number.isFinite(v) ? v : null;
+    const parts = [];
+    rv_web_write(parts, v, 0, RV_NOWHERE);
+    return JSON.parse(parts.join(""));
+}
+
+// A value that isn't a piece, as the words the page shows for it.
+function rv_web_words(v) {
+    const plain = rv_web_plain(v);
+    return plain !== null && typeof plain === "object" ? JSON.stringify(plain) : String(plain);
+}
+
+// Call a function a piece holds, with what happened as JSON. Gives back
+// why it said no, if what it gave back is err(why).
+function rv_web_hear(handler, json) {
+    let refused;
+    rv_web_enter(() => {
+        const got = rv_web_apply(handler.rove, json);
+        if (got instanceof RvResult && !got.ok) refused = rv_web_words(got.value);
+    });
+    return refused;
 }
 
 // The end of a test block that threw: a failed expect (already reported),

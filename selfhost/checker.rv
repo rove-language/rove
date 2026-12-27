@@ -990,6 +990,7 @@ fn module_arg_types(module, name, arg_types, args):
             "listen" => wanted = ["text", "number"]
             "connect" => wanted = ["text", "number", "number"]
             "send" | "send_file" | "websocket" | "send_message" => wanted = ["number", "text"]
+            "byte_size" => wanted = ["text"]
             "ready" => wanted = ["list", "number"]
             _ => wanted = ["number", "number"]
     var i = 0

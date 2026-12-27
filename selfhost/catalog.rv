@@ -221,6 +221,7 @@ let MODULES = [
         Builtin("ready", ["handles", "seconds"], "wait until any of a list of servers and connections has something to read, and give back those that do; [] if the seconds pass first (0 waits as long as it takes)", [], "list", nothing, "net"),
         Builtin("close", ["handle"], "hang up a connection, or stop a server", [], "nothing", nothing, "net"),
         Builtin("port", ["server"], "the port a server is listening on", [], "number", nothing, "net"),
+        Builtin("byte_size", ["text"], "how many bytes text takes when it's sent (letters like é take two or more)", [], "number", nothing, "net"),
         Builtin("peer", ["connection"], "the address of who is on the other end, like \"127.0.0.1\"", [], "unknown", nothing, "net"),
         Builtin("websocket", ["connection", "key"], "answer a browser's request for a WebSocket (key is its Sec-WebSocket-Key header) so the connection carries whole messages; false if the other side has hung up", [], "bool", nothing, "net"),
         Builtin("send_message", ["connection", "text"], "send one text message over a WebSocket; false if the other side has hung up", [], "bool", nothing, "net"),

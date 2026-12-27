@@ -797,6 +797,7 @@ pub static NET: &[Builtin] = &[
     ),
     tool("close", &["handle"], Returns::Nothing, "hang up a connection, or stop a server"),
     tool("port", &["server"], Returns::Number, "the port a server is listening on"),
+    tool("byte_size", &["text"], Returns::Number, "how many bytes text takes when it's sent (letters like é take two or more)"),
     tool("peer", &["connection"], Returns::Unknown, "the address of who is on the other end, like \"127.0.0.1\""),
     tool(
         "websocket",

@@ -6650,6 +6650,12 @@ static RV rv_json_pretty(RV v, RvWhere w) {
  *
  * Text here is bytes: it can hold anything, pictures included. */
 
+/* This one needs no connection, so it works everywhere. */
+static RV rv_net_byte_size(RV text, RvWhere w) {
+    if (text.kind != RV_TEXT) rv_stop(w, NULL, "net.byte_size needs text, but got %s.", rv_type_name(text));
+    return rv_whole(text.as.t->len);
+}
+
 #if !defined(_WIN32) && !defined(RV_WEB) && !defined(RV_BOARD)
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -7573,7 +7579,7 @@ RV_LIB2(system, resume) RV_LIB0(system, jobs) RV_LIB0(system, read_key)
 RV_LIB1(json, parse) RV_LIB1(json, text) RV_LIB1(json, pretty)
 #define RV_LIB3(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], argv[1], argv[2], RV_NOWHERE); }
 RV_LIB2(net, listen) RV_LIB2(net, accept) RV_LIB3(net, connect) RV_LIB2(net, send) RV_LIB2(net, send_file) RV_LIB2(net, receive)
-RV_LIB1(net, close) RV_LIB1(net, port) RV_LIB1(net, peer) RV_LIB2(net, ready)
+RV_LIB1(net, close) RV_LIB1(net, port) RV_LIB1(net, peer) RV_LIB2(net, ready) RV_LIB1(net, byte_size)
 RV_LIB2(net, websocket) RV_LIB2(net, send_message) RV_LIB2(net, receive_message)
 RV_LIB2(js, call) RV_LIB3(js, method) RV_LIB1(js, get) RV_LIB2(js, set) RV_LIB2(js, new) RV_LIB2(js, run)
 RV_LIB2(js, load) RV_LIB1(js, free) RV_LIB0(js, in_browser)

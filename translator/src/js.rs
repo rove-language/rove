@@ -40,14 +40,15 @@ pub struct Problem {
 /// Translate a program and its libraries into one JavaScript file. Under
 /// node it runs straight away; in a page, rove-web.js starts it.
 pub fn translate_all_js(units: &[Unit]) -> Result<String, Problem> {
-    Ok(translate_all_js_mapped(units, "", Tests::Keep)?.0)
+    Ok(translate_all_js_mapped(units, "", Tests::Keep, false)?.0)
 }
 
 /// The same, with a source map (version 3) that leads each line of the
 /// program back to the .rv line it came from, so a browser's developer
 /// tools show Rove lines in an error's stack and can stop on them.
-/// `file` is the JavaScript file's name, written into the map.
-pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests) -> Result<(String, String), Problem> {
+/// `file` is the JavaScript file's name, written into the map. With `small`
+/// the JavaScript has no comments or indentation, to load quicker.
+pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests, small: bool) -> Result<(String, String), Problem> {
     let mut tags: Vec<String> = Vec::new();
     for u in units {
         let tag = if u.module.is_empty() {
@@ -102,7 +103,10 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests) -> Resu
         }
         parts.push(gen.finish(top));
     }
-    let marked = assemble(units, &tags, parts);
+    let mut marked = assemble(units, &tags, parts);
+    if small {
+        marked = crate::js_small::smaller(&marked);
+    }
     let sources: Vec<(&str, &str)> = units.iter().map(|u| (u.filename.as_str(), u.source)).collect();
     Ok(source_map(&marked, &sources, file))
 }
@@ -1495,7 +1499,9 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
          else globalThis.RoveProgram = {\n    \
              start: (host) => rv_web_start(RV_FILES, rove_main, host),\n    \
              call: rv_web_call,\n    \
-             release: rv_web_release,\n\
+             release: rv_web_release,\n    \
+             view: rv_web_view,\n    \
+             hear: rv_web_hear,\n\
          };\n",
     );
     out.push_str("})();\n");

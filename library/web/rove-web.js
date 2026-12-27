@@ -26,6 +26,10 @@
  * {"$ok": v} and {"$err": v} are results. See the js section of the
  * runtime (rove.c) for the other side.
  *
+ * The lines between "// [wasm]" and "// [/wasm]" are left out of a page
+ * whose program is JavaScript, and those between "// [live]" and
+ * "// [/live]" of one that `rove web` isn't serving.
+ *
  * Plain JavaScript, no build step, no dependencies. Works in every
  * current browser, and in Node.js for tests (with a document from jsdom,
  * or none).
@@ -74,6 +78,7 @@
       printError: options.printError || ((line) => console.error(line)),
     };
 
+    // [wasm]
     // ---- Memory ----
 
     function bytes() {
@@ -92,6 +97,7 @@
       if (exports.__stack_pointer) exports.__stack_pointer.value = sp;
     }
 
+    // [/wasm]
     // ---- Values: JavaScript to Rove ----
 
     function keepHandle(value) {
@@ -191,13 +197,16 @@
 
     function release(id) {
       if (jsProgram && !stopped) jsProgram.release(id);
+      // [wasm]
       else if (exports && !stopped) exports.rove_release(id);
+      // [/wasm]
     }
 
     // Call a Rove function the page holds. Afterwards the page is drawn
     // again, since the function may have changed what it shows.
     function callRove(id, args, keepFunctions, found) {
       if (jsProgram) return callJs(id, args, keepFunctions, found);
+      // [wasm]
       if (stopped || !exports) return undefined;
       const json = encoder.encode(JSON.stringify(toRove(args || [])));
       const sp = stackPointer();
@@ -217,6 +226,7 @@
       }
       if (depth === 0) afterRove();
       return result;
+      // [/wasm]
     }
 
     // A program built as JavaScript: the same, without the WebAssembly
@@ -226,12 +236,34 @@
       depth++;
       let result;
       try {
-        result = fromRove(jsProgram.call(id, JSON.stringify(toRove(args || []))), keepFunctions, found);
+        const reply = jsProgram.call(id, JSON.stringify(toRove(args || [])));
+        if (reply !== undefined) result = fromRove(reply, keepFunctions, found);
       } finally {
         depth--;
       }
       if (depth === 0) afterRove();
       return result;
+    }
+
+    // Call the function a piece of the page holds for an event. Gives back
+    // why it said no, if it gave back err(why).
+    function callHandler(fn, event) {
+      // [wasm]
+      if (!fn.rove) {
+        const result = callRove(fn.id, [event]);
+        return result && typeof result === "object" && "$err" in result ? String(result.$err) : undefined;
+      }
+      // [/wasm]
+      if (stopped) return undefined;
+      depth++;
+      let refused;
+      try {
+        refused = jsProgram.hear(fn, JSON.stringify(toRove([event])));
+      } finally {
+        depth--;
+      }
+      if (depth === 0) afterRove();
+      return refused;
     }
 
     function handleThrown(e) {
@@ -252,7 +284,9 @@
 
     function afterRove() {
       flushOutput();
+      // [wasm]
       if (exports && !stopped) exports.rove_idle();
+      // [/wasm]
       if (pageView) drawSoon();
     }
 
@@ -351,6 +385,7 @@
         );
         return null;
       },
+      // [wasm]
       // time.date in WebAssembly: the date and clock time of a moment in a
       // time zone, worked out as rove.js does. null: a zone it doesn't know.
       date(seconds, zone) {
@@ -385,6 +420,7 @@
           offset_minutes: offset,
         };
       },
+      // [/wasm]
       free(object) {
         if (handleIds.has(object)) {
           handles.delete(handleIds.get(object));
@@ -399,12 +435,14 @@
       return "that";
     }
 
+    // [wasm]
     function request(ptr, len) {
       const [failed, reply] = requestText(readText(ptr, len));
       answer = encoder.encode(reply);
       return failed ? -answer.length : answer.length;
     }
 
+    // [/wasm]
     // What the program asks for, as JSON, and the answer: [failed, text].
     function requestText(text) {
       let reply;
@@ -427,6 +465,7 @@
       return [failed, failed ? reply : JSON.stringify(reply)];
     }
 
+    // [wasm]
     function take(ptr) {
       bytes().set(answer, ptr);
       answer = new Uint8Array(0);
@@ -446,6 +485,7 @@
       }
     }
 
+    // [/wasm]
     // ---- What the program prints ----
 
     function outputElement() {
@@ -518,6 +558,7 @@
       box.querySelector("pre").textContent = report;
     }
 
+    // [wasm]
     // ---- WASI: the few things the C library asks the system for ----
 
     function wasi() {
@@ -609,6 +650,7 @@
       });
     }
 
+    // [/wasm]
     // ---- The page: drawing what view() gives back ----
 
     let pageView = null; // the Rove view function (a RoveFunction)
@@ -633,32 +675,53 @@
       if (!pageView || stopped || !mount) return;
       drawing = true;
       const found = [];
-      let tree;
+      let next;
       try {
         depth++;
-        tree = callRoveRaw(pageView.id, [], found);
+        // A program built as JavaScript hands over the pieces as they are.
+        if (jsProgram) next = jsProgram.view(pageView.id);
+        // [wasm]
+        else {
+          const tree = callRoveRaw(pageView.id, [], found);
+          if (tree !== undefined) next = normalize(tree);
+        }
+        // [/wasm]
       } finally {
         depth--;
       }
       drawing = false;
-      if (tree === undefined) {
+      if (next === undefined) {
         // the view stopped with an error: keep what's shown
         for (const id of found) release(id);
         flushOutput();
         return;
       }
-      const next = normalize(tree);
-      patchChildren(mount, drawn ? drawn : [], next, false);
+      patchChildren(mount, drawn || [], next, false);
       drawn = next;
+      saveKeptSoon();
       for (const id of drawnFunctions) release(id);
       drawnFunctions = found;
       flushOutput();
+      // [wasm]
       if (exports && !stopped) exports.rove_idle();
+      // [/wasm]
     }
 
+    // Is it a piece of a page, made by the page library?
+    function isPiece(x) {
+      return x !== null && typeof x === "object" && Boolean(x.tag && x.on && x.kids);
+    }
+
+    // JSON from somewhere else. A piece of a page in it stays text: only
+    // your own code makes those, or anyone who can send data could put a
+    // script on the page.
+    function readData(json) {
+      return JSON.parse(json, (key, v) => (isPiece(v) ? JSON.stringify(v) : v));
+    }
+
+    // [wasm]
     // callRove without drawing again afterwards (draw does its own).
     function callRoveRaw(id, args, found) {
-      if (jsProgram) return stopped ? undefined : fromRove(jsProgram.call(id, JSON.stringify(toRove(args))), true, found);
       const json = encoder.encode(JSON.stringify(toRove(args)));
       const sp = stackPointer();
       try {
@@ -683,14 +746,15 @@
           x.forEach(add);
           return;
         }
-        if (typeof x === "object" && x.tag) {
+        if (isPiece(x)) {
           list.push({
             tag: String(x.tag),
             attrs: x.attrs || {},
-            on: x.on || {},
+            on: x.on,
             key: x.key === undefined ? null : x.key,
-            kids: normalize(x.kids || []),
+            kids: normalize(x.kids),
             html: x.html === undefined ? null : x.html,
+            el: null, // what shows it on the page, once it's drawn
           });
           return;
         }
@@ -703,28 +767,36 @@
       return list;
     }
 
+    // [/wasm]
     function create(node, inSvg) {
       if (typeof node === "string") return doc.createTextNode(node);
       const svg = inSvg || node.tag === "svg";
       const el = svg ? doc.createElementNS(SVG, node.tag) : doc.createElement(node.tag);
-      el.__rove = { on: {}, listeners: {} };
-      setAttrs(el, {}, node.attrs, svg);
-      setEvents(el, node.on);
+      node.el = el;
+      setAttrs(el, NOTHING, node.attrs, svg);
+      setEvents(el, NOTHING, node.on);
       if (node.html !== null) el.innerHTML = node.html;
-      else for (const kid of node.kids) el.appendChild(create(kid, svg && node.tag !== "foreignObject"));
+      else addKids(el, node.kids, svg && node.tag !== "foreignObject");
       return el;
     }
 
+    function addKids(el, kids, inSvg) {
+      // Words alone are quicker to put in this way, and most pieces are.
+      if (kids.length === 1 && typeof kids[0] === "string" && kids[0] !== "" && !el.firstChild) el.textContent = kids[0];
+      else for (const kid of kids) el.appendChild(create(kid, inSvg));
+    }
+
+    const NOTHING = Object.freeze({});
     const PROPERTIES = new Set(["value", "checked", "selected", "disabled", "indeterminate"]);
 
     function setAttrs(el, old, attrs, svg) {
-      for (const name of Object.keys(old)) {
+      for (const name in old) {
         if (!(name in attrs)) {
-          if (PROPERTIES.has(name)) el[name] = name === "value" ? "" : false;
+          if (PROPERTIES.has(name) && !svg) el[name] = name === "value" ? "" : false;
           else el.removeAttribute(name);
         }
       }
-      for (const name of Object.keys(attrs)) {
+      for (const name in attrs) {
         const v = attrs[name];
         if (PROPERTIES.has(name) && !svg) {
           // Only when it's different, so typing isn't interrupted.
@@ -732,7 +804,7 @@
           if (el[name] !== want) el[name] = want;
           continue;
         }
-        if (old[name] === v && el.hasAttribute(name)) continue;
+        if (old[name] === v) continue;
         if (v === null || v === false) el.removeAttribute(name);
         else el.setAttribute(name, v === true ? "" : String(v));
       }
@@ -769,27 +841,52 @@
       return info;
     }
 
-    function setEvents(el, on) {
-      const state = el.__rove;
-      for (const name of Object.keys(state.on)) if (!(name in on)) state.on[name] = null;
-      for (const name of Object.keys(on)) {
-        state.on[name] = on[name];
-        if (!state.listeners[name]) {
-          const listener = (e) => {
-            const fn = state.on[name];
-            if (!fn) return;
-            if (name === "submit") e.preventDefault();
-            if (el.tagName === "A" && name === "click" && !(e.ctrlKey || e.metaKey)) {
-              const href = el.getAttribute("href") || "";
-              if (!href || href.startsWith("#")) e.preventDefault();
-            }
-            callRove(fn.id, [eventValues(e, el)]);
-            if (name === "submit" && el.reset) el.reset();
-          };
-          state.listeners[name] = listener;
-          el.addEventListener(name, listener);
-        }
+    // An element with events keeps what to call for each in __rove, so a
+    // new drawing changes that and not the listener.
+    function setEvents(el, old, on) {
+      for (const name in old) if (!(name in on)) el.__rove[name] = null;
+      for (const name in on) {
+        const heard = el.__rove || (el.__rove = {});
+        const listening = name in heard;
+        heard[name] = on[name];
+        if (!listening) el.addEventListener(name, listener);
       }
+    }
+
+    // `this` is the element the event was asked for on.
+    function listener(e) {
+      const el = this;
+      const fn = el.__rove[e.type];
+      if (!fn) return;
+      if (e.type === "submit") e.preventDefault();
+      if (el.tagName === "A" && e.type === "click" && !(e.ctrlKey || e.metaKey)) {
+        const href = el.getAttribute("href") || "";
+        if (!href || href.startsWith("#")) e.preventDefault();
+      }
+      const refused = callHandler(fn, eventValues(e, el));
+      if (e.type === "submit") {
+        showRefused(el, refused);
+        if (refused === undefined && el.reset) el.reset();
+      }
+    }
+
+    // Why a form's function said no, at the end of the form until it's sent
+    // again. (Pieces are drawn before anything else an element holds.)
+    function showRefused(form, why) {
+      let words = form.lastElementChild;
+      if (!words || !words.__roveRefused) words = null;
+      if (why === undefined) {
+        if (words) words.remove();
+        return;
+      }
+      if (!words) {
+        words = doc.createElement("p");
+        words.className = "rove-problem";
+        words.setAttribute("role", "alert");
+        words.__roveRefused = true;
+        form.appendChild(words);
+      }
+      words.textContent = why;
     }
 
     function sameKind(a, b) {
@@ -797,72 +894,122 @@
       return a.tag === b.tag && a.key === b.key;
     }
 
-    function patch(el, old, node, inSvg) {
-      if (typeof node === "string") {
-        if (el.nodeValue !== node) el.nodeValue = node;
-        return el;
-      }
+    function patch(old, node, inSvg) {
+      const el = (node.el = old.el);
       const svg = inSvg || node.tag === "svg";
       setAttrs(el, old.attrs, node.attrs, svg);
-      setEvents(el, node.on);
+      if (node.on !== old.on) setEvents(el, old.on, node.on);
+      const kidsInSvg = svg && node.tag !== "foreignObject";
       if (node.html !== null) {
         if (old.html !== node.html) el.innerHTML = node.html;
-      } else {
-        patchChildren(el, old.html !== null ? [] : old.kids, node.kids, svg && node.tag !== "foreignObject");
-        if (old.html !== null) {
-          // was raw HTML before: start the children afresh
-          el.textContent = "";
-          for (const kid of node.kids) el.appendChild(create(kid, svg));
-        }
-      }
+      } else if (old.html !== null) {
+        // was raw HTML before: start the children afresh
+        el.textContent = "";
+        addKids(el, node.kids, kidsInSvg);
+      } else patchChildren(el, old.kids, node.kids, kidsInSvg);
       return el;
     }
 
+    function isKeyed(node) {
+      return typeof node !== "string" && node.key !== null;
+    }
+
     function patchChildren(parent, oldKids, newKids, inSvg) {
-      const keyed = newKids.some((k) => typeof k !== "string" && k.key !== null);
-      const els = Array.from(parent.childNodes).slice(0, oldKids.length);
-      if (!keyed) {
-        const n = Math.max(oldKids.length, newKids.length);
-        for (let i = 0; i < n; i++) {
-          const old = oldKids[i];
-          const node = newKids[i];
-          const el = els[i];
-          if (node === undefined) {
-            if (el) parent.removeChild(el);
-          } else if (old === undefined || !el) {
-            parent.appendChild(create(node, inSvg));
-          } else if (sameKind(old, node)) {
-            patch(el, old, node, inSvg);
-          } else {
-            parent.replaceChild(create(node, inSvg), el);
-          }
-        }
+      if (oldKids.length === 0) {
+        addKids(parent, newKids, inSvg);
         return;
       }
-      // With keys: reuse each element whose key is still there, in its new place.
+      if (newKids.length === 0 && parent !== mount) {
+        parent.textContent = "";
+        return;
+      }
+      if (newKids.some(isKeyed)) {
+        patchKeyed(parent, oldKids, newKids, inSvg);
+        return;
+      }
+      // Words have no element of their own to remember, so walk along the
+      // page next to the old pieces.
+      let at = parent.firstChild;
+      const shared = Math.min(oldKids.length, newKids.length);
+      for (let i = 0; i < shared; i++) {
+        const old = oldKids[i];
+        const node = newKids[i];
+        const el = typeof old === "string" ? at : old.el;
+        at = el ? el.nextSibling : null;
+        if (!el) parent.appendChild(create(node, inSvg));
+        else if (!sameKind(old, node)) parent.replaceChild(create(node, inSvg), el);
+        else if (typeof node === "string") {
+          if (old !== node) el.nodeValue = node;
+        } else patch(old, node, inSvg);
+      }
+      for (let i = shared; i < newKids.length; i++) parent.insertBefore(create(newKids[i], inSvg), at);
+      for (let i = shared; i < oldKids.length && at; i++) {
+        const next = at.nextSibling;
+        parent.removeChild(at);
+        at = next;
+      }
+    }
+
+    // With keys: reuse each element whose key is still there, in its new
+    // place, moving as few as possible.
+    function patchKeyed(parent, oldKids, newKids, inSvg) {
+      const els = [];
+      let at = parent.firstChild;
+      for (const old of oldKids) {
+        const el = typeof old === "string" ? at : old.el;
+        els.push(el);
+        at = el ? el.nextSibling : null;
+      }
+      const after = at; // whatever comes after the pieces, which isn't ours
       const byKey = new Map();
       oldKids.forEach((old, i) => {
-        if (typeof old !== "string" && old.key !== null) byKey.set(old.tag + "\u0000" + old.key, { old, el: els[i] });
+        if (isKeyed(old)) byKey.set(old.tag + "\u0000" + old.key, i);
       });
       const used = new Set();
+      const from = []; // where each new piece's element was before, or -1
       const wanted = newKids.map((node, i) => {
-        if (typeof node !== "string" && node.key !== null) {
-          const found = byKey.get(node.tag + "\u0000" + node.key);
-          if (found && !used.has(found.el)) {
-            used.add(found.el);
-            return patch(found.el, found.old, node, inSvg);
-          }
-        } else if (oldKids[i] !== undefined && els[i] && !used.has(els[i]) && sameKind(oldKids[i], node)) {
-          used.add(els[i]);
-          return patch(els[i], oldKids[i], node, inSvg);
+        const was = isKeyed(node) ? byKey.get(node.tag + "\u0000" + node.key) : i < oldKids.length && sameKind(oldKids[i], node) ? i : undefined;
+        if (was === undefined || used.has(was) || !els[was]) {
+          from.push(-1);
+          return create(node, inSvg);
         }
-        return create(node, inSvg);
+        used.add(was);
+        from.push(was);
+        if (typeof node !== "string") return patch(oldKids[was], node, inSvg);
+        if (oldKids[was] !== node) els[was].nodeValue = node;
+        return els[was];
       });
-      for (const el of els) if (!used.has(el)) parent.removeChild(el);
-      wanted.forEach((el, i) => {
-        const at = parent.childNodes[i];
-        if (at !== el) parent.insertBefore(el, at || null);
+      els.forEach((el, i) => {
+        if (el && !used.has(i)) parent.removeChild(el);
       });
+      const staying = longestRising(from);
+      let next = after;
+      for (let i = wanted.length - 1; i >= 0; i--) {
+        if (!staying.has(i)) parent.insertBefore(wanted[i], next);
+        next = wanted[i];
+      }
+    }
+
+    // The places in a list of numbers that make its longest rising run,
+    // leaving out -1: the elements that can stay where they are.
+    function longestRising(numbers) {
+      const ends = []; // ends[n]: where the best run of n + 1 numbers ends
+      const before = [];
+      numbers.forEach((x, i) => {
+        if (x < 0) return;
+        let low = 0;
+        let high = ends.length;
+        while (low < high) {
+          const middle = (low + high) >> 1;
+          if (numbers[ends[middle]] < x) low = middle + 1;
+          else high = middle;
+        }
+        before[i] = low > 0 ? ends[low - 1] : -1;
+        ends[low] = i;
+      });
+      const run = new Set();
+      for (let i = ends.length ? ends[ends.length - 1] : -1; i >= 0; i = before[i]) run.add(i);
+      return run;
     }
 
     // ---- What the page, wire and js libraries call (paths starting rove.) ----
@@ -965,6 +1112,13 @@
           const v = storage().getItem("rove:" + key);
           return v === null ? fallback : JSON.parse(v);
         },
+        keep(key, fn) {
+          if (kept.length === 0 && win.addEventListener) win.addEventListener("pagehide", saveKept);
+          const at = kept.findIndex((k) => k.key === key);
+          if (at >= 0) kept.splice(at, 1);
+          kept.push({ key, fn, saved: storage().getItem("rove:" + key) });
+          return null;
+        },
         forget(key) {
           storage().removeItem("rove:" + key);
           return null;
@@ -1015,7 +1169,7 @@
               let body = text;
               if (type.includes("json") && text) {
                 try {
-                  body = JSON.parse(text);
+                  body = readData(text);
                 } catch (e) {
                   body = text;
                 }
@@ -1041,7 +1195,7 @@
           ws.onmessage = (e) => {
             let data = e.data;
             try {
-              data = JSON.parse(e.data);
+              data = readData(e.data);
             } catch (err) {
               /* plain text */
             }
@@ -1070,6 +1224,36 @@
         },
       },
     };
+
+    // What page.keep watches: looked at soon after each drawing, not at
+    // once, so a list isn't written out for every letter typed.
+    const kept = []; // {key, fn, saved: the JSON in the storage}
+    let keepTimer = 0;
+
+    function saveKeptSoon() {
+      if (kept.length === 0 || keepTimer) return;
+      keepTimer = setTimeout(saveKept, 200);
+    }
+
+    function saveKept() {
+      clearTimeout(keepTimer);
+      keepTimer = 0;
+      if (stopped) return;
+      for (const k of kept) {
+        depth++; // no need to draw again: looking changes nothing
+        let value;
+        try {
+          value = callRove(k.fn.roveId, []);
+        } finally {
+          depth--;
+        }
+        if (value === undefined) continue;
+        const now = JSON.stringify(value);
+        if (now === k.saved) continue;
+        storage().setItem("rove:" + k.key, now);
+        k.saved = now;
+      }
+    }
 
     // The browser's storage, or, where a page isn't allowed it (some
     // embedded frames, Node.js), a stand-in that lasts until the page closes.
@@ -1196,6 +1380,7 @@
     async function start(source) {
       if ((typeof source === "string" && /\.c?js(\?|$)/.test(source)) || (source && typeof source.start === "function"))
         return startJs(source);
+      // [wasm]
       let module;
       if (source instanceof WebAssembly.Module) module = source;
       else if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) module = await WebAssembly.compile(source);
@@ -1233,6 +1418,7 @@
       }
       afterRove();
       return rove;
+      // [/wasm]
     }
 
     const rove = {
@@ -1270,6 +1456,7 @@ body{margin:0;background:var(--rove-bg);color:var(--rove-ink);font:16px/1.5 syst
 #app .rove-row>input:not([type=checkbox]){flex:1}
 #app .rove-card{border:1px solid var(--rove-line);border-radius:12px;padding:16px;background:var(--rove-panel)}
 #app .rove-muted{color:var(--rove-soft)}
+#app .rove-problem{color:var(--rove-danger);margin:0}
 #app ul.rove-list{padding-left:1.2em;margin:0 0 .75em}
 #app table{border-collapse:collapse;width:100%}
 #app th,#app td{text-align:left;padding:.4em .6em;border-bottom:1px solid var(--rove-line)}
@@ -1301,6 +1488,7 @@ body{margin:0;background:var(--rove-bg);color:var(--rove-ink);font:16px/1.5 syst
     else begin();
   }
 
+  // [live]
   // Live reload for `rove web`: when the program is built again, load it.
   if (typeof document !== "undefined" && typeof location !== "undefined" && document.currentScript &&
       document.currentScript.dataset.live) {
@@ -1337,4 +1525,5 @@ body{margin:0;background:var(--rove-bg);color:var(--rove-ink);font:16px/1.5 syst
         .then(() => setTimeout(check, 500));
     check();
   }
+  // [/live]
 })(typeof globalThis !== "undefined" ? globalThis : this);

@@ -187,14 +187,33 @@ var count = 0
 fn add():
     count += 1
 
-fn view():
-    return page.column([
-        page.heading("Clicks: {count}"),
-        page.button("Add one", add) <look: primary>,
-    ])
+fn view() = [
+    page.heading("Clicks: {count}"),
+    page.button("Add one", add) <look: primary>,
+]
 
-page.show(view)
+page.show(view) <title: "Clicks">
 ```
+
+A list from `view()` goes one piece under another. The short ways first:
+
+- A box tied to a dictionary, with no function to write:
+  `var find = {"words": "", "stocked": false}`, then
+  `page.edit(find, "words") <hint: "Search">` and
+  `page.edit(find, "stocked", "Only in stock")` (a tick box, because it
+  holds a bool; a number makes a number box).
+- A box and an Add button: `page.entry("What needs doing?", add)` calls
+  `add(words)` with trimmed words, and never with none.
+- A form: `page.form([page.field("email"), page.button("Join")], join)`
+  calls `join(fields)`. `return err("That email needs an @")` from `join`
+  shows the words in the form and keeps what was typed.
+- Remember between visits: `var todos = page.load("todos", [])` and
+  `page.keep("todos", fn() = todos)`. Never save by hand after each change.
+- Data from a server (`rove add wire`, `use wire`):
+  `var notes = wire.ask("/api/notes")`, shown with
+  `wire.show(notes, fn(list) = map(list, note))` ("Loading...", the data,
+  or what went wrong). `wire.post("/api/notes", fields, notes)` sends, and
+  puts the answer in `notes`. `wire.again(notes)` asks again.
 
 Pieces: `page.heading`, `page.paragraph`, `page.button(label, on_click)`,
 `page.text_box(value, on_change)`, `page.text_area`, `page.checkbox(ticked,
@@ -204,7 +223,7 @@ on_change, label)`, `page.choose(choices, chosen, on_change)`,
 `page.table(rows, header)`, `page.when(condition, piece)`. Change a piece
 with `|> page.with_class(name)`, `|> page.with_key(id)` (give items in a
 list that can change a key), `|> page.on_enter(then)`. Keep data between
-visits with `page.save(key, value)` and `page.load(key, default)`. Timers:
+visits with `page.keep` above, or `page.save(key, value)` for one moment. Timers:
 `page.after(seconds, then)`, `page.every(seconds, then)`. Dragging:
 `|> page.on_drag(dragged)`, where `dragged(drag)` reads `drag["state"]`
 (start, move, end) and `drag["dx"]`, `drag["dy"]`.
@@ -275,19 +294,27 @@ fn home(request) = harbor.page("pages/home.html", {"name": "Mia"})
 fn chat(event):
     if event.kind == "message":
         harbor.send_all(event.socket, harbor.escape(event.form.get("words", "")))
-var app = harbor.app()
-harbor.get(app, "/", home)
+fn add(request):
+    let sent = harbor.fields(request, ["name", "words"])?   # form or JSON; 400 if one is empty
+    notes.add(Note(sent["name"], sent["words"]))
+    return harbor.redirect("/")
+var app = harbor.app({"/": home, "POST /notes": add, "/notes/:id": one, "/static": "public"})
 harbor.socket(app, "/chat", chat)
 harbor.serve(app)
 ```
 
+Every route goes in one dictionary: `"METHOD /path": function` (GET when
+there's no method), or a folder's name to serve its files. Without
+sockets, skip the app: `harbor.serve({"/": home})`.
+
 A route gives back text (sent as plain text, never HTML), a dict/list/
 record (JSON), `harbor.html(...)` or `harbor.page(...)` (templates escape
-every value). Pages need no HTML: `harbor.html(page.document(page.column([...]))
-<title: "Notes">)` sends page pieces (`use page`) as a finished page, and
-`harbor.html(page.to_html(piece))` a part of one, for a live answer. No Rove
-runs in that page, so pieces take no functions: `page.form([page.field("words"),
-page.button("Add", nothing)], "/notes")` posts to a route, and `|> page.with(
+every value). Pages need no HTML: with `use page` and `harbor.serve({"/": home},
+page.reply)`, a route gives back page pieces, `fn home(request) =
+[page.heading("Notes"), page.bullets(notes)]`, and the visitor gets a
+finished page (just the pieces, for a live request). No Rove runs in that
+page, so pieces take no functions: `page.form([page.field("words"),
+page.button("Add")], "/notes")` posts to a route, and `|> page.with(
 {"live-post": "/like"})` adds live attributes. Call `page.theme()` once, at
 the start. Live pages need no JavaScript: `live-post="/like"
 live-target="#n"` on an element. A socket route (`harbor.socket`) keeps a

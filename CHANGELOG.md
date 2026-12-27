@@ -6,6 +6,31 @@ change the language.
 
 ## [Unreleased]
 
+### Breaking
+- **A piece of a page has all its parts.** In a view, a dictionary counts
+  as a piece only with "tag", "on" and "kids" in it, as `page.element`
+  makes them. Others are shown as text, and data from a server can never be
+  a piece, so a visitor can't put a script on someone else's page.
+
+### Added
+- A type can say what `+`, `-`, `*`, `/` and `%` do to its records, with
+  lines like `+ = plus` that name a function in the same file.
+- `c fn new() -> pointer <free: done>`: Rove calls `done` once nothing in
+  the program holds the pointer. C code can report big blocks of memory with
+  `rove_memory(bytes)`.
+- `rove add tensor` and `rove add llm`: number arrays that can learn, and
+  small language models built from them.
+- Pages load and draw faster. A web build is made smaller (a to-do app is
+  about 37 KB to download), pieces reach the page without going through
+  JSON, and only what changed in a long list is touched. Dictionaries are
+  quicker too.
+- A form's function can give back `err(why)`: the page shows the words and
+  keeps what was typed. Newer `page`, `wire` and `harbor` packages use it,
+  along with `page.edit`, `page.entry`, `page.keep`, `wire.ask` and
+  `harbor.serve({"/": home})`, to make apps about half as long as the same
+  ones in TypeScript and React.
+- `net.byte_size(text)`: how many bytes a text takes when it's sent.
+
 ## [0.4.0] - 2026-12-27
 
 ### Breaking
@@ -42,13 +67,6 @@ change the language.
   is the whole test, end it with `expect true`.
 
 ### Added
-- A type can say what `+`, `-`, `*`, `/` and `%` do to its records, with
-  lines like `+ = plus` that name a function in the same file.
-- `c fn new() -> pointer <free: done>`: Rove calls `done` once nothing in
-  the program holds the pointer. C code can report big blocks of memory with
-  `rove_memory(bytes)`.
-- `rove add tensor` and `rove add llm`: number arrays that can learn, and
-  small language models built from them.
 - `rove check` shows every mistake in the file at once, instead of the
   first. So do the editor help and the playground.
 - `rove check --json`: the mistakes as JSON (line, column, message, fix),

@@ -168,17 +168,18 @@ fn to_c_with(source: &Source, tests: Tests) -> Result<String, Failure> {
 /// Read, check, resolve settings and translate to JavaScript: the program
 /// and every library it uses, as one file that runs under node or in a page.
 pub fn to_js(source: &Source) -> Result<String, Failure> {
-    Ok(to_js_with(source, "", Tests::Keep)?.0)
+    Ok(to_js_with(source, "", Tests::Keep, false)?.0)
 }
 
 /// The JavaScript for a web page, and its source map (see the translator's
 /// js.rs), which names the JavaScript file as `file`. A page never runs
-/// `test` blocks, so they are left out.
+/// `test` blocks, so they are left out, and so is what only makes the
+/// JavaScript easier to read.
 pub fn to_js_for_page(source: &Source, file: &str) -> Result<(String, String), Failure> {
-    to_js_with(source, file, Tests::LeaveOut)
+    to_js_with(source, file, Tests::LeaveOut, true)
 }
 
-fn to_js_with(source: &Source, file: &str, tests: Tests) -> Result<(String, String), Failure> {
+fn to_js_with(source: &Source, file: &str, tests: Tests, small: bool) -> Result<(String, String), Failure> {
     let main =
         Source { path: source.path.clone(), filename: source.filename.clone(), text: source.text.clone() };
     let loaded = crate::load::load_all(main)?;
@@ -194,7 +195,7 @@ fn to_js_with(source: &Source, file: &str, tests: Tests) -> Result<(String, Stri
             uses: l.uses.clone(),
         })
         .collect();
-    rove_translator::translate_all_js_mapped(&units, file, tests).map_err(|p| {
+    rove_translator::translate_all_js_mapped(&units, file, tests, small).map_err(|p| {
         let file = &loaded[p.file].source;
         let error = rove_reader::RoveError::new(p.message, p.span).with_fix(p.fix);
         Failure::Rove(Report::one(error, file))

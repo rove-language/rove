@@ -75,21 +75,7 @@ fn status_text(code):
 
 # How many bytes some text takes up when sent. Content-Length counts
 # bytes, not letters, and letters like é take two bytes or more.
-fn byte_size(t):
-    var size = 0
-    for letter in t:
-        size += utf8_size(letter.code())
-    return size
-
-# How many bytes UTF-8, the web's way of writing text, uses for a letter.
-fn utf8_size(code):
-    if code < 128:
-        return 1
-    if code < 2048:
-        return 2
-    if code < 65536:
-        return 3
-    return 4
+fn byte_size(t) = net.byte_size(t)
 
 # ---- URL encoding ----
 #
