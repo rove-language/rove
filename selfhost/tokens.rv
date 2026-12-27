@@ -40,6 +40,8 @@ fn is_keyword(t, word) = t.kind == "keyword" and t.value == word
 
 fn is_name(t) = t.kind == "name"
 
+fn is_text(t) = t.kind == "text"
+
 fn is_name_of(t, word) = t.kind == "name" and t.value == word
 
 # True for anything that ends a line of code.

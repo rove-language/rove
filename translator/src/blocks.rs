@@ -324,6 +324,11 @@ impl<'a> Gen<'a> {
 
     /// `unit`: the library a type comes from, or this file.
     pub(super) fn kind_from(&self, kind: Option<&str>, unit: Option<usize>, or_nothing: bool) -> String {
+        if let Some(words) = kind.and_then(kind_words) {
+            // Each ends in a zero, and so does the whole list.
+            let words: String = words.iter().map(|word| format!("{} \"\\0\" ", c::string(word))).collect();
+            return format!("{{RVK_TEXT, NULL, {or_nothing}, {}}}", words.trim_end());
+        }
         let (tag, made_from) = match kind.unwrap_or("any") {
             "number" => ("NUMBER", None),
             "text" => ("TEXT", None),

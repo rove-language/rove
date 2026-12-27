@@ -66,6 +66,7 @@ impl Checker {
     /// The type a field of this kind holds, as far as the checker knows.
     pub(super) fn kind_ty(&self, kind: Option<&str>) -> Ty {
         match kind {
+            Some(kind) if kind_words(kind).is_some() => Ty::Text,
             Some("number") => Ty::Number,
             Some("text") => Ty::Text,
             Some("bool") => Ty::Bool,
@@ -92,15 +93,60 @@ impl Checker {
             return None;
         }
         // A record made from a library's type is unknown here.
-        if kind.contains('.') {
+        if kind.contains('.') && kind_words(kind).is_none() {
             return (got.is_known() && got != Ty::Nothing).then(|| described(kind));
         }
         let want = self.kind_ty(Some(kind));
         kind_clash(want, got).then(|| want.to_string())
     }
 
+    /// A text written out in `value`, for something that lists the words it
+    /// takes, must be one of them. `name`: what it's called.
+    pub(super) fn known_words(&self, kind: Option<&str>, name: &str, value: &Expr) -> CheckResult<()> {
+        let Some(words) = kind.and_then(kind_words) else { return Ok(()) };
+        match &value.kind {
+            ExprKind::Text(word) if !words.contains(&word.as_str()) => {
+                let err = error(format!("{name} is never \"{word}\"."), value.span)
+                    .with_fix(format!("{name} can be: {}", words.join(", ")));
+                Err(match did_you_mean(word, words) {
+                    Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+                    None => err,
+                })
+            }
+            ExprKind::IfValue { yes, no, .. } => {
+                self.known_words(kind, name, yes)?;
+                self.known_words(kind, name, no)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The same, for the cases of a `match`.
+    pub(super) fn known_words_in(&self, kind: Option<&str>, name: &str, pattern: &Pattern) -> CheckResult<()> {
+        match &pattern.kind {
+            PatternKind::Value(value) => self.known_words(kind, name, value),
+            PatternKind::Either(options) => {
+                options.iter().try_for_each(|option| self.known_words_in(kind, name, option))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The kind of a value that lists the words it can be, and its name.
+    /// Asked after `expr` was looked at.
+    pub(super) fn lists_words(&self, expr: &Expr) -> Option<(String, String)> {
+        match &expr.kind {
+            ExprKind::Name(name) => Some((self.scopes.find(name)?.words?.to_string(), name.clone())),
+            ExprKind::Field { name, .. } => Some((self.worded.get(&key(name.span))?.clone(), name.text.clone())),
+            _ => None,
+        }
+    }
+
     /// The kind of value a field or a parameter says it holds must exist.
     fn kind_exists(&mut self, kind: &Name, holder: &str) -> CheckResult<()> {
+        if kind_words(&kind.text).is_some() {
+            return Ok(());
+        }
         if let Some((module, name)) = kind.text.split_once('.') {
             let part = |text: &str, after: usize| Name {
                 text: text.to_string(),
@@ -112,18 +158,18 @@ impl Checker {
             }
             return Ok(());
         }
-        let known = FIELD_KINDS.contains(&kind.text.as_str())
+        let known = VALUE_KINDS.contains(&kind.text.as_str())
             || matches!(self.scopes.find(&kind.text), Some(Entry { type_key: Some(_), .. }));
         if known {
             return Ok(());
         }
-        let mut options: Vec<String> = FIELD_KINDS.iter().map(|k| k.to_string()).collect();
+        let mut options: Vec<String> = VALUE_KINDS.iter().map(|k| k.to_string()).collect();
         options.extend(self.scopes.type_names());
         let err = error(format!("I don't know the kind \"{}\".", kind.text), kind.span);
         let guess = kind_from_other_languages(&kind.text).map(String::from);
         Err(match guess.or_else(|| did_you_mean(&kind.text, options.iter().map(String::as_str))) {
             Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
-            None => err.with_fix(format!("a {holder} can hold: {}, or a type", FIELD_KINDS.join(", "))),
+            None => err.with_fix(format!("a {holder} can hold: {}, or a type", VALUE_KINDS.join(", "))),
         })
     }
 
@@ -152,6 +198,7 @@ impl Checker {
                         default.span,
                     ));
                 }
+                self.known_words(info.kind.as_deref(), &info.name, default)?;
             }
             let ty = self.held_ty(&info);
             self.define(&field.name, Entry::value(MadeWith::Var, ty))?;
@@ -241,6 +288,8 @@ impl Checker {
                     span,
                 ));
             }
+            let field = &info.fields[index];
+            self.known_words(field.kind.as_deref(), &field.name, without_name(&args[i]))?;
         }
         let missing: Vec<&str> = info
             .fields
@@ -276,7 +325,7 @@ impl Checker {
                 format!("{} should be {want}, but its default is {ty}.", param.name.text),
                 default.span,
             )),
-            None => Ok(()),
+            None => self.known_words(info.kind.as_deref(), &info.name, default),
         }
     }
 
@@ -287,8 +336,10 @@ impl Checker {
             let info = FieldInfo::of_param(param);
             let said = self.param(param, &info);
             self.keep(said, ());
-            let ty = if changed.contains(&param.name.text) { Ty::Unknown } else { self.held_ty(&info) };
-            self.define(&param.name, Entry::value(MadeWith::Var, ty))?;
+            let changes = changed.contains(&param.name.text);
+            let ty = if changes { Ty::Unknown } else { self.held_ty(&info) };
+            let words = info.kind.filter(|kind| !changes && kind_words(kind).is_some()).map(|kind| leak(&kind));
+            self.define(&param.name, Entry { words, ..Entry::value(MadeWith::Var, ty) })?;
         }
         Ok(())
     }
@@ -392,6 +443,8 @@ impl Checker {
                     self.binary_types(binary, field_ty, value_ty, target.span, value)?;
                 } else if kind_clash(field_ty, value_ty) {
                     return Err(error(format!("{} should be {field_ty}, but this is {value_ty}.", name.text), value.span));
+                } else if let Some((kind, name)) = self.lists_words(target) {
+                    self.known_words(Some(&kind), &name, value)?;
                 }
                 Ok(())
             }

@@ -77,6 +77,13 @@ impl Checker {
             ExprKind::Binary { op, left, right } => {
                 let left_ty = self.expr(left)?;
                 let right_ty = self.expr(right)?;
+                if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
+                    for (held, other) in [(left, right), (right, left)] {
+                        if let Some((kind, name)) = self.lists_words(held) {
+                            self.known_words(Some(&kind), &name, other)?;
+                        }
+                    }
+                }
                 self.binary_types(*op, left_ty, right_ty, expr.span, right)?
             }
             ExprKind::Range { start, end } => {
@@ -231,6 +238,9 @@ impl Checker {
             {
                 let function = &self.info.functions[&k];
                 if let Some(setting) = function.settings.iter().find(|s| s.name == name.text) {
+                    if !setting.choices().is_empty() {
+                        self.worded.insert(key(name.span), setting.choices().join(" | "));
+                    }
                     // Choice words are read as text.
                     return Ok(match setting.kind {
                         Kind::Choice(_) | Kind::Text => Ty::Text,
@@ -258,7 +268,12 @@ impl Checker {
         if let Ty::Record(k, _) = ty {
             let info = self.info.types[&k].clone();
             return match info.field(&name.text) {
-                Some(field) => Ok(self.held_ty(field)),
+                Some(field) => {
+                    if let Some(kind) = field.kind.as_ref().filter(|kind| kind_words(kind).is_some()) {
+                        self.worded.insert(key(name.span), kind.clone());
+                    }
+                    Ok(self.held_ty(field))
+                }
                 None => Err(self.no_such_field(&info, name)),
             };
         }

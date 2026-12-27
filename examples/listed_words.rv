@@ -1,0 +1,27 @@
+# A function or a type can list the words it takes, like a setting does.
+# Any other word stops the program, and `rove check` finds the ones that
+# are written out.
+
+type Message:
+    words: text
+    state: writing | done | "cut off" = writing
+    picture: "text" | photo or nothing = nothing
+
+fn piece(tag: div | p | span, class: text) = "<{tag} class={class}>"
+
+fn button(look: plain | primary = plain, size: small | large or nothing = nothing) = "{look} {size or else "usual"}"
+
+print(piece("div", "side"), piece(class: "note", tag: "p"))
+print(button(), "/", button("primary", "large"))
+
+var message = Message("Hello")
+print(message)
+message.state = "cut off"
+match message.state:
+    "writing" | "done" => print("still there")
+    "cut off" => print("cut off")
+
+# A word that only turns up while the program runs is looked at then.
+let wanted = "bold"
+print(attempt(fn() = piece(wanted, "note")))
+print(attempt(fn() = Message("Hello", state: wanted)))

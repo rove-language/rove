@@ -19,7 +19,7 @@ type Item:
 fn cost(item) = item.price * item.count
 
 print(cost(Item(5, 3)), cost({"price": 5, "count": 2}))
-print(attempt(fn() = row.colour))
+print(attempt(fn() = row.weight))
 print(attempt(fn() = row.keys))
 
 # slice goes to the end when it's given one position.

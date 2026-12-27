@@ -54,9 +54,6 @@ use scope::{Entry, MadeWith, Scopes};
 pub use types::described;
 pub use types::Ty;
 
-/// The kinds a field can be declared with, besides a type's name.
-const FIELD_KINDS: [&str; 7] = ["number", "text", "bool", "list", "dict", "function", "any"];
-
 /// A type's name kept for as long as the checker runs, for `Ty::Record`.
 fn leak(name: &str) -> &'static str {
     Box::leak(name.to_string().into_boxed_str())
@@ -118,6 +115,7 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
         passed_around: HashSet::new(),
         given: Vec::new(),
         keys_read: Vec::new(),
+        worded: HashMap::new(),
         library: library || !does_something(&program.statements),
         notes: Vec::new(),
     };
@@ -329,6 +327,9 @@ struct Checker {
     given: Vec<changes::Given>,
     /// Names after a dot that may be keys of a dictionary.
     keys_read: Vec<Name>,
+    /// Fields and settings that list the words they can be, by where
+    /// they're read, with their kinds.
+    worded: HashMap<Key, String>,
     /// The file only makes things, for other files to use. They can hand it
     /// values of types it can't see.
     library: bool,

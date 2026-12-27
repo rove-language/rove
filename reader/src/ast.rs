@@ -164,7 +164,8 @@ impl Function {
 }
 
 /// A function parameter, like `height = width` in `fn area(width, height = width)`,
-/// or `width: number`, which says what kind of value it takes.
+/// or `width: number`, which says what kind of value it takes. `kind` can
+/// also list the words it takes, like `plain | primary`: see `kind_words`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
     pub name: Name,
@@ -196,6 +197,16 @@ fn said(name: &Name, kind: &Option<Name>, maybe: bool) -> String {
         Some(kind) => format!("{}: {}{}", name.text, kind.text, if maybe { " or nothing" } else { "" }),
         None => name.text.clone(),
     }
+}
+
+/// The kinds of value a field or a parameter can hold, besides a type's name.
+pub const VALUE_KINDS: [&str; 7] = ["number", "text", "bool", "list", "dict", "function", "any"];
+
+/// The words of a kind like `plain | primary`, which takes only those. A
+/// word that isn't a plain name is written in quotes: `"text" | image`.
+pub fn kind_words(kind: &str) -> Option<Vec<&str>> {
+    let lists = kind.starts_with('"') || kind.contains(" | ");
+    lists.then(|| kind.split(" | ").map(|word| word.trim_matches('"')).collect())
 }
 
 fn starts_as_nothing(default: &Option<Expr>) -> bool {

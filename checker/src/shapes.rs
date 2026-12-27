@@ -43,6 +43,9 @@ impl Shape {
 
     /// The kind a field is declared with. A name that isn't a kind is a type.
     fn of_field(kind: &str) -> Option<Shape> {
+        if kind_words(kind).is_some() {
+            return Some(Shape::Text);
+        }
         match kind {
             "number" => Some(Shape::Number),
             "text" => Some(Shape::Text),

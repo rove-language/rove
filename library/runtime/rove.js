@@ -1647,7 +1647,28 @@ function rv_unlocked(v) {
 
 // ------------------------------------------------------------ records
 
+// The only words a text can be, from `plain | primary`.
+class RvWords {
+    constructor(words) {
+        this.words = words;
+    }
+}
+
+const rv_all_words = new Map();
+
+// The same words each time they're asked for. `written`: "a", "b"
+function rv_words(written) {
+    let k = rv_all_words.get(written);
+    if (!k) rv_all_words.set(written, (k = new RvWords(JSON.parse(`[${written}]`))));
+    return k;
+}
+
 function rv_kind_word(k) {
+    if (k instanceof RvWords) {
+        const last = k.words.length - 1;
+        const said = last ? `${k.words.slice(0, last).join(", ")} or ${k.words[last]}` : k.words[0];
+        return `one of ${said}`;
+    }
     if (Array.isArray(k)) return rv_kind_word(k[0]);
     switch (k) {
         case "number":
@@ -1686,6 +1707,7 @@ function rv_fits_kind(v, k) {
         case "any":
             return true;
     }
+    if (k instanceof RvWords) return k.words.includes(v);
     return v === null || (v instanceof RvRecord && v.type === k);
 }
 

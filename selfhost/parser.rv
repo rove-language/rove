@@ -188,7 +188,8 @@ type ExprStmt:
 # -- Parts of statements --
 
 # A parameter, like `height = width`. No default: nothing.
-# `kind` is a Label, like number, or nothing when it doesn't say.
+# `kind` is a Label, like number, or nothing when it doesn't say. It can
+# also list the words it takes, like `plain | primary`: see kind_words.
 type Param:
     name
     kind
@@ -759,11 +760,11 @@ fn type_statement():
         var field_kind = nothing
         var maybe = false
         if take_sym(":") != nothing:
-            field_kind = kind_name()
+            field_kind = kind_said()
             maybe = or_nothing(field_kind)
         var default = nothing
         if take_sym("=") != nothing:
-            default = expression()
+            default = default_for(field_kind)
         end_of_statement()
         fields.add(FieldDecl(field, field_kind, default, maybe))
     if peek().kind == "dedent":
@@ -1110,6 +1111,65 @@ fn kind_name():
     let at = problems.span(word.span.line, word.span.col, name.span.col + name.span.len - word.span.col)
     return Label("{word.text}.{name.text}", at)
 
+# The kinds of value a field or a parameter can hold, besides a type's name.
+let VALUE_KINDS = ["number", "text", "bool", "list", "dict", "function", "any"]
+
+# The words of a kind like `plain | primary`, which takes only those, or
+# nothing for any other. A word that isn't a plain name is written in
+# quotes: `"text" | image`.
+fn kind_words(written):
+    if written == nothing or not (written.starts_with("\"") or written.contains(" | ")):
+        return nothing
+    return map(written.split(" | "), bare)
+
+fn bare(word) = word.replace("\"", "")
+
+# The kind of value a field or a parameter holds, or the words it takes.
+fn kind_said():
+    let lists_words = tokens.is_text(peek()) or (tokens.is_name(peek()) and tokens.is_symbol(peek_ahead(1), "|"))
+    return if lists_words: words_said() else: kind_name()
+
+# `writing | done | failed`: the words a field or a parameter takes.
+fn words_said():
+    let first = peek().span
+    var len = first.len
+    var words = []
+    while true:
+        let token = advance()
+        let word = kind_word(token)
+        if map(words, bare).contains(bare(word)):
+            fail(problems.problem("the word {word} is listed twice.", token.span))
+        words.add(word)
+        if token.span.line == first.line:
+            len = token.span.col + token.span.len - first.col
+        if take_sym("|") == nothing:
+            return Label(join(words) <with: " | ">, problems.span(first.line, first.col, len))
+
+# One of those words, as it's written.
+fn kind_word(token):
+    if tokens.is_text(token):
+        let raw = token.value
+        if raw == "" or raw.contains("\{") or raw.contains("\\") or raw.contains("|") or raw.contains("\""):
+            fail(problems.problem("a word listed here is plain text, like \"in progress\".", token.span))
+        return "\"{raw}\""
+    if not tokens.is_name(token):
+        fail_with_fix("I expected one of the words it takes here, but found {tokens.describe(token)}.", token.span, "put a word that means something in Rove in quotes, like: \"or\"")
+    let word = token.value
+    # `text | number` and `Cat | Dog` look like kinds of values.
+    if VALUE_KINDS.contains(word) or word[0] != word[0].lower():
+        fail_with_fix("what's listed here is words, not kinds of values.", token.span, "for the word itself, put it in quotes: \"{word}\"\nto take several kinds of values, leave the kind out.")
+    return word
+
+# The default of a field or a parameter. One that lists its words can name
+# one of them as it is, like a setting: `writing | done = writing`.
+fn default_for(label):
+    let next = peek_ahead(1)
+    let ends = tokens.is_symbol(next, ",") or tokens.is_symbol(next, ")") or next.kind == "newline"
+    if ends and tokens.is_name(peek()) and label != nothing and kind_words(label.text) != nothing:
+        let word = advance()
+        return Text(word.value, word.span)
+    return expression()
+
 # Does it say `or nothing` after the kind?
 fn or_nothing(word):
     if is_sym("?"):
@@ -1142,11 +1202,11 @@ fn parameter_list(kinds):
             if not kinds:
                 fail(problems.with_fix(error_here("a function with no name doesn't say what kind of values it takes."), "leave the kind out, like: fn(x) = x * 2\nor give the function a name: fn double(x: number) = x * 2"))
             advance()
-            param_kind = kind_name()
+            param_kind = kind_said()
             maybe = or_nothing(param_kind)
         var default = nothing
         if take_sym("=") != nothing:
-            default = expression()
+            default = default_for(param_kind)
         if default == nothing:
             for before in params:
                 if before.default != nothing:

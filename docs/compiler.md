@@ -205,7 +205,10 @@ top-level `var`.
 `fn add(item: text)` keeps its kind in `Param.kind` (and `maybe` for
 `or nothing`). `records.rs` in the checker has one pair of functions for
 fields and parameters, `kind_exists` and `wrong_kind`; `FnInfo.kinds` holds
-them for each function, and `slots` says which parameter each value of a
+them for each function. A kind can be a list of words, like
+`plain | primary`: `kind_words` in the reader takes it apart, `known_words`
+in the checker looks for text that isn't among them, and everything else
+sees text. `slots` says which parameter each value of a
 call is for, since values can be given by name.
 
 In the C, the function tests each such parameter with `rv_fits_kind` as it

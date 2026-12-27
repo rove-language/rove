@@ -42,6 +42,8 @@ pub struct Entry {
     pub mixed_list: bool,
     /// For a `type`: where its name is written.
     pub type_key: Option<Key>,
+    /// For a parameter that lists the words it takes: its kind.
+    pub words: Option<&'static str>,
 }
 
 impl Entry {
@@ -55,6 +57,7 @@ impl Entry {
             second_name: None,
             mixed_list: false,
             type_key: None,
+            words: None,
         }
     }
 
@@ -68,6 +71,7 @@ impl Entry {
             second_name: None,
             mixed_list: false,
             type_key: None,
+            words: None,
         }
     }
 
@@ -89,6 +93,7 @@ impl Entry {
             second_name: None,
             mixed_list: false,
             type_key: None,
+            words: None,
         }
     }
 }

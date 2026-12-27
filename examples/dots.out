@@ -2,7 +2,7 @@
 1 240
 {"total": 120, "paid": true}
 15 10
-err("there's no key \"colour\" in this dictionary.")
+err("there's no key \"weight\" in this dictionary.")
 err("there's no key \"keys\" in this dictionary.")
 äuser [2, 3] bc
 hä ser ab

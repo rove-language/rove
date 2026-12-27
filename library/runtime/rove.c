@@ -277,6 +277,7 @@ typedef struct {
     RvFieldKindTag tag;
     const RvType *type; /* for RVK_TYPE */
     bool or_nothing;    /* it starts as nothing, so it can be that too */
+    const char *words;  /* for RVK_TEXT: the only ones it can be, each ended by a zero, or NULL */
 } RvFieldKind;
 
 /* Every function, written in Rove or built in, is called the same way.
@@ -2859,6 +2860,19 @@ static RV rv_unlocked(RV v) {
 /* -------------------------------------------------------------- records */
 
 static const char *rv_kind_word(RvFieldKind k) {
+    if (k.words) {
+        static char said[400];
+        size_t n = (size_t)snprintf(said, sizeof said, "one of ");
+        for (const char *w = k.words; *w; w += strlen(w) + 1) {
+            const char *next = w + strlen(w) + 1;
+            if (n + strlen(w) + 12 > sizeof said) {
+                snprintf(said + n, sizeof said - n, "...");
+                break;
+            }
+            n += (size_t)snprintf(said + n, sizeof said - n, "%s%s", w, !*next ? "" : next[strlen(next) + 1] ? ", " : " or ");
+        }
+        return said;
+    }
     switch (k.tag) {
     case RVK_NUMBER: return "a number";
     case RVK_TEXT: return "text";
@@ -2871,11 +2885,19 @@ static const char *rv_kind_word(RvFieldKind k) {
     }
 }
 
+static inline bool rv_is_one_of(RV v, const char *words) {
+    for (size_t n; *words; words += n + 1) {
+        n = strlen(words);
+        if ((size_t)v.as.t->len == n && memcmp(v.as.t->data, words, n) == 0) return true;
+    }
+    return false;
+}
+
 static inline bool rv_fits_kind(RV v, RvFieldKind k) {
     if (k.or_nothing && v.kind == RV_NOTHING) return true;
     switch (k.tag) {
     case RVK_NUMBER: return rv_is_number(v);
-    case RVK_TEXT: return v.kind == RV_TEXT;
+    case RVK_TEXT: return v.kind == RV_TEXT && (!k.words || rv_is_one_of(v, k.words));
     case RVK_BOOL: return v.kind == RV_BOOL;
     case RVK_LIST: return v.kind == RV_LIST;
     case RVK_DICT: return v.kind == RV_DICT;
@@ -7840,7 +7862,7 @@ struct RvAsk {
 typedef struct { int fd; short events, revents; } RvCurlWatch;
 typedef struct { int msg; void *easy; union { void *whatever; int result; } data; } RvCurlSaid;
 
-static struct {
+typedef struct {
     bool tried, works, quit;
     pthread_t thread;
     pthread_mutex_t lock;
@@ -7862,7 +7884,8 @@ static struct {
     int (*multi_perform)(void *, int *);
     int (*multi_wait)(void *, RvCurlWatch *, unsigned, int, int *);
     RvCurlSaid *(*multi_info_read)(void *, int *);
-} rv_curl = {.lock = PTHREAD_MUTEX_INITIALIZER};
+} RvCurl;
+static RvCurl rv_curl = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
 static void rv_curl_wake(void) {
     while (write(rv_curl.wake[1], "", 1) < 0 && errno == EINTR) {}

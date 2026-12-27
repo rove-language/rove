@@ -1,0 +1,2 @@
+fn a(b, c: b | d = b) = c
+print(a("q"))

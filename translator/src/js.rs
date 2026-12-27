@@ -384,6 +384,10 @@ impl<'a> Gen<'a> {
         let code = match kind.map(|k| (k.text.as_str(), k.span)) {
             Some((k @ ("number" | "text" | "bool" | "list" | "dict" | "function"), _)) => js_string(k),
             Some(("any", _)) | None => "\"any\"".to_string(),
+            Some((k, _)) if kind_words(k).is_some() => {
+                let words: Vec<String> = kind_words(k).unwrap_or_default().into_iter().map(js_string).collect();
+                format!("rv_words({})", js_string(&words.join(", ")))
+            }
             Some((other, span)) => match other.split_once('.') {
                 Some((_, name)) => format!("T_{}{}", self.tags[self.checked().kind_units[&key(span)]], ident(name)),
                 None => format!("T_{}{}", self.tag, ident(other)),

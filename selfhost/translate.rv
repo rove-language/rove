@@ -571,6 +571,11 @@ fn field_kind_c(f):
 
 # `unit`: the library a type comes from, or nothing for this file.
 fn kind_c(k, unit, or_nothing):
+    let words = parser.kind_words(k)
+    if words != nothing:
+        # Each ends in a zero, and so does the whole list.
+        let listed = join(map(words, fn(word) = "{ccode.string(word)} \"\\0\"")) <with: " ">
+        return "\{RVK_TEXT, NULL, {or_nothing}, {listed}\}"
     let maybe = if or_nothing: ", true" else: ""
     match k:
         "number" => return "\{RVK_NUMBER, NULL{maybe}\}"

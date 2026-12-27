@@ -61,9 +61,24 @@ change the language.
   `SELECT titel FROM notes` gets a note, with "did you mean "title"?", and so
   does a misspelt key in `cellar.insert`. It follows functions of your own
   that pass SQL on. It needs SQLite on the computer, as cellar does.
+- **A function or a type can list the words it takes.**
+  `state: writing | done | failed = writing` in a type, or
+  `fn part(tag: div | p | span, class: text)`: any other word stops the
+  program, and one that's written out is a mistake before running, in a
+  call, in `job.state == "dnoe"` and in the cases of a `match`. It's written
+  like a setting's choices. A word that isn't a plain name, or that is also a
+  kind, goes in quotes: `"in progress" | "text"`.
+- **A misspelt choice in a comparison is a mistake.** After
+  `<look: plain | primary>`, `settings.look == "primry"` was never true.
 - **`rove check` looks at the whole folder.** A word like "cutt" that's put
-  in `state` in one program, where another one looks for "cut", gets a note.
-  So does `row.words - 1` when words is text everywhere it's made.
+  in `state` in one program, where another one looks for "cut", gets a note,
+  also inside SQL. So does `row.words - 1` when words is text everywhere
+  it's made. A key that's made and never read, or read and never made, and
+  is one slip away from one that is, gets one too; and so do a page's tags,
+  attributes and events, and classes that no style sheet has.
+- **`rove check` notices a dictionary without a key.** When `rename(chat,
+  title)` always reads `chat.id`, `rename({"title": "Tea"}, chat)` gets a
+  note.
 - **`rove check` notices a mistyped key from another file.** `row.nmae` gets
   a note when a file this one uses makes `name`. It looked within one file
   before, and only at names of five letters or more.

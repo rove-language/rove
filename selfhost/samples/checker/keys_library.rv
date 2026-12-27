@@ -2,3 +2,4 @@
 fn all() = [{"name": "Pen", "price": 3}]
 
 let SQL = "SELECT colour FROM pens"
+fn cost(pen) = pen.price

@@ -267,6 +267,7 @@ impl Checker {
                     if let Some(want) = self.wrong_kind(param, *ty) {
                         return Err(error(format!("{name} needs {want} for {}, but this is {ty}.", param.name), without_name(arg).span));
                     }
+                    self.known_words(param.kind.as_deref(), &param.name, without_name(arg))?;
                 }
                 self.given_let(&callee, name, args, arg_types);
                 Ty::Unknown

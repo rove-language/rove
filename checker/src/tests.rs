@@ -622,6 +622,25 @@ fn a_kind_or_nothing() {
 }
 
 #[test]
+fn listed_words() {
+    let with = |line: &str| {
+        format!("type M:\n    state: writing | \"cut off\" = writing\nfn part(tag: div | p, class: text) = \"{{tag}}{{class}}\"\nvar m = M()\n{line}\n")
+    };
+    for line in ["print(part(\"div\", \"a\"), m)", "m.state = \"cut off\"\nprint(m)", "print(m.state == \"writing\")"] {
+        ok(&with(line));
+    }
+    for (line, says) in [
+        ("print(part(\"a\", \"div\"), m)", "tag is never \"a\"."),
+        ("m.state = \"wrting\"\nprint(m)", "did you mean \"writing\"?"),
+        ("print(\"wrote\" == m.state)", "state can be: writing, cut off"),
+        ("match m.state:\n    \"done\" => print(1)", "state is never \"done\"."),
+    ] {
+        let said = report(&with(line));
+        assert!(said.contains(says), "{said}");
+    }
+}
+
+#[test]
 fn kinds_from_a_library() {
     let lib = "type Point:\n    x: number\nfn far(p: Point, by: number = 1):\n    return p.x * by\n";
     assert!(with_lib(lib, "use geo\nfn f(p: geo.Point) = geo.far(by: 2, p: p)\nprint(f(geo.Point(1)))").is_ok());

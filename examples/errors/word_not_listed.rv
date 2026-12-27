@@ -1,0 +1,11 @@
+# A type lists the words its state can be, and this isn't one of them.
+type Order:
+    total: number
+    state: new | paid | sent = new
+
+fn move(order: Order, to: new | paid | sent):
+    order.state = to
+
+var order = Order(20)
+move(order, "payed")
+print(order)

@@ -39,7 +39,8 @@ shows one, with its settings.
 - A function can say what kind of value it takes:
   `fn add(item: text, price: number, note: text or nothing, count: number = 1):`.
   The kinds are `number`, `text`, `bool`, `list`, `dict`, `function`, `any`, a
-  type's name, or `lib.Type`. Mix-ups are then found by `rove check`. There is
+  type's name, or `lib.Type`. It can also list the words it takes, and so can
+  a type's field: `state: writing | done | failed = writing`. Mix-ups are then found by `rove check`. There is
   no `int`, `str`, `text?`, `list[text]`, and no `->` for what it gives back.
 - Values can be given by name: `add("tea", 3, note: nothing, count: 2)`. Do
   that when two values next to each other are the same kind.

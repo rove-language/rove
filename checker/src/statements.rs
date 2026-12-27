@@ -609,7 +609,10 @@ impl Checker {
                 )
                 .with_fix("move this case above it, or remove it."));
             }
-            let fits = self.check_pattern(pattern, subject_ty);
+            let fits = self.check_pattern(pattern, subject_ty).and_then(|()| match self.lists_words(subject) {
+                Some((kind, name)) => self.known_words_in(Some(&kind), &name, pattern),
+                None => Ok(()),
+            });
             self.keep(fits, ());
             let names = pattern.names();
             for (i, name) in names.iter().enumerate() {
@@ -726,7 +729,9 @@ impl Checker {
                         return Err(self.no_such_field(&info, field));
                     };
                     let field_ty = self.held_ty(declared);
+                    let kind = declared.kind.clone();
                     self.check_pattern(inner, field_ty)?;
+                    self.known_words_in(kind.as_deref(), &field.text, inner)?;
                 }
                 match callee {
                     Callee::Type(k) => Ty::Record(k, leak(&info.name)),

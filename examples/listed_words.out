@@ -1,0 +1,6 @@
+<div class=side> <p class=note>
+plain usual / primary large
+Message(words: "Hello", state: "writing", picture: nothing)
+cut off
+err("piece needs one of div, p or span for tag, but it was given \"bold\".")
+err("Message's state should be one of writing, done or cut off, but it was given \"bold\".")

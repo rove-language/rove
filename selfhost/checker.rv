@@ -391,6 +391,8 @@ type Entry:
     mixed_list: bool = false
     # For a `type`: where its name is written.
     type_key = nothing
+    # For a parameter that lists the words it takes: its kind.
+    words = nothing
 
 fn value_entry(made_with, ty) = Entry(made_with, ty)
 
@@ -472,7 +474,7 @@ fn all_names():
 
 # ---- The checker's state ----
 
-let FIELD_KINDS = ["number", "text", "bool", "list", "dict", "function", "any"]
+let FIELD_KINDS = parser.VALUE_KINDS
 
 var imports = {}
 # The line each library's `use` is on.
@@ -510,6 +512,9 @@ var given_lets = []
 
 # Names after a dot that may be keys of a dictionary.
 var keys_read = []
+# Fields and settings that list the words they can be, by where they're
+# read, with their kinds.
+var worded = {}
 
 # Every field a value could have: see Checked.
 var fields = {}
@@ -606,6 +611,7 @@ fn check(statements, given, library = false):
     passed_around = {}
     given_lets = []
     keys_read = []
+    worded = {}
     found_notes = []
     # A file that only makes things is there for other files to use.
     for_others = library or not does_something(statements)
@@ -1347,6 +1353,8 @@ fn shape_of_returns(word):
         _ => return nothing
 
 fn shape_of_field(word):
+    if parser.kind_words(word) != nothing:
+        return "text"
     match word:
         nothing | "any" => return nothing
         "number" | "text" | "bool" | "list" | "function" => return word
@@ -2763,7 +2771,7 @@ fn match_statement(subject, arms):
         let p = arm.pattern
         if catch_all != nothing:
             fail_with_fix("this case can never be reached: the case on line {catch_all} above fits everything.", p.span, "move this case above it, or remove it.")
-        keep(fn() = check_pattern(p, subject_ty), nothing)
+        keep(fn() = case_fits(p, subject, subject_ty), nothing)
         let names = parser.pattern_names(p)
         var i = 0
         while i < names.length:
@@ -2810,6 +2818,13 @@ fn case_kind(e):
         "Bool" => return "bool"
         _ => return "nothing"
 
+# A case of a `match` on `subject`.
+fn case_fits(p, subject, subject_ty):
+    check_pattern(p, subject_ty)
+    let said = lists_words(subject)
+    if said != nothing:
+        known_words_in(said[0], said[1], p)
+
 # A case that can never fit the value being matched is a mistake, and so
 # is one that names a type or field that doesn't exist.
 fn check_pattern(p, subject):
@@ -2844,6 +2859,7 @@ fn check_pattern(p, subject):
                 if declared == nothing:
                     fail(no_such_field(info, pair[0]))
                 check_pattern(pair[1], held_ty(declared))
+                known_words_in(declared.kind, pair[0].text, pair[1])
             if callee.kind != "type":
                 return
             ty = record_ty(callee.key, info.name)
@@ -2910,6 +2926,9 @@ fn expr(e):
         "Binary" =>
             let left = expr(e.left)
             let right = expr(e.right)
+            if e.op == "==" or e.op == "!=":
+                compared_words(e.left, e.right)
+                compared_words(e.right, e.left)
             return binary_types(e.op, left, right, e.span, e.right)
         "Range" =>
             for side in [e.start, e.end]:
@@ -3021,6 +3040,8 @@ fn field(target, name):
             let f = functions[entry.settings_of]
             for s in f.settings:
                 if s.name == name.text:
+                    if s.kind == "choice":
+                        worded[key(name.span)] = join(s.choices) <with: " | ">
                     # Choice words are read as text.
                     if s.kind == "choice" or s.kind == "text":
                         return "text"
@@ -3036,6 +3057,8 @@ fn field(target, name):
         let declared = field_of(info, name.text)
         if declared == nothing:
             fail(no_such_field(info, name))
+        if parser.kind_words(declared.kind) != nothing:
+            worded[key(name.span)] = declared.kind
         return held_ty(declared)
     if name.text == "length" and ["list", "text", "dict", "unknown"].contains(ty):
         return "number"
@@ -3287,6 +3310,7 @@ fn finish_call(c, callee, name, name_span, args, arg_types, tag):
             let want = wrong_kind(param, arg_types[i])
             if want != nothing:
                 fail_at("{name} needs {want} for {param.name}, but this is {shown(arg_types[i])}.", without_name(arg).span)
+            known_words(param.kind, param.name, without_name(arg))
             i += 1
         given_let(callee, name, args, arg_types)
         returns = "unknown"
@@ -3483,6 +3507,8 @@ fn no_such_field(info, field):
 fn kind_ty(declared):
     if declared == nothing:
         return "unknown"
+    if parser.kind_words(declared) != nothing:
+        return "text"
     if ["number", "text", "bool", "list", "dict", "function"].contains(declared):
         return declared
     let entry = find(declared)
@@ -3502,7 +3528,7 @@ fn wrong_kind(f, got):
     if f.kind == nothing or (f.or_nothing and got == "nothing"):
         return nothing
     # A record made from a library's type is unknown here.
-    if f.kind.contains("."):
+    if f.kind.contains(".") and parser.kind_words(f.kind) == nothing:
         return if known(got) and got != "nothing": described(f.kind) else: nothing
     let want = kind_ty(f.kind)
     return if kind_clash(want, got): shown(want) else: nothing
@@ -3518,8 +3544,52 @@ fn kind_from_other_languages(word):
         "func" | "callable" | "fn" => return "function"
         _ => return nothing
 
+# A text written out in `value`, for something that lists the words it
+# takes, must be one of them. `name`: what it's called.
+fn known_words(declared, name, value):
+    let words = parser.kind_words(declared)
+    if words == nothing:
+        return
+    match kind(value):
+        "Text" =>
+            if not words.contains(value.value):
+                let p = problems.with_fix(error("{name} is never \"{value.value}\".", value.span), "{name} can be: {join(words) <with: ", ">}")
+                fail(with_guess(p, problems.did_you_mean(value.value, words), "\"", "\""))
+        "IfValue" =>
+            known_words(declared, name, value.yes)
+            known_words(declared, name, value.no)
+        _ => nothing
+
+# The same, for the cases of a `match`.
+fn known_words_in(declared, name, p):
+    match kind(p):
+        "PValue" => known_words(declared, name, p.value)
+        "PEither" =>
+            for option in p.options:
+                known_words_in(declared, name, option)
+        _ => nothing
+
+# The kind of a value that lists the words it can be, and its name, or
+# nothing. Asked after `expr` was looked at.
+fn lists_words(e):
+    if kind(e) == "Var":
+        let entry = find(e.name)
+        return if entry == nothing or entry.words == nothing: nothing else: [entry.words, e.name]
+    if kind(e) == "Field":
+        let said = worded.get(key(e.name.span), nothing)
+        return if said == nothing: nothing else: [said, e.name.text]
+    return nothing
+
+# `state == "done"`, and the other way around.
+fn compared_words(held, other):
+    let said = lists_words(held)
+    if said != nothing:
+        known_words(said[0], said[1], other)
+
 # The kind of value a field or a parameter says it holds must exist.
 fn kind_exists(label, holder):
+    if parser.kind_words(label.text) != nothing:
+        return
     let dot = label.text.find(".")
     if dot != nothing:
         let module = parser.Label(label.text.slice(0, dot), problems.span(label.span.line, label.span.col, dot))
@@ -3549,6 +3619,7 @@ fn kind_and_default(f, holder):
         let want = wrong_kind(field_info(f), ty)
         if want != nothing:
             fail_at("{f.name.text} should be {want}, but its default is {shown(ty)}.", f.default.span)
+        known_words(kind_text(f.kind), f.name.text, f.default)
 
 # The fields of a `type` line: their kinds must exist, and defaults are
 # checked like any value.
@@ -3610,6 +3681,7 @@ fn construct(c, callee, name_span, args, arg_types, tag):
         let want = wrong_kind(info.fields[index], ty)
         if want != nothing:
             fail_at("{info.name}'s {info.fields[index].name} should be {want}, but this is {shown(ty)}.", at)
+        known_words(info.fields[index].kind, info.fields[index].name, without_name(arg))
         i += 1
     var missing = []
     var k = 0
@@ -3630,8 +3702,10 @@ fn construct(c, callee, name_span, args, arg_types, tag):
 fn params(list, changed_names):
     for p in list:
         keep(fn() = kind_and_default(p, "parameter"), nothing)
-        let ty = if changed_names.contains(p.name.text): "unknown" else: held_ty(field_info(p))
-        define(p.name, value_entry("var", ty))
+        let changes = changed_names.contains(p.name.text)
+        let ty = if changes: "unknown" else: held_ty(field_info(p))
+        let words = if changes or p.kind == nothing or parser.kind_words(p.kind.text) == nothing: nothing else: p.kind.text
+        define(p.name, Entry("var", ty, words: words))
 
 fn assign(target, op, value):
     let value_ty = expr(value)
@@ -3678,6 +3752,8 @@ fn assign(target, op, value):
                 binary_types(b, field_ty, value_ty, target.span, value)
             else if kind_clash(field_ty, value_ty):
                 fail_at("{name.text} should be {shown(field_ty)}, but this is {shown(value_ty)}.", value.span)
+            else:
+                compared_words(target, value)
         _ => fail_at("I can only store a value in a name, a list position or a field, like x = 1, items[0] = 1 or p.score = 1.", target.span)
 
 # The name of the `let` that `e` is, or is an item inside of, like xs for

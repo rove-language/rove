@@ -1,0 +1,7 @@
+Error: to is never "payed".
+  --> word_not_listed.rv, line 10
+    |
+ 10 | move(order, "payed")
+    |             ^^^^^^^
+
+  Fix: to can be: new, paid, sent

@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use rove_checker::{check_with, Import, Imports};
 use rove_reader::read;
 
-const CHECKER_ERRORS: [&str; 13] = [
+const CHECKER_ERRORS: [&str; 14] = [
+    "word_not_listed.rv",
     "or_else_not_needed.rv",
     "let_given.rv",
     "ignored_failure.rv",

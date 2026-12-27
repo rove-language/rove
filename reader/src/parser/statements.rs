@@ -321,7 +321,7 @@ impl Parser {
                 ));
             }
             let (kind, maybe) = if self.take_sym(":").is_some() { self.kind_said()? } else { (None, false) };
-            let default = if self.take_sym("=").is_some() { Some(self.expression()?) } else { None };
+            let default = if self.take_sym("=").is_some() { Some(self.default_for(&kind)?) } else { None };
             self.end_of_statement()?;
             fields.push(FieldDecl { name: field, kind, maybe, default });
         }
@@ -773,9 +773,45 @@ impl Parser {
         Ok(kind)
     }
 
+    /// `writing | done | failed`: the words a field or a parameter takes. A
+    /// word that isn't a plain name goes in quotes: `"text" | image`.
+    fn kind_words(&mut self) -> ParseResult<Name> {
+        let mut span = self.peek().span;
+        let mut words: Vec<String> = Vec::new();
+        loop {
+            let token = self.advance();
+            let word = kind_word(&token)?;
+            if words.iter().any(|w| w.trim_matches('"') == word.trim_matches('"')) {
+                return Err(RoveError::new(format!("the word {word} is listed twice."), token.span));
+            }
+            words.push(word);
+            if token.span.line == span.line {
+                span.len = token.span.col + token.span.len - span.col;
+            }
+            if self.take_sym("|").is_none() {
+                return Ok(Name { text: words.join(" | "), span });
+            }
+        }
+    }
+
+    /// The default of a field or a parameter. One that lists its words can
+    /// name one of them as it is, like a setting: `writing | done = writing`.
+    fn default_for(&mut self, kind: &Option<Name>) -> ParseResult<Expr> {
+        let ends = matches!(self.peek_ahead(1).kind, TokenKind::Symbol("," | ")") | TokenKind::Newline);
+        if let (TokenKind::Name(word), true) = (self.peek().kind.clone(), ends) {
+            if kind.as_ref().is_some_and(|k| kind_words(&k.text).is_some()) {
+                let span = self.advance().span;
+                return Ok(Expr { kind: ExprKind::Text(word), span });
+            }
+        }
+        self.expression()
+    }
+
     /// The same, and whether it says `or nothing` after it.
     fn kind_said(&mut self) -> ParseResult<(Option<Name>, bool)> {
-        let kind = self.kind_name()?;
+        let lists_words = matches!(self.peek().kind, TokenKind::Text(_))
+            || self.peek().is_name() && matches!(self.peek_ahead(1).kind, TokenKind::Symbol("|"));
+        let kind = if lists_words { self.kind_words()? } else { self.kind_name()? };
         if self.is_sym("?") {
             return Err(self
                 .error_here("a value that may be missing isn't written with a ? here.")
@@ -823,7 +859,7 @@ impl Parser {
                 } else {
                     (None, false)
                 };
-                let default = if p.take_sym("=").is_some() { Some(p.expression()?) } else { None };
+                let default = if p.take_sym("=").is_some() { Some(p.default_for(&kind)?) } else { None };
                 if default.is_none() {
                     if let Some(before) = params.iter().find(|existing| existing.default.is_some()) {
                         return Err(RoveError::new(
@@ -954,5 +990,27 @@ impl Parser {
             "I expected a choice word here, like friendly, but found {}.",
             self.peek().describe()
         )))
+    }
+}
+
+/// One of the words a field or a parameter takes, as it's written.
+fn kind_word(token: &Token) -> ParseResult<String> {
+    match &token.kind {
+        TokenKind::Text(raw) if raw.is_empty() || raw.contains(['{', '\\', '|', '"']) => {
+            Err(RoveError::new("a word listed here is plain text, like \"in progress\".", token.span))
+        }
+        TokenKind::Text(raw) => Ok(format!("\"{raw}\"")),
+        // `text | number` and `Cat | Dog` look like kinds of values.
+        TokenKind::Name(word) if VALUE_KINDS.contains(&word.as_str()) || word.starts_with(char::is_uppercase) => {
+            Err(RoveError::new("what's listed here is words, not kinds of values.", token.span).with_fix(format!(
+                "for the word itself, put it in quotes: \"{word}\"\nto take several kinds of values, leave the kind out."
+            )))
+        }
+        TokenKind::Name(word) => Ok(word.clone()),
+        _ => Err(RoveError::new(
+            format!("I expected one of the words it takes here, but found {}.", token.describe()),
+            token.span,
+        )
+        .with_fix("put a word that means something in Rove in quotes, like: \"or\"")),
     }
 }

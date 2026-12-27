@@ -1,0 +1,7 @@
+type M:
+    state: writing | done = writing
+fn part(tag: div | p, class: text) = "{tag}{class}"
+fn g(way: plain | primary = plain) <look: soft | hard>:
+    print(way, settings.look)
+var m = M()
+m.state += "x"
