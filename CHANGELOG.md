@@ -6,6 +6,8 @@ change the language.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
 ### Breaking
 - **A failure can't be ignored.** Calling a function that can give back
   `err(...)` and doing nothing with the result is now a mistake that

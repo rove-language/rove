@@ -1,29 +1,50 @@
 # Make a release: the `rove` program for each kind of computer, which
 # install.sh downloads.
 #
-# Start it by hand (Actions, Release, Run workflow) or push a tag like
-# v0.4.0. The version comes from tools/Cargo.toml; started by hand, it makes the
-# tag too. A version that already has a release is refused.
+# It runs when a push to main changes the version in tools/Cargo.toml, and
+# makes the tag and the release for it. A version that already has a
+# release is left alone. To try again after a failure: Actions, Release,
+# Run workflow.
 name: Release
 
 on:
   workflow_dispatch:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [tools/Cargo.toml]
 
 permissions:
   contents: write
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.look.outputs.version }}
+      new: ${{ steps.look.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="v$(sed -n 's/^version = "\(.*\)"/\1/p' tools/Cargo.toml | head -1)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "$version" > /dev/null 2>&1; then new=no; else new=yes; fi
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
+    if: needs.version.outputs.new == 'yes'
     strategy:
+      fail-fast: false
       matrix:
         include:
           # musl: one file that runs on every Linux, however old.
           - { on: ubuntu-latest, target: x86_64-unknown-linux-musl, kind: x86_64-linux }
           - { on: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, kind: aarch64-linux }
           - { on: macos-latest, target: aarch64-apple-darwin, kind: aarch64-macos }
-          - { on: macos-latest, target: x86_64-apple-darwin, kind: x86_64-macos }
+          - { on: macos-15-intel, target: x86_64-apple-darwin, kind: x86_64-macos }
     runs-on: ${{ matrix.on }}
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +64,7 @@ jobs:
           path: out/*
 
   release:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,10 +74,7 @@ jobs:
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          version="v$(sed -n 's/^version = "\(.*\)"/\1/p' tools/Cargo.toml | head -1)"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$version" ]; then
-            echo "The tag is $GITHUB_REF_NAME, but tools/Cargo.toml says $version." && exit 1
-          fi
-          gh release create "$version" out/* --target "$GITHUB_SHA" --title "Rove $version" \
-            --notes "See [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/main/CHANGELOG.md)."
+          gh release create "$VERSION" out/* --target "$GITHUB_SHA" --title "Rove $VERSION" \
+            --notes "Install or update: \`curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install.sh | sh\`. What changed: [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/CHANGELOG.md)."
