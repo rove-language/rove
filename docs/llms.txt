@@ -424,7 +424,8 @@ Rove calls `close_it` once nothing holds the pointer.
 - `rove add NAME`: add a package. Web: page, wire, kit, motion, harbor,
   photo (smaller copies of pictures). Data:
   cellar, data, shape, markdown, chart. Business: login (accounts), pay
-  (Stripe, Razorpay), mail, money, calendar, secrets. AI: tensor, llm, grade.
+  (Stripe, Razorpay), mail, money, calendar, secrets. AI: tensor, llm, grade
+  (graders), evals (test a model on many questions).
   Jobs that run by themselves: clockwork. `rove add` lists all
 - `rove settings [NAME]`: the built-ins and their settings
 - `rove lsp`: editor help (mistakes as you type, hover, completion)

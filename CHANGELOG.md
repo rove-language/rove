@@ -21,6 +21,8 @@ change the language.
   the program runs as before.
 
 ### Added
+- **`rove add evals`**: a new package that asks a model many questions, saves
+  every answer as it arrives, and gives no score when some are missing.
 - **`rove add photo`**: a new package for smaller copies of pictures, the
   right way up and without where they were taken.
 - **An `if` can give a value.** `let word = if late: "evening" else:

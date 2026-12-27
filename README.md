@@ -138,7 +138,8 @@ package, in its own repository, added to a project with `rove add`:
 | [clockwork](https://github.com/rove-language/clockwork) | jobs that run by themselves: on a schedule, when files arrive, or when a service calls |
 | [cellar](https://github.com/rove-language/cellar) | keeping data in a database file, with SQLite |
 | [calendar](https://github.com/rove-language/calendar) | days and dates: due dates, bookings, rotas and ages |
-| [grade](https://github.com/rove-language/grade) | score an AI's work, with graders that prove themselves first |
+| [grade](https://github.com/rove-language/grade) | score an AI's work with graders that prove themselves first, and try known cheats on the graders you have |
+| [evals](https://github.com/rove-language/evals) | ask a model many questions, and get a score only when no answer is missing |
 | [llm](https://github.com/rove-language/llm) | small language models: train one on your own text, and let it write |
 | [login](https://github.com/rove-language/login) | accounts for harbor apps: sign up, sign in, roles and members-only pages |
 | [mail](https://github.com/rove-language/mail) | send email: plain or styled, with files, and a practice box for tests |
