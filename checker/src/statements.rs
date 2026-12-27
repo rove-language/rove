@@ -44,6 +44,12 @@ impl Checker {
                 self.keep(result, ());
             }
         }
+        for stmt in statements {
+            if let StmtKind::CFunction(CFunction { returns, free: Some(free), name, .. }) = &stmt.kind {
+                let result = self.free_function(free, returns.as_ref().is_some_and(|r| r.text == "pointer"), name);
+                self.keep(result, ());
+            }
+        }
         let mut functions = Vec::new();
         for stmt in statements {
             if let StmtKind::Function(function) = &stmt.kind {
@@ -73,6 +79,34 @@ impl Checker {
             self.keep(result, ());
         }
         Ok(())
+    }
+
+    /// `<free: tally_free>` on a `c fn` line: the line must give back a
+    /// pointer, and tally_free must be a `c fn` that takes just that.
+    fn free_function(&self, free: &Name, gives_pointer: bool, name: &Name) -> CheckResult<()> {
+        if !gives_pointer && !name.text.ends_with(".new") {
+            return Err(error(
+                "free is only for a C function that gives back a pointer.",
+                free.span,
+            )
+            .with_fix("end the line with -> pointer <free: ...>, or remove this tag."));
+        }
+        let found = match self.scopes.find(&free.text) {
+            Some(Entry { made_with: MadeWith::CFn, function: Some(k), .. }) => self.info.c_functions.get(&k),
+            _ => None,
+        };
+        match found {
+            Some(f) if f.params.len() == 1 && f.params[0].1 == "pointer" => Ok(()),
+            Some(_) => Err(error(
+                format!("{} can't free a pointer: it must take one pointer and nothing else.", free.text),
+                free.span,
+            )),
+            None => Err(error(
+                format!("free needs a c fn from this file, but there's none called \"{}\".", free.text),
+                free.span,
+            )
+            .with_fix(format!("add a line for it, like:\n    c fn {}(p: pointer)", free.text))),
+        }
     }
 
     fn c_function(&mut self, f: &CFunction, span: Span, statements: &[Stmt]) -> CheckResult<()> {
@@ -529,7 +563,7 @@ impl Checker {
             self.scopes.define("settings", Entry::settings(key(function.name.span)));
         }
         let mut reassigned = HashSet::new();
-        collect_reassigned(&function.body, &mut reassigned);
+        collect_reassigned(&function.body, self.info.operators, &mut reassigned);
         let wider = &self.reassigned | &reassigned;
         let saved = std::mem::replace(&mut self.reassigned, wider);
         let result = self.block_in_scope(&function.body);

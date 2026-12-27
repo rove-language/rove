@@ -358,6 +358,17 @@ impl<'a> Gen<'a> {
             })
             .collect();
         self.type_kinds.push(format!("T_{id}.kinds = [{}];", kinds.join(", ")));
+        if !decl.operators.is_empty() {
+            let codes: Vec<String> = decl
+                .operators
+                .iter()
+                .map(|o| {
+                    let code = format!("fn_{}{}", self.tag, ident(&o.function.text));
+                    format!("{}: (a, s) => {code}(a, s)", js_string(o.op.symbol()))
+                })
+                .collect();
+            self.type_kinds.push(format!("T_{id}.operators = {{{}}};", codes.join(", ")));
+        }
     }
 
     /// The function that fills in defaults for fields that weren't given.

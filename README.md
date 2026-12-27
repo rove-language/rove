@@ -139,11 +139,13 @@ package, in its own repository, added to a project with `rove add`:
 | [cellar](https://github.com/rove-language/cellar) | keeping data in a database file, with SQLite |
 | [calendar](https://github.com/rove-language/calendar) | days and dates: due dates, bookings, rotas and ages |
 | [grade](https://github.com/rove-language/grade) | score an AI's work, with graders that prove themselves first |
+| [llm](https://github.com/rove-language/llm) | small language models: train one on your own text, and let it write |
 | [login](https://github.com/rove-language/login) | accounts for harbor apps: sign up, sign in, roles and members-only pages |
 | [mail](https://github.com/rove-language/mail) | send email: plain or styled, with files, and a practice box for tests |
 | [money](https://github.com/rove-language/money) | exact amounts of money: prices, tax, discounts and splitting a bill |
 | [pay](https://github.com/rove-language/pay) | take payments in a harbor app, with Stripe or Razorpay |
 | [secrets](https://github.com/rove-language/secrets) | keep passwords safely, and sign messages |
+| [tensor](https://github.com/rove-language/tensor) | fast number arrays that can learn: what neural networks are made of |
 | [page](https://github.com/rove-language/page) | web apps that run in the browser, built from plain values |
 | [wire](https://github.com/rove-language/wire) | asking servers for data from the browser, and WebSockets |
 | [kit](https://github.com/rove-language/kit) | tabs, dialogs, toasts and more, for page apps |

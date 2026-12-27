@@ -154,11 +154,19 @@ type CFunction:
     returns
     cpp: bool
     span
+    # `-> pointer <free: tally_free>`: the `c fn` that takes the pointer back.
+    free = nothing
 
-# `type Player:` and its fields.
+# `type Player:` and its fields. `operators` are lines like `+ = plus`.
 type TypeDecl:
     name
     fields: list
+    span
+    operators: list
+
+type OperatorDecl:
+    op
+    function
     span
 
 # `match value:` and its cases.
@@ -713,7 +721,15 @@ fn type_statement():
         fail(problems.with_fix(error_here("I expected fields under this type, like:  name: text"), "indent each field by 4 spaces."))
     advance()
     var fields = []
+    var operators = []
     while peek().kind != "dedent" and peek().kind != "end":
+        let operator = type_operator()
+        if operator != nothing:
+            for o in operators:
+                if o.op == operator.op:
+                    fail(problems.problem("the operator {operator.op} is listed twice.", operator.span))
+            operators.add(operator)
+            continue
         let field = expect_name("for a field, like:  name: text")
         for f in fields:
             if f.name.text == field.text:
@@ -728,7 +744,20 @@ fn type_statement():
         fields.add(FieldDecl(field, field_kind, default))
     if peek().kind == "dedent":
         advance()
-    return TypeDecl(name, fields, keyword.span)
+    return TypeDecl(name, fields, keyword.span, operators)
+
+# `+ = plus` among a type's fields: which function `+` calls.
+fn type_operator():
+    for symbol in ["+", "-", "*", "/", "%"]:
+        if is_sym("{symbol}="):
+            fail(problems.with_fix(error_here("a type's {symbol} needs a space before the =."), "like this: {symbol} = my_function"))
+        if is_sym(symbol):
+            let at = advance().span
+            expect_sym("=", "after {symbol}, like: {symbol} = my_function")
+            let function = expect_name("for the function that {symbol} calls")
+            end_of_statement()
+            return OperatorDecl(symbol, function, at)
+    return nothing
 
 # `match value:` then one case per line: `pattern => what to do`, or
 # `pattern =>` with the code indented under it.
@@ -948,12 +977,26 @@ fn c_function():
         let ty = c_type()
         if ty.text != "void":
             returns = ty
+    var free = nothing
+    if is_sym("<"):
+        free = free_tag()
     var rove_name = nothing
     if tokens.is_name_of(peek(), "as"):
         advance()
         rove_name = expect_name("after as, for the name to call it by in Rove")
     end_of_statement()
-    return CFunction(name, rove_name, params, returns, cpp, start.span)
+    return CFunction(name, rove_name, params, returns, cpp, start.span, free)
+
+# `<free: tally_free>` after a C function's `-> pointer`.
+fn free_tag():
+    let settings = settings_tag()
+    for s in settings:
+        if s.name.text != "free":
+            fail(problems.with_fix(problems.problem("a c fn line doesn't have a setting called \"{s.name.text}\".", s.name.span), "the setting a c fn line has is: free"))
+    let value = settings[0].value
+    if kind(value) != "Word":
+        fail(problems.problem("free needs the name of the c fn that takes the pointer back, like <free: tally_free>.", value.span))
+    return Label(value.word, value.span)
 
 # A C++ name after `cpp fn`: `area`, `geo::area` (in a namespace),
 # `Motor.spin` (a method), or `Motor.new` and `Motor.delete`.

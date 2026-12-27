@@ -33,7 +33,9 @@ const WHOLE: &str = "compile-whole";
 /// Compile the program in `c_code` to `output` with the kept pieces. False
 /// means it didn't work, and the program should be compiled whole.
 pub fn compile(cc: &str, c_code: &str, output: &Path, cache: &Path, folders: &[String], links: &[String]) -> bool {
-    let Some(program) = c_code.strip_prefix(RUNTIME_C) else { return false };
+    // Marks for `use c` headers can come before the runtime.
+    let marks = c_code.lines().take_while(|l| l.starts_with("/* rove-include: ")).map(|l| l.len() + 1).sum();
+    let Some(program) = c_code[marks..].strip_prefix(RUNTIME_C) else { return false };
     let Some(pieces) = ready(cc, cache) else { return false };
     let c_path = output.with_extension("c");
     fs::write(&c_path, program).is_ok()

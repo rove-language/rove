@@ -301,7 +301,18 @@ impl Parser {
         }
         self.advance();
         let mut fields: Vec<FieldDecl> = Vec::new();
+        let mut operators: Vec<OperatorDecl> = Vec::new();
         while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::End) {
+            if let Some(operator) = self.type_operator()? {
+                if operators.iter().any(|o| o.op == operator.op) {
+                    return Err(RoveError::new(
+                        format!("the operator {} is listed twice.", operator.op.symbol()),
+                        operator.span,
+                    ));
+                }
+                operators.push(operator);
+                continue;
+            }
             let field = self.expect_name("for a field, like:  name: text")?;
             if fields.iter().any(|f| f.name.text == field.text) {
                 return Err(RoveError::new(
@@ -321,7 +332,27 @@ impl Parser {
         if matches!(self.peek().kind, TokenKind::Dedent) {
             self.advance();
         }
-        Ok(Stmt { kind: StmtKind::Type(TypeDecl { name, fields }), span: keyword.span })
+        Ok(Stmt { kind: StmtKind::Type(TypeDecl { name, fields, operators }), span: keyword.span })
+    }
+
+    /// `+ = plus` among a type's fields: which function `+` calls.
+    fn type_operator(&mut self) -> ParseResult<Option<OperatorDecl>> {
+        for symbol in ["+", "-", "*", "/", "%"] {
+            if self.is_sym(&format!("{symbol}=")) {
+                return Err(self
+                    .error_here(format!("a type's {symbol} needs a space before the =."))
+                    .with_fix(format!("like this: {symbol} = my_function")));
+            }
+            if self.is_sym(symbol) {
+                let span = self.advance().span;
+                self.expect_sym("=", &format!("after {symbol}, like: {symbol} = my_function"))?;
+                let function = self.expect_name(&format!("for the function that {symbol} calls"))?;
+                self.end_of_statement()?;
+                let op = BinaryOp::from_symbol(symbol).expect("an operator");
+                return Ok(Some(OperatorDecl { op, span, function }));
+            }
+        }
+        Ok(None)
     }
 
     /// `match value:` then one case per line: `pattern => what to do`, or
@@ -605,6 +636,7 @@ impl Parser {
         } else {
             None
         };
+        let free = if self.is_sym("<") { Some(self.free_tag()?) } else { None };
         let rove_name = if matches!(&self.peek().kind, TokenKind::Name(n) if n == "as") {
             self.advance();
             Some(self.expect_name("after as, for the name to call it by in Rove")?)
@@ -613,9 +645,30 @@ impl Parser {
         };
         self.end_of_statement()?;
         Ok(Stmt {
-            kind: StmtKind::CFunction(CFunction { name, rove_name, params, returns, cpp }),
+            kind: StmtKind::CFunction(CFunction { name, rove_name, params, returns, cpp, free }),
             span: start.span,
         })
+    }
+
+    /// `<free: tally_free>` after a C function's `-> pointer`.
+    fn free_tag(&mut self) -> ParseResult<Name> {
+        let settings = self.settings_tag()?;
+        for s in &settings {
+            if s.name.text != "free" {
+                return Err(RoveError::new(
+                    format!("a c fn line doesn't have a setting called \"{}\".", s.name.text),
+                    s.name.span,
+                )
+                .with_fix("the setting a c fn line has is: free"));
+            }
+        }
+        match &settings[0].value.kind {
+            ExprKind::Word(word) => Ok(Name { text: word.clone(), span: settings[0].value.span }),
+            _ => Err(RoveError::new(
+                "free needs the name of the c fn that takes the pointer back, like <free: tally_free>.",
+                settings[0].value.span,
+            )),
+        }
     }
 
     /// A C++ name after `cpp fn`: `area`, `geo::area` (in a namespace),

@@ -155,6 +155,27 @@ records the failure and lets the program go on. The program ends with a
 `#rove-tests passed failed` line that `rove test` reads. `ROVE_TEST_ONLY`
 picks tests by part of their name, or by the `<section>` they're in.
 
+## Operators on types
+
+`+ = plus` in a type is an `OperatorDecl`. The checker makes sure `plus` is
+a function at the top of the file, and gives `a + b` no known kind when
+either side is such a type. In a file that has or uses one, arithmetic on
+values whose kind isn't known gives no known kind either, and `+=` can change
+what a `var` holds. The C for a type then has a table, `TO_<type>`, with the
+five functions or NULL. The runtime's `rv_add` and friends look at numbers
+first, so ordinary arithmetic costs the same as before; only what isn't a
+number reaches `rv_by_type`.
+
+## C pointers that Rove frees
+
+`c fn new() -> pointer <free: done>` becomes `rv_from_c_owned(new(),
+CF_done)`. That makes an `RvOwned` on the heap, which the pointer value
+holds, and lists it in `rv_owned_all`, which the collector doesn't look
+through. After marking, `rv_free_owned` calls the function for each one that
+wasn't marked. Passing such a pointer to `done` by hand goes through
+`rv_c_give_up`, which empties the `RvOwned` first. `rove_memory` counts
+memory outside the heap and brings the next collection forward.
+
 ## Needs and promises
 
 `reader/src/promises.rs` runs after sections are lowered. The `needs` lines

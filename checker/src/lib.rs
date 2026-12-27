@@ -109,7 +109,9 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
         made: Vec::new(),
         passed_around: HashSet::new(),
     };
-    collect_reassigned(&program.statements, &mut checker.reassigned);
+    let operators = has_operators(&program.statements, imports);
+    checker.info.operators = operators;
+    collect_reassigned(&program.statements, operators, &mut checker.reassigned);
     let order = uses_come_first(&program.statements);
     checker.keep(order, ());
     let checked = checker.block(&program.statements, None);
@@ -282,30 +284,39 @@ struct Checker {
     passed_around: HashSet<Key>,
 }
 
-fn collect_reassigned(statements: &[Stmt], names: &mut HashSet<String>) {
+/// Does this file, or a library it uses, have a type with its own
+/// operators? Then `a * 2` isn't a number for certain.
+fn has_operators(statements: &[Stmt], imports: &Imports) -> bool {
+    statements.iter().any(|s| matches!(&s.kind, StmtKind::Type(decl) if !decl.operators.is_empty()))
+        || imports.values().any(|i| matches!(i, Import::Rove(offers) if offers.operators))
+}
+
+/// With `operators`, `+=` counts too: `var total = 0` can become a record
+/// with `total += v`.
+fn collect_reassigned(statements: &[Stmt], operators: bool, names: &mut HashSet<String>) {
     for stmt in statements {
         match &stmt.kind {
             StmtKind::Assign {
-                target: Expr { kind: ExprKind::Name(name), .. }, op: AssignOp::Set, ..
-            } => {
+                target: Expr { kind: ExprKind::Name(name), .. }, op, ..
+            } if operators || *op == AssignOp::Set => {
                 names.insert(name.clone());
             }
             StmtKind::If { body, else_body, .. } => {
-                collect_reassigned(body, names);
+                collect_reassigned(body, operators, names);
                 if let Some(else_body) = else_body {
-                    collect_reassigned(else_body, names);
+                    collect_reassigned(else_body, operators, names);
                 }
             }
-            StmtKind::For { body, .. } | StmtKind::While { body, .. } => collect_reassigned(body, names),
+            StmtKind::For { body, .. } | StmtKind::While { body, .. } => collect_reassigned(body, operators, names),
             StmtKind::Match { arms, .. } => {
                 for arm in arms {
-                    collect_reassigned(&arm.body, names);
+                    collect_reassigned(&arm.body, operators, names);
                 }
             }
             StmtKind::Using { body: Some(body), .. } | StmtKind::Test { body, .. } => {
-                collect_reassigned(body, names)
+                collect_reassigned(body, operators, names)
             }
-            StmtKind::Function(function) => collect_reassigned(&function.body, names),
+            StmtKind::Function(function) => collect_reassigned(&function.body, operators, names),
             _ => {}
         }
     }

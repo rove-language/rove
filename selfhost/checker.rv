@@ -102,6 +102,8 @@ type CFnInfo:
     params: list
     returns
     cpp: bool
+    # The name (in Rove) of the `c fn` that frees the pointer this gives back.
+    free = nothing
 
 # A `use c` line: a header to include and libraries to link.
 type CUse:
@@ -118,6 +120,8 @@ type FieldInfo:
 type TypeInfo:
     name: text
     fields: list
+    # `+ = plus`: each operator it has, and the function that does it.
+    operators: dict
 
 # A setting as the later stages need it, whoever declared it. `kind` is
 # "choice", "count" (a whole number, 0 or more), "number", "text" or
@@ -159,6 +163,8 @@ type Checked:
     # Things worth a look that don't stop the program from running, like a
     # value a function is given but never uses.
     notes: list
+    # A type in this file, or in a library it uses, has its own operators.
+    operators: bool
 
 # A library a file can `use`: one that comes with Rove ("builtin", with
 # its catalog entry in `module`), or one written in Rove ("rove", with
@@ -175,6 +181,8 @@ type ModuleInterface:
     functions: dict
     values: list
     types: dict
+    # See Checked's operators.
+    operators: bool
 
 fn setting_from_builtin(spec):
     match spec.kind:
@@ -213,7 +221,10 @@ fn has_needs(f):
 
 fn type_info_of(decl):
     let fields = map(decl.fields, fn(f) = FieldInfo(f.name.text, kind_text(f.kind), f.default != nothing))
-    return TypeInfo(decl.name.text, fields)
+    var operators = {}
+    for o in decl.operators:
+        operators[o.op] = o.function.text
+    return TypeInfo(decl.name.text, fields, operators)
 
 fn kind_text(label):
     if label == nothing:
@@ -276,7 +287,7 @@ fn c_fn_info(f):
         else:
             # A method is called on an object, which comes first.
             params = [[after_colons(method[0]).lower(), "pointer"]] + params
-    return CFnInfo(f.name.text, c_rove_name(f).text, params, returns, f.cpp)
+    return CFnInfo(f.name.text, c_rove_name(f).text, params, returns, f.cpp, kind_text(f.free))
 
 # What a checked library offers to the files that use it.
 fn interface(statements, checked, unit, module):
@@ -293,9 +304,9 @@ fn interface(statements, checked, unit, module):
             "Let" => values.add(stmt.name.text)
             "TypeDecl" =>
                 let info = type_info_of(stmt)
-                types[stmt.name.text] = TypeInfo("{module}.{stmt.name.text}", info.fields)
+                types[stmt.name.text] = TypeInfo("{module}.{stmt.name.text}", info.fields, info.operators)
             _ => nothing
-    return ModuleInterface(unit, functions, values, types)
+    return ModuleInterface(unit, functions, values, types, checked.operators)
 
 # ---- The names a piece of code can see: one dictionary per block ----
 
@@ -420,6 +431,7 @@ var imported_types = {}
 var patterns = {}
 var c_functions = {}
 var c_uses = []
+var operators = false
 
 # Every mistake so far.
 var mistakes = []
@@ -511,6 +523,7 @@ fn check(statements, given, library = false):
     made = []
     passed_around = {}
     problems.forget()
+    operators = has_operators(statements)
     collect_reassigned(statements, reassigned)
     keep(fn() = uses_come_first(statements), nothing)
     keep(fn() = block(statements, []), nothing)
@@ -535,7 +548,7 @@ fn check(statements, given, library = false):
             kept.add(m)
         mistakes = kept
         fail(mistakes[0])
-    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes)
+    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes, operators)
 
 # Problems in the order they are in the file.
 fn in_order(found) = sort(found) <by: place_of>
@@ -797,11 +810,25 @@ fn result_unseen(checked, e):
                 return false
     return true
 
+# Does this file, or a library it uses, have a type with its own
+# operators? Then `a * 2` isn't a number for certain.
+fn has_operators(statements):
+    for stmt in statements:
+        if kind(stmt) == "TypeDecl" and stmt.operators.length > 0:
+            return true
+    for name in imports:
+        let offers = imports[name].offers
+        if imports[name].kind == "rove" and offers.operators:
+            return true
+    return false
+
+# With `operators`, `+=` counts too: `var total = 0` can become a record
+# with `total += v`.
 fn collect_reassigned(statements, names):
     for stmt in statements:
         match kind(stmt):
             "Assign" =>
-                if kind(stmt.target) == "Var" and stmt.op == "=":
+                if kind(stmt.target) == "Var" and (operators or stmt.op == "="):
                     names[stmt.target.name] = true
             "If" =>
                 collect_reassigned(stmt.body, names)
@@ -1251,6 +1278,9 @@ fn block_in_scope(statements):
     for stmt in statements:
         if kind(stmt) == "CFunction":
             keep(fn() = c_function(stmt, statements), nothing)
+    for stmt in statements:
+        if kind(stmt) == "CFunction" and stmt.free != nothing:
+            keep(fn() = free_function(stmt), nothing)
     var later = []
     for stmt in statements:
         if kind(stmt) == "Function":
@@ -1275,6 +1305,20 @@ fn c_function(f, statements):
     let k = key(rove_name.span)
     define(rove_name, Entry("cfn", "function", k))
     c_functions[k] = c_fn_info(f)
+
+# `<free: tally_free>` on a `c fn` line: the line must give back a
+# pointer, and tally_free must be a `c fn` that takes just that.
+fn free_function(f):
+    let free = f.free
+    let gives_pointer = f.returns != nothing and f.returns.text == "pointer"
+    if not gives_pointer and not f.name.text.ends_with(".new"):
+        fail_with_fix("free is only for a C function that gives back a pointer.", free.span, "end the line with -> pointer <free: ...>, or remove this tag.")
+    let entry = find(free.text)
+    if entry == nothing or entry.made_with != "cfn":
+        fail_with_fix("free needs a c fn from this file, but there's none called \"{free.text}\".", free.span, "add a line for it, like:\n    c fn {free.text}(p: pointer)")
+    let params = c_functions[entry.function].params
+    if params.length != 1 or params[0][1] != "pointer":
+        fail_at("{free.text} can't free a pointer: it must take one pointer and nothing else.", free.span)
 
 # Words kept for parts of Rove that are planned but not built, so that
 # adding them later can't break a program that used one as a name.
@@ -1705,9 +1749,11 @@ fn expr(e):
             let ty = expr(e.operand)
             if e.op == "not":
                 return "bool"
+            if has_operator(ty, "-"):
+                return "unknown"
             if known(ty) and ty != "number":
                 fail_at("I can't make {shown(ty)} negative.", e.span)
-            return "number"
+            return arithmetic(known(ty))
         "Binary" =>
             let left = expr(e.left)
             let right = expr(e.right)
@@ -1866,10 +1912,22 @@ fn dict_key_type(key_ty, at):
     if ["list", "dict", "function"].contains(key_ty) or is_record(key_ty):
         fail_with_fix("a dictionary's key can't be {shown(key_ty)}.", at, "use text or a number as the key, like \{\"Mia\": 12\}")
 
+# Does this kind say what the operator does to it, with `+ = plus`?
+fn has_operator(ty, op) = is_record(ty) and types[record_key(ty)].operators.contains(op)
+
+# What arithmetic gives: a number, unless a value that isn't known could
+# be one of a type with its own operators.
+fn arithmetic(both_known):
+    if both_known or not operators:
+        return "number"
+    return "unknown"
+
 # The kind of `left op right`, or a mistake if it can't work.
 fn binary_types(op, left, right, at, right_expr):
     let op_span = problems.span(at.line, at.col, op.length)
     let both_known = known(left) and known(right)
+    if has_operator(left, op) or has_operator(right, op):
+        return "unknown"
     if op == "+":
         if not both_known:
             if left == right:
@@ -1900,7 +1958,7 @@ fn binary_types(op, left, right, at, right_expr):
             zero = right_expr.value == 0
         if (op == "/" or op == "%") and zero:
             fail_at("I can't divide by zero.", op_span)
-        return "number"
+        return arithmetic(both_known)
     if op == "==" or op == "!=":
         return "bool"
     if ["<", "<=", ">", ">="].contains(op):
@@ -2189,6 +2247,19 @@ fn type_statement(decl):
     push_scope()
     type_fields(decl)
     pop_scope()
+    type_operators(decl)
+
+# `+ = plus` in a type: plus must be a function at the top of this file
+# that can be called with two values.
+fn type_operators(decl):
+    for o in decl.operators:
+        let name = o.function
+        let entry = find(name.text)
+        if entry == nothing or entry.made_with != "fn":
+            fail_with_fix("{o.op} needs a function from this file, but there's none called \"{name.text}\".", name.span, "make it, like this:\n    fn {name.text}(a, b):\n        ...")
+        let info = functions[entry.function]
+        if info.params.length < 2 or info.required > 2:
+            fail_at("{o.op} calls {name.text} with 2 values, but it takes {info.params.length}.", name.span)
 
 fn type_fields(decl):
     for f in decl.fields:

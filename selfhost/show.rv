@@ -58,13 +58,16 @@ fn show_stmt(stmt, depth, out):
             var returns = ""
             if stmt.returns != nothing:
                 returns = " -> {stmt.returns.text}"
+            var free = ""
+            if stmt.free != nothing:
+                free = " <free: {stmt.free.text}>"
             var alias = ""
             if stmt.rove_name != nothing:
                 alias = " as {stmt.rove_name.text}"
             var word = "c"
             if stmt.cpp:
                 word = "cpp"
-            line(depth, "{word} fn {stmt.name.text}({join(params) <with: ", ">}){returns}{alias}", out)
+            line(depth, "{word} fn {stmt.name.text}({join(params) <with: ", ">}){returns}{free}{alias}", out)
         "Test" =>
             line(depth, "test \"{escape(stmt.name)}\":", out)
             show_block(stmt.body, depth + 1, out)
@@ -97,6 +100,8 @@ fn show_stmt(stmt, depth, out):
                 if field.default != nothing:
                     code += " = {show_expr(field.default)}"
                 line(depth + 1, code, out)
+            for o in stmt.operators:
+                line(depth + 1, "{o.op} = {o.function.text}", out)
         "Match" =>
             line(depth, "match {show_expr(stmt.subject)}:", out)
             for arm in stmt.arms:

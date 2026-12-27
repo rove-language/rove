@@ -463,6 +463,18 @@ impl<'a> Gen<'a> {
             }
         }
 
+        // Pointers that Rove frees by itself (`<free: ...>`): one small
+        // function for each `c fn` that does it.
+        let mut frees: Vec<&str> =
+            self.checked.c_functions.values().filter_map(|f| f.free.as_deref()).collect();
+        frees.sort();
+        frees.dedup();
+        for free in frees {
+            let f = self.checked.c_functions.values().find(|f| f.rove_name == free);
+            let name = self.c_function_name(f.expect("the checker found it"));
+            c_lines.push_str(&format!("static void CF_{}{free}(void *p) {{ {name}(p); }}\n", self.tag));
+        }
+
         let mut start = String::new();
         // The garbage collector looks through these for values in use.
         start.push_str(&format!("    rv_add_root(L{tag}, sizeof L{tag});\n"));
@@ -580,6 +592,10 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
     }
     out
 }
+
+/// The operators a type can have, in the order the runtime keeps them.
+const TYPE_OPERATORS: [BinaryOp; 5] =
+    [BinaryOp::Add, BinaryOp::Subtract, BinaryOp::Multiply, BinaryOp::Divide, BinaryOp::Remainder];
 
 /// The C spelling of a type from a `c fn` line.
 fn c_type(rove_c_type: &str) -> &'static str {

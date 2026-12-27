@@ -76,9 +76,10 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
             let params: Vec<String> =
                 f.params.iter().map(|(n, t)| format!("{}: {}", n.text, t.text)).collect();
             let returns = f.returns.as_ref().map(|r| format!(" -> {}", r.text)).unwrap_or_default();
+            let free = f.free.as_ref().map(|n| format!(" <free: {}>", n.text)).unwrap_or_default();
             let alias = f.rove_name.as_ref().map(|n| format!(" as {}", n.text)).unwrap_or_default();
             let word = if f.cpp { "cpp" } else { "c" };
-            line(depth, &format!("{word} fn {}({}){returns}{alias}", f.name.text, params.join(", ")), out);
+            line(depth, &format!("{word} fn {}({}){returns}{free}{alias}", f.name.text, params.join(", ")), out);
         }
         StmtKind::Test { name, body } => {
             line(depth, &format!("test \"{}\":", escape(name)), out);
@@ -122,6 +123,9 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
                     text.push_str(&format!(" = {}", show_expr(default)));
                 }
                 line(depth + 1, &text, out);
+            }
+            for operator in &decl.operators {
+                line(depth + 1, &format!("{} = {}", operator.op.symbol(), operator.function.text), out);
             }
         }
         StmtKind::Match { subject, arms } => {

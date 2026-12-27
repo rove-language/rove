@@ -58,11 +58,12 @@ impl Checker {
                 let ty = self.expr(operand)?;
                 match op {
                     UnaryOp::Not => Ty::Bool,
+                    UnaryOp::Negative if self.has_operator(ty, BinaryOp::Subtract) => Ty::Unknown,
                     UnaryOp::Negative => {
                         if ty.is_known() && ty != Ty::Number {
                             return Err(error(format!("I can't make {ty} negative."), expr.span));
                         }
-                        Ty::Number
+                        self.arithmetic(ty.is_known())
                     }
                 }
             }
@@ -304,6 +305,17 @@ impl Checker {
         Ok(())
     }
 
+    /// Does this type say what the operator does to it, with `+ = plus`?
+    fn has_operator(&self, ty: Ty, op: BinaryOp) -> bool {
+        matches!(ty, Ty::Record(k, _) if self.info.types[&k].has_operator(op))
+    }
+
+    /// What arithmetic gives: a number, unless a value that isn't known
+    /// could be one of a type with its own operators.
+    fn arithmetic(&self, known: bool) -> Ty {
+        if known || !self.info.operators { Ty::Number } else { Ty::Unknown }
+    }
+
     /// The type of `left op right`, or an error if it can't work.
     pub(super) fn binary_types(
         &self,
@@ -315,6 +327,9 @@ impl Checker {
     ) -> CheckResult<Ty> {
         let fail = |message: String| Err(error(message, Span::new(span.line, span.col, op.symbol().len())));
         let both_known = left.is_known() && right.is_known();
+        if self.has_operator(left, op) || self.has_operator(right, op) {
+            return Ok(Ty::Unknown);
+        }
         match op {
             BinaryOp::Add => {
                 if !both_known {
@@ -347,7 +362,7 @@ impl Checker {
                 if matches!(op, BinaryOp::Divide | BinaryOp::Remainder) && zero {
                     return fail("I can't divide by zero.".into());
                 }
-                Ok(Ty::Number)
+                Ok(self.arithmetic(both_known))
             }
             BinaryOp::Equal | BinaryOp::NotEqual => Ok(Ty::Bool),
             BinaryOp::Less | BinaryOp::LessOrEqual | BinaryOp::Greater | BinaryOp::GreaterOrEqual => {

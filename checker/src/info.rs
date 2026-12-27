@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use rove_library::{Builtin, BuiltinModule, SettingKind, SettingSpec};
-use rove_reader::ast::{DeclaredKind, Expr, ExprKind, Function, SettingDecl};
+use rove_reader::ast::{BinaryOp, DeclaredKind, Expr, ExprKind, Function, SettingDecl};
 use rove_reader::{RoveError, Span};
 
 /// A position in the file, `(line, column)`.
@@ -52,6 +52,8 @@ pub struct CFnInfo {
     pub returns: Option<String>,
     /// A `cpp fn`: a C++ function, reached through a bridge Rove writes.
     pub cpp: bool,
+    /// The name (in Rove) of the `c fn` that frees the pointer this gives back.
+    pub free: Option<String>,
 }
 
 impl CFnInfo {
@@ -69,7 +71,14 @@ impl CFnInfo {
             }
             None => {}
         }
-        CFnInfo { name: f.name.text.clone(), rove_name: f.rove_name().text, params, returns, cpp: f.cpp }
+        CFnInfo {
+            name: f.name.text.clone(),
+            rove_name: f.rove_name().text,
+            params,
+            returns,
+            cpp: f.cpp,
+            free: f.free.as_ref().map(|n| n.text.clone()),
+        }
     }
 }
 
@@ -87,6 +96,8 @@ pub struct CUse {
 pub struct TypeInfo {
     pub name: String,
     pub fields: Vec<FieldInfo>,
+    /// `+ = plus`: each operator it has, and the function that does it.
+    pub operators: Vec<(BinaryOp, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -110,7 +121,12 @@ impl TypeInfo {
                     has_default: f.default.is_some(),
                 })
                 .collect(),
+            operators: decl.operators.iter().map(|o| (o.op, o.function.text.clone())).collect(),
         }
+    }
+
+    pub fn has_operator(&self, op: BinaryOp) -> bool {
+        self.operators.iter().any(|(o, _)| *o == op)
     }
 
     pub fn field(&self, name: &str) -> Option<&FieldInfo> {
@@ -229,6 +245,8 @@ pub struct Checked {
     pub c_functions: HashMap<Key, CFnInfo>,
     /// The `use c` lines, in order.
     pub c_uses: Vec<CUse>,
+    /// A type in this file, or in a library it uses, has its own operators.
+    pub operators: bool,
     /// Things worth a look that don't stop the program from running, like
     /// a value a function is given but never uses.
     pub notes: Vec<RoveError>,
@@ -291,6 +309,8 @@ pub struct ModuleInterface {
     pub functions: HashMap<String, FnInfo>,
     pub values: Vec<String>,
     pub types: HashMap<String, TypeInfo>,
+    /// See [`Checked::operators`].
+    pub operators: bool,
 }
 
 /// The libraries a file can use, by name.
@@ -304,7 +324,7 @@ pub fn interface(
     module: &str,
 ) -> ModuleInterface {
     use rove_reader::ast::StmtKind;
-    let mut out = ModuleInterface { unit, ..ModuleInterface::default() };
+    let mut out = ModuleInterface { unit, operators: checked.operators, ..ModuleInterface::default() };
     for stmt in &program.statements {
         match &stmt.kind {
             // Not the checks Rove adds, like "mean's promises".

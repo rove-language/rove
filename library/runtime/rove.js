@@ -81,6 +81,7 @@ class RvType {
         this.described = described;
         this.fields = fields;
         this.kinds = kinds;
+        this.operators = null; // what +, -, *, / and % call: see rv_by_type
         rv_known_type(this);
     }
 }
@@ -1201,6 +1202,13 @@ function rv_check_whole(r, w) {
     return rv_whole(r, w);
 }
 
+// `a + b` where a or b is made from a type that says what + does to it,
+// with a line like `+ = plus`: the function to call, or nothing.
+function rv_by_type(op, a, b) {
+    for (const v of [a, b]) if (v instanceof RvRecord && v.type.operators && v.type.operators[op]) return v.type.operators[op];
+    return null;
+}
+
 function rv_cant_do(op, a, b, w) {
     const words = op === "-" ? "subtract" : op === "*" ? "multiply" : op === "/" ? "divide" : "find the remainder of";
     rv_stop(w, null, `I can only ${words} numbers, but got ${rv_type_name(a)} and ${rv_type_name(b)}.`);
@@ -1221,6 +1229,8 @@ function rv_add(a, b, w) {
         tb = typeof b;
     if (ta === "string" && tb === "string") return a + b;
     if (a instanceof RvList && b instanceof RvList) return new RvList(a.items.concat(b.items));
+    const own = rv_by_type("+", a, b);
+    if (own) return rv_in_library(w, own, [a, b], null);
     if (ta === "string" || tb === "string")
         rv_stop(
             w,
@@ -1236,7 +1246,11 @@ function rv_sub(a, b, w) {
         if (Number.isInteger(a) && Number.isInteger(b)) return Number.isSafeInteger(r) ? r + 0 : rv_whole(BigInt(a) - BigInt(b), w);
         return rv_dec(r);
     }
-    if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("-", a, b, w);
+    if (!rv_is_number(a) || !rv_is_number(b)) {
+        const own = rv_by_type("-", a, b);
+        if (own) return rv_in_library(w, own, [a, b], null);
+        rv_cant_do("-", a, b, w);
+    }
     if (rv_is_whole(a) && rv_is_whole(b)) return rv_whole(rv_big(a) - rv_big(b), w);
     return rv_dec(rv_as_double(a) - rv_as_double(b));
 }
@@ -1247,14 +1261,22 @@ function rv_mul(a, b, w) {
         if (Number.isInteger(a) && Number.isInteger(b)) return Number.isSafeInteger(r) ? r + 0 : rv_whole(BigInt(a) * BigInt(b), w);
         return rv_dec(r);
     }
-    if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("*", a, b, w);
+    if (!rv_is_number(a) || !rv_is_number(b)) {
+        const own = rv_by_type("*", a, b);
+        if (own) return rv_in_library(w, own, [a, b], null);
+        rv_cant_do("*", a, b, w);
+    }
     if (rv_is_whole(a) && rv_is_whole(b)) return rv_whole(rv_big(a) * rv_big(b), w);
     return rv_dec(rv_as_double(a) * rv_as_double(b));
 }
 
 // 7 / 2 is 3.5, and 6 / 2 is the whole number 3.
 function rv_div(a, b, w) {
-    if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("/", a, b, w);
+    if (!rv_is_number(a) || !rv_is_number(b)) {
+        const own = rv_by_type("/", a, b);
+        if (own) return rv_in_library(w, own, [a, b], null);
+        rv_cant_do("/", a, b, w);
+    }
     if (rv_as_double(b) === 0) rv_stop(w, null, "I can't divide by zero.");
     if (typeof a === "number" && typeof b === "number" && Number.isInteger(a) && Number.isInteger(b)) {
         if (a % b === 0) return a / b + 0;
@@ -1277,7 +1299,11 @@ function rv_rem(a, b, w) {
         if (r !== 0 && r < 0 !== b < 0) r += b;
         return r + 0;
     }
-    if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("%", a, b, w);
+    if (!rv_is_number(a) || !rv_is_number(b)) {
+        const own = rv_by_type("%", a, b);
+        if (own) return rv_in_library(w, own, [a, b], null);
+        rv_cant_do("%", a, b, w);
+    }
     if (rv_as_double(b) === 0) rv_stop(w, null, "I can't divide by zero.");
     if (rv_is_whole(a) && rv_is_whole(b)) {
         const x = rv_big(a),
@@ -1298,6 +1324,8 @@ function rv_neg(a, w) {
     if (typeof a === "number") return Number.isInteger(a) ? 0 - a : -a;
     if (typeof a === "bigint") return rv_whole(-a, w);
     if (a instanceof RvDec) return new RvDec(-a.v);
+    const own = rv_by_type("-", a, null);
+    if (own) return rv_in_library(w, own, [0, a], null);
     rv_stop(w, null, `I can't make ${rv_type_name(a)} negative.`);
 }
 

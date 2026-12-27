@@ -141,6 +141,7 @@ const PACKAGES: &[(&str, &str)] = &[
     ("grade", "score an AI's work, with graders that prove themselves first"),
     ("harbor", "web apps and sites: routes, pages, forms, sessions and live pages"),
     ("kit", "tabs, dialogs, toasts and more, for page apps"),
+    ("llm", "small language models: train one on your own text, and let it write"),
     ("login", "accounts for harbor apps: sign up, sign in, roles and members-only pages"),
     ("mail", "send email: plain or styled, with files, and a practice box for tests"),
     ("markdown", "turn Markdown into HTML, safely"),
@@ -152,6 +153,7 @@ const PACKAGES: &[(&str, &str)] = &[
     ("robot_sim", "a simulated 2D robot to try robot programs on"),
     ("secrets", "keep passwords safely, and sign messages"),
     ("shape", "check that data has the shape you expect, with clear messages"),
+    ("tensor", "fast number arrays that can learn: what neural networks are made of"),
     ("web", "websites from folders of Markdown, with a sidebar and search (more of the web joins it next)"),
     ("wire", "ask servers for data from the browser, and WebSockets"),
 ];

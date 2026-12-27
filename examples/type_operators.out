@@ -1,0 +1,5 @@
+£6.25 £1.25 £7.50 £7.50 £-2.50
+£9.00 £2.50
+£10.00 £12.50
+err("I can only divide numbers, but got a Money and a number.") 5
+err("money can only be multiplied by a number.")

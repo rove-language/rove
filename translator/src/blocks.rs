@@ -72,9 +72,28 @@ impl<'a> Gen<'a> {
             })
             .collect();
         let described = rove_checker::described(&decl.name.text);
+        // What its operators call, in the order the runtime counts them.
+        let mut operators = String::new();
+        if !decl.operators.is_empty() {
+            let codes: Vec<String> = TYPE_OPERATORS
+                .iter()
+                .map(|op| match decl.operators.iter().find(|o| o.op == *op) {
+                    Some(o) => format!("fn_{}{}", self.tag, c::ident(&o.function.text)),
+                    None => "NULL".to_string(),
+                })
+                .collect();
+            for code in codes.iter().filter(|code| *code != "NULL") {
+                self.type_defs.push(format!(
+                    "static RV {code}(RvFunc *self, int argc, RV *argv, const RV *settings);"
+                ));
+            }
+            self.type_defs
+                .push(format!("static const RvCode TO_{id}[] = {{{}}};", codes.join(", ")));
+            operators = format!(", TO_{id}");
+        }
         self.type_defs.push(format!(
             "static const char *const TF_{id}[] = {{{}}};\nstatic const RvFieldKind TK_{id}[] = {{{}}};\n\
-             static RvType T_{id} = {{{}, {}, {n}, TF_{id}, TK_{id}}};",
+             static RvType T_{id} = {{{}, {}, {n}, TF_{id}, TK_{id}{operators}}};",
             if n == 0 { "NULL".into() } else { names.join(", ") },
             if n == 0 { "{RVK_ANY, NULL}".into() } else { kinds.join(", ") },
             c::string(&decl.name.text),

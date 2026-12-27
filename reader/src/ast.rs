@@ -205,6 +205,9 @@ pub struct CFunction {
     pub returns: Option<Name>,
     /// A `cpp fn` line, for a C++ function.
     pub cpp: bool,
+    /// `-> pointer <free: tally_free>`: the `c fn` that takes the pointer
+    /// back. Rove calls it once nothing in the program uses the pointer.
+    pub free: Option<Name>,
 }
 
 impl CFunction {
@@ -246,6 +249,15 @@ pub const C_TYPES: [&str; 11] =
 pub struct TypeDecl {
     pub name: Name,
     pub fields: Vec<FieldDecl>,
+    pub operators: Vec<OperatorDecl>,
+}
+
+/// `+ = plus` in a type: `a + b` calls `plus(a, b)` when a or b is one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OperatorDecl {
+    pub op: BinaryOp,
+    pub span: Span,
+    pub function: Name,
 }
 
 /// `score: number = 0`. Both the kind and the default are optional.

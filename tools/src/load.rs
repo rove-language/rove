@@ -102,7 +102,8 @@ impl Loader {
                 }),
             }?;
             let lib = &self.done[unit];
-            imports.insert(name.text.clone(), Import::Rove(interface(&lib.program, &lib.checked, unit, &name.text)));
+            let offers = interface(&lib.program, &lib.checked, unit, &name.text);
+            imports.insert(name.text.clone(), Import::Rove(offers));
             uses.insert(name.text.clone(), unit);
         }
 

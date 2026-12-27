@@ -278,7 +278,9 @@ impl Walker {
                     self.define(&f.name, kind, end);
                 }
                 StmtKind::Type(decl) => {
-                    let end = decl.fields.iter().map(|f| f.name.span.line).max().unwrap_or(stmt.span.line);
+                    let lines = decl.fields.iter().map(|f| f.name.span.line);
+                    let lines = lines.chain(decl.operators.iter().map(|o| o.span.line));
+                    let end = lines.max().unwrap_or(stmt.span.line);
                     self.define(&decl.name, DefKind::Type { fields: decl.fields.clone() }, end);
                 }
                 StmtKind::CFunction(c) => {
@@ -411,6 +413,11 @@ impl Walker {
                     }
                     if let Some(default) = &field.default {
                         self.expr(default);
+                    }
+                }
+                for name in decl.operators.iter().map(|o| &o.function) {
+                    if let Some(at) = self.find(&name.text) {
+                        self.mention(name_span(name), Target::Def(at));
                     }
                 }
             }

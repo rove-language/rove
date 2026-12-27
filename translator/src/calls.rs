@@ -68,6 +68,13 @@ impl<'a> Gen<'a> {
                 let wheres: Vec<String> = args.iter().map(|a| self.rw(a.span)).collect();
                 let c_name = self.c_function_name(&info);
                 let call_w = w.clone();
+                // Freeing a pointer by hand: Rove then won't do it again.
+                let gives_up = self
+                    .checked
+                    .c_functions
+                    .values()
+                    .any(|f| f.free.as_deref() == Some(info.rove_name.as_str()));
+                let owned = info.free.as_ref().map(|free| format!("CF_{}{free}", self.tag));
                 self.in_order(parts, |c| {
                     let converted: Vec<String> = c
                         .iter()
@@ -75,6 +82,9 @@ impl<'a> Gen<'a> {
                         .zip(&wheres)
                         .map(|((value, (param, c_type)), w)| {
                             let what = c::string(&format!("{param} in {}", info.rove_name));
+                            if gives_up {
+                                return format!("rv_c_give_up({value}, {what}, {w})");
+                            }
                             format!("rv_c_{c_type}({value}, {what}, {w})")
                         })
                         .collect();
@@ -86,7 +96,10 @@ impl<'a> Gen<'a> {
                         Some("double" | "float") => format!("rv_from_c_double({call})"),
                         Some("bool") => format!("rv_from_c_bool({call})"),
                         Some("text") => format!("rv_from_c_text({call})"),
-                        Some("pointer") => format!("rv_from_c_pointer({call})"),
+                        Some("pointer") => match &owned {
+                            Some(free) => format!("rv_from_c_owned({call}, {free})"),
+                            None => format!("rv_from_c_pointer({call})"),
+                        },
                         Some(_) => format!("rv_from_c_whole((int64_t){call})"),
                     };
                     // C++ may have thrown, which the bridge noted.

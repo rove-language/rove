@@ -105,6 +105,20 @@ fn grade(score):
 print(grade(95))
 ```
 
+A type can say what `+ - * / %` do, with lines naming functions in the same
+file that take the two sides:
+
+```rove
+type Vector:
+    x: number
+    y: number
+    + = plus
+
+fn plus(a, b) = Vector(a.x + b.x, a.y + b.y)
+
+print(Vector(1, 2) + Vector(3, 4))
+```
+
 A function that can fail gives back `ok(value)` or `err(why)`. `?` takes
 the value out of an `ok`, or hands the `err` back to the caller.
 `attempt(fn() = ...)` turns a stop into `err(why)`.
@@ -328,6 +342,31 @@ default)`. Put what must not happen twice when a job is tried again in
 `discord`, `telegram`, `email(to, subject, words)`; their addresses are
 secrets in a `.env` file. Try a job now: `rove run jobs.rv run backup`.
 
+## AI and number grids: the `tensor` and `llm` packages
+
+`tensor` is what PyTorch or NumPy is in Python: grids of numbers on every
+processor core, with automatic gradients. `llm` trains a small GPT-2-style
+model and writes with it. Both have an AI guide to read first: `AI-GUIDE.md`
+in the llm package has a PyTorch-to-Rove table.
+
+```
+use tensor
+let w = tensor.weights([2, 1])
+for step in 1...200:
+    let miss = tensor.multiply(questions, w) - answers
+    tensor.backward(tensor.mean(miss * miss))
+    tensor.improve([w]) <rate: 0.05>
+```
+
+There are no methods (`tensor.mean(x)`, not `x.mean()`), `*` is number by
+number, and memory frees itself.
+
+## Calling C
+
+`use c "lib.h" <link: lib>`, then a line for each function:
+`c fn open_it(path: text) -> pointer <free: close_it>`. With `<free: ...>`
+Rove calls `close_it` once nothing holds the pointer.
+
 ## Commands
 
 - `rove run app.rv` (or `rove app.rv`): run it
@@ -339,7 +378,7 @@ secrets in a `.env` file. Try a job now: `rove run jobs.rv run backup`.
 - `rove build app.rv --web`: a folder for any web host
 - `rove add NAME`: add a package. Web: page, wire, kit, motion, harbor. Data:
   cellar, data, shape, markdown, chart. Business: login (accounts), pay
-  (Stripe, Razorpay), mail, money, calendar, secrets. AI: grade.
+  (Stripe, Razorpay), mail, money, calendar, secrets. AI: tensor, llm, grade.
   Jobs that run by themselves: clockwork. `rove add` lists all
 - `rove settings [NAME]`: the built-ins and their settings
 - `rove lsp`: editor help (mistakes as you type, hover, completion)

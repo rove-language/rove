@@ -1,0 +1,46 @@
+# A type can say what + - * / and % do to it: each line names a function
+# in this file, which gets the two sides.
+
+type Money:
+    pence: number
+    + = add_money
+    - = take_away
+    * = many
+
+fn add_money(a, b) = Money(a.pence + b.pence)
+fn take_away(a, b):
+    if a == 0:
+        return Money(-b.pence)    # -price is 0 - price
+    return Money(a.pence - b.pence)
+
+# Either side can be the Money: price * 3 and 3 * price.
+fn many(a, b):
+    if kind(a) == "number":
+        return Money(a * b.pence)
+    if kind(b) != "number":
+        stop("money can only be multiplied by a number.")
+    return Money(a.pence * b)
+
+fn shown(m) = "£{m.pence / 100 <digits: 2>}"
+
+let tea = Money(250)
+let cake = Money(375)
+print(shown(tea + cake), shown(cake - tea), shown(tea * 3), shown(3 * tea), shown(-tea))
+
+var bill = tea
+bill += cake * 2
+bill -= Money(100)
+print(shown(bill), shown(tea))
+
+# Order of operations is the usual one.
+print(shown(tea + cake * 2), shown((tea + cake) * 2))
+
+# What it doesn't say still stops, and so does a stop inside.
+fn half(x) = x / 2
+let things = [tea, 10]
+print(attempt(fn() = half(things[0])), half(things[1]))
+print(attempt(fn() = tea * cake))
+
+test "operators on a type":
+    expect tea + cake == Money(625)
+    expect -tea == Money(-250)

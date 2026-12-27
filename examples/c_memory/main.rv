@@ -1,0 +1,30 @@
+# C memory that Rove looks after: <free: ...> on a c fn line names the C
+# function that gives the memory back. Rove calls it when nothing in the
+# program holds the pointer any more.
+
+use c "tally.h"
+
+c fn tally_new() -> pointer <free: tally_free>
+c fn tally_add(tally: pointer, number: double)
+c fn tally_total(tally: pointer) -> double
+c fn tally_free(tally: pointer)
+c fn tally_count() -> long
+
+# 2,000 tallies of 8 MB each. Together they'd be 16 GB, but only the ones
+# still in use take memory.
+var kept = []
+var most = 0
+for i in 1...2000:
+    let tally = tally_new()
+    tally_add(tally, i)
+    if i % 500 == 0:
+        kept.add(tally)
+    most = max([most, tally_count()])
+print("Kept:", map(kept, fn(t) = tally_total(t)))
+
+print("Never more than 100 at once:", most <= 100)
+
+# Freeing one early is fine too: Rove won't free it again, and won't let
+# it be used by accident.
+tally_free(kept[0])
+print(attempt(fn() = tally_total(kept[0])))

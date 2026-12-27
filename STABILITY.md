@@ -71,6 +71,9 @@ want them different. Use them, but expect to update code that uses them.
 | Part | Why it may change |
 | --- | --- |
 | Calling C and C++ (`use c`, `c fn`, `use cpp`, `cpp fn`) | `import c`, reading C headers directly, is planned and may replace some of this |
+| Operators on types (`+ = plus` in a `type`) | new; comparing (`<`) and reading with `[ ]` may get lines like these too |
+| C pointers that Rove frees (`-> pointer <free: ...>`, `rove_memory`) | new; the moment Rove frees one may change |
+| The `tensor` and `llm` packages | new; their names may still be adjusted, and graphics card (GPU) support is still to come |
 | The `clockwork` package (jobs that run by themselves) | new; its names, and the words `every` and `at` take, may still be adjusted. Not yet tried on a Mac |
 | `net`, `http`, `process`, `cli`, `compare`, `js`, `board` | the newest libraries; their names and results may still be adjusted |
 | Browser builds (`--web`, `--wasm`, `rove web`) and boards (`--board`) | new, and used far less than native programs |

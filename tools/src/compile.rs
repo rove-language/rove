@@ -476,6 +476,9 @@ pub fn cached_program(source: &Source) -> Result<Built, Failure> {
     c_code.hash(&mut hasher);
     env!("CARGO_PKG_VERSION").hash(&mut hasher);
     c_compiler()?.hash(&mut hasher);
+    for header in own_headers(&c_code) {
+        fs::read(header).ok().hash(&mut hasher);
+    }
     let dir = cache_dir();
     fs::create_dir_all(&dir)
         .map_err(|e| Failure::Other(format!("Error: couldn't make {}: {e}", dir.display())))?;
@@ -507,6 +510,42 @@ pub fn cached_program(source: &Source) -> Result<Built, Failure> {
         let _ = fs::remove_file(partial.with_extension("c"));
     }
     Ok(Built { path: program, calls_c: calls_c(&c_code) })
+}
+
+/// The program's own C and C++ headers: the ones its `use c` lines name, and
+/// the ones those include in turn. The C code Rove makes has only their
+/// names, so a build also depends on what's in these files.
+fn own_headers(c_code: &str) -> Vec<PathBuf> {
+    let folders: Vec<PathBuf> = c_code
+        .lines()
+        .filter_map(|l| l.strip_prefix("/* rove-include: ")?.strip_suffix(" */"))
+        .map(PathBuf::from)
+        .collect();
+    let wanted = |text: &str, beside: Option<&Path>| -> Vec<PathBuf> {
+        text.lines()
+            .filter_map(|l| l.trim_start().strip_prefix('#')?.trim_start().strip_prefix("include"))
+            .filter_map(|l| l.trim_start().strip_prefix('"')?.split('"').next())
+            .filter_map(|name| {
+                let mut places = beside.into_iter().chain(folders.iter().map(PathBuf::as_path));
+                places.find_map(|folder| folder.join(name).canonicalize().ok().filter(|p| p.is_file()))
+            })
+            .collect()
+    };
+    if folders.is_empty() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut to_read = wanted(c_code, None);
+    while let Some(header) = to_read.pop() {
+        if found.contains(&header) {
+            continue;
+        }
+        if let Ok(text) = fs::read(&header) {
+            to_read.extend(wanted(&String::from_utf8_lossy(&text), header.parent()));
+        }
+        found.push(header);
+    }
+    found
 }
 
 /// Where `rove run` keeps built programs: one folder per person, so people
@@ -551,8 +590,21 @@ pub fn stem(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::split_cpp;
+    use super::{own_headers, split_cpp};
     use rove_translator::cpp::MARK;
+
+    #[test]
+    fn a_build_depends_on_headers_and_the_headers_they_include() {
+        let dir = std::env::temp_dir().join(format!("rove-headers-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("more")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        std::fs::write(dir.join("a.h"), "#include <stdio.h>\n#  include \"more/b.h\"\n").unwrap();
+        std::fs::write(dir.join("more/b.h"), "#include \"../a.h\"\n#include \"gone.h\"\n").unwrap();
+        let code = format!("/* rove-include: {} */\n#include \"a.h\"\n#include <math.h>\n", dir.display());
+        assert_eq!(own_headers(&code), [dir.join("a.h"), dir.join("more/b.h")]);
+        assert!(own_headers("#include \"a.h\"\n").is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_cpp_mark_counts_only_on_its_own_line() {

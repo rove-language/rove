@@ -367,6 +367,11 @@ fn types_and_named_values() {
     );
     assert!(error("type player:\n    name\n").message.contains("capital letter, like Player"));
     assert!(error("type P:\n    a\n    a\n").message.contains("listed twice"));
+    let vec = "type Vec:\n    x: number\n    + = plus\n    - = minus\n";
+    assert_eq!(shown(vec), vec);
+    assert!(error("type V:\n    x\n    += plus\n").message.contains("a space before the ="));
+    assert!(error("type V:\n    x\n    + = plus\n    + = more\n").message.contains("listed twice"));
+    assert!(error("type V:\n    x\n    + plus\n").message.contains("after +"));
     assert!(error("f(a: 1, 2)").message.contains("without a name can't come after"));
     assert!(error("f(a: 1, a: 2)").message.contains("given twice"));
 }
@@ -438,4 +443,12 @@ fn habits_from_other_languages() {
     assert_eq!(error("i--").message, "Rove doesn't have --. To take 1 from a variable, use -= 1.");
     // A minus sign in front of a number still works.
     shown("print(3 - -2)\nprint(3 --2)");
+}
+
+#[test]
+fn c_memory_that_rove_frees() {
+    let line = "c fn tally_new() -> pointer <free: tally_free> as new_tally\n";
+    assert_eq!(shown(line), line);
+    assert!(error("c fn f() -> pointer <fre: g>\n").message.contains("doesn't have a setting called \"fre\""));
+    assert!(error("c fn f() -> pointer <free: 5>\n").message.contains("needs the name of the c fn"));
 }

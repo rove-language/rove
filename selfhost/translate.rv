@@ -359,6 +359,20 @@ fn finish(chunks):
                 let returns = c_type(returns_of(f))
                 c_lines += "extern {returns} {c_function_name(f)}({params}) RV_C_SYMBOL({f.name});\n"
 
+    # Pointers that Rove frees by itself (`<free: ...>`): one small
+    # function for each `c fn` that does it.
+    var frees = []
+    for k in order:
+        let free = checked.c_functions[k].free
+        if free != nothing and not frees.contains(free):
+            frees.add(free)
+    sort(frees)
+    for free in frees:
+        for k in order:
+            let f = checked.c_functions[k]
+            if f.rove_name == free:
+                c_lines += "static void CF_{tag}{free}(void *p) \{ {c_function_name(f)}(p); \}\n"
+
     var start = ""
     # The garbage collector looks through these for values in use.
     start += "    rv_add_root(L{tag}, sizeof L{tag});\n"
@@ -548,7 +562,20 @@ fn type_decl(decl):
         names = join(map(decl.fields, fn(f) = ccode.string(f.name.text))) <with: ", ">
         kinds = join(map(decl.fields, fn(f) = field_kind_c(f.kind))) <with: ", ">
     let described = checker.described(decl.name.text)
-    type_defs.add("static const char *const TF_{id}[] = \{{names}\};\nstatic const RvFieldKind TK_{id}[] = \{{kinds}\};\nstatic RvType T_{id} = \{{ccode.string(decl.name.text)}, {ccode.string(described)}, {n}, TF_{id}, TK_{id}\};")
+    # What its operators call, in the order the runtime counts them.
+    var operators = ""
+    if decl.operators.length > 0:
+        var codes = []
+        for op in ["+", "-", "*", "/", "%"]:
+            var code = "NULL"
+            for o in decl.operators:
+                if o.op == op:
+                    code = "fn_{tag}{ccode.ident(o.function.text)}"
+                    type_defs.add("static RV {code}(RvFunc *self, int argc, RV *argv, const RV *settings);")
+            codes.add(code)
+        type_defs.add("static const RvCode TO_{id}[] = \{{joined(codes)}\};")
+        operators = ", TO_{id}"
+    type_defs.add("static const char *const TF_{id}[] = \{{names}\};\nstatic const RvFieldKind TK_{id}[] = \{{kinds}\};\nstatic RvType T_{id} = \{{ccode.string(decl.name.text)}, {ccode.string(described)}, {n}, TF_{id}, TK_{id}{operators}\};")
     var body = ccode.code(1)
     ccode.line(body, "RV f[{max([n, 1])}];")
     # A default can use the fields above it.
@@ -1495,13 +1522,21 @@ fn c_call(callee, args, w):
         parts.add(expr(a))
     let wheres = map(args, fn(a) = rw(a.span))
     let c_name = c_function_name(info)
+    # Freeing a pointer by hand: Rove then won't do it again.
+    var gives_up = false
+    for k in checked.c_functions:
+        if checked.c_functions[k].free == info.rove_name:
+            gives_up = true
     let o = in_order(parts)
     var converted = []
     var i = 0
     while i < o[0].length and i < info.params.length:
         let param = info.params[i]
         let what = ccode.string("{param[0]} in {info.rove_name}")
-        converted.add("rv_c_{param[1]}({o[0][i]}, {what}, {wheres[i]})")
+        var into = "rv_c_{param[1]}"
+        if gives_up:
+            into = "rv_c_give_up"
+        converted.add("{into}({o[0][i]}, {what}, {wheres[i]})")
         i += 1
     # What was printed so far is sent out before C runs, so it isn't lost
     # if the C code crashes.
@@ -1512,7 +1547,10 @@ fn c_call(callee, args, w):
         "double" | "float" => value = "rv_from_c_double({the_call})"
         "bool" => value = "rv_from_c_bool({the_call})"
         "text" => value = "rv_from_c_text({the_call})"
-        "pointer" => value = "rv_from_c_pointer({the_call})"
+        "pointer" =>
+            value = "rv_from_c_pointer({the_call})"
+            if info.free != nothing:
+                value = "rv_from_c_owned({the_call}, CF_{tag}{info.free})"
         _ => nothing
     # C++ may have thrown, which the bridge noted.
     if info.cpp:

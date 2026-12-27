@@ -78,7 +78,8 @@ impl Checker {
         self.scopes.push();
         let result = self.type_fields(decl);
         self.scopes.pop();
-        result
+        result?;
+        self.type_operators(decl)
     }
 
     pub(super) fn type_fields(&mut self, decl: &TypeDecl) -> CheckResult<()> {
@@ -110,6 +111,33 @@ impl Checker {
             }
             let ty = self.kind_ty(field.kind.as_ref().map(|k| k.text.as_str()));
             self.define(&field.name, Entry::value(MadeWith::Var, ty))?;
+        }
+        Ok(())
+    }
+
+    /// `+ = plus` in a type: plus must be a function at the top of this
+    /// file that can be called with two values.
+    pub(super) fn type_operators(&mut self, decl: &TypeDecl) -> CheckResult<()> {
+        for operator in &decl.operators {
+            let name = &operator.function;
+            let symbol = operator.op.symbol();
+            let found = match self.scopes.find(&name.text) {
+                Some(Entry { function: Some(k), made_with: MadeWith::Fn, .. }) => self.info.functions.get(&k),
+                _ => None,
+            };
+            let Some(function) = found else {
+                return Err(error(
+                    format!("{symbol} needs a function from this file, but there's none called \"{}\".", name.text),
+                    name.span,
+                )
+                .with_fix(format!("make it, like this:\n    fn {}(a, b):\n        ...", name.text)));
+            };
+            if function.params.len() < 2 || function.required > 2 {
+                return Err(error(
+                    format!("{symbol} calls {} with 2 values, but it takes {}.", name.text, function.params.len()),
+                    name.span,
+                ));
+            }
         }
         Ok(())
     }

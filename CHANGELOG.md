@@ -42,6 +42,13 @@ change the language.
   is the whole test, end it with `expect true`.
 
 ### Added
+- A type can say what `+`, `-`, `*`, `/` and `%` do to its records, with
+  lines like `+ = plus` that name a function in the same file.
+- `c fn new() -> pointer <free: done>`: Rove calls `done` once nothing in
+  the program holds the pointer. C code can report big blocks of memory with
+  `rove_memory(bytes)`.
+- `rove add tensor` and `rove add llm`: number arrays that can learn, and
+  small language models built from them.
 - `rove check` shows every mistake in the file at once, instead of the
   first. So do the editor help and the playground.
 - `rove check --json`: the mistakes as JSON (line, column, message, fix),
@@ -117,6 +124,10 @@ change the language.
   program ran: `"IST"` natively but `"GMT+5:30"` in a browser.
 
 ### Fixed
+- `rove run` and `rove test` build again when a C or C++ header next to the
+  program changes. They used to run the old program.
+- Collecting unused values skips memory that has nothing in it, so a
+  program that once used a lot and then little no longer pays for it.
 - `rove add clockwork` knows the new `clockwork` package: jobs that run
   by themselves.
 - `rove add motion` knows the `motion` package (animation for `page`

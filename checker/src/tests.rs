@@ -303,6 +303,31 @@ fn calling_c() {
 }
 
 #[test]
+fn c_memory_rove_frees() {
+    let lines = "c fn make() -> pointer <free: give_back>\nc fn give_back(p: pointer)\n";
+    ok(&format!("{lines}let p = make()\ngive_back(p)"));
+    ok("c fn give_back(p: pointer)\nc fn make() -> pointer <free: give_back> as made\nlet p = made()");
+    assert!(report("c fn make() -> int <free: make>").contains("gives back a pointer"));
+    assert!(report("c fn make() -> pointer <free: nope>").contains("none called \"nope\""));
+    assert!(!report("c fn two(a: pointer, b: int)\nc fn make() -> pointer <free: two>").is_empty());
+    assert!(!report("c fn text_in(a: text)\nc fn make() -> pointer <free: text_in>").is_empty());
+}
+
+#[test]
+fn operators_on_types() {
+    let vec = "type Vec:\n    x\n    + = plus\n    * = times\nfn plus(a, b) = Vec(a.x + b.x)\nfn times(a, b) = a\n";
+    ok(&format!("{vec}let v = Vec(1)\nprint((v + v).x, (v * 2).x, (2 * v).x)"));
+    // A value that could be a Vec makes one, not a number.
+    ok(&format!("{vec}fn f(a) = (a * 2).x\nfn g(a):\n    var total = 0\n    total += a\n    return total.x"));
+    assert!(report("fn f(a) = (a * 2).x").contains("a number doesn't have anything"));
+    // What a type doesn't say is still a mistake.
+    assert!(report(&format!("{vec}print(Vec(1) / 2)")).contains("divide"));
+    assert!(report(&format!("{vec}print(-Vec(1))")).contains("Vec"));
+    assert!(report("type A:\n    x\n    + = nope").contains("none called \"nope\""));
+    assert!(report("type A:\n    x\n    + = f\nfn f(a) = a").contains("it takes 1"));
+}
+
+#[test]
 fn standard_library() {
     ok("use files\nprint(files.read(\"a.txt\").split(\",\"))");
     ok("var xs = [1]\nprint(xs.pop())\nprint(\" a \".trim().slice(0, 1))");

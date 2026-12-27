@@ -196,6 +196,7 @@ typedef enum {
     RV_FUNC,
     RV_RECORD,
     RV_POINTER, /* something a C function gave back, kept for passing to C again */
+    RV_OWNED,   /* the same, and Rove frees it: see rv_from_c_owned */
 } RvKind;
 
 typedef struct RvText RvText;
@@ -205,6 +206,7 @@ typedef struct RvResult RvResult;
 typedef struct RvFunc RvFunc;
 typedef struct RvRecord RvRecord;
 typedef struct RvType RvType;
+typedef struct RvOwned RvOwned;
 
 typedef struct {
     RvKind kind;
@@ -219,6 +221,7 @@ typedef struct {
         RvFunc *f;
         RvRecord *r;
         void *p;
+        RvOwned *own;
     } as;
 } RV;
 
@@ -260,6 +263,11 @@ typedef struct {
     const RvType *type; /* for RVK_TYPE */
 } RvFieldKind;
 
+/* Every function, written in Rove or built in, is called the same way.
+ * `settings` is NULL when the caller didn't pass any (the function then
+ * uses its defaults). */
+typedef RV (*RvCode)(RvFunc *self, int argc, RV *argv, const RV *settings);
+
 /* A `type` written in Rove. */
 struct RvType {
     const char *name;
@@ -267,6 +275,7 @@ struct RvType {
     int nfields;
     const char *const *fields;
     const RvFieldKind *kinds;
+    const RvCode *operators; /* what + - * / % call, or NULL: see rv_by_type */
 };
 
 /* A value made from a type, like Player(name: "Zed"). */
@@ -275,11 +284,6 @@ struct RvRecord {
     bool locked; /* made with let: its fields can't change */
     RV fields[];
 };
-
-/* Every function, written in Rove or built in, is called the same way.
- * `settings` is NULL when the caller didn't pass any (the function then
- * uses its defaults). */
-typedef RV (*RvCode)(RvFunc *self, int argc, RV *argv, const RV *settings);
 
 struct RvFunc {
     RvCode code;
@@ -350,6 +354,7 @@ static void *rv_malloc_realloc(void *old, size_t size) {
 #define RV_PAGE ((size_t)1 << 12)
 static const size_t rv_size_classes[] = {16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 1024, 2048};
 #define RV_FIRST_TRIGGER ((size_t)24 << 10)
+#define RV_MOST_OUTSIDE ((size_t)24 << 10)
 #define RV_FIRST_MAP 64
 #define RV_FIRST_MARKS 256
 #else
@@ -357,6 +362,7 @@ static const size_t rv_size_classes[] = {16, 32, 48, 64, 96, 128, 192, 256, 384,
 static const size_t rv_size_classes[] = {16,  32,   48,   64,   96,   128,  192,   256,   384,  512,
                                          768, 1024, 1536, 2048, 3072, 4096, 8192, 16384, 32768};
 #define RV_FIRST_TRIGGER ((size_t)8 << 20)
+#define RV_MOST_OUTSIDE ((size_t)256 << 20) /* of garbage outside the heap, before collecting */
 #define RV_FIRST_MAP 1024
 #define RV_FIRST_MARKS 4096
 #endif
@@ -377,6 +383,9 @@ typedef struct RvFree {
 } RvFree;
 
 static RvPage *rv_pages = NULL;
+/* Pages with nothing in them. They wait here for whichever size needs one
+ * next, and a collection doesn't have to go through them. */
+static RvPage *rv_empty_pages = NULL;
 static RvFree *rv_free_lists[RV_CLASSES];
 
 /* page address -> page, open addressing */
@@ -524,18 +533,28 @@ static void rv_big_memory_done(char *start, size_t bytes) {
 }
 
 static RvPage *rv_new_page(int cls) {
-    RvPage *page = rv_malloc(sizeof(RvPage));
-    page->start = rv_page_memory(RV_PAGE);
-    page->obj_size = rv_size_classes[cls];
-    page->nobj = (int)(RV_PAGE / page->obj_size);
-    page->cls = cls;
-    page->used = calloc((size_t)page->nobj * 3, 1);
-    if (!page->used) rv_out_of_memory();
-    page->mark = page->used + page->nobj;
-    page->atomic = page->mark + page->nobj;
+    RvPage *page = rv_empty_pages;
+    if (page) {
+        rv_empty_pages = page->next;
+    } else {
+        page = rv_malloc(sizeof(RvPage));
+        page->start = rv_page_memory(RV_PAGE);
+        page->cls = -1;
+        page->used = NULL;
+        rv_map_put((uintptr_t)page->start, page);
+    }
+    if (page->cls != cls) {
+        free(page->used);
+        page->obj_size = rv_size_classes[cls];
+        page->nobj = (int)(RV_PAGE / page->obj_size);
+        page->cls = cls;
+        page->used = calloc((size_t)page->nobj * 3, 1);
+        if (!page->used) rv_out_of_memory();
+        page->mark = page->used + page->nobj;
+        page->atomic = page->mark + page->nobj;
+    }
     page->next = rv_pages;
     rv_pages = page;
-    rv_map_put((uintptr_t)page->start, page);
     /* Thread the new objects onto the free list, lowest address first. */
     for (int i = page->nobj - 1; i >= 0; i--) {
         RvFree *f = (RvFree *)(page->start + (size_t)i * page->obj_size);
@@ -692,6 +711,60 @@ static void rv_mark_everything(void) {
     }
 }
 
+/* Memory outside the heap that values keep in use: a C library's arrays
+ * or pictures, held by a pointer that Rove frees. The collector can't see
+ * how big those are, so C code that Rove calls can say so with
+ * rove_memory(bytes) when it takes some, and rove_memory(-bytes) when it
+ * gives it back. Garbage is then collected in time. */
+static int64_t rv_outside = 0;
+static size_t rv_outside_since = 0; /* taken since the last collection */
+static size_t rv_outside_trigger = RV_FIRST_TRIGGER;
+static inline void rove_memory(int64_t bytes) {
+    rv_outside += bytes;
+    if (bytes <= 0) return;
+    rv_outside_since += (size_t)bytes;
+    /* C code may be in the middle of something, so the next time Rove makes
+     * a value is when it collects. */
+    if (rv_outside_since > rv_outside_trigger) rv_heap_since = rv_heap_trigger + 1;
+}
+
+/* A pointer that C code made and Rove frees, once nothing holds it. */
+struct RvOwned {
+    void *p; /* NULL once it's freed */
+    void (*free_it)(void *);
+};
+/* Every one there is. This isn't looked through, so being listed here
+ * doesn't keep a pointer in use. */
+static RvOwned **rv_owned_all = NULL;
+static size_t rv_owned_count = 0, rv_owned_cap = 0;
+
+static RvOwned *rv_own(void *p, void (*free_it)(void *)) {
+    RvOwned *own = rv_alloc_atomic(sizeof(RvOwned));
+    own->p = p;
+    own->free_it = free_it;
+    if (rv_owned_count == rv_owned_cap) {
+        rv_owned_cap = rv_owned_cap ? rv_owned_cap * 2 : 64;
+        rv_owned_all = rv_malloc_realloc(rv_owned_all, rv_owned_cap * sizeof(RvOwned *));
+    }
+    rv_owned_all[rv_owned_count++] = own;
+    return own;
+}
+
+/* After marking: free every pointer nothing holds. The C function that
+ * does it must not call back into Rove, and has no way to. */
+static void rv_free_owned(void) {
+    size_t kept = 0;
+    for (size_t i = 0; i < rv_owned_count; i++) {
+        RvOwned *own = rv_owned_all[i];
+        RvPage *page;
+        int index;
+        rv_object_of((uintptr_t)own, &page, &index);
+        if (page->mark[index]) rv_owned_all[kept++] = own;
+        else if (own->p) own->free_it(own->p);
+    }
+    rv_owned_count = kept;
+}
+
 static void rv_sweep(void) {
     size_t live = 0;
     for (int c = 0; c < (int)RV_CLASSES; c++) rv_free_lists[c] = NULL;
@@ -710,6 +783,12 @@ static void rv_sweep(void) {
             }
             page->mark[0] = 0;
             live += page->obj_size;
+        } else if (!memchr(page->mark, 1, (size_t)page->nobj)) {
+            memset(page->used, 0, (size_t)page->nobj);
+            *link = page->next;
+            page->next = rv_empty_pages;
+            rv_empty_pages = page;
+            continue;
         } else {
             for (int i = page->nobj - 1; i >= 0; i--) {
                 if (page->mark[i]) {
@@ -728,6 +807,12 @@ static void rv_sweep(void) {
     rv_heap_live = live;
     rv_heap_since = 0;
     rv_heap_trigger = live > RV_FIRST_TRIGGER ? live : RV_FIRST_TRIGGER;
+    /* Memory outside isn't looked through; what a collection costs is
+     * looking through the heap. So the bigger the heap, the more garbage
+     * there may be outside before it's worth it. */
+    size_t outside = live * 16 + (size_t)(rv_outside > 0 ? rv_outside / 2 : 0);
+    rv_outside_trigger = RV_FIRST_TRIGGER + (outside < RV_MOST_OUTSIDE ? outside : RV_MOST_OUTSIDE);
+    rv_outside_since = 0;
 }
 
 #if defined(RV_BOARD) && defined(__XTENSA__)
@@ -754,6 +839,7 @@ static void __attribute__((noinline)) rv_collect_here(void) {
     for (size_t i = 0; i < rv_root_count; i++)
         rv_mark_range(rv_roots[i].start, (char *)rv_roots[i].start + rv_roots[i].bytes);
     rv_mark_everything();
+    rv_free_owned();
     rv_sweep();
 }
 
@@ -1150,7 +1236,8 @@ static const char *rv_type_name(RV v) {
     case RV_NOTHING: return "nothing";
     case RV_FUNC: return "a function";
     case RV_RECORD: return v.as.r->type->described;
-    case RV_POINTER: return "a C pointer";
+    case RV_POINTER:
+    case RV_OWNED: return "a C pointer";
     default: return "a value";
     }
 }
@@ -1785,9 +1872,10 @@ static void rv_show_into(RvBuf *b, RV v, bool inside) {
         rv_buf_cstr(b, v.as.f->name);
         rv_buf_cstr(b, ">");
         break;
-    case RV_POINTER: {
+    case RV_POINTER:
+    case RV_OWNED: {
         char at[40];
-        snprintf(at, sizeof at, "<C pointer %p>", v.as.p);
+        snprintf(at, sizeof at, "<C pointer %p>", v.kind == RV_OWNED ? v.as.own->p : v.as.p);
         rv_buf_cstr(b, at);
         break;
     }
@@ -1860,6 +1948,10 @@ static const char *rv_c_text(RV v, const char *what, RvWhere w) {
 
 static void *rv_c_pointer(RV v, const char *what, RvWhere w) {
     if (v.kind == RV_NOTHING) return NULL;
+    if (v.kind == RV_OWNED) {
+        if (!v.as.own->p) rv_stop(w, NULL, "%s needs a C pointer, but this one was already freed.", what);
+        return v.as.own->p;
+    }
     if (v.kind != RV_POINTER)
         rv_stop(w, NULL, "%s needs a C pointer (something a C function gave back), but got %s.", what, rv_brief(v));
     return v.as.p;
@@ -1875,6 +1967,22 @@ static inline RV rv_from_c_pointer(void *p) {
     v.kind = RV_POINTER;
     v.as.p = p;
     return v;
+}
+
+/* A pointer from a `c fn` line with `<free: ...>`. */
+static RV rv_from_c_owned(void *p, void (*free_it)(void *)) {
+    if (!p) return rv_nothing();
+    RV v;
+    v.kind = RV_OWNED;
+    v.as.own = rv_own(p, free_it);
+    return v;
+}
+
+/* The program frees the pointer itself, so the collector mustn't. */
+static void *rv_c_give_up(RV v, const char *what, RvWhere w) {
+    void *p = rv_c_pointer(v, what, w);
+    if (v.kind == RV_OWNED) v.as.own->p = NULL;
+    return p;
 }
 
 /* C++. A `cpp fn` line is called through a small bridge function that Rove
@@ -1935,6 +2043,7 @@ static inline bool rv_truthy(RV v) {
     case RV_FUNC:
     case RV_RECORD: return true;
     case RV_POINTER: return v.as.p != NULL;
+    case RV_OWNED: return v.as.own->p != NULL;
     default: return false;
     }
 }
@@ -1944,12 +2053,35 @@ static RV_RARE void rv_too_big(RvWhere w) {
             "this number got too big for a whole number (the most is 9223372036854775807).");
 }
 
-static RV_RARE void rv_cant_do(const char *op, RV a, RV b, RvWhere w) {
-    const char *words = strcmp(op, "-") == 0   ? "subtract"
-                        : strcmp(op, "*") == 0 ? "multiply"
-                        : strcmp(op, "/") == 0 ? "divide"
-                                               : "find the remainder of";
+/* `a + b` where a or b is made from a type that says what + does to it,
+ * with a line like `+ = plus`. False when neither is. */
+static bool rv_by_type(char op, RV a, RV b, RvWhere w, RV *answer) {
+    const char *all = "+-*/%";
+    int at = (int)(strchr(all, op) - all);
+    RV both[2] = {a, b};
+    for (int i = 0; i < 2; i++) {
+        if (both[i].kind != RV_RECORD) continue;
+        const RvCode *operators = both[i].as.r->type->operators;
+        if (!operators || !operators[at]) continue;
+        rv_library_call(w);
+        *answer = operators[at](NULL, 2, both, NULL);
+        rv_library_return();
+        return true;
+    }
+    return false;
+}
+
+/* - * / or % with something that isn't a number: a type that says what to
+ * do, or a mistake. */
+static RV_SLOW RV rv_not_numbers(char op, RV a, RV b, RvWhere w) {
+    RV answer;
+    if (rv_by_type(op, a, b, w, &answer)) return answer;
+    const char *words = op == '-'   ? "subtract"
+                        : op == '*' ? "multiply"
+                        : op == '/' ? "divide"
+                                    : "find the remainder of";
     rv_stop(w, NULL, "I can only %s numbers, but got %s and %s.", words, rv_type_name(a), rv_type_name(b));
+    return rv_nothing();
 }
 
 static RV_SLOW RV rv_add_slow(RV a, RV b, RvWhere w) {
@@ -1969,6 +2101,8 @@ static RV_SLOW RV rv_add_slow(RV a, RV b, RvWhere w) {
         for (int64_t i = 0; i < b.as.l->len; i++) rv_list_push(l, b.as.l->items[i]);
         return rv_list_value(l);
     }
+    RV answer;
+    if (rv_by_type('+', a, b, w, &answer)) return answer;
     if (a.kind == RV_TEXT || b.kind == RV_TEXT)
         rv_stop(w, "put the value inside the text with curly braces, like \"Total: {total}\"",
                 "I can't add %s and %s.", rv_type_name(a), rv_type_name(b));
@@ -2038,7 +2172,7 @@ static inline RV rv_sub(RV a, RV b, RvWhere w) {
         if (__builtin_sub_overflow(a.as.i, b.as.i, &r)) rv_too_big(w);
         return rv_whole(r);
     }
-    if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("-", a, b, w);
+    if (!RV_LIKELY(rv_is_number(a) && rv_is_number(b))) return rv_not_numbers('-', a, b, w);
     return rv_decimal(rv_as_double(a) - rv_as_double(b));
 }
 
@@ -2048,13 +2182,13 @@ static inline RV rv_mul(RV a, RV b, RvWhere w) {
         if (__builtin_mul_overflow(a.as.i, b.as.i, &r)) rv_too_big(w);
         return rv_whole(r);
     }
-    if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("*", a, b, w);
+    if (!RV_LIKELY(rv_is_number(a) && rv_is_number(b))) return rv_not_numbers('*', a, b, w);
     return rv_decimal(rv_as_double(a) * rv_as_double(b));
 }
 
 /* 7 / 2 is 3.5, and 6 / 2 is the whole number 3. */
 static RV_SLOW RV rv_div_slow(RV a, RV b, RvWhere w) {
-    if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("/", a, b, w);
+    if (!RV_LIKELY(rv_is_number(a) && rv_is_number(b))) return rv_not_numbers('/', a, b, w);
     if (rv_as_double(b) == 0) rv_stop(w, NULL, "I can't divide by zero.");
     if (a.kind == RV_WHOLE && b.kind == RV_WHOLE) {
         if (b.as.i == -1 && a.as.i == INT64_MIN) rv_too_big(w);
@@ -2075,7 +2209,7 @@ static inline RV rv_div(RV a, RV b, RvWhere w) {
 
 /* The remainder takes the sign of the divisor: -7 % 3 is 2. */
 static RV_SLOW RV rv_rem_slow(RV a, RV b, RvWhere w) {
-    if (!rv_is_number(a) || !rv_is_number(b)) rv_cant_do("%", a, b, w);
+    if (!RV_LIKELY(rv_is_number(a) && rv_is_number(b))) return rv_not_numbers('%', a, b, w);
     if (rv_as_double(b) == 0) rv_stop(w, NULL, "I can't divide by zero.");
     if (a.kind == RV_WHOLE && b.kind == RV_WHOLE) {
         if (b.as.i == -1) return rv_whole(0);
@@ -2103,6 +2237,8 @@ static inline RV rv_neg(RV a, RvWhere w) {
         return rv_whole(-a.as.i);
     }
     if (a.kind == RV_DECIMAL) return rv_decimal(-a.as.d);
+    RV answer;
+    if (rv_by_type('-', rv_whole(0), a, w, &answer)) return answer;
     rv_stop(w, NULL, "I can't make %s negative.", rv_type_name(a));
     return rv_nothing();
 }
@@ -2137,6 +2273,7 @@ static bool rv_equal_slow(RV a, RV b) {
     case RV_RESULT: return a.as.res->ok == b.as.res->ok && rv_equal(a.as.res->value, b.as.res->value);
     case RV_FUNC: return a.as.f == b.as.f;
     case RV_POINTER: return a.as.p == b.as.p;
+    case RV_OWNED: return a.as.own == b.as.own;
     case RV_RECORD:
         if (a.as.r->type != b.as.r->type) return false;
         for (int i = 0; i < a.as.r->type->nfields; i++)
@@ -3780,7 +3917,8 @@ static RV rv_kind(RV v) {
     case RV_RESULT: return rv_text("result");
     case RV_FUNC: return rv_text("function");
     case RV_RECORD: return rv_text(v.as.r->type->name);
-    case RV_POINTER: return rv_text("pointer");
+    case RV_POINTER:
+    case RV_OWNED: return rv_text("pointer");
     default: return rv_text("nothing");
     }
 }
@@ -7158,7 +7296,8 @@ static void rv_web_write(RvBuf *b, RV v, int depth, RvWhere w) {
     switch (v.kind) {
     case RV_NOTHING:
     case RV_UNSET:
-    case RV_POINTER: rv_buf_cstr(b, "null"); break;
+    case RV_POINTER:
+    case RV_OWNED: rv_buf_cstr(b, "null"); break;
     case RV_BOOL: rv_buf_cstr(b, v.as.b ? "true" : "false"); break;
     case RV_WHOLE:
     case RV_DECIMAL:
