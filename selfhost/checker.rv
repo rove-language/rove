@@ -578,6 +578,9 @@ fn check(statements, given, library = false):
         fail(mistakes[0])
     return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes, operators, fields)
 
+# Can every call to this function be seen in the file? (After check.)
+fn followed(function) = not for_others and not passed_around.contains(function)
+
 # Problems in the order they are in the file.
 fn in_order(found) = sort(found) <by: place_of>
 

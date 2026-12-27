@@ -61,7 +61,7 @@ pub(super) fn find_changes(statements: &[Stmt], checker: &mut Checker) {
 }
 
 /// Every name these lines make, or give a whole new value.
-fn names_made<'a>(statements: &'a [Stmt], out: &mut HashSet<&'a str>) {
+pub(super) fn names_made<'a>(statements: &'a [Stmt], out: &mut HashSet<&'a str>) {
     for stmt in statements {
         match &stmt.kind {
             StmtKind::Let { name, .. } | StmtKind::For { name, .. } => {
@@ -177,7 +177,7 @@ impl Walk<'_> {
 }
 
 /// Can this line end its function, or skip the rest of it?
-fn can_leave(stmt: &Stmt) -> bool {
+pub(super) fn can_leave(stmt: &Stmt) -> bool {
     fn passes_up(expr: &Expr) -> bool {
         matches!(expr.kind, ExprKind::Try(_)) || parts(expr).iter().any(|e| passes_up(e))
     }

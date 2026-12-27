@@ -26,7 +26,7 @@ use std::time::SystemTime;
 use rove_translator::{CODE_MARK, FILE_MARK};
 
 use crate::compile::own_headers;
-use crate::pieces::{quietly, split, With};
+use crate::pieces::{quietly, runtime_objects, split, With};
 
 struct File<'a> {
     /// What its names in C start with, like `harbor__`.
@@ -188,7 +188,7 @@ impl<'a> Files<'a> {
                     .arg(output)
                     .arg(&own)
                     .args(&kept)
-                    .arg(pieces.join("runtime.o"))
+                    .args(runtime_objects(pieces))
                     .args(with.links)
                     .args(["-lm", "-lpthread"]),
             );

@@ -99,6 +99,39 @@ async function main() {
     s.stop();
   }
 
+  // A list changed in every way, many times: the page always shows what the
+  // program says, and each item hears its own clicks.
+  for (const way of [[], ["--wasm"]]) {
+    const s = await serve("lists.rv", path.join(__dirname, "apps"), way);
+    const page = await newPage();
+    await page.goto(s.url);
+    await page.waitForSelector("#change");
+    const wrong = await page.evaluate(async () => {
+      const wait = () => new Promise((r) => setTimeout(r));
+      for (let turn = 1; turn <= 400; turn++) {
+        document.querySelector("#change").click();
+        await wait();
+        const list = document.querySelector("ul");
+        const got = list.innerHTML;
+        if (got !== window.wanted) {
+          let at = 0;
+          while (got[at] === window.wanted[at]) at++;
+          at = Math.max(0, at - 40);
+          return `turn ${turn}: ...${got.slice(at, at + 100)} instead of ...${window.wanted.slice(at, at + 100)}`;
+        }
+        const rows = [...list.children].slice(0, -1);
+        const row = rows[turn % rows.length];
+        row.querySelector("i").click();
+        const words = `${row.querySelector("b").textContent} ${row.querySelector("i").textContent}`;
+        if (window.heard !== words) return `turn ${turn}: ${words} was clicked, and ${window.heard} heard it`;
+        await wait();
+      }
+      return "";
+    });
+    check(`a list that keeps changing shows the right things${way.length ? " (WebAssembly)" : ""}`, wrong, "");
+    s.stop();
+  }
+
   // Records that went to the page come back as records, as JavaScript and as WebAssembly.
   for (const way of [[], ["--wasm"]]) {
     const s = await serve("records.rv", path.join(__dirname, "apps"), way);

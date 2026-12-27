@@ -18,6 +18,7 @@
 //! work that out again.
 
 mod calls;
+mod certain;
 mod changes;
 mod expressions;
 mod info;
@@ -135,8 +136,12 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
     if understood {
         checker.never_used();
     }
+    let stops = if understood { 
+        let followed = |f: &Key| !checker.library && !checker.passed_around.contains(f);
+        certain::find_certain(&program.statements, &checker.info, followed)
+    } else { Vec::new() };
     let found = std::mem::take(&mut checker.notes);
-    checker.info.notes.extend(found.into_iter().chain(changed));
+    checker.info.notes.extend(found.into_iter().chain(changed).chain(stops));
     checker.info.notes.sort_by_key(|n| n.span.map_or((0, 0), key));
     if checker.mistakes.is_empty() {
         return Ok(checker.info);

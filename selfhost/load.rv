@@ -22,6 +22,7 @@ use problems
 use parser
 use lower
 use checker
+use certain
 use catalog
 use embedded
 
@@ -60,7 +61,7 @@ fn fail_in(source, p):
 
 # The reports for a file's notes: things worth a look that don't stop it
 # from running.
-fn notes(file) = map(file.checked.notes, fn(n) = problems.report(n, file.source.filename, file.source.text))
+fn notes(file) = map(checker.in_order(file.checked.notes + certain.find_certain(file.program, file.checked)), fn(n) = problems.report(n, file.source.filename, file.source.text))
 
 # ---- Paths ----
 

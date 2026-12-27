@@ -70,6 +70,9 @@ dictionary, say) goes through `rv_heard` in the runtime, which stops the
 program if the result is an `err(...)` being thrown away.
 
 A value nothing uses is a note: worth a look, but the program still runs.
+So is a line that would stop the program whenever it runs (`certain.rs`),
+like `days[9]` for a list of two written out in the file, or a loop that goes
+one past the end of its list.
 
 It also records which function every call and `using` line refers to
 (`Checked`), keyed by source position, so later stages don't repeat that.
@@ -199,8 +202,8 @@ top-level `var`.
 
 Every program starts with the runtime, about 7,800 lines of C. `rove build`
 compiles the two together. `rove run` and `rove test` don't: the first time,
-`tools/src/pieces.rs` splits the runtime into a file of its own, compiled to
-`runtime.o`, and a header with the types, macros and short inline functions,
+`tools/src/pieces.rs` splits the runtime into four files, compiled at the
+same time to `runtime-1.o` to `runtime-4.o`, and a header with the types, macros and short inline functions,
 which the C compiler reads ahead of time. Both stay in a `runtime-...` folder
 in the cache ($ROVE_CACHE, or `rove-cache-<user>` in the temporary folder).
 If a C compiler can't use them, the program is compiled whole. Programs with

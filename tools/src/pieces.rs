@@ -5,7 +5,8 @@
 //! compiling it again was most of the wait. So the first `rove run` splits
 //! it in two:
 //!
-//! - `runtime.c`, the whole runtime, compiled to `runtime.o`;
+//! - `runtime-1.c` to `runtime-4.c`, which hold all of the runtime between
+//!   them, compiled at the same time;
 //! - `runtime.h`, what a program needs to use it: the types, the macros,
 //!   the short `inline` functions, and a line for each other function and
 //!   variable. The C compiler reads it ahead of time (`runtime.h.gch`).
@@ -37,6 +38,12 @@ pub const FULL: [&str; 5] = ["-O2", "-w", "-std=gnu11", "-ffp-contract=off", "-D
 pub const PREFIX: &str = "runtime-";
 /// In place of the pieces, when this C compiler can't use them.
 const WHOLE: &str = "compile-whole";
+/// The runtime itself, in parts that are compiled at the same time.
+const OBJECTS: [&str; 4] = ["runtime-1.o", "runtime-2.o", "runtime-3.o", "runtime-4.o"];
+
+pub fn runtime_objects(pieces: &Path) -> Vec<PathBuf> {
+    OBJECTS.iter().map(|o| pieces.join(o)).collect()
+}
 
 /// How to compile everything: the C compiler, its flags, the folders to look
 /// for headers in and the libraries to link.
@@ -111,7 +118,7 @@ pub fn one_file(program: &str, output: &Path, pieces: &Path, with: &With, kept: 
                 .arg(output)
                 .arg(&c_path)
                 .args(kept)
-                .arg(pieces.join("runtime.o"))
+                .args(runtime_objects(pieces))
                 .args(with.links)
                 .args(["-lm", "-lpthread"]),
         )
@@ -139,7 +146,7 @@ fn ready(with: &With) -> Option<PathBuf> {
     if folder.join(WHOLE).exists() {
         return None;
     }
-    if !(folder.join("runtime.o").exists() && folder.join("runtime.h.gch").exists()) {
+    if !(folder.join("runtime.h.gch").exists() && runtime_objects(&folder).iter().all(|o| o.exists())) {
         make(with, &folder)?;
     }
     // Mark it as used, so cleaning keeps it.
@@ -154,36 +161,35 @@ fn make(with: &With, folder: &Path) -> Option<()> {
     fs::create_dir_all(folder).ok()?;
     let id = std::process::id();
     let partial = |name: &str| folder.join(format!("partial-{id}-{name}"));
-    let (header, body) = split(RUNTIME_C);
-    for (name, text) in [("runtime.h", header), ("runtime.c", body)] {
-        if !folder.join(name).exists() {
-            fs::write(partial(name), text).ok()?;
-            fs::rename(partial(name), folder.join(name)).ok()?;
-        }
+    let (header, bodies) = split_into(RUNTIME_C, OBJECTS.len());
+    let write = |name: &str, text: String| {
+        fs::write(partial(name), text).and_then(|()| fs::rename(partial(name), folder.join(name))).ok()
+    };
+    if !folder.join("runtime.h").exists() {
+        write("runtime.h", header)?;
     }
-    let mut compiling = Command::new(with.cc)
-        .args(with.flags)
-        .arg("-c")
-        .arg(folder.join("runtime.c"))
-        .arg("-o")
-        .arg(partial("runtime.o"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let read_ahead = quietly(
-        Command::new(with.cc)
-            .args(with.flags)
-            .args(["-x", "c-header"])
-            .arg(folder.join("runtime.h"))
-            .arg("-o")
-            .arg(partial("runtime.h.gch")),
-    );
-    let compiled = compiling.wait().is_ok_and(|s| s.success());
-    if !(read_ahead && compiled) {
+    let mut jobs = vec![("runtime.h.gch", "runtime.h", vec!["-x", "c-header"])];
+    let sources: Vec<String> = OBJECTS.iter().map(|o| o.replace(".o", ".c")).collect();
+    for ((source, object), body) in sources.iter().zip(OBJECTS).zip(bodies) {
+        write(source, body)?;
+        jobs.push((object, source, vec!["-c"]));
+    }
+    let made = std::thread::scope(|scope| {
+        let running: Vec<_> = jobs
+            .iter()
+            .map(|(made, from, how)| {
+                let mut command = Command::new(with.cc);
+                command.args(with.flags).args(how).arg(folder.join(from)).arg("-o").arg(partial(made));
+                scope.spawn(move || quietly(&mut command))
+            })
+            .collect();
+        running.into_iter().fold(true, |good, job| job.join().unwrap_or(false) && good)
+    });
+    if !made {
         return None;
     }
-    for name in ["runtime.o", "runtime.h.gch"] {
+    // The header last: once it's there, so is everything else.
+    for (name, _, _) in jobs.iter().rev() {
         fs::rename(partial(name), folder.join(name)).ok()?;
     }
     Some(())
@@ -193,21 +199,40 @@ pub fn quietly(command: &mut Command) -> bool {
     command.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
-/// The runtime as a header for programs, and as a file of its own.
+/// Some C as a header for whatever uses it, and as a file of its own.
+pub fn split(code: &str) -> (String, String) {
+    let (header, mut bodies) = split_into(code, 1);
+    (header, bodies.remove(0))
+}
+
+/// The same, with what the functions do and what the variables start as
+/// shared out over `parts` files. Each file has the rest as the header does.
 ///
 /// This leans on how rove.c is laid out: everything at the top level starts
 /// at the edge of the line, and a function or a struct ends with a `}` there.
-pub fn split(runtime: &str) -> (String, String) {
+fn split_into(runtime: &str, parts: usize) -> (String, Vec<String>) {
     let lines: Vec<&str> = runtime.lines().collect();
-    let (mut header, mut body) = (Vec::<String>::new(), Vec::<String>::new());
+    let mut header = Vec::<String>::new();
+    let mut bodies = vec![Vec::<String>::new(); parts];
+    let everywhere = |header: &mut Vec<String>, bodies: &mut Vec<Vec<String>>, line: &str| {
+        for file in bodies.iter_mut().chain([header]) {
+            file.push(line.into());
+        }
+    };
+    // What one part has, the others only hear about.
+    let in_one = |header: &mut Vec<String>, bodies: &mut Vec<Vec<String>>, at: usize, said: String, whole: String| {
+        for (part, body) in bodies.iter_mut().enumerate() {
+            body.push(if part == at * parts / lines.len() { whole.clone() } else { said.clone() });
+        }
+        header.push(said);
+    };
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
         let is_static = line.starts_with("static ") && !line.starts_with("static inline ");
         if !is_static && !starts_function(line) {
             // Types, macros, inline functions: the same in both.
-            header.push(line.into());
-            body.push(line.into());
+            everywhere(&mut header, &mut bodies, line);
             i += 1;
             continue;
         }
@@ -225,21 +250,21 @@ pub fn split(runtime: &str) -> (String, String) {
         let before = name_part.split_once('(').map_or("", |(before, _)| before);
         if before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
             // The header only says that it exists.
-            header.push(format!("{};", shared.split('{').next().unwrap_or("").trim_end().trim_end_matches(';')));
-            body.push(shared);
+            let said = format!("{};", shared.split('{').next().unwrap_or("").trim_end().trim_end_matches(';'));
+            let mut whole = shared;
             if opens {
                 let last = close(end + 1);
-                body.extend(lines[end + 1..=last].iter().map(|l| l.to_string()));
+                whole = format!("{whole}\n{}", lines[end + 1..=last].join("\n"));
                 end = last;
             }
+            in_one(&mut header, &mut bodies, i, said, whole);
         } else if is_constant(line) {
             // A table that never changes: each side has its own.
             while !without_comment(lines[end]).ends_with(';') {
                 end += 1;
             }
             for l in &lines[i..=end] {
-                header.push(l.to_string());
-                body.push(l.to_string());
+                everywhere(&mut header, &mut bodies, l);
             }
         } else {
             let whole = if opens {
@@ -248,12 +273,13 @@ pub fn split(runtime: &str) -> (String, String) {
             } else {
                 shared
             };
-            header.push(format!("extern {}", if opens { whole.clone() } else { without_values(&whole) }));
-            body.push(whole);
+            let said = format!("extern {}", if opens { whole.clone() } else { without_values(&whole) });
+            in_one(&mut header, &mut bodies, i, said, whole);
         }
         i = end + 1;
     }
-    (header.join("\n") + "\n", body.join("\n") + "\n")
+    let text = |lines: Vec<String>| lines.join("\n") + "\n";
+    (text(header), bodies.into_iter().map(text).collect())
 }
 
 /// `void rv_thing(int x) {`: a function that isn't static.

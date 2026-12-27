@@ -679,7 +679,7 @@
       try {
         depth++;
         // A program built as JavaScript hands over the pieces as they are.
-        if (jsProgram) next = jsProgram.view(pageView.id);
+        if (jsProgram) next = jsProgram.view(pageView.id, drawn);
         // [wasm]
         else {
           const tree = callRoveRaw(pageView.id, [], found);
@@ -896,6 +896,9 @@
     }
 
     function patch(old, node, inSvg) {
+      // The program hands over the very piece that's drawn when nothing in
+      // it is different.
+      if (old === node) return node.el;
       const el = (node.el = old.el);
       const svg = inSvg || node.tag === "svg";
       setAttrs(el, old.attrs, node.attrs, svg);

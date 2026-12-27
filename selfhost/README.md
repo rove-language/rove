@@ -35,6 +35,7 @@ agree.
 | `settings.rv` | works out the settings of every call: from its tag, a `using` line, or the default |
 | `captures.rv` | finds the variables a function written inside another one uses, which then live in heap cells |
 | `ccode.rv` | small helpers for writing C: quoted text, safe names, indented lines |
+| `certain.rv` | finds lines that would stop the program whenever they run, for the notes of `rove check` |
 | `tries.rv` | says whether `rove test` can safely call a function with made-up values |
 | `translate.rv` | turns checked programs into one C file, runtime included |
 | `read.rv` | the `read` program, the Rove twin of `rove-read` |

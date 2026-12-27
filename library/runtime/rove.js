@@ -539,7 +539,7 @@ function rv_promise_compare_failed(needs, name, code, left_text, left, right_tex
     const sides = [];
     if (left_text) sides.push(`${left_text} is ${rv_brief(left)}`);
     if (right_text) sides.push(`${right_text} is ${rv_brief(right)}`);
-    if (sides.length === 2 && rv_is_number(left) && rv_is_number(right) && rv_brief(left) === rv_brief(right))
+    if (sides.length === 2 && rv_is_number(left) && rv_is_number(right) && rv_brief(left) === rv_brief(right) && !rv_equal(left, right))
         sides[1] += " (they differ by a rounding too small to show)";
     const why = sides.length ? sides.join(" and ") : "that's never true";
     rv_promise_broken(needs, name, `${name} ${needs ? "needs" : "promises"} ${code}, but ${why}.`, from, w);
@@ -1042,7 +1042,7 @@ function rv_check_key(key, w) {
 // What a dictionary's Map finds a key by: the key itself, but one number
 // for equal numbers, so 1 and 1.0 are one key, as 1 == 1.0.
 function rv_key_tag(key) {
-    if (!(key instanceof RvDec)) return key;
+    if (typeof key === "string" || !(key instanceof RvDec)) return key;
     if (Number.isSafeInteger(key.v)) return key.v;
     if (Math.abs(key.v) < 9.2e18) return BigInt(key.v);
     return key.v;
@@ -1628,7 +1628,8 @@ function rv_lock_new(v) {
 
 // A let list put into a var list or dictionary goes in as a copy that can change.
 function rv_owned(v) {
-    return rv_can_change(v) && v.locked ? rv_unlocked(v) : v;
+    // Only lists, dictionaries and records have `locked`.
+    return typeof v === "object" && v !== null && v.locked === true ? rv_unlocked(v) : v;
 }
 
 // `var ys = [a, b]`: the parts that were made with let become copies.
@@ -4372,18 +4373,82 @@ function rv_web_apply(f, json) {
 // text, or {tag, attrs, on, kids, key, html}. The same as turning it into
 // JSON and reading that, without the JSON. A function in `on` stays the
 // Rove function; rv_web_hear calls it.
-function rv_web_view(id) {
+//
+// `drawn` is what it gave back last time. A piece with a key that says the
+// same as the one drawn for it is that very piece again, so rove-web.js
+// passes it by without looking inside: in a long list, that's nearly all.
+function rv_web_view(id, drawn) {
     const f = rv_web_functions[id];
     let pieces;
     rv_web_enter(() => {
         const found = [];
-        if (f instanceof RvFunc) rv_web_pieces(found, rv_call(f, [], RV_NOWHERE), 0);
+        if (f instanceof RvFunc) {
+            const got = rv_call(f, [], RV_NOWHERE);
+            rv_web_next_drawn = 0;
+            rv_web_pieces(found, got, 0, drawn || rv_web_no_pieces);
+        }
         pieces = found;
     });
     return pieces;
 }
 
-function rv_web_pieces(out, v, depth) {
+const rv_web_no_pieces = Object.freeze([]);
+
+// How far along the pieces drawn before we are, in the place whose pieces
+// are being made now: the ones before this were passed or used.
+let rv_web_next_drawn = 0;
+
+// The piece drawn before with this key. In between, a few may be gone.
+function rv_web_drawn_for(drawn, tag, key) {
+    const end = Math.min(drawn.length, rv_web_next_drawn + 4);
+    for (let i = rv_web_next_drawn; i < end; i++) {
+        if (drawn[i].key === key && drawn[i].tag === tag) {
+            rv_web_next_drawn = i + 1;
+            return drawn[i];
+        }
+    }
+    return null;
+}
+
+// Does this say the same as a piece that's drawn? It may say no when
+// that's quicker than being sure. What to call is new at every draw, so
+// the drawn piece gets that on the way; the page looks there.
+function rv_web_same(v, was) {
+    if (typeof was === "string") {
+        if (typeof v === "string") return v === was;
+        return (typeof v === "number" || v === true) && rv_web_words(v) === was;
+    }
+    if (!(v instanceof RvDict) || was.el === null || was.html !== null) return false;
+    const few = v.few;
+    if (few === null || few.length !== 10 || few[0] !== "tag" || few[2] !== "attrs" || few[4] !== "on" || few[6] !== "kids" || few[8] !== "key") return false;
+    if (few[1] !== was.tag || few[9] !== was.key) return false;
+    const attrs = few[3];
+    const on = few[5];
+    const inside = few[7];
+    if (!(attrs instanceof RvDict) || !(on instanceof RvDict) || !(inside instanceof RvList)) return false;
+    const says = attrs.few;
+    if (says === null || says.length !== 2 * rv_web_count(was.attrs)) return false;
+    for (let i = 0; i < says.length; i += 2) {
+        const name = says[i];
+        // A box follows what a person does with it, so the page has to look
+        // at it every time.
+        if (name === "value" || name === "checked" || name === "selected" || name === "disabled" || name === "indeterminate") return false;
+        if (says[i + 1] !== was.attrs[name]) return false;
+    }
+    const kids = inside.items;
+    if (kids.length !== was.kids.length) return false;
+    const hears = on.few;
+    if (hears === null || hears.length !== 2 * rv_web_count(was.on)) return false;
+    for (let i = 0; i < hears.length; i += 2) {
+        const heard = was.on[hears[i]];
+        if (!heard || !(hears[i + 1] instanceof RvFunc)) return false;
+        heard.rove = hears[i + 1];
+    }
+    for (let i = 0; i < kids.length; i++) if (!rv_web_same(kids[i], was.kids[i])) return false;
+    return true;
+}
+
+function rv_web_pieces(out, v, depth, drawn) {
     if (typeof v === "string") {
         out.push(v);
         return;
@@ -4403,8 +4468,24 @@ function rv_web_pieces(out, v, depth) {
         if (typeof tag === "string" && tag !== "" && on instanceof RvDict && inside instanceof RvList) {
             const key = usual ? few[9] : v.get("key");
             const html = usual && few.length === 10 ? undefined : v.get("html");
+            let was = null;
+            if (typeof key === "string") {
+                was = rv_web_drawn_for(drawn, tag, key);
+                if (was !== null && rv_web_same(v, was)) {
+                    out.push(was);
+                    return;
+                }
+            } else if (out.length < drawn.length) {
+                was = drawn[out.length];
+                if (was.tag !== tag) was = null; // words have no tag
+                rv_web_next_drawn = out.length + 1;
+            }
             const kids = [];
-            for (const kid of inside.items) rv_web_pieces(kids, kid, depth + 1);
+            const next = rv_web_next_drawn;
+            rv_web_next_drawn = 0;
+            const before = was !== null ? was.kids : rv_web_no_pieces;
+            for (const kid of inside.items) rv_web_pieces(kids, kid, depth + 1, before);
+            rv_web_next_drawn = next;
             out.push({
                 tag,
                 attrs: rv_web_named(usual ? few[3] : v.get("attrs"), rv_web_plain),
@@ -4417,10 +4498,10 @@ function rv_web_pieces(out, v, depth) {
             return;
         }
     } else if (v instanceof RvList) {
-        for (const item of v.items) rv_web_pieces(out, item, depth + 1);
+        for (const item of v.items) rv_web_pieces(out, item, depth + 1, drawn);
         return;
     } else if (v instanceof RvResult) {
-        if (v.ok) rv_web_pieces(out, v.value, depth + 1);
+        if (v.ok) rv_web_pieces(out, v.value, depth + 1, drawn);
         else out.push(rv_web_words(v.value));
         return;
     }
@@ -4428,6 +4509,14 @@ function rv_web_pieces(out, v, depth) {
 }
 
 const rv_web_nothing_named = Object.freeze({});
+
+// How many names these have.
+function rv_web_count(named) {
+    if (named === rv_web_nothing_named) return 0;
+    let count = 0;
+    for (const _ in named) count++;
+    return count;
+}
 
 function rv_web_named(d, change) {
     if (!(d instanceof RvDict) || d.size === 0) return rv_web_nothing_named;

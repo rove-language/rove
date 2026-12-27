@@ -209,7 +209,9 @@ typedef struct RvType RvType;
 typedef struct RvOwned RvOwned;
 
 typedef struct {
-    RvKind kind;
+    /* An RvKind, as wide as the value beside it: with four unused bytes in
+     * between, the C compiler spends time keeping them when it copies one. */
+    int64_t kind;
     union {
         bool b;
         int64_t i;
@@ -250,11 +252,13 @@ struct RvList {
 
 /* A dictionary: keys and their values, kept in the order they were added.
  * `slots` finds a key quickly: each slot holds a position in keys/values
- * plus one, or 0 for an empty slot. */
+ * plus one, or 0 for an empty slot. A small dictionary has no slots:
+ * looking through a few keys is quicker than making and filling them. */
+#define RV_SMALL_DICT 8
 struct RvDict {
     int64_t len, cap;
     RV *keys, *values;
-    int64_t *slots, nslots; /* nslots is a power of two, at least 2 * cap */
+    int64_t *slots, nslots; /* nslots is a power of two, at least 2 * cap; NULL and 0 up to RV_SMALL_DICT */
     int64_t dead;           /* removed keys still in keys/values, as RV_UNSET (see rv_tidy) */
     bool locked;            /* made with let: it can't change */
 };
@@ -383,6 +387,7 @@ typedef struct RvPage {
     char *start;
     size_t obj_size; /* for a big object: its whole size */
     int nobj;        /* 0 for a big object */
+    uint32_t one_over; /* 2^32 / obj_size, rounded up */
     int cls;
     uint8_t *used, *mark, *atomic;
     struct RvPage *next; /* every page, for sweeping */
@@ -568,6 +573,7 @@ static RvPage *rv_new_page(int cls) {
         free(page->used);
         page->obj_size = rv_size_classes[cls];
         page->nobj = (int)(RV_PAGE / page->obj_size);
+        page->one_over = (uint32_t)(((UINT64_C(1) << 32) + page->obj_size - 1) / page->obj_size);
         page->cls = cls;
         page->used = calloc((size_t)page->nobj * 3, 1);
         if (!page->used) rv_out_of_memory();
@@ -607,8 +613,7 @@ static void rv_collect(void);
 /* zero: whether to fill the object with zeros. Every object that can hold
  * pointers is zeroed, so the collector never follows old bytes; text fills
  * all its bytes itself, so it skips this. */
-static void *rv_gc_alloc_zero(size_t size, bool atomic, bool zero) {
-    size += 1; /* so a pointer just past the end still counts as inside */
+static __attribute__((noinline)) void *rv_gc_alloc_slow(size_t size, bool atomic, bool zero) {
     if (rv_heap_since > rv_heap_trigger) rv_collect();
     if (size > rv_size_classes[RV_CLASSES - 1]) {
         size_t bytes = (size + RV_PAGE - 1) & ~(RV_PAGE - 1);
@@ -639,7 +644,26 @@ static void *rv_gc_alloc_zero(size_t size, bool atomic, bool zero) {
     RvPage *page = rv_last_page[cls];
     if (!page || (uintptr_t)page->start != ((uintptr_t)f & RV_PAGE_MASK))
         rv_last_page[cls] = page = rv_map_get((uintptr_t)f & RV_PAGE_MASK);
-    int index = (int)((uint32_t)((char *)f - page->start) / (uint32_t)page->obj_size);
+    /* The position divided by the size, as a multiplication: much quicker,
+     * and exact because the position is a whole number of objects. */
+    uint32_t index = (uint32_t)(((uint64_t)((char *)f - page->start) * page->one_over) >> 32);
+    page->used[index] = 1;
+    page->atomic[index] = atomic;
+    rv_heap_since += page->obj_size;
+    if (zero) memset(f, 0, page->obj_size);
+    return f;
+}
+
+/* Nearly every object: there's one free, on the same page as the last one. */
+static void *rv_gc_alloc_zero(size_t size, bool atomic, bool zero) {
+    size += 1; /* so a pointer just past the end still counts as inside */
+    if (size > 1024 || rv_heap_since > rv_heap_trigger) return rv_gc_alloc_slow(size, atomic, zero);
+    int cls = rv_class_for[(size + 15) >> 4];
+    RvFree *f = rv_free_lists[cls];
+    RvPage *page = rv_last_page[cls];
+    if (!f || !page || (uintptr_t)page->start != ((uintptr_t)f & RV_PAGE_MASK)) return rv_gc_alloc_slow(size, atomic, zero);
+    rv_free_lists[cls] = f->next;
+    uint32_t index = (uint32_t)(((uint64_t)((char *)f - page->start) * page->one_over) >> 32);
     page->used[index] = 1;
     page->atomic[index] = atomic;
     rv_heap_since += page->obj_size;
@@ -1334,6 +1358,8 @@ static void rv_promise_broken(bool needs, const char *function, const char *said
     rv_stop(needs && from.line > 0 ? from : w, fix, "%s", said);
 }
 
+static inline bool rv_equal(RV a, RV b);
+
 /* A comparison that wasn't true. A side that is a value written out has
  * no text, since showing it again would say nothing new. */
 static void rv_promise_compare_failed(bool needs, const char *function, const char *code, const char *left_text, RV left,
@@ -1346,7 +1372,7 @@ static void rv_promise_compare_failed(bool needs, const char *function, const ch
         n += snprintf(said + n, room - (size_t)n, "%s%s is %s", left_text ? " and " : "", right_text, rv_brief(right));
     if (n < (int)room && !left_text && !right_text) n += snprintf(said + n, room - (size_t)n, "that's never true");
     if (n < (int)room && left_text && right_text && rv_is_number(left) && rv_is_number(right) &&
-        strcmp(rv_brief(left), rv_brief(right)) == 0)
+        strcmp(rv_brief(left), rv_brief(right)) == 0 && !rv_equal(left, right))
         n += snprintf(said + n, room - (size_t)n, " (they differ by a rounding too small to show)");
     if (n < (int)room) snprintf(said + n, room - (size_t)n, ".");
     rv_promise_broken(needs, function, said, from, w);
@@ -1731,7 +1757,6 @@ static inline RV rv_list_at(RV list, int64_t i) { return rv_item(list.as.l, i); 
 
 #define RV_LOCKED_FIX "if it needs to change, make it with var instead of let."
 
-static inline bool rv_equal(RV a, RV b);
 static inline RV rv_dict_value(RvDict *d) { RV v; v.kind = RV_DICT; v.as.dict = d; return v; }
 
 /* Keys are values that can't change, so a key always finds its way back. */
@@ -1763,6 +1788,12 @@ static uint64_t rv_key_hash(RV key) {
     return rv_mix(bits);
 }
 
+static void rv_dict_make_slots(RvDict *d) {
+    d->nslots = RV_SMALL_DICT * 2;
+    while (d->nslots < d->cap * 2) d->nslots *= 2;
+    d->slots = rv_alloc_atomic(sizeof(int64_t) * (size_t)d->nslots); /* all 0 */
+}
+
 static RvDict *rv_dict_new(int64_t cap) {
     RvDict *d = rv_alloc(sizeof(RvDict));
     d->len = 0;
@@ -1770,10 +1801,7 @@ static RvDict *rv_dict_new(int64_t cap) {
     d->cap = cap < 4 ? 4 : cap;
     d->keys = rv_alloc(sizeof(RV) * (size_t)d->cap);
     d->values = rv_alloc(sizeof(RV) * (size_t)d->cap);
-    d->nslots = 8;
-    while (d->nslots < d->cap * 2) d->nslots *= 2;
-    d->slots = rv_alloc_atomic(sizeof(int64_t) * (size_t)d->nslots);
-    memset(d->slots, 0, sizeof(int64_t) * (size_t)d->nslots);
+    if (d->cap > RV_SMALL_DICT) rv_dict_make_slots(d);
     return d;
 }
 
@@ -1788,6 +1816,7 @@ static int64_t rv_dict_slot(const RvDict *d, RV key) {
 
 /* Fill the slots again from the keys, after the dictionary grows or is tidied. */
 static void rv_dict_reslot(RvDict *d) {
+    if (!d->slots) return;
     memset(d->slots, 0, sizeof(int64_t) * (size_t)d->nslots);
     for (int64_t i = 0; i < d->len; i++) d->slots[rv_dict_slot(d, d->keys[i])] = i + 1;
 }
@@ -1812,19 +1841,42 @@ static RvDict *rv_tidy(RvDict *d) {
 
 /* Where this key is in keys/values, or -1. */
 static int64_t rv_dict_find(const RvDict *d, RV key) {
+    if (!d->slots) {
+        const RV *keys = d->keys;
+        if (key.kind == RV_TEXT) {
+            const RvText *t = key.as.t;
+            for (int64_t i = 0; i < d->len; i++)
+                if (keys[i].kind == RV_TEXT &&
+                    (keys[i].as.t == t || (keys[i].as.t->len == t->len && memcmp(keys[i].as.t->data, t->data, (size_t)t->len) == 0)))
+                    return i;
+            return -1;
+        }
+        for (int64_t i = 0; i < d->len; i++)
+            if (keys[i].kind != RV_UNSET && rv_equal(keys[i], key)) return i;
+        return -1;
+    }
     int64_t at = d->slots[rv_dict_slot(d, key)];
     return at - 1;
 }
 
 static void rv_dict_put(RvDict *d, RV key, RV value) {
-    int64_t slot = rv_dict_slot(d, key);
-    if (d->slots[slot]) {
-        d->values[d->slots[slot] - 1] = value;
-        return;
+    int64_t slot = 0;
+    if (d->slots) {
+        slot = rv_dict_slot(d, key);
+        if (d->slots[slot]) {
+            d->values[d->slots[slot] - 1] = value;
+            return;
+        }
+    } else {
+        int64_t at = rv_dict_find(d, key);
+        if (at >= 0) {
+            d->values[at] = value;
+            return;
+        }
     }
     if (d->len == d->cap && d->dead) {
         rv_tidy(d);
-        slot = rv_dict_slot(d, key);
+        if (d->slots) slot = rv_dict_slot(d, key);
     }
     if (d->len == d->cap) {
         RV *old_keys = d->keys, *old_values = d->values;
@@ -1832,17 +1884,17 @@ static void rv_dict_put(RvDict *d, RV key, RV value) {
         d->cap *= 2;
         d->keys = rv_realloc(old_keys, sizeof(RV) * (size_t)d->cap);
         d->values = rv_realloc(old_values, sizeof(RV) * (size_t)d->cap);
-        d->nslots *= 2;
-        d->slots = rv_alloc_atomic(sizeof(int64_t) * (size_t)d->nslots);
+        if (d->cap > RV_SMALL_DICT) rv_dict_make_slots(d);
         rv_free(old_keys); /* only the dictionary points at these */
         rv_free(old_values);
         rv_free(old_slots);
         rv_dict_reslot(d);
-        slot = rv_dict_slot(d, key);
+        if (d->slots) slot = rv_dict_slot(d, key);
     }
     d->keys[d->len] = key;
     d->values[d->len] = value;
-    d->slots[slot] = ++d->len;
+    d->len++;
+    if (d->slots) d->slots[slot] = d->len;
 }
 
 /* `{"a": 1, "b": 2}`: keys and values side by side. A key written twice
@@ -1889,7 +1941,7 @@ static RV rv_dict_remove(RV dict, RV key, RvWhere w) {
     rv_check_key(key, w);
     int64_t at = rv_dict_find(d, key);
     if (at < 0) rv_no_key(d, key, w);
-    d->slots[rv_dict_slot(d, key)] = -1;
+    if (d->slots) d->slots[rv_dict_slot(d, key)] = -1;
     d->keys[at] = rv_unset();
     d->values[at] = rv_nothing();
     if (++d->dead > d->len / 2) rv_tidy(d); /* don't let the marks pile up */
@@ -2262,7 +2314,8 @@ static inline RV rv_add(RV a, RV b, RvWhere w) {
         if (__builtin_add_overflow(a.as.i, b.as.i, &r)) rv_too_big(w);
         return rv_whole(r);
     }
-    if (RV_LIKELY(rv_is_number(a) && rv_is_number(b))) return rv_decimal(rv_as_double(a) + rv_as_double(b));
+    if (RV_LIKELY(a.kind == RV_DECIMAL && b.kind == RV_DECIMAL)) return rv_decimal(a.as.d + b.as.d);
+    if (rv_is_number(a) && rv_is_number(b)) return rv_decimal(rv_as_double(a) + rv_as_double(b));
     return rv_add_slow(a, b, w);
 }
 
@@ -2303,7 +2356,8 @@ static RV_SLOW RV rv_add_text_to(RV a, RV b) {
 }
 
 static inline void rv_add_to(RV *place, RV b, RvWhere w) {
-    if (place->kind == RV_TEXT && b.kind == RV_TEXT) *place = rv_add_text_to(*place, b);
+    if (RV_LIKELY(place->kind == RV_DECIMAL && b.kind == RV_DECIMAL)) *place = rv_decimal(place->as.d + b.as.d);
+    else if (place->kind == RV_TEXT && b.kind == RV_TEXT) *place = rv_add_text_to(*place, b);
     else *place = rv_add(*place, b, w);
 }
 
@@ -2318,6 +2372,7 @@ static inline RV rv_sub(RV a, RV b, RvWhere w) {
         if (__builtin_sub_overflow(a.as.i, b.as.i, &r)) rv_too_big(w);
         return rv_whole(r);
     }
+    if (RV_LIKELY(a.kind == RV_DECIMAL && b.kind == RV_DECIMAL)) return rv_decimal(a.as.d - b.as.d);
     if (!rv_is_number(a) || !rv_is_number(b)) return rv_not_numbers('-', a, b, w);
     return rv_decimal(rv_as_double(a) - rv_as_double(b));
 }
@@ -2328,6 +2383,7 @@ static inline RV rv_mul(RV a, RV b, RvWhere w) {
         if (__builtin_mul_overflow(a.as.i, b.as.i, &r)) rv_too_big(w);
         return rv_whole(r);
     }
+    if (RV_LIKELY(a.kind == RV_DECIMAL && b.kind == RV_DECIMAL)) return rv_decimal(a.as.d * b.as.d);
     if (!rv_is_number(a) || !rv_is_number(b)) return rv_not_numbers('*', a, b, w);
     return rv_decimal(rv_as_double(a) * rv_as_double(b));
 }
@@ -2680,8 +2736,39 @@ static RV rv_copy_with(RV v, RvCopies *seen, bool lock) {
     return v;
 }
 
+/* A copy of a list, dictionary or record with nothing in it that can
+ * change, like the headers of a request: there's no need to remember what
+ * was copied. False when there is something. */
+static bool rv_copy_flat(RV *v, bool lock) {
+    if (v->kind == RV_LIST) {
+        RvList *from = v->as.l;
+        if (from->packed || from->len > 1000) return false;
+        for (int64_t i = 0; i < from->len; i++)
+            if (rv_can_change(rv_item(from, i))) return false;
+        v->as.l = rv_list_part(from, 0, from->len);
+        v->as.l->locked = lock;
+        return true;
+    }
+    if (v->kind == RV_DICT) {
+        RvDict *from = rv_tidy(v->as.dict);
+        if (from->len > 1000) return false;
+        for (int64_t i = 0; i < from->len; i++)
+            if (rv_can_change(from->values[i])) return false;
+        RvDict *copy = rv_dict_new(from->len);
+        memcpy(copy->keys, from->keys, sizeof(RV) * (size_t)from->len);
+        memcpy(copy->values, from->values, sizeof(RV) * (size_t)from->len);
+        copy->len = from->len;
+        rv_dict_reslot(copy);
+        copy->locked = lock;
+        v->as.dict = copy;
+        return true;
+    }
+    return false;
+}
+
 static RV rv_snapshot(RV v) {
     if (!rv_can_change(v) || rv_is_locked(v)) return v;
+    if (rv_copy_flat(&v, true)) return v;
     RvCopies seen = {rv_alloc(sizeof(void *) * 16), rv_alloc(sizeof(void *) * 16), 16, 0};
     return rv_copy_with(v, &seen, true);
 }
@@ -2716,6 +2803,7 @@ static RV rv_unlock_parts(RV v) {
 /* `var ys = xs` of a let list takes a copy that can change. */
 static RV rv_unlocked(RV v) {
     if (!rv_can_change(v) || !rv_is_locked(v)) return v;
+    if (rv_copy_flat(&v, false)) return v;
     RvCopies seen = {rv_alloc(sizeof(void *) * 16), rv_alloc(sizeof(void *) * 16), 16, 0};
     return rv_copy_with(v, &seen, false);
 }
@@ -2926,12 +3014,25 @@ static RV rv_m_case(RV target, bool upper, RvWhere w) {
      * "HÉLLO", and "ß" becomes "SS" as it does in German. */
     const unsigned char *s = (const unsigned char *)target.as.t->data;
     int64_t n = target.as.t->len;
+    /* Most text is plain letters, a byte each. */
+    unsigned char first = upper ? 'a' : 'A', plain = 0;
+    bool changes = false;
+    for (int64_t i = 0; i < n; i++) {
+        plain |= s[i];
+        changes |= (unsigned char)(s[i] - first) < 26;
+    }
+    if (plain < 128) {
+        if (!changes) return target;
+        RvText *t = rv_text_space(n);
+        for (int64_t i = 0; i < n; i++) t->data[i] = (char)((unsigned char)(s[i] - first) < 26 ? s[i] ^ 32 : s[i]);
+        return rv_text_of(t);
+    }
     RvBuf b;
     rv_buf_init(&b);
     for (int64_t i = 0; i < n;) {
         unsigned char c = s[i];
         if (c < 128) {
-            char one = (char)(upper ? toupper(c) : tolower(c));
+            char one = (char)((unsigned char)(c - first) < 26 ? c ^ 32 : c);
             rv_buf_add(&b, &one, 1);
             i++;
             continue;
@@ -3059,6 +3160,8 @@ static RV rv_m_slice(RV target, RV from, RV to, RvWhere w) {
     int64_t len = target.as.t->len, count = rv_utf8_count(s, len);
     int64_t a = rv_slice_position(from, count, "slice", w), b = rv_slice_position(to, count, "slice", w);
     if (b <= a) return rv_text_n("", 0);
+    if (b - a == count) return target;
+    if (count == len) return rv_text_n(s + a, b - a); /* a byte each */
     int64_t start = rv_utf8_offset(s, len, a), end = rv_utf8_offset(s, len, b);
     return rv_text_n(s + start, end - start);
 }
@@ -3126,6 +3229,7 @@ static RV rv_m_trim(RV target, RvWhere w) {
     int64_t a = 0, b = target.as.t->len;
     while (a < b && rv_is_space(s[a])) a++;
     while (b > a && rv_is_space(s[b - 1])) b--;
+    if (b - a == target.as.t->len) return target;
     return rv_text_n(s + a, b - a);
 }
 
@@ -6926,6 +7030,7 @@ typedef struct {
     bool in_message;      /* part of a WebSocket message has arrived */
     char *in, *message;   /* what has arrived of a frame, and of a message */
     size_t in_len, in_room, message_len;
+    char peer[INET6_ADDRSTRLEN]; /* who it is, once net.peer was asked */
 } RvLine;
 
 static RvLine *rv_net_lines = NULL;
@@ -7258,6 +7363,7 @@ static RV rv_net_accept(RV server, RV seconds, RvWhere w) {
         if (!rv_net_wait_for(fd, ms)) return rv_nothing();
         int conn = accept(fd, NULL, NULL);
         if (conn >= 0) {
+            if (conn < rv_net_lines_size) rv_net_lines[conn].peer[0] = 0;
             fcntl(conn, F_SETFD, FD_CLOEXEC);
             int yes = 1; /* send small replies at once */
             setsockopt(conn, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes);
@@ -7381,11 +7487,14 @@ static RV rv_net_send_file(RV conn, RV path, RvWhere w) {
 static RV rv_net_receive(RV conn, RV seconds, RvWhere w) {
     int fd = rv_net_handle(conn, "receive", w);
     int ms = rv_net_wait_ms(seconds, "receive", w);
-    if (!rv_net_wait_for(fd, ms)) return rv_nothing();
     if (rv_net_closed(fd))
         rv_stop(w, NULL, "net.receive needs an open connection, but %d isn't one (or it was closed).", fd);
     char chunk[1 << 16];
     ssize_t got;
+    /* Often it's here already, as after net.ready: then there's no need to
+     * ask the system whether to wait first. */
+    if (!rv_net_sending_len && (got = recv(fd, chunk, sizeof chunk, MSG_DONTWAIT)) >= 0) return rv_text_n(chunk, (int64_t)got);
+    if (!rv_net_wait_for(fd, ms)) return rv_nothing();
     while ((got = recv(fd, chunk, sizeof chunk, 0)) < 0 && errno == EINTR) {}
     if (got < 0) {
         if (errno == EBADF || errno == ENOTSOCK)
@@ -7481,12 +7590,14 @@ static RV rv_net_port(RV handle, RvWhere w) {
  * "127.0.0.1". */
 static RV rv_net_peer(RV conn, RvWhere w) {
     int fd = rv_net_handle(conn, "peer", w);
+    if (fd < rv_net_lines_size && rv_net_lines[fd].peer[0]) return rv_text(rv_net_lines[fd].peer);
     struct sockaddr_storage a;
     socklen_t len = sizeof a;
     if (getpeername(fd, (struct sockaddr *)&a, &len) != 0) return rv_nothing();
     char name[INET6_ADDRSTRLEN] = "";
     if (a.ss_family == AF_INET6) inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&a)->sin6_addr, name, sizeof name);
     else inet_ntop(AF_INET, &((struct sockaddr_in *)&a)->sin_addr, name, sizeof name);
+    if (rv_net_many && fd >= 0) memcpy(rv_net_line(fd)->peer, name, sizeof name);
     return rv_text(name);
 }
 

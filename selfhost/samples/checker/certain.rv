@@ -1,0 +1,44 @@
+let days = ["Mon", "Tue"]
+print(days[2])
+print(days[-2], days[-3])
+let word = "hey"
+print(word[3])
+let ages = {"Mia": 9}
+print(ages["Zed"])
+let none = []
+print(10 / none.length)
+print(max([]), average(none))
+fn mean(marks, least = 1):
+    needs marks.length > 0 and marks.length >= least
+    return sum(marks) / marks.length
+print(mean([]), mean([1], 2), mean([1]))
+fn show(xs):
+    for i in 0...xs.length:
+        print(xs[i])
+    var i = 0
+    while i <= xs.length:
+        print("{i} {xs[i]}")
+        i += 1
+show(days)
+for i in 1...days.length:
+    print(days[i])
+for i in 0...days.length - 1:
+    print(days[i], days[i + 1])
+if days.length > 5:
+    print(days[5])
+var ys = []
+ys.add(1)
+var i = 1
+while i < ys.length:
+    print(ys[i + 1])
+    i += 1
+let zero = 0
+if zero == 0:
+    print("none")
+else:
+    print(3 / zero)
+print(attempt(fn() = days[9]))
+fn dict(d):
+    for i in 1...d.length:
+        print(d[i])
+dict({})

@@ -1,0 +1,593 @@
+# Lines that would stop the program, whenever they run.
+#
+# The Rove version of checker/src/certain.rs.
+#
+# `let days = ["Mon", "Tue"]` and then `days[2]` has no mistake in how
+# it's written, but it can only ever stop. `rove check` says so with a
+# note, before anything runs. It's a note and not a mistake because the
+# line may never run, or may be there to stop on purpose.
+#
+# Only what is certain counts: values written out in the file under a
+# `let` name, which never change, and loops that count up to a list's own
+# length, whatever the list holds. Code that known values keep from
+# running (`if days.length > 5:`) isn't looked at, and neither is a
+# function with no name, which is how `attempt` is handed something that
+# may stop.
+
+use parser
+use checker
+use show
+
+# Whole numbers past this aren't worked with, so nothing gets too big.
+let BIG = 1000000000
+
+# What is known about a value. `what` is "whole", "bool", "text", "list"
+# (`value` is how many items), "some_list" (one that can change, so only
+# that it's a list), or "dict" (`value` holds its pairs, with every key
+# written out as text).
+type Known:
+    what: text
+    value = nothing
+
+# A loop that counts: `for i in 0...xs.length:` or `while i < xs.length:`.
+# `below`: the last value is one below `end`, as for `while i < end`.
+# `from`: the start as it's written, for a `for` loop.
+type Counting:
+    name: text
+    start
+    end
+    below: bool
+    body: list
+    from
+
+var calls = {}
+var operators = false
+# Every function in the file, by where its name is.
+var functions = {}
+# Names from outside a function that it could change the length of.
+var shared = {}
+# Names given a whole new value somewhere in the file.
+var assigned = {}
+# For each value of each function, like "3:4 0": how many calls give it a
+# list, and the ones that every call gives a list.
+var lists = {}
+var given_lists = {}
+var told = {}
+var notes = []
+
+fn find_certain(statements, checked):
+    calls = checked.calls
+    operators = checked.operators
+    functions = {}
+    shared = {}
+    assigned = {}
+    told = {}
+    notes = []
+    var all = []
+    checker.all_functions(statements, all)
+    for f in all:
+        functions[checker.key(f.name.span)] = f
+        var own = {}
+        for p in f.params:
+            own[p.name.text] = true
+        checker.names_made(f.body, own)
+        var met = {}
+        met_whole(f.body, met)
+        for name in met:
+            if not own.contains(name):
+                shared[name] = true
+    names_assigned(statements, assigned)
+    var times = {}
+    for callee in calls.values():
+        if callee.kind == "user":
+            times[callee.key] = times.get(callee.key, 0) + 1
+    # Once to see which functions are only ever given lists, and once more
+    # knowing that.
+    lists = {}
+    given_lists = {}
+    block(statements, {})
+    for k in times:
+        if checker.followed(k):
+            for i in 0...functions[k].params.length - 1:
+                if lists.get("{k} {i}", 0) == times[k]:
+                    given_lists["{k} {i}"] = true
+    told = {}
+    notes = []
+    block(statements, {})
+    return notes
+
+# Names these lines give a new value with `=` or the like.
+fn names_assigned(statements, out):
+    for stmt in statements:
+        let name = assigns(stmt)
+        if name != nothing:
+            out[name] = true
+        for inside in checker.blocks_of(stmt):
+            names_assigned(inside, out)
+
+fn assigns(stmt):
+    if kind(stmt) == "Assign" and kind(stmt.target) == "Var":
+        return stmt.target.name
+    return nothing
+
+# The names used in these lines in a way that could change how long what
+# they hold is: anything but reading `xs[i]` or `xs.length`.
+fn met_whole(statements, out):
+    for stmt in statements:
+        for e in checker.expressions_of(stmt):
+            met_whole_in(e, out)
+        # `d[key] = 1` can make a dictionary longer.
+        if kind(stmt) == "Assign" and kind(stmt.target) == "Index" and kind(stmt.target.target) == "Var":
+            out[stmt.target.target.name] = true
+        for inside in checker.blocks_of(stmt):
+            met_whole(inside, out)
+
+fn met_whole_in(e, out):
+    match kind(e):
+        "Var" => out[e.name] = true
+        "Lambda" => met_whole_in(e.body, out)
+        _ =>
+            if kind(e) == "Index" and kind(e.target) == "Var":
+                met_whole_in(e.index, out)
+            else if not (is_length(e) and kind(e.target) == "Var"):
+                for part in checker.parts_of(e):
+                    met_whole_in(part, out)
+
+fn is_length(e) = kind(e) == "Field" and e.name.text == "length"
+
+# Every `xs[i]` that is read whenever `e` is worked out.
+fn surely_read(e, out):
+    if kind(e) == "Binary" and ["and", "or", "or else"].contains(e.op):
+        surely_read(e.left, out)
+    else if kind(e) == "IfValue":
+        surely_read(e.condition, out)
+    else:
+        if kind(e) == "Index":
+            out.add(e)
+        for part in checker.parts_of(e):
+            surely_read(part, out)
+
+fn whole(n):
+    if n >= -BIG and n <= BIG:
+        return Known("whole", n)
+    return nothing
+
+fn yes_or_no(b) = Known("bool", b)
+
+fn is_bool(known, b) = known != nothing and known.what == "bool" and known.value == b
+
+fn is_whole(known) = known != nothing and known.what == "whole"
+
+fn length_of(known):
+    if known == nothing:
+        return nothing
+    match known.what:
+        "list" => return known.value
+        "text" | "dict" => return known.value.length
+        _ => return nothing
+
+# What `e` comes to, when that's certain, or nothing.
+fn value(e, names):
+    match kind(e):
+        "Whole" => return whole(e.value)
+        "Bool" => return yes_or_no(e.value)
+        "Text" => return Known("text", e.value)
+        "Var" => return names.get(e.name, nothing)
+        "ListValue" => return Known("list", e.items.length)
+        "DictValue" =>
+            for pair in e.entries:
+                if kind(pair[0]) != "Text":
+                    return nothing
+            return Known("dict", e.entries)
+        "Range" =>
+            let a = value(e.start, names)
+            let b = value(e.end, names)
+            if is_whole(a) and is_whole(b):
+                return Known("list", max([b.value - a.value + 1, 0]))
+            return nothing
+        "Field" =>
+            if e.name.text == "length":
+                let n = length_of(value(e.target, names))
+                if n != nothing:
+                    return Known("whole", n)
+            return nothing
+        "Unary" =>
+            let v = value(e.operand, names)
+            if e.op == "-" and is_whole(v):
+                return Known("whole", -v.value)
+            if e.op == "not" and v != nothing and v.what == "bool":
+                return yes_or_no(not v.value)
+            return nothing
+        "Binary" => return binary(e.op, value(e.left, names), e.right, names)
+        _ => return nothing
+
+fn binary(op, left, right_side, names):
+    if left == nothing:
+        return nothing
+    # The left side can be enough.
+    if (op == "and" and is_bool(left, false)) or (op == "or" and is_bool(left, true)):
+        return left
+    let right = value(right_side, names)
+    if right == nothing or right.what != left.what:
+        return nothing
+    let a = left.value
+    let b = right.value
+    if left.what == "whole":
+        match op:
+            "+" => return whole(a + b)
+            "-" => return whole(a - b)
+            "*" => return whole(a * b)
+            "<" => return yes_or_no(a < b)
+            "<=" => return yes_or_no(a <= b)
+            ">" => return yes_or_no(a > b)
+            ">=" => return yes_or_no(a >= b)
+            _ => nothing
+    if left.what == "bool" and (op == "and" or op == "or"):
+        return right
+    if ["whole", "bool", "text"].contains(left.what):
+        if op == "==":
+            return yes_or_no(a == b)
+        if op == "!=":
+            return yes_or_no(a != b)
+    return nothing
+
+# The number after `e + ` or `e - `, with its sign, or nothing.
+fn added(e):
+    if kind(e) != "Binary" or (e.op != "+" and e.op != "-") or kind(e.right) != "Whole":
+        return nothing
+    if whole(e.right.value) == nothing:
+        return nothing
+    if e.op == "-":
+        return -e.right.value
+    return e.right.value
+
+# `i`, `i + 1` or `i - 2`: how far it is from `i`.
+fn away_from(e, name):
+    if kind(e) == "Var" and e.name == name:
+        return 0
+    let more = added(e)
+    if more == nothing:
+        return nothing
+    let away = away_from(e.left, name)
+    if away == nothing:
+        return nothing
+    return away + more
+
+# How far `e` is from the length of `list`: 0 for `xs.length`, -1 for
+# `xs.length - 1`.
+fn away_from_length(e, list, names):
+    if is_length(e) and kind(e.target) == "Var" and e.target.name == list:
+        return 0
+    let more = added(e)
+    if more != nothing:
+        let away = away_from_length(e.left, list, names)
+        if away != nothing:
+            return away + more
+    let v = value(e, names)
+    let n = length_of(names.get(list, nothing))
+    if is_whole(v) and n != nothing:
+        return v.value - n
+    return nothing
+
+# `xs.length`, `xs.length - 1` or `xs.length + 1`.
+fn from_length(list, away):
+    if away == 0:
+        return "{list}.length"
+    if away < 0:
+        return "{list}.length - {-away}"
+    return "{list}.length + {away}"
+
+# An expression as it's written, without brackets around all of it.
+fn written(e):
+    let shown = show.show_expr(e)
+    if ["Binary", "Unary", "Range", "IfValue"].contains(kind(e)):
+        return shown.slice(1, shown.length - 1)
+    return shown
+
+fn shown_value(known):
+    match known.what:
+        "whole" | "bool" => return "{known.value}"
+        "text" => return "\"{known.value}\""
+        "dict" => return "a dictionary"
+        _ =>
+            if known.what == "list" and known.value == 0:
+                return "[]"
+            return "a list"
+
+# `xs` for a list with a name, and `this list` for one without.
+fn naming(e, otherwise):
+    if kind(e) == "Var":
+        return e.name
+    return otherwise
+
+fn tell(message, at, fix):
+    let k = checker.key(at)
+    if not told.contains(k):
+        told[k] = true
+        notes.add(checker.note_at(message, at, fix))
+
+# `names` without the ones given.
+fn without(names, gone):
+    var left = names
+    for name in gone:
+        if left.contains(name.text):
+            left.remove(name.text)
+    return left
+
+fn block(statements, given):
+    var names = given
+    var at = 0
+    for stmt in statements:
+        for e in checker.expressions_of(stmt):
+            expr(e, names)
+        match kind(stmt):
+            "Let" =>
+                let known = value(stmt.value, names)
+                names = without(names, [stmt.name])
+                if known != nothing and not stmt.can_change:
+                    names[stmt.name.text] = known
+                else if known != nothing and known.what == "list" and not assigned.contains(stmt.name.text):
+                    names[stmt.name.text] = Known("some_list")
+            "If" =>
+                let known = value(stmt.condition, names)
+                if not is_bool(known, false):
+                    block(stmt.body, names)
+                if not is_bool(known, true):
+                    if stmt.else_body != nothing:
+                        block(stmt.else_body, names)
+                else if stmt.body.length > 0 and leaves(stmt.body[-1]):
+                    # Nothing after this ever runs.
+                    return
+            "For" =>
+                if length_of(value(stmt.items, names)) != 0:
+                    if kind(stmt.items) == "Range":
+                        let first = value(stmt.items.start, names)
+                        let start = if is_whole(first): first.value else: nothing
+                        counting(Counting(stmt.name.text, start, stmt.items.end, false, stmt.body, stmt.items.start), names)
+                    block(stmt.body, without(names, [stmt.name]))
+            "While" =>
+                if not is_bool(value(stmt.condition, names), false):
+                    let c = stmt.condition
+                    if kind(c) == "Binary" and (c.op == "<" or c.op == "<=") and kind(c.left) == "Var":
+                        if steps_by_one(stmt.body, c.left.name):
+                            let start = started_at(statements, at, c.left.name)
+                            counting(Counting(c.left.name, start, c.right, c.op == "<", stmt.body, nothing), names)
+                    block(stmt.body, names)
+            "Function" =>
+                names = without(names, [stmt.name])
+                var inside = without(names, map(stmt.params, fn(p) = p.name))
+                var i = 0
+                for p in stmt.params:
+                    if given_lists.contains("{checker.key(stmt.name.span)} {i}") and not assigned.contains(p.name.text):
+                        inside[p.name.text] = Known("some_list")
+                    i += 1
+                block(stmt.body, inside)
+            "Match" =>
+                # Which case a known value picks isn't worked out.
+                if value(stmt.subject, names) == nothing:
+                    for arm in stmt.arms:
+                        block(arm.body, without(names, parser.pattern_names(arm.pattern)))
+            _ =>
+                for inside in checker.blocks_of(stmt):
+                    block(inside, names)
+        if leaves(stmt):
+            return
+        at += 1
+
+fn expr(e, names):
+    match kind(e):
+        "Binary" =>
+            expr(e.left, names)
+            let left = value(e.left, names)
+            if not ((e.op == "and" and is_bool(left, false)) or (e.op == "or" and is_bool(left, true))):
+                expr(e.right, names)
+            # `/ 0` written out is a mistake of its own.
+            if (e.op == "/" or e.op == "%") and not operators and kind(e.right) != "Whole":
+                let right = value(e.right, names)
+                if is_whole(right) and right.value == 0:
+                    tell("{written(e.right)} is 0 here, and nothing can be divided by zero, so this line would stop the program.", e.span, "divide by something else, or check for 0 first.")
+            return
+        "IfValue" =>
+            expr(e.condition, names)
+            let known = value(e.condition, names)
+            if not is_bool(known, false):
+                expr(e.yes, names)
+            if not is_bool(known, true):
+                expr(e.no, names)
+            return
+        "Index" => position(e, names)
+        "Call" => call(e, names)
+        _ => nothing
+    for part in checker.parts_of(e):
+        expr(part, names)
+
+# `xs[3]`, when how long xs is and the position are both known.
+fn position(e, names):
+    let held = value(e.target, names)
+    let at = value(e.index, names)
+    if held == nothing or at == nothing:
+        return
+    if held.what == "dict" and at.what == "text":
+        let keys = map(held.value, fn(pair) = pair[0].value)
+        if keys.contains(at.value):
+            return
+        var fix = "it has no keys at all."
+        if keys.length > 0:
+            fix = "its keys are: " + join(map(keys, fn(k) = "\"{k}\"")) <with: ", ">
+        tell("there's no key \"{at.value}\" in {naming(e.target, "this dictionary")}, so this line would stop the program.", e.span, fix)
+        return
+    if at.what != "whole" or (held.what != "list" and held.what != "text"):
+        return
+    let n = length_of(held)
+    if at.value >= -n and at.value < n:
+        return
+    var what = "this list"
+    if held.what == "text":
+        what = "this text"
+    var holds = "it has {n} items, at positions 0 to {n - 1}."
+    if n == 0:
+        holds = "it's empty."
+    else if n == 1:
+        holds = "it has 1 item, at position 0."
+    tell("there's no item at position {at.value} in {naming(e.target, what)}, so this line would stop the program.", e.span, holds)
+
+fn call(e, names):
+    let callee = calls.get(checker.key(e.span), nothing)
+    if callee == nothing:
+        return
+    if callee.kind == "builtin" and ["average", "max", "min"].contains(callee.builtin.name):
+        if e.args.length != 1:
+            return
+        let given = value(e.args[0], names)
+        if given == nothing or given.what != "list" or given.value != 0:
+            return
+        var what = "smallest item"
+        if callee.builtin.name == "average":
+            what = "average"
+        else if callee.builtin.name == "max":
+            what = "biggest item"
+        tell("an empty list has no {what}, so this line would stop the program.", e.span, "check .length first, or give it a list with something in it.")
+    else if callee.kind == "user":
+        var i = 0
+        for arg in e.args:
+            let known = value(arg, names)
+            if known != nothing and (known.what == "list" or known.what == "some_list"):
+                let k = "{callee.key} {i}"
+                lists[k] = lists.get(k, 0) + 1
+            i += 1
+        needs_of(e, functions[callee.key], names)
+
+# Does this call break one of the function's `needs` lines?
+fn needs_of(e, f, names):
+    if not checker.has_needs(f):
+        return
+    var given = {}
+    var named = {}
+    var i = 0
+    for arg in e.args:
+        if kind(arg) == "NamedArg":
+            named[arg.name.text] = true
+            let known = value(arg.value, names)
+            if known != nothing:
+                given[arg.name.text] = known
+        else:
+            if i >= f.params.length:
+                return
+            named[f.params[i].name.text] = true
+            let known = value(arg, names)
+            if known != nothing:
+                given[f.params[i].name.text] = known
+        i += 1
+    for p in f.params:
+        if p.default != nothing and not named.contains(p.name.text):
+            let known = value(p.default, given)
+            if known != nothing:
+                given[p.name.text] = known
+    for stmt in f.body:
+        if kind(stmt) != "Promise" or not stmt.needs or not is_bool(value(stmt.condition, given), false):
+            continue
+        var but = ""
+        if kind(stmt.condition) == "Binary":
+            # The side that isn't written out is the one worth telling.
+            for side in [stmt.condition.left, stmt.condition.right]:
+                let known = value(side, given)
+                if known != nothing and but == "" and written(side) != shown_value(known):
+                    but = ", but {written(side)} is {shown_value(known)}"
+        let name = checker.called(e)
+        tell("{name} needs {written(stmt.condition)}{but} here, so this line would stop the program.", e.span, "call {name} only when that's true. It says so on line {stmt.span.line}.")
+        return
+
+# A loop that goes past the end of the list it counts through.
+fn counting(going, names):
+    var made = {}
+    checker.names_made(going.body, made)
+    var met = {}
+    met_whole(going.body, met)
+    for stmt in going.body:
+        var read = []
+        for e in checker.expressions_of(stmt):
+            surely_read(e, read)
+        for e in read:
+            goes_past(going, e, names, made, met)
+        # After these, a line may not run, or may run with another i.
+        let sure = ["Let", "Assign", "ExprStmt"].contains(kind(stmt))
+        if not sure or checker.can_leave(stmt) or assigns(stmt) == going.name:
+            return
+
+fn goes_past(going, e, names, made, met):
+    if kind(e.target) != "Var":
+        return
+    let list = e.target.name
+    let name = going.name
+    let ahead = away_from(e.index, name)
+    let end = away_from_length(going.end, list, names)
+    if ahead == nothing or end == nothing:
+        return
+    let last = if going.below: end - 1 else: end
+    if last + ahead < 0 or made.contains(list) or (going.from != nothing and made.contains(name)):
+        return
+    let known = names.get(list, nothing)
+    if known != nothing and known.what == "dict":
+        return
+    let is_list = known != nothing and ["list", "text", "some_list"].contains(known.what)
+    # A loop that never runs.
+    let n = length_of(known)
+    if n != nothing and going.start != nothing and going.start > last + n:
+        return
+    # What a `let` holds stays as long as it is.
+    if (known == nothing or known.what == "some_list") and (met.contains(list) or shared.contains(list)):
+        return
+    # It could be a dictionary with numbers for keys, starting at 1. From
+    # 0 on, there are more positions than keys.
+    if not is_list and (going.start == nothing or going.start > last):
+        return
+    let stop_at = -ahead
+    var fix = "positions start at 0, so the last one is {list}.length - 1:\n    while {name} < {from_length(list, stop_at)}:"
+    if going.from != nothing:
+        let from = if going.start == 1 and ahead == 0: "0" else: written(going.from)
+        fix = "positions start at 0, and a range includes its end, so stop earlier:\n    for {name} in {from}...{from_length(list, stop_at - 1)}:"
+    var at_end = written(going.end)
+    if going.below:
+        let known_end = value(going.end, names)
+        at_end = if is_whole(known_end): "{known_end.value - 1}" else: from_length(list, last)
+    tell("when this loop gets to its end, {name} is {at_end}, and {list}[{written(e.index)}] is past the last item.", e.span, fix)
+
+# Nothing after this line, in the same block, runs.
+fn leaves(stmt) = ["Return", "Break", "Continue"].contains(kind(stmt))
+
+fn times_made(statements, name):
+    var count = 0
+    for stmt in statements:
+        if kind(stmt) == "Let" or kind(stmt) == "For":
+            if stmt.name.text == name:
+                count += 1
+        else if assigns(stmt) == name:
+            count += 1
+        for inside in checker.blocks_of(stmt):
+            count += times_made(inside, name)
+    return count
+
+# Is `i += 1`, once and not inside anything, all that changes `name`?
+fn steps_by_one(body, name):
+    if times_made(body, name) != 1:
+        return false
+    for stmt in body:
+        if assigns(stmt) == name:
+            if stmt.op == "+=":
+                return kind(stmt.value) == "Whole" and stmt.value.value == 1
+            return stmt.op == "=" and away_from(stmt.value, name) == 1
+    return false
+
+# The whole number `name` was made with, in the lines before number `at`.
+fn started_at(statements, at, name):
+    var i = at - 1
+    while i >= 0:
+        let stmt = statements[i]
+        if kind(stmt) == "Let" and stmt.name.text == name:
+            if kind(stmt.value) == "Whole" and whole(stmt.value.value) != nothing:
+                return stmt.value.value
+            return nothing
+        if not ["Let", "ExprStmt", "Assign"].contains(kind(stmt)) or assigns(stmt) == name:
+            return nothing
+        i -= 1
+    return nothing

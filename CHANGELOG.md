@@ -30,12 +30,32 @@ change the language.
   for an `err(...)` or `nothing`. Values like 0, "" and false stay.
 - Two dictionaries can be added with `+`. The result is a new one, and where
   a key is in both, the second one's value is used.
+- `rove check` finds lines that would stop the program, before it runs: a
+  position outside a list or text, a loop that goes one past the end of its
+  list, a missing dictionary key, dividing by something that is 0, the
+  biggest item of an empty list, and a call that breaks a `needs` line. They
+  are notes, only for what is certain, so every program still runs.
 - `attempt(f) <place: shown>` ends the reason with the file and line where it
   stopped, for a log.
 - `text.slice_bytes(from, to)` counts positions in bytes, and `text.bytes()`
   gives the bytes as numbers, for files that aren't text.
 
 ### Changed
+- Programs that make many small values are faster, servers most of all: a
+  [harbor](https://github.com/rove-language/harbor) server answers about
+  40,000 requests a second where it answered about 30,000. Small
+  dictionaries take less memory and time, `.lower()`, `.trim()` and
+  `.slice()` make no copy when nothing changes, reading from a connection
+  asks the system fewer questions, and `http` reads and writes headers in
+  fewer steps.
+- A page drawn from a long list passes by the items with a key that say the
+  same as before, so a small change in 1,000 rows takes about a fifth less
+  time.
+- Number work is 10 to 25% faster in native programs, and multiplying
+  grids of decimals kept in lists of lists about a quarter faster.
+- The first `rove run` after installing or updating Rove takes under a
+  second, down from more than two, and the first one after adding packages
+  is several times shorter: more is compiled at the same time.
 - `rove test FILE` runs only that file's own tests. It used to run the
   tests of every file and package it uses as well. Give `rove test` a
   package's own file to run those.
@@ -53,6 +73,8 @@ change the language.
 - `me.request.query` was called a mistake when the type of `request` comes
   from a library this file doesn't `use` itself. In a file made for others to
   use, a field nothing in sight has is a note now, not a mistake.
+- A broken promise like `n > 1` with 1 on both sides no longer says the two
+  "differ by a rounding too small to show".
 - A function kept in a field called `add`, `find` or another action's name
   could be refused for the number of values it was given.
 

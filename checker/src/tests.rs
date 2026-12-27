@@ -444,3 +444,51 @@ fn choosing_a_value() {
     ok("print({\"a\": 1} + {\"b\": 2})");
     assert!(report("print({\"a\": 1} + [2])").contains("I can't add"));
 }
+
+#[test]
+fn lines_that_would_stop() {
+    let notes = |source: &str| -> Vec<String> {
+        let found = checked(source).unwrap().notes;
+        found.into_iter().map(|n| n.message).filter(|m| m.contains("would stop") || m.contains("its end")).collect()
+    };
+    let xs = "let xs = [1, 2, 3]\n";
+    assert!(notes(&format!("{xs}print(xs[3])"))[0].starts_with("there's no item at position 3 in xs"));
+    assert!(notes(&format!("{xs}print(xs[2], xs[-3], xs[xs.length - 1])")).is_empty());
+    assert!(notes("let s = \"hé\"\nprint(s[1], s[2])")[0].contains("position 2 in s"));
+    assert!(notes("let d = {\"a\": 1}\nprint(d[\"b\"])")[0].contains("no key \"b\" in d"));
+    assert!(notes("let e = []\nprint(1 / e.length)")[0].contains("e.length is 0"));
+    assert!(notes("print(max([]))")[0].contains("no biggest item"));
+    let mean = "fn mean(m, least = 1):\n    needs m.length >= least\n    return m.length\n";
+    assert!(notes(&format!("{mean}print(mean([]))"))[0].contains("but m.length is 0 here"));
+    assert!(notes(&format!("{mean}print(mean([1]), mean([1, 2], 2))")).is_empty());
+
+    // Loops that go one too far, whatever is in the list.
+    let f = |body: &str| format!("fn f(xs):\n{body}\nf([1])");
+    for body in [
+        "    for i in 0...xs.length:\n        print(xs[i])",
+        "    for i in 1...xs.length:\n        let x = xs[i]\n        print(x)",
+        "    for i in 0...xs.length - 1:\n        if xs[i] > xs[i + 1]:\n            return i",
+        "    var i = 0\n    while i <= xs.length:\n        print(xs[i])\n        i += 1",
+    ] {
+        assert_eq!(notes(&f(body)).len(), 1, "{body}");
+    }
+    // These are right, or can't be told.
+    for body in [
+        "    for i in 0...xs.length - 1:\n        print(xs[i])",
+        "    for i in 1...xs.length:\n        print(xs[i - 1])",
+        "    for i in 0...xs.length:\n        if i < xs.length and xs[i] > 0:\n            print(xs[i])",
+        "    for i in 0...xs.length:\n        if i == xs.length:\n            break\n        print(xs[i])",
+        "    for i in 0...xs.length:\n        xs.add(1)\n        print(xs[i])",
+        "    var i = 0\n    while i <= xs.length:\n        i += 1\n        print(xs[i - 1])",
+        "    var i = 0\n    while i < xs.length:\n        print(xs[i])\n        i += 1",
+    ] {
+        assert!(notes(&f(body).replace("f([1])", "var ys = [1]\nf(ys)")).is_empty(), "{body}");
+    }
+    // A dictionary can have the numbers from 1 for keys.
+    assert!(notes("fn f(d):\n    for i in 1...d.length:\n        print(d[i])\nf({1: 2})").is_empty());
+
+    // Never runs, or stops on purpose.
+    for rest in ["if xs.length > 3:\n    print(xs[3])", "print(xs.length > 3 and xs[3] > 1)", "print(attempt(fn() = xs[3]))", "fn f():\n    let xs = [1, 2, 3, 4]\n    print(xs[3])\nf()"] {
+        assert!(notes(&format!("{xs}{rest}")).is_empty(), "{rest}");
+    }
+}

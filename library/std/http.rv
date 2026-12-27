@@ -69,7 +69,9 @@ let STATUS = {200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 301
 
 # The words that go with a status code: status_text(404) is "Not Found".
 fn status_text(code):
-    return STATUS.get(code, "Status {code}")
+    if STATUS.contains(code):
+        return STATUS[code]
+    return "Status {code}"
 
 # ---- Sizes ----
 
@@ -111,6 +113,8 @@ fn whole(n) = math.floor(n)
 # Turn %XX back into letters: decode("a%20b") is "a b". In a query or a
 # form, + also means a space; plus_is_space = false keeps + as it is.
 fn decode(t, plus_is_space = true):
+    if not t.contains("%") and not (plus_is_space and t.contains("+")):
+        return t        # most text has nothing to decode
     var parts = []
     var bytes = []      # bytes of one letter, collected from %XX
     var pending = ""    # a % and the hex digits after it, so far
@@ -278,23 +282,25 @@ fn parse_request(got, bytes, limit = 10000000):
             return err("its headers were too long")
         return nothing
 
-    let start = parse_head(got.slice(0, head_end))
+    # var, because let would take copies of the headers.
+    var start = parse_head(got.slice(0, head_end))
     let words = start[0].split(" ")
     if words.length != 3 or not words[2].starts_with("HTTP/"):
         return err("its first line wasn't an HTTP request: {start[0]}")
-    let headers = start[1]
+    var headers = start[1]
 
     # The body: as many bytes as Content-Length says.
     var body = ""
     if not headers.contains("transfer-encoding"):
-        let length_text = headers.get("content-length", "0")
-        if not length_text.matches("[0-9]+"):
-            return err("its Content-Length wasn't a number: {length_text}")
-        let wanted = number(length_text)
-        if wanted > limit:
-            return err("its body was too big ({wanted} bytes; the most is {limit})")
-        if bytes - byte_size(got.slice(0, head_end + 4)) < wanted:
-            return nothing
+        if headers.contains("content-length"):
+            let length_text = headers["content-length"]
+            if not length_text.matches("[0-9]+"):
+                return err("its Content-Length wasn't a number: {length_text}")
+            let wanted = number(length_text)
+            if wanted > limit:
+                return err("its body was too big ({wanted} bytes; the most is {limit})")
+            if bytes - byte_size(got.slice(0, head_end + 4)) < wanted:
+                return nothing
         body = got.slice(head_end + 4, got.length)
 
     let target = words[1]
@@ -310,7 +316,7 @@ fn parse_request(got, bytes, limit = 10000000):
 # is the body's size in bytes. Connection: close says the connection ends
 # after this response.
 fn response_head(response, body_size):
-    var lines = ["HTTP/1.1 {response.status} {status_text(response.status)}"]
+    var head = "HTTP/1.1 {response.status} {status_text(response.status)}\r\n"
     var has_type = false
     for name in response.headers:
         let lower = text(name).lower()
@@ -319,16 +325,15 @@ fn response_head(response, body_size):
         if lower == "content-type":
             has_type = true
         # A list of values (like several Set-Cookie lines) goes on several lines.
-        var values = response.headers[name]
-        if kind(values) != "list":
-            values = [values]
-        for value in values:
-            lines.add(header_line(name, value))
+        let values = response.headers[name]
+        if kind(values) == "list":
+            for value in values:
+                head += header_line(name, value) + "\r\n"
+        else:
+            head += header_line(name, values) + "\r\n"
     if not has_type and body_size > 0:
-        lines.add("Content-Type: text/plain; charset=utf-8")
-    lines.add("Content-Length: {body_size}")
-    lines.add("Connection: close")
-    return join(lines) <with: "\r\n"> + "\r\n\r\n"
+        head += "Content-Type: text/plain; charset=utf-8\r\n"
+    return head + "Content-Length: {body_size}\r\nConnection: close\r\n\r\n"
 
 # One "Name: value" line. A new line inside a header would end it and
 # start another, so text from a visitor (like an address to redirect to)

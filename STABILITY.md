@@ -77,7 +77,7 @@ want them different. Use them, but expect to update code that uses them.
 | The `clockwork` package (jobs that run by themselves) | new; its names, and the words `every` and `at` take, may still be adjusted. Not yet tried on a Mac |
 | `net`, `http`, `process`, `cli`, `compare`, `js`, `board` | the newest libraries; their names and results may still be adjusted |
 | Browser builds (`--web`, `--wasm`, `rove web`) and boards (`--board`) | new, and used far less than native programs |
-| Notes about values never used, and `rove check --json` | new; which things are worth a note may change, and the JSON may gain fields |
+| Notes about values never used and lines that would stop, and `rove check --json` | new; which things are worth a note may change, and the JSON may gain fields |
 | `rove lsp` (editor help) | what it shows and offers is still growing |
 | Error and stop messages | they will keep getting clearer; don't read them from a program |
 | What `rove c` and `rove js` show | the C and JavaScript Rove writes are not a format to build on |
