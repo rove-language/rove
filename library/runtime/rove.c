@@ -273,11 +273,12 @@ struct RvResult {
 
 /* What kind of value a field holds, from `score: number`. */
 typedef enum { RVK_ANY, RVK_NUMBER, RVK_TEXT, RVK_BOOL, RVK_LIST, RVK_DICT, RVK_FUNCTION, RVK_TYPE } RvFieldKindTag;
-typedef struct {
+typedef struct RvFieldKind {
     RvFieldKindTag tag;
     const RvType *type; /* for RVK_TYPE */
     bool or_nothing;    /* it starts as nothing, so it can be that too */
     const char *words;  /* for RVK_TEXT: the only ones it can be, each ended by a zero, or NULL */
+    const struct RvFieldKind *of; /* for RVK_LIST in a `dict`: what is in it, or NULL */
 } RvFieldKind;
 
 /* Every function, written in Rove or built in, is called the same way.
@@ -2970,6 +2971,105 @@ static RV_SLOW const char *rv_why_not(RV v, RvFieldKind k) {
         return why;
     }
     return "";
+}
+
+/* Where rv_make_fit is: `messages`, then number 2 in it, then `role`. */
+typedef struct RvPart {
+    const struct RvPart *in;
+    const char *key; /* or NULL, for number `at` of a list */
+    int64_t at;
+} RvPart;
+
+static void rv_part_name(RvBuf *b, const RvPart *part) {
+    if (part->in) rv_part_name(b, part->in);
+    if (part->key) {
+        if (part->in) rv_buf_cstr(b, ".");
+        rv_buf_cstr(b, part->key);
+    } else {
+        char at[32];
+        snprintf(at, sizeof at, "[%lld]", (long long)part->at);
+        rv_buf_cstr(b, at);
+    }
+}
+
+static RV rv_misfit(const RvPart *part, const char *says, const char *word, const char *but, const char *is) {
+    RvBuf b;
+    rv_buf_init(&b);
+    if (part) rv_part_name(&b, part);
+    else rv_buf_cstr(&b, "this");
+    rv_buf_cstr(&b, says);
+    rv_buf_cstr(&b, word);
+    rv_buf_cstr(&b, but);
+    rv_buf_cstr(&b, is);
+    return rv_buf_done(&b);
+}
+
+/* Deeper than anything written by hand, and no danger to the stack. */
+#define RV_MOST_PARTS 500
+
+/* `v` as a value of kind `k`: a dictionary with only the keys that its
+ * `dict` lists, and the same for what's inside it. False, with the reason in
+ * `out`, when it doesn't fit. */
+static bool rv_make_fit(RV v, RvFieldKind k, const RvPart *part, int depth, RV *out) {
+    if (depth > RV_MOST_PARTS) {
+        *out = rv_text("this goes too deep");
+        return false;
+    }
+    bool is_dict = k.tag == RVK_TYPE && k.type->is_dict;
+    if (v.kind == RV_NOTHING && k.or_nothing) {
+        *out = v;
+        return true;
+    }
+    if (is_dict ? v.kind != RV_DICT : !rv_fits_kind(v, k)) {
+        *out = rv_misfit(part, " should be ", rv_kind_word(k), ", but it's ", rv_brief(v));
+        return false;
+    }
+    if (is_dict) {
+        const RvType *t = k.type;
+        RvDict *made = rv_dict_new(t->nfields);
+        for (int i = 0; i < t->nfields; i++) {
+            RvPart key = {part, t->fields[i], 0};
+            int64_t at = rv_dict_find_name(v.as.dict, t->fields[i]);
+            RV value = rv_nothing();
+            if (at < 0 && !t->kinds[i].or_nothing) {
+                *out = rv_misfit(&key, " is missing", "", "", "");
+                return false;
+            }
+            if (at >= 0 && !rv_make_fit(v.as.dict->values[at], t->kinds[i], &key, depth + 1, &value)) {
+                *out = value;
+                return false;
+            }
+            rv_dict_put(made, rv_text(t->fields[i]), value);
+        }
+        *out = (RV){.kind = RV_DICT, .as.dict = made};
+        return true;
+    }
+    if (k.tag == RVK_LIST && k.of) {
+        int64_t len = v.as.l->len;
+        RvList *made = rv_list_new(len);
+        for (int64_t i = 0; i < len; i++) {
+            RvPart item = {part, NULL, i};
+            RV value;
+            if (!rv_make_fit(rv_item(v.as.l, i), *k.of, &item, depth + 1, &value)) {
+                *out = value;
+                return false;
+            }
+            made->at.any[made->len++] = value;
+        }
+        *out = rv_list_value(made);
+        return true;
+    }
+    *out = rv_owned(v);
+    return true;
+}
+
+static RV rv_result(bool ok, RV value);
+
+/* `Message.from(value)`: ok(message), or err("title is missing"). */
+static RV_SLOW RV rv_from_outside(RV v, const RvType *t) {
+    RV made;
+    bool fits = rv_make_fit(v, (RvFieldKind){RVK_TYPE, t}, NULL, 0, &made);
+    return rv_result(fits, made);
 }
 
 /* A value for a name that says what it holds, like `let price: number = x`. */

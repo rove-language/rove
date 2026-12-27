@@ -48,7 +48,10 @@ shows one, with its settings.
   `problem: text or nothing`. Then `fn shown(m: Message)`,
   `messages: list of Message`, `let first: Message or nothing = ...`. Make one
   by writing the dictionary out, `{"id": 1, ...}`, never `Message(...)`. Every
-  listed key has to be there; read others with `m.get("other", nothing)`. Use
+  listed key has to be there; read others with `m.get("other", nothing)`.
+  Check what comes from outside with `Message.from(value)`: it gives
+  `ok(message)` with only the listed keys, or `err("title is missing")`. In a
+  route: `let sent = Rename.from(harbor.json_body(request)?)?`. Use
   `type` when the program makes the values itself, and `dict` for rows, JSON
   and other data that comes as dictionaries.
 - Values can be given by name: `add("tea", 3, note: nothing, count: 2)`. Do

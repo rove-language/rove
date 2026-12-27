@@ -98,6 +98,62 @@ fn sql_is_asked_of_the_projects_own_tables() {
 }
 
 #[test]
+fn rows_have_what_their_query_asks_for() {
+    let start = "use cellar\nlet db = cellar.open(\"x\")\ncellar.grow(db, \"steps\")\n\
+                 dict Note:\n    id: number\n    title: text\n    stars: number or nothing\n\
+                 fn all(sql, values = []) = cellar.query(db, sql, values)\n\
+                 fn shown(n: Note) = n.title\nfn loud(n):\n    return n.title.upper()\n\
+                 fn each(notes):\n    for n in notes:\n        print(loud(n))\n";
+    let check = |lines: &str| {
+        Project::new(
+            "rows",
+            &[
+                ("app.rv", &format!("{start}{lines}\n")),
+                ("rove_packages/cellar/cellar.rv", CELLAR),
+                ("steps/01-start.sql", TABLES),
+                ("steps/02-stars.sql", MORE),
+            ],
+        )
+        .check("app.rv")
+    };
+    let fine = "No mistakes found in app.rv.\n";
+    if check("print(cellar.query(db, \"SELECT nope FROM notes\"))") == fine {
+        return; // no SQLite on this computer
+    }
+    for lines in [
+        "for n in all(\"SELECT * FROM notes\"):\n    print(shown(n), n.stars)",
+        "let some: list of Note = all(\"SELECT id, title, stars FROM notes\")\nprint(map(some, shown))",
+        "each(all(\"SELECT title FROM notes\"))",
+        // Another key can be there from another line.
+        "var n = cellar.first(db, \"SELECT id FROM notes\")\nn.words = 3\nprint(n.words)",
+        "let n = cellar.first(db, \"SELECT id FROM notes\") + {\"title\": \"a\"}\nprint(loud(n))",
+        // What it asks for isn't known here.
+        "fn find(columns) = all(\"SELECT {columns} FROM notes\")\nprint(map(find(\"id, title\"), fn(n) = n.title))",
+        "match Note.from(cellar.first(db, \"SELECT id, title FROM notes\")):\n    ok(n) => print(n.stars)\n    err(why) => print(why)",
+        // Only read when it's there.
+        "fn maybe(n):\n    if n.contains(\"title\"):\n        print(n.title)\nmaybe(cellar.first(db, \"SELECT id FROM notes\"))",
+    ] {
+        assert_eq!(check(lines), fine, "{lines}");
+    }
+    for (lines, says) in [
+        ("for n in all(\"SELECT id FROM notes\"):\n    print(n.title)", "the query this row comes from has no \"title\"."),
+        ("for n in all(\"SELECT id FROM notes\"):\n    print(n.title)", "Fix: add it to the SELECT, which gives: id"),
+        ("let n = cellar.first(db, \"SELECT id, title FROM notes\")\nprint(n[\"stars\"])", "has no \"stars\"."),
+        ("fn some() = all(\"SELECT id FROM notes\")\nprint(map(some(), fn(n) = n.title))", "has no \"title\"."),
+        ("fn some(which) = all(\"SELECT id FROM notes WHERE {which}\")\nprint(map(some(\"1\"), fn(n) = n.title))", "has no \"title\"."),
+        ("print(map(all(\"SELECT id, title FROM notes\"), shown))", "a Note needs \"stars\", but the query this row came from doesn't give it."),
+        ("let some: list of Note = all(\"SELECT id, stars FROM notes\")\nprint(some)", "a Note needs \"title\", but the query these rows came from"),
+        ("print(map(all(\"SELECT id, stars AS title, stars FROM notes\"), shown))", "a Note needs text for title, but in this row it's a number."),
+        ("print(Note.from(cellar.first(db, \"SELECT id FROM notes\")))", "a Note needs \"title\""),
+        ("each(all(\"SELECT id FROM notes\"))", "each reads \"title\" from these rows, but the query doesn't give it."),
+        ("print(all(\"SELECT id FROM notes WHERE {db} AND titel = 1\"))", "no column called \"titel\""),
+    ] {
+        let said = check(lines);
+        assert!(said.contains(says), "{lines}\n{said}");
+    }
+}
+
+#[test]
 fn words_made_in_one_program_and_looked_for_in_another() {
     let page = "fn colour(job):\n    match job.state:\n        \"waiting\" => return \"grey\"\n        \"done\" => return \"green\"\n        _ => return \"red\"\nprint(colour({\"state\": \"failed\"}))\n";
     let server = |word: &str| format!("fn shown(done):\n    let state = if done: \"done\" else: \"{word}\"\n    return {{\"state\": state}}\nprint(shown(1 > 2))\n");

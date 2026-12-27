@@ -572,6 +572,15 @@ fn field_kind_c(f):
         return kind_c("any", nothing, checker.takes_nothing(f))
     return kind_c(f.kind.text, checked.kind_units.get(key(f.kind.span), nothing), checker.takes_nothing(f))
 
+# The same for a key of a `dict`, with what is in a list too: only
+# `Message.from(value)` looks at that.
+fn key_kind_c(f):
+    let of = if f.kind == nothing: nothing else: parser.list_of(f.kind.text)
+    if of == nothing:
+        return field_kind_c(f)
+    let held = kind_c(of, checked.kind_units.get(key(f.kind.span), nothing), false)
+    return "\{RVK_LIST, NULL, {checker.takes_nothing(f)}, NULL, &(const RvFieldKind){held}\}"
+
 # `unit`: the library a type comes from, or nothing for this file.
 fn kind_c(k, unit, or_nothing):
     let words = parser.kind_words(k)
@@ -607,7 +616,7 @@ fn type_decl(decl):
     var kinds = "\{RVK_ANY, NULL\}"
     if n > 0:
         names = join(map(decl.fields, fn(f) = ccode.string(f.name.text))) <with: ", ">
-        kinds = join(map(decl.fields, field_kind_c)) <with: ", ">
+        kinds = join(map(decl.fields, if decl.is_dict: key_kind_c else: field_kind_c)) <with: ", ">
     let described = checker.described(decl.name.text)
     # What its operators call, in the order the runtime counts them.
     var operators = ""
@@ -975,7 +984,7 @@ fn field_index(info, name):
 # The C name of a type's description, and what the checker knows of it.
 fn type_c_name(callee):
     let info = settings.type_of(checked, callee)
-    if callee.kind == "type":
+    if callee.key != nothing:
         return ["T_{tag}{ccode.ident(info.name)}", info]
     return ["T_{tags[callee.unit]}{ccode.ident(callee.name)}", info]
 
@@ -1557,6 +1566,9 @@ fn call(c, func, args):
         return done(o, "rv_call({o[0][0]}, {n}, {argv}, {w})")
     match callee.kind:
         "type" | "module_type" => return construct(callee, args, w)
+        "from" =>
+            let o = in_order([expr(args[0])])
+            return done(o, "rv_from_outside({o[0][0]}, &{type_c_name(callee)[0]})")
         "builtin" =>
             let b = callee.builtin
             # A function from a built-in library, like math.sqrt or

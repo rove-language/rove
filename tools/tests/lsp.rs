@@ -238,5 +238,13 @@ fn shown(all: list of Message):
     assert!(kind.contains("dict Message:\\n    id: number"), "{kind}");
     let keys = editor.ask("textDocument/completion", &at(&uri, 5, 16));
     assert!(keys.contains(r#""label":"id""#) && keys.contains(r#""label":"said""#), "{keys}");
+    let more = format!("{program}let m = Message.from(1)\n");
+    editor.tell(
+        "textDocument/didChange",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}","version":2}},"contentChanges":[{{"text":"{}"}}]}}"#, quoted(&more)),
+    );
+    editor.mistakes();
+    let from = editor.ask("textDocument/completion", &at(&uri, 6, 16));
+    assert!(from.contains(r#""label":"from""#) && !from.contains(r#""label":"add""#), "{from}");
     let _ = std::fs::remove_dir_all(&folder);
 }

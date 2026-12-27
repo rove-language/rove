@@ -60,7 +60,7 @@ impl<'a> Gen<'a> {
         let kinds: Vec<String> = decl
             .fields
             .iter()
-            .map(|f| self.kind(f.kind.as_ref(), f.or_nothing()))
+            .map(|f| if decl.dict { self.key_kind(f.kind.as_ref(), f.or_nothing()) } else { self.kind(f.kind.as_ref(), f.or_nothing()) })
             .collect();
         let described = rove_checker::described(&decl.name.text);
         // What its operators call, in the order the runtime counts them.
@@ -324,6 +324,18 @@ impl<'a> Gen<'a> {
                     out.line(format!("(void)({});", expr.code));
                 }
             }
+        }
+    }
+
+    /// The kind of value a key of a `dict` holds, with what is in a list too: only
+    /// `Message.from(value)` looks at that.
+    fn key_kind(&self, kind: Option<&Name>, or_nothing: bool) -> String {
+        match kind.and_then(|k| list_of(&k.text)) {
+            Some(of) => {
+                let unit = kind.and_then(|k| self.checked.kind_units.get(&key(k.span)).copied());
+                format!("{{RVK_LIST, NULL, {or_nothing}, NULL, &(const RvFieldKind){}}}", self.kind_from(Some(of), unit, false))
+            }
+            None => self.kind(kind, or_nothing),
         }
     }
 

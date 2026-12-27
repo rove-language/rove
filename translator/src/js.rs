@@ -366,7 +366,7 @@ impl<'a> Gen<'a> {
         let kinds: Vec<String> = decl
             .fields
             .iter()
-            .map(|f| self.kind(f.kind.as_ref(), f.or_nothing()))
+            .map(|f| self.kind_in(f.kind.as_ref(), f.or_nothing(), decl.dict))
             .collect();
         self.type_kinds.push(format!("T_{id}.kinds = [{}];", kinds.join(", ")));
         if !decl.operators.is_empty() {
@@ -385,10 +385,23 @@ impl<'a> Gen<'a> {
     /// The kind of value a field or a parameter says it holds; in a list,
     /// when it can be nothing too.
     fn kind(&self, kind: Option<&Name>, or_nothing: bool) -> String {
+        self.kind_in(kind, or_nothing, false)
+    }
+
+    /// `in_dict`: for a key of a `dict`, which says what is in a list too.
+    /// Only `Message.from(value)` looks at that.
+    fn kind_in(&self, kind: Option<&Name>, or_nothing: bool, in_dict: bool) -> String {
         let code = match kind.map(|k| (k.text.as_str(), k.span)) {
             Some((k @ ("number" | "text" | "bool" | "list" | "dict" | "function"), _)) => js_string(k),
             Some(("any", _)) | None => "\"any\"".to_string(),
-            Some((k, _)) if list_of(k).is_some() => "\"list\"".to_string(),
+            Some((k, span)) if list_of(k).is_some() => {
+                if !in_dict {
+                    return self.kind(Some(&Name { text: "list".into(), span }), or_nothing);
+                }
+                // Its kinds are filled in once every type is there.
+                let of = Name { text: list_of(k).unwrap_or_default().to_string(), span };
+                format!("new RvListOf({})", self.kind(Some(&of), false))
+            }
             Some((k, _)) if kind_words(k).is_some() => {
                 let words: Vec<String> = kind_words(k).unwrap_or_default().into_iter().map(js_string).collect();
                 format!("rv_words({})", js_string(&words.join(", ")))
@@ -1336,6 +1349,7 @@ impl<'a> Gen<'a> {
                 let make = js_type.replacen("T_", "make_", 1);
                 in_places(&slots, values, n, |argv| format!("{make}([{argv}], {w})"))
             }
+            Some(Callee::From(kind)) => format!("rv_from_outside({}, {})", self.expr(&args[0]), self.type_js_name(&kind).0),
             Some(Callee::Builtin(b)) => {
                 if let Some(m) = rove_library::catalog::module_of(b) {
                     let mut values: Vec<String> = args.iter().map(|a| self.expr(a)).collect();

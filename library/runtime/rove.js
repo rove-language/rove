@@ -1657,6 +1657,13 @@ class RvWords {
     }
 }
 
+// What is in a list, from `list of Message` in a `dict`.
+class RvListOf {
+    constructor(of) {
+        this.of = of;
+    }
+}
+
 const rv_all_words = new Map();
 
 // The same words each time they're asked for. `written`: "a", "b"
@@ -1673,6 +1680,7 @@ function rv_kind_word(k) {
         return `one of ${said}`;
     }
     if (Array.isArray(k)) return rv_kind_word(k[0]);
+    if (k instanceof RvListOf) return "a list";
     switch (k) {
         case "number":
             return "a number";
@@ -1711,6 +1719,7 @@ function rv_fits_kind(v, k) {
             return true;
     }
     if (k instanceof RvWords) return k.words.includes(v);
+    if (k instanceof RvListOf) return v instanceof RvList;
     if (k.is_dict) return v instanceof RvDict && k.fields.every((name, i) => rv_fits_key(v, name, k.kinds[i]));
     return v === null || (v instanceof RvRecord && v.type === k);
 }
@@ -1732,6 +1741,62 @@ function rv_why_not(v, k) {
     const i = k.fields.findIndex((name, i) => !rv_fits_key(v, name, k.kinds[i]));
     if (v.get(k.fields[i]) === undefined) return `, which has no "${k.fields[i]}"`;
     return `, where ${k.fields[i]} should be ${rv_kind_word(k.kinds[i])}`;
+}
+
+// Why a value can't be used.
+class RvMisfit {
+    constructor(why) {
+        this.why = why;
+    }
+}
+
+// Deeper than anything written by hand, and no danger to the stack.
+const RV_MOST_PARTS = 500;
+
+// `v` as a value of kind `k`: a dictionary with only the keys that its `dict`
+// lists, and the same for what's inside it. `part`: where it is, like
+// `messages[2].role`. When it doesn't fit, an RvMisfit.
+function rv_make_fit(v, k, part, depth) {
+    if (depth > RV_MOST_PARTS) return new RvMisfit("this goes too deep");
+    if (Array.isArray(k)) {
+        if (v === null) return v;
+        k = k[0];
+    }
+    if (k.is_dict ? !(v instanceof RvDict) : !rv_fits_kind(v, k))
+        return new RvMisfit(`${part || "this"} should be ${rv_kind_word(k)}, but it's ${rv_brief(v)}`);
+    if (k.is_dict) {
+        const made = new RvDict([]);
+        for (let i = 0; i < k.fields.length; i++) {
+            const name = k.fields[i];
+            const at = part ? `${part}.${name}` : name;
+            let value = v.get(name);
+            if (value === undefined) {
+                if (!Array.isArray(k.kinds[i])) return new RvMisfit(`${at} is missing`);
+                value = null;
+            } else {
+                value = rv_make_fit(value, k.kinds[i], at, depth + 1);
+                if (value instanceof RvMisfit) return value;
+            }
+            made.put(name, value);
+        }
+        return made;
+    }
+    if (k instanceof RvListOf) {
+        const items = [];
+        for (let i = 0; i < v.items.length; i++) {
+            const value = rv_make_fit(v.items[i], k.of, `${part}[${i}]`, depth + 1);
+            if (value instanceof RvMisfit) return value;
+            items.push(value);
+        }
+        return new RvList(items);
+    }
+    return rv_owned(v);
+}
+
+// `Message.from(value)`: ok(message), or err("title is missing").
+function rv_from_outside(v, t) {
+    const made = rv_make_fit(v, t, "", 0);
+    return made instanceof RvMisfit ? rv_err(made.why) : rv_ok(made);
 }
 
 // A value for a name that says what it holds, like `let price: number = x`.

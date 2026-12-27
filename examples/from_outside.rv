@@ -1,0 +1,37 @@
+# What a browser, a file or another website sends can be anything. A `dict`
+# says what it should be, and `.from` checks it all at once.
+#
+# Run it with: rove run examples/from_outside.rv
+
+use json
+
+dict Order:
+    table: number
+    dishes: list of Dish
+    note: text or nothing
+
+dict Dish:
+    name: text
+    size: small | large
+
+fn cook(sent):
+    # ? gives the reason back when something isn't right.
+    let order = Order.from(json.parse(sent))?
+    for dish in order.dishes:
+        print("  {dish.size} {dish.name}")
+    return ok("table {order.table}: {order.note or "no note"}")
+
+# What the `dict` doesn't list is left out, like "free" here.
+let good = "\{\"table\": 4, \"free\": true, \"dishes\": [\{\"name\": \"soup\", \"size\": \"small\"\}]\}"
+print(cook(good))
+print(Order.from(json.parse(good)))
+
+for sent in [
+    "\{\"dishes\": []\}",
+    "\{\"table\": \"four\", \"dishes\": []\}",
+    "\{\"table\": 4, \"dishes\": [\{\"name\": \"soup\", \"size\": \"huge\"\}]\}",
+    "[1, 2]",
+]:
+    match cook(sent):
+        ok(done) => print(done)
+        err(why) => print("no: {why}")

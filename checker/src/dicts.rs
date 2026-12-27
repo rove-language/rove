@@ -65,6 +65,7 @@ impl Checker {
                 said_by(&part).cloned()
             }
             ExprKind::Tagged { expr, .. } => self.said_of(expr),
+            ExprKind::Try(inner) => self.said_when_ok(inner),
             ExprKind::IfValue { yes, no, .. } => {
                 let (yes, no) = (self.said_of(yes)?, self.said_of(no)?);
                 let maybe = yes.maybe || no.maybe;
@@ -89,6 +90,72 @@ impl Checker {
             }
             _ => None,
         }
+    }
+
+    /// What the value in the ok(...) that `expr` gives holds.
+    pub(super) fn said_when_ok(&self, expr: &Expr) -> Option<Said> {
+        let ExprKind::Call { func, .. } = &expr.kind else { return None };
+        let (Some(Callee::From(_)), ExprKind::Field { target, .. }) = (self.info.calls.get(&key(expr.span)), &func.kind) else {
+            return None;
+        };
+        Some(Said { kind: written_kind(target)?, unit: None, maybe: false })
+    }
+
+    /// The type before `.from`, in `Message.from(value)` or
+    /// `chats.Message.from(value)`.
+    pub(super) fn kind_before_from(&mut self, func: &Expr) -> CheckResult<Option<Callee>> {
+        let ExprKind::Field { target, name } = &func.kind else { return Ok(None) };
+        let kind = match &target.kind {
+            ExprKind::Name(kind) => match self.scopes.find(kind) {
+                Some(Entry { type_key: Some(k), .. }) => Callee::Type(k),
+                _ => return Ok(None),
+            },
+            ExprKind::Field { target: module, name: kind } => match &module.kind {
+                ExprKind::Name(text)
+                    if self.is_module(text)
+                        && matches!(&self.imports[text], Import::Rove(i) if i.types.contains_key(&kind.text)) =>
+                {
+                    self.type_named(Some(&Name { text: text.clone(), span: module.span }), kind)?
+                }
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let info = self.info.type_info(&kind).expect("just found");
+        if !info.dict {
+            return Err(error(format!("{} is a type. To make one, call it, like {0}(...).", info.name), target.span));
+        }
+        if name.text != "from" {
+            return Err(error(format!("{} only has .from(...).", info.name), name.span)
+                .with_fix(format!("to check a value from outside:  {}.from(value)?", info.name)));
+        }
+        Ok(Some(kind))
+    }
+
+    /// `Message.from(value)`: ok(message) when `value` holds what a Message
+    /// has to, or err(why).
+    pub(super) fn from_outside(
+        &mut self,
+        call: &Expr,
+        kind: Callee,
+        func: &Expr,
+        args: &[Expr],
+        tag: Option<(&[Setting], Span)>,
+    ) -> CheckResult<Ty> {
+        let ExprKind::Field { name, .. } = &func.kind else { unreachable!("it has a dot") };
+        let shown = format!("{}.from", self.info.name_of(&kind));
+        if let Some((_, at)) = tag {
+            return Err(error(format!("{shown} doesn't have any settings."), at).with_fix("remove this tag."));
+        }
+        if let [Expr { kind: ExprKind::Named { name, .. }, .. }] = args {
+            return Err(error(format!("{shown} takes one value, without a name."), name.span));
+        }
+        if args.len() != 1 {
+            return Err(error(format!("{shown} needs 1 value, but got {}.", args.len()), name.span)
+                .with_fix(format!("give it what came from outside, like:  {shown}(json.parse(sent))")));
+        }
+        self.info.calls.insert(key(call.span), Callee::From(Box::new(kind)));
+        Ok(Ty::Unknown)
     }
 
     /// What each thing in a list says it holds.
@@ -208,6 +275,15 @@ fn keys_fit(want: &TypeInfo, got: &TypeInfo, span: Span) -> CheckResult<()> {
             span,
         )),
         None => Ok(()),
+    }
+}
+
+/// `Message` or `chats.Message`, as a kind is written.
+fn written_kind(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(name.clone()),
+        ExprKind::Field { target, name } => Some(format!("{}.{}", written_kind(target)?, name.text)),
+        _ => None,
     }
 }
 

@@ -216,7 +216,7 @@ impl<'a> Look<'a> {
 }
 
 /// Can these lines end the function they're in?
-fn may_end(statements: &[Stmt]) -> bool {
+pub fn may_end(statements: &[Stmt]) -> bool {
     statements.iter().any(|stmt| match &stmt.kind {
         StmtKind::Return { .. } | StmtKind::Break | StmtKind::Continue => true,
         StmtKind::Function(_) => false,

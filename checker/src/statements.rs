@@ -677,10 +677,21 @@ impl Checker {
             if subject_ty == Ty::Bool && ["true", "false"].iter().all(|b| seen.iter().any(|(v, _)| v == b)) {
                 catch_all = Some(pattern.span.line);
             }
+            // ok(message) of `match Message.from(sent):` holds a Message.
+            let made = match &pattern.kind {
+                PatternKind::Record { module: None, type_name, .. } if type_name.text == "ok" => self.said_when_ok(subject),
+                _ => None,
+            };
             self.scopes.push();
             let result = (|| {
                 for name in pattern.names() {
-                    self.define(name, Entry::value(MadeWith::Var, Ty::Unknown))?;
+                    let said = match &pattern.kind {
+                        PatternKind::Record { fields, .. } if matches!(&fields[..], [(_, Pattern { kind: PatternKind::Bind(_), .. })]) => {
+                            made.clone().filter(|_| !self.reassigned.contains(&name.text)).map(said_for_good)
+                        }
+                        _ => None,
+                    };
+                    self.define(name, Entry { said, ..Entry::value(MadeWith::Var, Ty::Unknown) })?;
                 }
                 if let Some(guard) = &arm.guard {
                     self.expr(guard)?;

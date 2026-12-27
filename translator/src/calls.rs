@@ -35,6 +35,11 @@ impl<'a> Gen<'a> {
                     format!("{make}((RV[]){{{}}}, {w})", argv.join(", "))
                 })
             }
+            Some(Callee::From(kind)) => {
+                let (c_type, _) = self.type_c_name(&kind);
+                let parts = vec![self.expr(&args[0])];
+                self.in_order(parts, |c| format!("rv_from_outside({}, &{c_type})", c[0]))
+            }
             Some(Callee::Builtin(b)) => {
                 // A function from a built-in library, like math.sqrt or file.read,
                 // is `rv_<library>_<name>` in the runtime.

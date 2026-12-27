@@ -26,6 +26,7 @@ mod files;
 mod pieces;
 mod project;
 mod reads;
+mod rows;
 mod words;
 mod settings;
 mod examples;

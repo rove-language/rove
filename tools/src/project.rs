@@ -13,6 +13,8 @@
 //!   can't be right.
 //! - A dictionary written out in a call must have the keys the function
 //!   always reads from it: see reads.rs.
+//! - The rows of a query have the columns it asks for, and no others: see
+//!   rows.rs.
 //!
 //! All of these are notes. They keep quiet wherever something is unclear.
 
@@ -27,9 +29,10 @@ use rove_reader::lower::blocks;
 use rove_reader::{Program, RoveError, Span};
 
 use crate::compile::is_rove_file;
-use crate::database::{makes_tables, Database, Trouble};
+use crate::database::{makes_tables, Database, Trouble, UNKNOWN};
 use crate::load::Loaded;
 use crate::reads::Reads;
+use crate::rows::Tables;
 use crate::words::Words;
 
 /// Files in the program's folder looked at besides the ones it uses.
@@ -100,6 +103,9 @@ pub fn notes(loaded: &[Loaded]) -> Vec<RoveError> {
     words.slips(main, &mut out);
     keys.wrong(&main.program, &main.checked, &mut out);
     Reads::of(loaded).missing(main, loaded.len() - 1, &mut out);
+    if let Some(database) = &mut database {
+        Tables::of(loaded, database).wrong(&mut out);
+    }
     out
 }
 
@@ -273,7 +279,7 @@ impl Askers {
         let named = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         match name {
             "run" | "query" | "first" | "only" | "value" => {
-                Some((written_out(second, named_texts)?, second.span))
+                Some((written_out(second, named_texts, true)?, second.span))
             }
             "insert" | "update" => {
                 let table = text_of(second)?.replace('"', "\"\"");
@@ -307,7 +313,7 @@ impl Askers {
 }
 
 /// `let CARD = "SELECT ..."` at the top of a file: its name and the text.
-fn named_texts(program: &Program) -> HashMap<&str, &str> {
+pub fn named_texts(program: &Program) -> HashMap<&str, &str> {
     let texts = program.statements.iter().filter_map(|s| match &s.kind {
         StmtKind::Let { name, value, can_change: false, .. } => Some((name.text.as_str(), text_of(value)?)),
         _ => None,
@@ -315,8 +321,9 @@ fn named_texts(program: &Program) -> HashMap<&str, &str> {
     texts.collect()
 }
 
-/// Text with nothing in it that's only known later: `"{CARD} WHERE id = ?"`.
-fn written_out(expr: &Expr, named: &HashMap<&str, &str>) -> Option<String> {
+/// Some SQL, with [`UNKNOWN`] where a part is only known later when `fill`
+/// says so: `"{CARD} WHERE id = ?"`.
+pub fn written_out(expr: &Expr, named: &HashMap<&str, &str>, fill: bool) -> Option<String> {
     match &expr.kind {
         ExprKind::Text(text) => Some(text.clone()),
         ExprKind::Name(name) => named.get(name.as_str()).map(|text| text.to_string()),
@@ -324,7 +331,7 @@ fn written_out(expr: &Expr, named: &HashMap<&str, &str>) -> Option<String> {
             .iter()
             .map(|part| match part {
                 TextPart::Plain(text) => Some(text.clone()),
-                TextPart::Slot { expr, .. } => written_out(expr, named),
+                TextPart::Slot { expr, .. } => written_out(expr, named, fill).or_else(|| fill.then(|| UNKNOWN.to_string())),
             })
             .collect(),
         _ => None,
@@ -361,7 +368,7 @@ pub enum Holds {
 }
 
 impl Holds {
-    fn of_kind(kind: &str) -> Option<Holds> {
+    pub fn of_kind(kind: &str) -> Option<Holds> {
         Shape::of_field(kind).and_then(Holds::of_shape)
     }
 
@@ -376,7 +383,7 @@ impl Holds {
         }
     }
 
-    fn described(self) -> &'static str {
+    pub fn described(self) -> &'static str {
         match self {
             Holds::Number => "a number",
             Holds::Text => "text",
@@ -621,7 +628,7 @@ fn holds(expr: &Expr, checked: Option<&Checked>, params: &Params) -> Option<Hold
                     Callee::User(_) | Callee::Module { .. } => {
                         checked.and_then(|c| c.function(callee).gives).and_then(Holds::of_shape)
                     }
-                    Callee::C(_) => None,
+                    Callee::From(_) | Callee::C(_) => None,
                 };
             }
             match &func.kind {

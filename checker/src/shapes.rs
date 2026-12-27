@@ -533,6 +533,7 @@ impl<'a> Names<'a> {
                     }
                 }
             }
+            Some(Callee::From(_)) => {}
             Some(Callee::C(k)) => {
                 for (arg, (_, kind)) in args.iter().zip(&info.c_functions[k].params) {
                     if let Some(shape) = Shape::of_c(kind) {
@@ -595,6 +596,7 @@ impl<'a> Names<'a> {
                 Some(Callee::Builtin(b)) => Shape::of(b.returns),
                 Some(callee @ (Callee::User(_) | Callee::Module { .. })) => self.info.function(callee).gives,
                 Some(Callee::Type(_) | Callee::ModuleType { .. }) => Some(Shape::Named),
+                Some(Callee::From(_)) => None,
                 Some(Callee::C(k)) => self.info.c_functions[k].returns.as_deref().and_then(Shape::of_c),
                 None => match &func.kind {
                     ExprKind::Field { name, .. } if !self.info.fields.contains(&name.text) => {

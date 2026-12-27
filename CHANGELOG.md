@@ -67,6 +67,17 @@ change the language.
   the keys on the list have to be there, and `m.roel` is a mistake before
   running, with "did you mean "role"?". It works for data from a database, a
   file or another website, which is checked where it's said what it should be.
+- **`Message.from(value)` checks what comes from outside**, all of it at once:
+  `ok(message)`, or an `err` that says where it's wrong, like
+  `parts[0].size should be a number, but it's "two"`. The message has only the
+  keys that `dict Message:` lists, so what else somebody sends goes no
+  further. A key that's `or nothing` may be missing. In a harbor route:
+  `let sent = Rename.from(harbor.json_body(request)?)?`.
+- **`rove check` knows what a query's rows hold.** After `SELECT id FROM
+  notes`, `row.title` gets a note, and so does giving the row to a function
+  that reads its title or says it needs a `Note`. It follows rows through
+  names, loops, `map`, and functions of your own. SQL with a part that's only
+  known later, like `WHERE {which}`, is looked at too.
 - **`list of Message`**: a list can say what's in it, also `list of text`.
   Rove then knows what `m` is in `for m in messages`, in `messages[0]` and in
   `map(messages, fn(m) = m.id)`.

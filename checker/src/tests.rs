@@ -728,3 +728,21 @@ fn kinds_from_a_library() {
     // Its Point isn't this file's Point.
     assert!(with_lib(lib, "use geo\ntype Point:\n    y: text\nprint(geo.far(geo.Point(1)), Point(\"a\"))").is_ok());
 }
+
+#[test]
+fn a_dictionary_from_outside() {
+    let rename = "dict Rename:\n    title: text\n";
+    ok(&format!("{rename}fn f(x):\n    let sent = Rename.from(x)?\n    return ok(sent.title)\nprint(f(1))"));
+    ok(&format!("{rename}match Rename.from(1):\n    ok(sent) => print(sent.title)\n    err(why) => print(why)"));
+    let wrong = |line: &str| report(&format!("{rename}{line}"));
+    assert!(wrong("Rename.from(1)").contains("Rename.from can fail, but nothing looks at whether it worked."));
+    assert!(wrong("print(Rename.from())").contains("Rename.from needs 1 value, but got 0."));
+    assert!(wrong("print(Rename.form(1))").contains("Rename only has .from(...)."));
+    assert!(wrong("match Rename.from(1):\n    ok(s) => print(s.titel)\n    err(_) => print(1)").contains("did you mean \"title\"?"));
+    assert!(wrong("fn f(x):\n    return ok(Rename.from(x)?.titel)\nprint(f(1))").contains("did you mean \"title\"?"));
+    assert!(report("type P:\n    x: number\nprint(P.from(1))").contains("P is a type. To make one, call it, like P(...)."));
+    let lib = "dict Part:\n    size: number\n";
+    assert!(with_lib(lib, "use geo\nfn f(x) = geo.Part.from(x)\nprint(f(1))").is_ok());
+    let said = with_lib(lib, "use geo\nfn f(x):\n    return ok(geo.Part.from(x)?.sze)\nprint(f(1))").expect_err("expected a mistake");
+    assert_eq!(said.message, "a Part doesn't have a key called \"sze\".");
+}

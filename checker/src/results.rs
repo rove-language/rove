@@ -97,6 +97,7 @@ pub(super) fn can_fail(expr: &Expr, info: &Checked) -> bool {
         ExprKind::Binary { op: BinaryOp::OrElse, right, .. } => can_fail(right, info),
         ExprKind::Call { .. } => match info.calls.get(&key(expr.span)) {
             Some(Callee::Builtin(b)) => module_of(b).is_none() && matches!(b.name, "err" | "attempt"),
+            Some(Callee::From(_)) => true,
             Some(Callee::User(k)) => info.functions.get(k).is_some_and(|f| f.can_fail),
             Some(Callee::Module { unit, name }) => {
                 info.imported.get(&(*unit, name.clone())).is_some_and(|f| f.can_fail)
@@ -184,7 +185,9 @@ fn nobody_looks(expr: &Expr, info: &Checked) -> RoveError {
         _ => expr,
     };
     let name = called(expr);
-    let at = Span::new(expr.span.line, expr.span.col, name.chars().count());
+    // The part after the last dot is where the call is.
+    let last = name.rsplit('.').next().unwrap_or(&name);
+    let at = Span::new(expr.span.line, expr.span.col, last.chars().count());
     if let Some(Callee::Builtin(b)) = info.calls.get(&key(expr.span)) {
         if b.name == "err" {
             return error("err(...) on its own does nothing: no one gets to see this failure.", at)

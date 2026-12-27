@@ -727,6 +727,17 @@ pub fn completion(doc: &Document, line: usize, col: usize) -> Json {
             }
             return Json::List(items);
         }
+        // The name of a `dict`: what it can check.
+        let library = target.split_once('.').and_then(|(library, _)| doc.libraries.get(library)?.index.as_ref());
+        let is_dict = |index: &Index| {
+            let name = target.rsplit('.').next();
+            index.defs.iter().any(|d| d.top && Some(d.name.as_str()) == name && matches!(d.kind, DefKind::Type { dict: true, .. }))
+        };
+        if library.or(doc.index.as_ref()).is_some_and(is_dict) {
+            let about = format!("{target}.from(value)");
+            items.push(item("from", kind::FUNCTION, &about, "ok(...) with the keys it lists, or err(why) when the value doesn't have them"));
+            return Json::List(items);
+        }
         // A value made from a type: its fields.
         if let Some(fields) = doc.index.as_ref().and_then(|i| type_fields_of(i, &target, line)) {
             for (name, kind_name) in fields {

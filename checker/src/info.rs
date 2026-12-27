@@ -45,6 +45,9 @@ pub enum Callee {
         unit: usize,
         name: String,
     },
+    /// `Message.from(value)`: a dictionary that holds what `dict Message:`
+    /// says, which this names.
+    From(Box<Callee>),
     /// A C function from a `c fn` line, known by the position of its name.
     C(Key),
 }
@@ -341,7 +344,7 @@ impl Checked {
     pub fn settings_of(&self, callee: &Callee) -> Vec<SettingInfo> {
         match callee {
             Callee::Builtin(b) => b.settings.iter().map(SettingInfo::from_builtin).collect(),
-            Callee::Type(_) | Callee::ModuleType { .. } | Callee::C(_) => Vec::new(),
+            Callee::Type(_) | Callee::ModuleType { .. } | Callee::From(_) | Callee::C(_) => Vec::new(),
             _ => self.function(callee).settings.clone(),
         }
     }
@@ -350,6 +353,7 @@ impl Checked {
         match callee {
             Callee::Builtin(b) => b.name.to_string(),
             Callee::Type(_) | Callee::ModuleType { .. } => self.type_info(callee).unwrap().name.clone(),
+            Callee::From(kind) => format!("{}.from", self.name_of(kind)),
             Callee::C(k) => self.c_functions[k].rove_name.clone(),
             _ => self.function(callee).name.clone(),
         }
@@ -361,7 +365,7 @@ impl Checked {
             Callee::User(k) => &self.functions[k],
             Callee::Module { unit, name } => &self.imported[&(*unit, name.clone())],
             Callee::Builtin(b) => panic!("{} is a built-in, not written in Rove", b.name),
-            Callee::Type(_) | Callee::ModuleType { .. } => panic!("a type is not a function"),
+            Callee::Type(_) | Callee::ModuleType { .. } | Callee::From(_) => panic!("a type is not a function"),
             Callee::C(_) => panic!("a C function is not written in Rove"),
         }
     }

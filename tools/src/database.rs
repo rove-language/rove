@@ -9,6 +9,12 @@ use std::path::Path;
 
 use crate::project::{closest, Holds};
 
+/// In SQL, for a part that's only known later, like `{which}` in
+/// "... WHERE {which}". It fits where a value or a condition can be, so a
+/// part that's something else, like a table, makes SQL that can't be read,
+/// and nothing is said about that.
+pub const UNKNOWN: &str = "(7083197 || 0)";
+
 pub struct Database {
     sqlite: sqlite::Connection,
     tables: BTreeSet<String>,
@@ -53,6 +59,21 @@ impl Database {
         self.columns.clone()
     }
 
+    /// The columns a query gives, if it can be read. Two with the same name
+    /// get a number, the way cellar does it.
+    pub fn gives(&mut self, sql: &str) -> Option<Vec<(String, Option<Holds>)>> {
+        let mut columns: Vec<(String, Option<Holds>)> = Vec::new();
+        for (name, kind) in self.sqlite.gives(sql)? {
+            let taken = |name: &str| columns.iter().any(|c| c.0 == name);
+            let name = if taken(&name) { (2..).map(|n| format!("{name}_{n}")).find(|n| !taken(n))? } else { name };
+            columns.push((name, holds(&kind)));
+        }
+        if columns.iter().any(|c| c.0.contains(UNKNOWN)) {
+            return None;
+        }
+        (!columns.is_empty()).then_some(columns)
+    }
+
     /// What's wrong with some SQL, if anything is.
     pub fn trouble(&mut self, sql: &str) -> Option<Trouble> {
         let says = self.sqlite.prepare(sql).err()?;
@@ -65,6 +86,9 @@ impl Database {
         if let Some((_, name)) = says.split_once(" has no column named ") {
             let message = format!("this table has no column called \"{name}\".");
             return Some(Trouble { message, name: name.to_string(), near: closest(name, &columns()) });
+        }
+        if sql.contains(UNKNOWN) && !says.starts_with("no such function: ") {
+            return None;
         }
         if let Some(name) = says.strip_prefix("no such table: ") {
             // It can be made somewhere this doesn't look, unless it's no name.
@@ -150,6 +174,10 @@ mod sqlite {
         step: unsafe extern "C" fn(*mut c_void) -> c_int,
         finalize: unsafe extern "C" fn(*mut c_void) -> c_int,
         column_text: unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char,
+        column_count: unsafe extern "C" fn(*mut c_void) -> c_int,
+        column_name: unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char,
+        /// Not in every SQLite.
+        column_kind: Option<unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char>,
         errmsg: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     }
 
@@ -196,6 +224,13 @@ mod sqlite {
                     column_text: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char>(
                         find("sqlite3_column_text")?,
                     ),
+                    column_count: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> c_int>(find("sqlite3_column_count")?),
+                    column_name: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char>(
+                        find("sqlite3_column_name")?,
+                    ),
+                    column_kind: find("sqlite3_column_decltype").map(|found| {
+                        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char>(found)
+                    }),
                     errmsg: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> *const c_char>(find("sqlite3_errmsg")?),
                 };
                 if open(c":memory:".as_ptr(), &mut made.db) != 0 {
@@ -227,6 +262,27 @@ mod sqlite {
             // SAFETY: from sqlite3_prepare_v2; finalizing NULL is fine.
             unsafe { (self.finalize)(statement) };
             Ok(())
+        }
+
+        /// The name of each column this would give, and the kind its table
+        /// says it is, or "".
+        pub fn gives(&mut self, sql: &str) -> Option<Vec<(String, String)>> {
+            let sql = CString::new(sql).ok()?;
+            let (statement, _) = self.first(&sql).ok()?;
+            if statement.is_null() {
+                return None;
+            }
+            // SAFETY: the text is copied before the statement goes.
+            unsafe {
+                let text = |text: *const c_char| {
+                    if text.is_null() { String::new() } else { CStr::from_ptr(text).to_string_lossy().into_owned() }
+                };
+                let columns = (0..(self.column_count)(statement))
+                    .map(|n| (text((self.column_name)(statement, n)), self.column_kind.map_or(String::new(), |kind| text(kind(statement, n)))))
+                    .collect();
+                (self.finalize)(statement);
+                Some(columns)
+            }
         }
 
         /// Run each statement that `may` says yes to.
@@ -294,6 +350,9 @@ mod sqlite {
         }
         pub fn prepare(&mut self, _: &str) -> Result<(), String> {
             Ok(())
+        }
+        pub fn gives(&mut self, _: &str) -> Option<Vec<(String, String)>> {
+            None
         }
         pub fn run(&mut self, _: &str, _: impl Fn(&str) -> bool) -> Result<(), String> {
             Ok(())

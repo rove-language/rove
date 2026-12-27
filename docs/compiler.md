@@ -239,6 +239,12 @@ keys of a dictionary inside the dictionary: a call must not cost more when a
 list is longer. They are looked at when one of them is given to something that
 says what it takes.
 
+`Message.from(value)` is the other way: it looks at everything, once. The
+checker records it as `Callee::From`, and `rv_make_fit` in the runtime makes a
+new dictionary with the listed keys, and stops at the first part that doesn't
+fit. Only there does it matter what a list holds, so only the keys of a `dict`
+have it in their description (`RvFieldKind.of`).
+
 ## Running soon after an edit
 
 Every program starts with the runtime, about 7,800 lines of C. `rove build`

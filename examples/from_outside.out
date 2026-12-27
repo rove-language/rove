@@ -1,0 +1,7 @@
+  small soup
+ok("table 4: no note")
+ok({"table": 4, "dishes": [{"name": "soup", "size": "small"}], "note": nothing})
+no: table is missing
+no: table should be a number, but it's "four"
+no: dishes[0].size should be one of small or large, but it's "huge"
+no: this should be an Order, but it's [1, 2]
