@@ -1,0 +1,10 @@
+fn add(item: text, price: number = 5, count = 1) = "{item} {price} {count}"
+fn put(xs, n):
+    xs.add(n)
+fn out(n: number, f: function, t: text = nothing):
+    fn inn(m: text = "q", k: number = n):
+        return "{m}{k}{t}"
+    return inn(k: f(n))
+print(out(f: fn(x) = x + 1, n: 3), out(t: "u", f: fn(x) = x, n: 1))
+let fs = [out]
+print(attempt(fn() = fs[0]("a", 3)))

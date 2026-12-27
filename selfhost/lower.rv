@@ -146,7 +146,7 @@ fn lower_block(statements):
             body[-1] = parser.Return(last.expr, last.span)
         var params = []
         if takes_it:
-            params = [parser.Param(parser.Label("it", name.span), parser.NothingValue(name.span))]
+            params = [parser.Param(parser.Label("it", name.span), nothing, parser.NothingValue(name.span))]
         out.add(parser.Function(name, params, [], body, false, stmt.span))
         if not takes_it:
             let call = parser.Call(parser.Var(name.text, name.span), [], name.span)

@@ -1,0 +1,47 @@
+# A function can say what kind of value it takes. Nothing has to be said:
+# it's for functions many others call, where a mix-up is worth finding early.
+
+type Cart:
+    owner: text
+    lines: list = []
+    note: text = nothing        # text, or nothing yet
+
+fn add(cart: Cart, item: text, price: number, count: number = 1):
+    cart.lines.add({"item": item, "price": price, "count": count})
+
+fn total(cart: Cart) = sum(map(cart.lines, fn(l) = l.price * l.count))
+
+# `or nothing`: a value that has to be given, and may be nothing.
+fn greeting(name: text or nothing) = "Hello, {name or "you there"}!"
+
+var cart = Cart("Ana")
+add(cart, "tea", 3)
+
+# Values can be given by name, in any order. What's left out has its default.
+add(cart, price: 5, item: "cake")
+add(cart, "milk", count: 2, price: 1.5)
+print(total(cart))
+print(greeting("Ana"), greeting(nothing))
+print(cart)
+
+# They're worked out in the order they're written.
+fn seen(value):
+    print("looking at {value}")
+    return value
+
+fn order(first, second = "nothing else") = "{first}, then {second}"
+
+print(order(second: seen("cake"), first: seen("tea")))
+print("tea" |> order(second: "a nap"))
+
+# Values from outside are only known when the program runs. One that's the
+# wrong kind stops there, not three functions later.
+for price in [2, "2"]:
+    match attempt(fn() = add(cart, "bun", price)):
+        ok(_) => print("added")
+        err(why) => print(why)
+
+# So is a function that's given to another one.
+fn double(n: number) = n * 2
+print(map([1, 2], double))
+print(attempt(fn() = map([1, "2"], double)))

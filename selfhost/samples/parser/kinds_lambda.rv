@@ -1,0 +1,5 @@
+fn add(item: text, price: number = 5, count = 1) = "{item} {price} {count}"
+fn put(xs, n):
+    xs.add(n)
+let f = fn(x: number) = x
+print(f(3))

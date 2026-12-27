@@ -362,11 +362,7 @@ impl<'a> Gen<'a> {
         let kinds: Vec<String> = decl
             .fields
             .iter()
-            .map(|f| match f.kind.as_ref().map(|k| k.text.as_str()) {
-                Some(k @ ("number" | "text" | "bool" | "list" | "dict" | "function")) => js_string(k),
-                Some("any") | None => "\"any\"".to_string(),
-                Some(other) => format!("T_{}{}", self.tag, ident(other)),
-            })
+            .map(|f| self.kind(f.kind.as_ref(), f.or_nothing()))
             .collect();
         self.type_kinds.push(format!("T_{id}.kinds = [{}];", kinds.join(", ")));
         if !decl.operators.is_empty() {
@@ -380,6 +376,20 @@ impl<'a> Gen<'a> {
                 .collect();
             self.type_kinds.push(format!("T_{id}.operators = {{{}}};", codes.join(", ")));
         }
+    }
+
+    /// The kind of value a field or a parameter says it holds; in a list,
+    /// when it can be nothing too.
+    fn kind(&self, kind: Option<&Name>, or_nothing: bool) -> String {
+        let code = match kind.map(|k| (k.text.as_str(), k.span)) {
+            Some((k @ ("number" | "text" | "bool" | "list" | "dict" | "function"), _)) => js_string(k),
+            Some(("any", _)) | None => "\"any\"".to_string(),
+            Some((other, span)) => match other.split_once('.') {
+                Some((_, name)) => format!("T_{}{}", self.tags[self.checked().kind_units[&key(span)]], ident(name)),
+                None => format!("T_{}{}", self.tag, ident(other)),
+            },
+        };
+        if or_nothing { format!("[{code}]") } else { code }
     }
 
     /// The function that fills in defaults for fields that weren't given.
@@ -792,6 +802,16 @@ impl<'a> Gen<'a> {
             body.line("const _from = rv_take_call();");
         }
         self.params(&function.params, &mut body);
+        for param in function.params.iter().filter(|p| p.checks()) {
+            let place = self.place(key(param.name.span));
+            let kind = self.kind(param.kind.as_ref(), param.or_nothing());
+            body.line(format!(
+                "if (!rv_fits_kind({place}, {kind})) rv_wrong_kind({}, {}, {kind}, {place}, _from, {});",
+                js_string(&function.name.text),
+                js_string(&param.name.text),
+                self.rw(param.name.span)
+            ));
+        }
         if !function.settings.is_empty() {
             let defaults: Vec<String> = function
                 .settings
@@ -844,7 +864,7 @@ impl<'a> Gen<'a> {
             let value = match &param.default {
                 Some(default) => {
                     let default = self.expr(default);
-                    format!("argv.length > {i} ? argv[{i}] : {default}")
+                    format!("argv[{i}] !== undefined ? argv[{i}] : {default}")
                 }
                 None => format!("argv[{i}]"),
             };
@@ -1287,38 +1307,10 @@ impl<'a> Gen<'a> {
             Some(callee @ (Callee::Type(_) | Callee::ModuleType { .. })) => {
                 let (js_type, info) = self.type_js_name(&callee);
                 let n = info.fields.len();
-                let slots: Vec<usize> = args
-                    .iter()
-                    .enumerate()
-                    .map(|(i, a)| match &a.kind {
-                        ExprKind::Named { name, .. } => {
-                            info.fields.iter().position(|f| f.name == name.text).expect("checked")
-                        }
-                        _ => i,
-                    })
-                    .collect();
+                let slots = self.checked().slots(&callee, args);
                 let values: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
                 let make = js_type.replacen("T_", "make_", 1);
-                let mut argv = vec!["undefined".to_string(); n];
-                // Values are worked out in the order they're written.
-                let in_order = slots.windows(2).all(|p| p[0] < p[1]);
-                if in_order {
-                    for (value, slot) in values.into_iter().zip(&slots) {
-                        argv[*slot] = value;
-                    }
-                    format!("{make}([{}], {w})", argv.join(", "))
-                } else {
-                    let names: Vec<String> = (0..values.len()).map(|i| format!("_a{i}")).collect();
-                    for (name, slot) in names.iter().zip(&slots) {
-                        argv[*slot] = name.clone();
-                    }
-                    format!(
-                        "(({}) => {make}([{}], {w}))({})",
-                        names.join(", "),
-                        argv.join(", "),
-                        values.join(", ")
-                    )
-                }
+                in_places(&slots, values, n, |argv| format!("{make}([{argv}], {w})"))
             }
             Some(Callee::Builtin(b)) => {
                 if let Some(m) = rove_library::catalog::module_of(b) {
@@ -1366,16 +1358,20 @@ impl<'a> Gen<'a> {
                     }
                 };
                 let values: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
-                let mut argv = format!("[{}]", values.join(", "));
-                if info.needs {
-                    argv = format!("rv_called({argv}, {w})");
-                }
                 let into_library = matches!(callee, Callee::Module { .. });
-                match &direct {
-                    Some(code) if into_library => format!("rv_in_library({w}, {code}, {argv}, {settings})"),
-                    Some(code) => format!("{code}({argv}, {settings})"),
-                    None => format!("rv_call_with({target}, {argv}, {settings}, {w})"),
-                }
+                let slots = self.checked().slots(&callee, args);
+                let n = slots.iter().map(|s| s + 1).max().unwrap_or(0);
+                in_places(&slots, values, n, |argv| {
+                    let mut argv = format!("[{argv}]");
+                    if info.needs || info.kinds.iter().any(|k| k.checks()) {
+                        argv = format!("rv_called({argv}, {w})");
+                    }
+                    match &direct {
+                        Some(code) if into_library => format!("rv_in_library({w}, {code}, {argv}, {settings})"),
+                        Some(code) => format!("{code}({argv}, {settings})"),
+                        None => format!("rv_call_with({target}, {argv}, {settings}, {w})"),
+                    }
+                })
             }
             None => {
                 if let ExprKind::Field { target, name } = &func.kind {
@@ -1450,6 +1446,23 @@ impl<'a> Gen<'a> {
         }
         Part { tag: self.tag, file_id: self.file_id, wheres: self.wheres, declarations, functions: self.functions, top }
     }
+}
+
+/// Each of `values` in its own place among the `n` a call hands over. They
+/// are worked out in the order they're written, wherever they go.
+fn in_places(slots: &[usize], values: Vec<String>, n: usize, call: impl FnOnce(&str) -> String) -> String {
+    let mut argv = vec!["undefined".to_string(); n];
+    if slots.windows(2).all(|p| p[0] < p[1]) {
+        for (value, slot) in values.into_iter().zip(slots) {
+            argv[*slot] = value;
+        }
+        return call(&argv.join(", "));
+    }
+    let names: Vec<String> = (0..values.len()).map(|i| format!("_a{i}")).collect();
+    for (name, slot) in names.iter().zip(slots) {
+        argv[*slot] = name.clone();
+    }
+    format!("(({}) => {})({})", names.join(", "), call(&argv.join(", ")), values.join(", "))
 }
 
 fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {

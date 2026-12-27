@@ -60,16 +60,7 @@ impl<'a> Gen<'a> {
         let kinds: Vec<String> = decl
             .fields
             .iter()
-            .map(|f| match f.kind.as_ref().map(|k| k.text.as_str()) {
-                Some("number") => "{RVK_NUMBER, NULL}".to_string(),
-                Some("text") => "{RVK_TEXT, NULL}".to_string(),
-                Some("bool") => "{RVK_BOOL, NULL}".to_string(),
-                Some("list") => "{RVK_LIST, NULL}".to_string(),
-                Some("dict") => "{RVK_DICT, NULL}".to_string(),
-                Some("function") => "{RVK_FUNCTION, NULL}".to_string(),
-                Some("any") | None => "{RVK_ANY, NULL}".to_string(),
-                Some(other) => format!("{{RVK_TYPE, &T_{}{}}}", self.tag, c::ident(other)),
-            })
+            .map(|f| self.kind(f.kind.as_ref(), f.or_nothing()))
             .collect();
         let described = rove_checker::described(&decl.name.text);
         // What its operators call, in the order the runtime counts them.
@@ -323,6 +314,32 @@ impl<'a> Gen<'a> {
                 }
             }
         }
+    }
+
+    /// The kind of value a field or a parameter says it holds.
+    pub(super) fn kind(&self, kind: Option<&Name>, or_nothing: bool) -> String {
+        let unit = kind.and_then(|k| self.checked.kind_units.get(&key(k.span)).copied());
+        self.kind_from(kind.map(|k| k.text.as_str()), unit, or_nothing)
+    }
+
+    /// `unit`: the library a type comes from, or this file.
+    pub(super) fn kind_from(&self, kind: Option<&str>, unit: Option<usize>, or_nothing: bool) -> String {
+        let (tag, made_from) = match kind.unwrap_or("any") {
+            "number" => ("NUMBER", None),
+            "text" => ("TEXT", None),
+            "bool" => ("BOOL", None),
+            "list" => ("LIST", None),
+            "dict" => ("DICT", None),
+            "function" => ("FUNCTION", None),
+            "any" => ("ANY", None),
+            other => {
+                let name = other.split_once('.').map_or(other, |(_, name)| name);
+                let tag = unit.map_or(&self.tag, |unit| &self.tags[unit]);
+                ("TYPE", Some(format!("&T_{tag}{}", c::ident(name))))
+            }
+        };
+        let maybe = if or_nothing { ", true" } else { "" };
+        format!("{{RVK_{tag}, {}{maybe}}}", made_from.unwrap_or("NULL".into()))
     }
 
     pub(super) fn assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, out: &mut Code) {

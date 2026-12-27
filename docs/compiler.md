@@ -200,6 +200,22 @@ can be repeated. `checker/src/tries.rs` decides which functions may be called
 this way: only those that can't reach a file, the network, input, C, or a
 top-level `var`.
 
+## Kinds of parameters
+
+`fn add(item: text)` keeps its kind in `Param.kind` (and `maybe` for
+`or nothing`). `records.rs` in the checker has one pair of functions for
+fields and parameters, `kind_exists` and `wrong_kind`; `FnInfo.kinds` holds
+them for each function, and `slots` says which parameter each value of a
+call is for, since values can be given by name.
+
+In the C, the function tests each such parameter with `rv_fits_kind` as it
+starts, and stops with `rv_wrong_kind`. The call tests the same values and,
+only when one doesn't fit, notes where it is in `rv_called_from` for the
+report. Two tests of a value's tag cost nothing that can be measured; noting
+the place at every call, as a function with a `needs` line has done, made
+`fib(40)` 38% slower. A value left out before one that's given by name is
+`RV_UNSET` (`undefined` in JavaScript), which the default replaces.
+
 ## Running soon after an edit
 
 Every program starts with the runtime, about 7,800 lines of C. `rove build`

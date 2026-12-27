@@ -44,7 +44,7 @@ use rove_reader::error::{did_you_mean, edit_distance};
 use rove_reader::{RoveError, Span};
 
 pub use info::{
-    interface, key, CFnInfo, CUse, Callee, Checked, FieldInfo, FnInfo, Import, Imports, Key, Kind,
+    interface, key, without_name, CFnInfo, CUse, Callee, Checked, FieldInfo, FnInfo, Import, Imports, Key, Kind,
     ModuleInterface, SettingInfo, TypeInfo,
 };
 pub use shapes::Shape;
@@ -113,6 +113,7 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
         loop_depth: 0,
         mistakes: Vec::new(),
         made: Vec::new(),
+        second_names: HashMap::new(),
         passed_around: HashSet::new(),
         given: Vec::new(),
         keys_read: Vec::new(),
@@ -318,6 +319,9 @@ struct Checker {
     mistakes: Vec<RoveError>,
     /// Names made so far, to see at the end which were never used.
     made: Vec<Made>,
+    /// The function each `let part = look.part` is another name for, by
+    /// where that name is written.
+    second_names: HashMap<Key, Callee>,
     /// Functions used as values, not only called.
     passed_around: HashSet<Key>,
     /// Values made with `let` that were given to a function.
@@ -723,6 +727,10 @@ impl Checker {
             ExprKind::Name(name) | ExprKind::Word(name) => match self.scopes.find(name) {
                 Some(Entry { function: Some(k), .. }) => {
                     let f = &self.info.functions[&k];
+                    Some((f.required, f.params.len()))
+                }
+                Some(Entry { second_name: Some(k), .. }) => {
+                    let f = self.info.function(&self.second_names[&k]);
                     Some((f.required, f.params.len()))
                 }
                 Some(entry) => entry.arity,

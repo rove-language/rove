@@ -3,6 +3,25 @@
 
 use super::*;
 
+/// Only the program's own functions and types take values by name.
+fn no_names(args: &[Expr]) -> CheckResult<()> {
+    let named = args.iter().find_map(|a| match &a.kind {
+        ExprKind::Named { name, .. } => Some(name),
+        _ => None,
+    });
+    match named {
+        Some(name) => Err(error(
+            format!(
+                "only types and functions made with fn take values by name, so {} can't be named here.",
+                name.text
+            ),
+            name.span,
+        )
+        .with_fix("give the values in order, without names.")),
+        None => Ok(()),
+    }
+}
+
 impl Checker {
     /// A call, with the settings tag after it if there is one.
     pub(super) fn call(
@@ -44,17 +63,6 @@ impl Checker {
             };
             return self.construct(call, callee, name_span, args, &arg_types, tag);
         }
-        if let Some(named) = args.iter().find_map(|a| match &a.kind {
-            ExprKind::Named { name, .. } => Some(name),
-            _ => None,
-        }) {
-            return Err(error(
-                format!("only a type's fields can be given by name, but this isn't making a type, so {} can't be named.", named.text),
-                named.span,
-            )
-            .with_fix("give the values in order, without names."));
-        }
-
         // A function from a library, like math.sqrt(2) or robot_sim.follow(path)
         if let ExprKind::Field { target, name } = &func.kind {
             if let ExprKind::Name(module) = &target.kind {
@@ -65,6 +73,17 @@ impl Checker {
                     return self.finish_call(call, callee, &display, name_span, args, &arg_types, tag);
                 }
             }
+        }
+
+        let own = match &func.kind {
+            ExprKind::Name(name) => {
+                let entry = self.scopes.find(name);
+                matches!(entry, Some(Entry { function: Some(_), made_with: MadeWith::Fn, .. } | Entry { second_name: Some(_), .. }))
+            }
+            _ => false,
+        };
+        if !own {
+            no_names(args)?;
         }
 
         // A method, like scores.add(5) or name.upper()
@@ -127,6 +146,7 @@ impl Checker {
         let callee = match self.scopes.find(name) {
             Some(Entry { made_with: MadeWith::CFn, function: Some(k), .. }) => Callee::C(k),
             Some(Entry { function: Some(k), .. }) => Callee::User(k),
+            Some(Entry { second_name: Some(k), .. }) => self.second_names[&k].clone(),
             Some(entry) => {
                 if entry.ty.is_known() && entry.ty != Ty::Function {
                     return Err(error(
@@ -170,6 +190,9 @@ impl Checker {
         arg_types: &[Ty],
         tag: Option<(&[Setting], Span)>,
     ) -> CheckResult<Ty> {
+        if !matches!(callee, Callee::User(_) | Callee::Module { .. }) {
+            no_names(args)?;
+        }
         self.info.calls.insert(key(call.span), callee.clone());
         let returns = match &callee {
             Callee::Type(_) | Callee::ModuleType { .. } => unreachable!("types are made in construct"),
@@ -220,7 +243,8 @@ impl Checker {
             Callee::User(_) | Callee::Module { .. } => {
                 let function = self.info.function(&callee);
                 let total = function.params.len();
-                if args.len() < function.required || args.len() > total {
+                let by_name = args.iter().any(|a| matches!(a.kind, ExprKind::Named { .. }));
+                if args.len() > total || (args.len() < function.required && !by_name) {
                     let wanted = if function.required == total {
                         total.to_string()
                     } else {
@@ -236,6 +260,14 @@ impl Checker {
                         name_span,
                     ));
                 }
+                let slots = self.places_for(&callee, name, name_span, args)?;
+                let function = self.info.function(&callee);
+                for ((slot, arg), ty) in slots.iter().zip(args).zip(arg_types) {
+                    let param = &function.kinds[*slot];
+                    if let Some(want) = self.wrong_kind(param, *ty) {
+                        return Err(error(format!("{name} needs {want} for {}, but this is {ty}.", param.name), without_name(arg).span));
+                    }
+                }
                 self.given_let(&callee, name, args, arg_types);
                 Ty::Unknown
             }
@@ -246,6 +278,37 @@ impl Checker {
             self.check_tag(name, &declared, settings)?;
         }
         Ok(returns)
+    }
+
+    /// Which of the function's values each of these is. Every name must be
+    /// one it has, and everything without a default must be given.
+    fn places_for(&self, callee: &Callee, name: &str, name_span: Span, args: &[Expr]) -> CheckResult<Vec<usize>> {
+        let function = self.info.function(callee);
+        let slots = self.info.slots(callee, args);
+        for (i, (arg, slot)) in args.iter().zip(&slots).enumerate() {
+            let ExprKind::Named { name: given, .. } = &arg.kind else { continue };
+            if *slot == usize::MAX {
+                let err = error(format!("{name} doesn't take anything called \"{}\".", given.text), given.span);
+                return Err(match did_you_mean(&given.text, function.params.iter().map(String::as_str)) {
+                    Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+                    None => err.with_fix(format!("it takes: {}", function.params.join(", "))),
+                });
+            }
+            if slots[..i].contains(slot) {
+                return Err(error(format!("{} is given twice.", given.text), given.span));
+            }
+        }
+        let missing: Vec<&str> = function
+            .kinds
+            .iter()
+            .enumerate()
+            .filter(|(i, k)| !k.has_default && !slots.contains(i))
+            .map(|(_, k)| k.name.as_str())
+            .collect();
+        if !missing.is_empty() {
+            return Err(error(format!("{name} needs {} too.", missing.join(" and ")), name_span));
+        }
+        Ok(slots)
     }
 
     /// Catch the argument mistakes we can be sure of, like sum("hello").

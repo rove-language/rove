@@ -437,7 +437,8 @@ fn rove_reader_ok(source: &str) -> bool {
 fn habits_from_other_languages() {
     assert!(error("for i in 0..3:\n    x()").message.starts_with("Rove makes a range with three dots"));
     assert!(error("print(s[1:3])").message.contains(".slice(from, to)"));
-    assert!(error("fn f(n: int):\n    return n").message.contains("doesn't need a type"));
+    assert!(error("fn f(n: text?):\n    return n").message.contains("isn't written with a ? here"));
+    assert!(error("fn f(n: list[text]):\n    return n").message.contains("can't say what kind of values are inside it"));
     assert!(error("fn f(n) -> int:\n    return n").message.contains("doesn't need a return type"));
     assert_eq!(error("i++").message, "Rove doesn't have ++. To add 1 to a variable, use += 1.");
     assert_eq!(error("i--").message, "Rove doesn't have --. To take 1 from a variable, use -= 1.");
@@ -483,4 +484,12 @@ fn a_question_with_less_than_is_no_tag() {
     assert_eq!(shown("x = if f(a) <n: 1> > b: 1 else: 2"), "x = (if (f(a) <n: 1> > b): 1 else: 2)\n");
     assert_eq!(shown("f(a) <n: if b: 1 else: 2>"), "f(a) <n: (if b: 1 else: 2)>\n");
     assert_eq!(shown("f(a) <n: b or else 2>"), "f(a) <n: (b or else 2)>\n");
+}
+
+#[test]
+fn kinds_of_parameters() {
+    assert_eq!(shown("fn f(a: number, b: geo.Point or nothing, c: text = \"x\") = a"), "fn f(a: number, b: geo.Point or nothing, c: text = \"x\") = a\n");
+    assert_eq!(shown("type T:\n    a: text or nothing\n    b: list = []"), "type T:\n    a: text or nothing\n    b: list = []\n");
+    assert_eq!(error("let f = fn(x: number) = x").message, "a function with no name doesn't say what kind of values it takes.");
+    assert_eq!(error("fn f(x: text or number) = x").message, "a value here can be one kind, or nothing, like: text or nothing");
 }

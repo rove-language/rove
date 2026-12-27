@@ -1648,6 +1648,7 @@ function rv_unlocked(v) {
 // ------------------------------------------------------------ records
 
 function rv_kind_word(k) {
+    if (Array.isArray(k)) return rv_kind_word(k[0]);
     switch (k) {
         case "number":
             return "a number";
@@ -1668,6 +1669,7 @@ function rv_kind_word(k) {
 }
 
 function rv_fits_kind(v, k) {
+    if (Array.isArray(k)) return v === null || rv_fits_kind(v, k[0]); // it starts as nothing
     switch (k) {
         case "number":
             return rv_is_number(v);
@@ -1685,6 +1687,14 @@ function rv_fits_kind(v, k) {
             return true;
     }
     return v === null || (v instanceof RvRecord && v.type === k);
+}
+
+// A value that isn't the kind a function's parameter says it takes. The
+// report points at the call, when that's known.
+function rv_wrong_kind(name, param, k, v, from, w) {
+    rv_broke = "needs";
+    rv_broke_depth = rv_depth;
+    rv_stop(from ? from : w, null, `${name} needs ${rv_kind_word(k)} for ${param}, but it was given ${rv_brief(v)}.`);
 }
 
 // A new record; every field's value is checked against its kind.

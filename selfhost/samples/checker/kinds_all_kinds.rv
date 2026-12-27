@@ -1,0 +1,25 @@
+use kinds_geo
+type Cart:
+    owner: text
+    note: text = nothing
+    at: kinds_geo.Point = nothing
+fn add(cart: Cart, item: text, price: number, tag: text = nothing):
+    return "{cart.owner} {item} {price * 2} {tag}"
+fn where(p: kinds_geo.Point) = p.x
+fn all(xs: list, f: function = nothing, d: dict = {}, b: bool = false, z: any = 1) = "{xs.length} {f == nothing} {d} {b} {z}"
+let c = Cart("Ana")
+print(add(c, "tea", 3), add(c, "tea", 3, "hot"))
+print(c.note, c)
+print(where(kinds_geo.Point(4)), kinds_geo.far(kinds_geo.Point(2), 3), kinds_geo.name("a", kinds_geo.Point(1)))
+print(all([1]), all([], fn(x) = x))
+let values = [c, 5, "x"]
+print(attempt(fn() = add(values[0], values[1], values[2])) <place: shown>)
+print(attempt(fn() = kinds_geo.name(values[2], values[1])))
+print(attempt(fn() = where(values[0])))
+print(map([1, 2], twice))
+fn twice(n: number) = n * 2
+fn outer(k: number):
+    fn inner(q: text) = "{q}{k}"
+    return inner(values[2])
+print(outer(2))
+print(map(values, twice))

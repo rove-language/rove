@@ -1,0 +1,10 @@
+fn add(item: text, price: number = 5, count = 1) = "{item} {price} {count}"
+fn put(xs, n):
+    xs.add(n)
+fn w(n: number, m):
+    return n * m
+fn a(q):
+    return w("a", q)
+print(attempt(fn() = a(3)))
+let dd = {"a": 1}
+print(w(dd, 2))

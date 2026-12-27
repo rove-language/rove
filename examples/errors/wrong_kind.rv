@@ -1,0 +1,6 @@
+# Values that aren't what the function says it takes, and names it doesn't have.
+fn add(item: text, price: number, count: number = 1) = "{item}: {price * count}"
+
+print(add(3, "tea"))
+print(add("tea", 3, cuont: 2))
+print(add(item: "tea"))

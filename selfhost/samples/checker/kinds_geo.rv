@@ -1,0 +1,5 @@
+type Point:
+    x: number
+    y: number = 0
+fn far(p: Point, by: number = 1) = p.x * by
+fn name(label: text, p: Point) = "{label} {p.x}"

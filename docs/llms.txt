@@ -36,6 +36,13 @@ shows one, with its settings.
   `undefined`).
 - Functions: `fn add(a, b):` with a block and `return`, or one line,
   `fn add(a, b) = a + b`. A function as a value: `fn(x) = x * 2`.
+- A function can say what kind of value it takes:
+  `fn add(item: text, price: number, note: text or nothing, count: number = 1):`.
+  The kinds are `number`, `text`, `bool`, `list`, `dict`, `function`, `any`, a
+  type's name, or `lib.Type`. Mix-ups are then found by `rove check`. There is
+  no `int`, `str`, `text?`, `list[text]`, and no `->` for what it gives back.
+- Values can be given by name: `add("tea", 3, note: nothing, count: 2)`. Do
+  that when two values next to each other are the same kind.
 - `filter`, `map`, `sort`, `sum`, `min`, `max`, `average`, `join`, `take`,
   `round`, `text`, `number`, `kind` are built-ins you give the value to:
   `filter(scores, fn(s) = s > 50)`, `sum(scores)`, `join(words)`.

@@ -115,10 +115,7 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
         StmtKind::Type(decl) => {
             line(depth, &format!("type {}:", decl.name.text), out);
             for field in &decl.fields {
-                let mut text = field.name.text.clone();
-                if let Some(kind) = &field.kind {
-                    text.push_str(&format!(": {}", kind.text));
-                }
+                let mut text = field.said();
                 if let Some(default) = &field.default {
                     text.push_str(&format!(" = {}", show_expr(default)));
                 }
@@ -225,9 +222,9 @@ fn show_function(function: &Function, depth: usize, out: &mut String) {
 fn show_params(params: &[Param]) -> String {
     let params: Vec<String> = params
         .iter()
-        .map(|p| match &p.default {
-            Some(default) => format!("{} = {}", p.name.text, show_expr(default)),
-            None => p.name.text.clone(),
+        .map(|p| {
+            let default = p.default.as_ref().map_or(String::new(), |d| format!(" = {}", show_expr(d)));
+            p.said() + &default
         })
         .collect();
     params.join(", ")

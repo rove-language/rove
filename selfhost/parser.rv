@@ -188,9 +188,13 @@ type ExprStmt:
 # -- Parts of statements --
 
 # A parameter, like `height = width`. No default: nothing.
+# `kind` is a Label, like number, or nothing when it doesn't say.
 type Param:
     name
+    kind
     default
+    # `person: dict or nothing`.
+    maybe: bool = false
 
 # A setting a function offers. `choices` is a list of Labels for choice
 # words, or nothing for a number or text setting. `default` is a Label
@@ -211,6 +215,8 @@ type FieldDecl:
     name
     kind
     default
+    # `paid: text or nothing`.
+    maybe: bool = false
 
 type MatchArm:
     pattern
@@ -751,13 +757,15 @@ fn type_statement():
             if f.name.text == field.text:
                 fail(problems.problem("the field \"{field.text}\" is listed twice.", field.span))
         var field_kind = nothing
+        var maybe = false
         if take_sym(":") != nothing:
-            field_kind = expect_name("for the kind of value, like: number")
+            field_kind = kind_name()
+            maybe = or_nothing(field_kind)
         var default = nothing
         if take_sym("=") != nothing:
             default = expression()
         end_of_statement()
-        fields.add(FieldDecl(field, field_kind, default))
+        fields.add(FieldDecl(field, field_kind, default, maybe))
     if peek().kind == "dedent":
         advance()
     return TypeDecl(name, fields, keyword.span, operators)
@@ -1078,7 +1086,7 @@ fn section_name():
 fn fn_statement():
     let keyword = advance()
     let name = expect_name("after fn")
-    let params = parameters()
+    let params = parameters(true)
     if is_sym("->"):
         fail(problems.with_fix(error_here("Rove works out what a function gives back, so it doesn't need a return type."), "leave it out, like: fn {name.text}(...):"))
     var settings = []
@@ -1092,19 +1100,50 @@ fn fn_statement():
     let body = block("fn")
     return Function(name, params, settings, body, false, keyword.span)
 
-fn parameters():
-    expect_sym("(", "after the function name")
-    return outside_tag(fn() = parameter_list())
+# The kind of value a field or a parameter holds, like number, Player, or
+# geo.Point for a type from a library.
+fn kind_name():
+    let word = expect_name("for the kind of value, like: number")
+    if take_sym(".") == nothing:
+        return word
+    let name = expect_name("after the dot, for a type in {word.text}")
+    let at = problems.span(word.span.line, word.span.col, name.span.col + name.span.len - word.span.col)
+    return Label("{word.text}.{name.text}", at)
 
-fn parameter_list():
+# Does it say `or nothing` after the kind?
+fn or_nothing(word):
+    if is_sym("?"):
+        fail(problems.with_fix(error_here("a value that may be missing isn't written with a ? here."), "write it like this: {word.text} or nothing"))
+    if is_sym("[") or is_sym("<"):
+        fail(problems.with_fix(error_here("{word.text} can't say what kind of values are inside it."), "leave that part out."))
+    if not is_kw("or"):
+        return false
+    advance()
+    if not is_kw("nothing"):
+        fail(problems.with_fix(error_here("a value here can be one kind, or nothing, like: {word.text} or nothing"), "to take several kinds, leave the kind out."))
+    advance()
+    return true
+
+# `kinds`: they can say what kind of value they take.
+fn parameters(kinds):
+    expect_sym("(", "after the function name")
+    return outside_tag(fn() = parameter_list(kinds))
+
+fn parameter_list(kinds):
     var params = []
     while not is_sym(")"):
         let name = expect_name("for a parameter")
-        if is_sym(":"):
-            fail(problems.with_fix(error_here("Rove works out what kind of value each parameter holds, so it doesn't need a type here."), "leave the type out, like: fn area(width, height):"))
         for existing in params:
             if existing.name.text == name.text:
                 fail(problems.problem("the parameter \"{name.text}\" is listed twice.", name.span))
+        var param_kind = nothing
+        var maybe = false
+        if is_sym(":"):
+            if not kinds:
+                fail(problems.with_fix(error_here("a function with no name doesn't say what kind of values it takes."), "leave the kind out, like: fn(x) = x * 2\nor give the function a name: fn double(x: number) = x * 2"))
+            advance()
+            param_kind = kind_name()
+            maybe = or_nothing(param_kind)
         var default = nothing
         if take_sym("=") != nothing:
             default = expression()
@@ -1112,7 +1151,7 @@ fn parameter_list():
             for before in params:
                 if before.default != nothing:
                     fail_with_fix("\"{name.text}\" needs a default too, because \"{before.name.text}\" before it has one.", name.span, "put the parameters without defaults first, like fn f(a, b = 1)")
-        params.add(Param(name, default))
+        params.add(Param(name, param_kind, default, maybe))
         if take_sym(",") == nothing:
             break
     expect_sym(")", "to close the list of parameters")
@@ -1607,7 +1646,7 @@ fn primary():
             return NothingValue(at)
         if word == "fn":
             advance()
-            let params = parameters()
+            let params = parameters(false)
             expect_sym("=", "after the parameters, like fn(x) = x * 2")
             let body = expression()
             return Lambda(params, body, at)

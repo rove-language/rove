@@ -1,0 +1,3 @@
+fn f(n: List<text>):
+    return n
+print(f(1))

@@ -320,14 +320,10 @@ impl Parser {
                     field.span,
                 ));
             }
-            let kind = if self.take_sym(":").is_some() {
-                Some(self.expect_name("for the kind of value, like: number")?)
-            } else {
-                None
-            };
+            let (kind, maybe) = if self.take_sym(":").is_some() { self.kind_said()? } else { (None, false) };
             let default = if self.take_sym("=").is_some() { Some(self.expression()?) } else { None };
             self.end_of_statement()?;
-            fields.push(FieldDecl { name: field, kind, default });
+            fields.push(FieldDecl { name: field, kind, maybe, default });
         }
         if matches!(self.peek().kind, TokenKind::Dedent) {
             self.advance();
@@ -745,7 +741,7 @@ impl Parser {
     pub(super) fn function(&mut self) -> ParseResult<Stmt> {
         let keyword = self.advance();
         let name = self.expect_name("after fn")?;
-        let params = self.parameters()?;
+        let params = self.parameters(true)?;
         if self.is_sym("->") {
             return Err(self
                 .error_here("Rove works out what a function gives back, so it doesn't need a return type.")
@@ -765,23 +761,68 @@ impl Parser {
         Ok(Stmt { kind: StmtKind::Function(function), span: keyword.span })
     }
 
-    pub(super) fn parameters(&mut self) -> ParseResult<Vec<Param>> {
+    /// The kind of value a field or a parameter holds, like `number`,
+    /// `Player`, or `geo.Point` for a type from a library.
+    fn kind_name(&mut self) -> ParseResult<Name> {
+        let mut kind = self.expect_name("for the kind of value, like: number")?;
+        if self.take_sym(".").is_some() {
+            let name = self.expect_name(&format!("after the dot, for a type in {}", kind.text))?;
+            kind.text = format!("{}.{}", kind.text, name.text);
+            kind.span.len = name.span.col + name.span.len - kind.span.col;
+        }
+        Ok(kind)
+    }
+
+    /// The same, and whether it says `or nothing` after it.
+    fn kind_said(&mut self) -> ParseResult<(Option<Name>, bool)> {
+        let kind = self.kind_name()?;
+        if self.is_sym("?") {
+            return Err(self
+                .error_here("a value that may be missing isn't written with a ? here.")
+                .with_fix(format!("write it like this: {} or nothing", kind.text)));
+        }
+        if self.is_sym("[") || self.is_sym("<") {
+            return Err(self
+                .error_here(format!("{} can't say what kind of values are inside it.", kind.text))
+                .with_fix("leave that part out."));
+        }
+        if !self.is_kw("or") {
+            return Ok((Some(kind), false));
+        }
+        self.advance();
+        if !self.is_kw("nothing") {
+            return Err(self
+                .error_here(format!("a value here can be one kind, or nothing, like: {} or nothing", kind.text))
+                .with_fix("to take several kinds, leave the kind out."));
+        }
+        self.advance();
+        Ok((Some(kind), true))
+    }
+
+    /// `kinds`: they can say what kind of value they take.
+    pub(super) fn parameters(&mut self, kinds: bool) -> ParseResult<Vec<Param>> {
         self.expect_sym("(", "after the function name")?;
         self.outside_tag(|p| {
             let mut params: Vec<Param> = Vec::new();
             while !p.is_sym(")") {
                 let name = p.expect_name("for a parameter")?;
-                if p.is_sym(":") {
-                    return Err(p
-                        .error_here("Rove works out what kind of value each parameter holds, so it doesn't need a type here.")
-                        .with_fix("leave the type out, like: fn area(width, height):"));
-                }
                 if params.iter().any(|existing| existing.name.text == name.text) {
                     return Err(RoveError::new(
                         format!("the parameter \"{}\" is listed twice.", name.text),
                         name.span,
                     ));
                 }
+                let (kind, maybe) = if p.is_sym(":") {
+                    if !kinds {
+                        return Err(p
+                            .error_here("a function with no name doesn't say what kind of values it takes.")
+                            .with_fix("leave the kind out, like: fn(x) = x * 2\nor give the function a name: fn double(x: number) = x * 2"));
+                    }
+                    p.advance();
+                    p.kind_said()?
+                } else {
+                    (None, false)
+                };
                 let default = if p.take_sym("=").is_some() { Some(p.expression()?) } else { None };
                 if default.is_none() {
                     if let Some(before) = params.iter().find(|existing| existing.default.is_some()) {
@@ -795,7 +836,7 @@ impl Parser {
                         .with_fix("put the parameters without defaults first, like fn f(a, b = 1)"));
                     }
                 }
-                params.push(Param { name, default });
+                params.push(Param { name, kind, maybe, default });
                 if p.take_sym(",").is_none() {
                     break;
                 }

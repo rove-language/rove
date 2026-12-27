@@ -1,0 +1,3 @@
+fn f(n: str):
+    return n
+print(f(1))

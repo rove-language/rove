@@ -24,16 +24,7 @@ impl<'a> Gen<'a> {
                 let (c_type, info) = self.type_c_name(&callee);
                 let n = info.fields.len();
                 // Which field each value goes in.
-                let slots: Vec<usize> = args
-                    .iter()
-                    .enumerate()
-                    .map(|(i, a)| match &a.kind {
-                        ExprKind::Named { name, .. } => {
-                            info.fields.iter().position(|f| f.name == name.text).expect("checked")
-                        }
-                        _ => i,
-                    })
-                    .collect();
+                let slots = self.checked.slots(&callee, args);
                 let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
                 let make = c_type.replacen("T_", "make_", 1);
                 self.in_order(parts, |c| {
@@ -140,20 +131,41 @@ impl<'a> Gen<'a> {
                     }
                 };
                 let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
-                let n = parts.len();
+                // Values given by name go where the function has them; one
+                // left out before another is filled in by the function.
+                let slots = self.checked.slots(&callee, args);
+                let n = slots.iter().map(|s| s + 1).max().unwrap_or(0);
                 let into_library = matches!(callee, Callee::Module { .. });
                 let needs = info.needs;
+                // Or only when it's about to refuse one of them: looking
+                // costs less than telling it each time.
+                let refused: Vec<String> = slots
+                    .iter()
+                    .filter(|slot| info.kinds[**slot].checks())
+                    .map(|slot| {
+                        let k = &info.kinds[*slot];
+                        let kind = self.kind_from(k.kind.as_deref(), k.unit, k.or_nothing);
+                        format!("!rv_fits_kind(_a[{slot}], (RvFieldKind){kind})")
+                    })
+                    .collect();
+                let refused = refused.join(" || ");
                 self.in_order(parts, |c| {
-                    let argv =
-                        if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", c.join(", ")) };
+                    let mut values = vec!["rv_unset()".to_string(); n];
+                    for (value, slot) in c.iter().zip(&slots) {
+                        values[*slot] = value.clone();
+                    }
+                    let values = values.join(", ");
+                    let argv = if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{values}}}") };
                     // A function that needs something is told where it was
                     // called, once its values are worked out.
-                    let (before, argv, after) = if !needs {
+                    let (before, argv, after) = if !needs && refused.is_empty() {
                         (String::new(), argv, "")
+                    } else if !needs {
+                        let told = format!("if (RV_RARELY({refused})) rv_called_from = {w};");
+                        (format!("({{ RV _a[] = {{{values}}}; {told} "), "_a".to_string(), "; })")
                     } else if n == 0 {
                         (format!("(rv_called_from = {w}, "), argv, ")")
                     } else {
-                        let values = c.join(", ");
                         (format!("({{ RV _a[] = {{{values}}}; rv_called_from = {w}; "), "_a".to_string(), "; })")
                     };
                     let call = match &direct {

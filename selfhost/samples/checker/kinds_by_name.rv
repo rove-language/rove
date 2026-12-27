@@ -1,0 +1,25 @@
+use kinds_geo
+fn add(item: text, price: number = 5, count = 1, tag = price + 1) = "{item} {price} {count} {tag}"
+print(add("a", count: 3), add(price: 2, item: "b"), add(tag: 0, item: "c"))
+fn say(x):
+    print("say {x}")
+    return x
+print(add(count: say(1), item: say("z")))
+print("p" |> add(tag: 9))
+print(kinds_geo.far(by: 4, p: kinds_geo.Point(2)), kinds_geo.name(p: kinds_geo.Point(1), label: "q"))
+fn outer(k):
+    fn inner(a, b = 2) = "{a}{b}{k}"
+    return inner(b: 7, a: say(1))
+print(outer(2))
+fn put(xs, n):
+    xs.add(n)
+fn loud(word) <style: a | b>:
+    return "{word} {settings.style}"
+print(loud(word: "hi") <style: b>)
+var xs = []
+put(n: 4, xs: xs)
+print(xs)
+fn need(n):
+    needs n > 0
+    return n
+print(attempt(fn() = need(n: say(0) - 1)))

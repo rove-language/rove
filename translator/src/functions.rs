@@ -61,10 +61,21 @@ impl<'a> Gen<'a> {
         if let Some(record) = &section {
             body.line(format!("rv_section_enter(&{record});"));
         }
-        if function.has_needs() {
+        if function.needs_line() {
             body.line("RvWhere _from = rv_take_call();");
         }
         self.params(&function.params, &mut body);
+        let from = if function.needs_line() { "_from" } else { "rv_take_call()" };
+        for param in function.params.iter().filter(|p| p.checks()) {
+            let place = self.place(key(param.name.span));
+            let kind = self.kind(param.kind.as_ref(), param.or_nothing());
+            body.line(format!(
+                "if (!rv_fits_kind({place}, (RvFieldKind){kind})) rv_wrong_kind({}, {}, (RvFieldKind){kind}, {place}, {from}, {});",
+                c::string(&function.name.text),
+                c::string(&param.name.text),
+                self.rw(param.name.span)
+            ));
+        }
 
         if !function.settings.is_empty() {
             let defaults: Vec<String> = function
@@ -101,7 +112,7 @@ impl<'a> Gen<'a> {
             let value = match &param.default {
                 Some(default) => {
                     let default = self.expr(default);
-                    format!("argc > {i} ? argv[{i}] : {}", default.code)
+                    format!("argc > {i} && argv[{i}].kind != RV_UNSET ? argv[{i}] : {}", default.code)
                 }
                 None => format!("argv[{i}]"),
             };

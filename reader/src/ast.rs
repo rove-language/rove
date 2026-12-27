@@ -152,17 +152,54 @@ pub struct Function {
 }
 
 impl Function {
-    /// Does it have a `needs` line?
+    /// Can a call to it be refused? It has a `needs` line, or says what kind
+    /// of value goes in one of its parameters.
     pub fn has_needs(&self) -> bool {
+        self.needs_line() || self.params.iter().any(Param::checks)
+    }
+
+    pub fn needs_line(&self) -> bool {
         self.body.iter().any(|s| matches!(s.kind, StmtKind::Promise { needs: true, .. }))
     }
 }
 
-/// A function parameter, like `height = width` in `fn area(width, height = width)`.
+/// A function parameter, like `height = width` in `fn area(width, height = width)`,
+/// or `width: number`, which says what kind of value it takes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
     pub name: Name,
+    pub kind: Option<Name>,
+    /// `person: dict or nothing`.
+    pub maybe: bool,
     pub default: Option<Expr>,
+}
+
+impl Param {
+    /// Does it say it takes only one kind of value?
+    pub fn checks(&self) -> bool {
+        self.kind.as_ref().is_some_and(|k| k.text != "any")
+    }
+
+    /// `to: text = nothing` can be left out, so it takes `nothing` too.
+    pub fn or_nothing(&self) -> bool {
+        self.maybe || starts_as_nothing(&self.default)
+    }
+
+    /// `name: kind`, as written.
+    pub fn said(&self) -> String {
+        said(&self.name, &self.kind, self.maybe)
+    }
+}
+
+fn said(name: &Name, kind: &Option<Name>, maybe: bool) -> String {
+    match kind {
+        Some(kind) => format!("{}: {}{}", name.text, kind.text, if maybe { " or nothing" } else { "" }),
+        None => name.text.clone(),
+    }
+}
+
+fn starts_as_nothing(default: &Option<Expr>) -> bool {
+    matches!(default, Some(Expr { kind: ExprKind::Nothing, .. }))
 }
 
 /// A setting declared by a function, like `<style: friendly | formal>`,
@@ -265,7 +302,21 @@ pub struct OperatorDecl {
 pub struct FieldDecl {
     pub name: Name,
     pub kind: Option<Name>,
+    /// `paid: text or nothing`.
+    pub maybe: bool,
     pub default: Option<Expr>,
+}
+
+impl FieldDecl {
+    /// `paid: text = nothing` starts as `nothing`, so it can hold that too.
+    pub fn or_nothing(&self) -> bool {
+        self.maybe || starts_as_nothing(&self.default)
+    }
+
+    /// `name: kind`, as written.
+    pub fn said(&self) -> String {
+        said(&self.name, &self.kind, self.maybe)
+    }
 }
 
 /// One case of a `match`: `"rain" | "snow" => print("Take a coat")`, or

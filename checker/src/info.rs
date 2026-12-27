@@ -8,8 +8,16 @@ use std::collections::{HashMap, HashSet};
 
 use crate::shapes::Shape;
 use rove_library::{Builtin, BuiltinModule, SettingKind, SettingSpec};
-use rove_reader::ast::{BinaryOp, DeclaredKind, Expr, ExprKind, Function, SettingDecl};
+use rove_reader::ast::{BinaryOp, DeclaredKind, Expr, ExprKind, FieldDecl, Function, Param, SettingDecl};
 use rove_reader::{RoveError, Span};
+
+/// The value in `name: value`, or the whole of a value without a name.
+pub fn without_name(arg: &Expr) -> &Expr {
+    match &arg.kind {
+        ExprKind::Named { value, .. } => value,
+        _ => arg,
+    }
+}
 
 /// A position in the file, `(line, column)`.
 pub type Key = (usize, usize);
@@ -107,21 +115,52 @@ pub struct FieldInfo {
     /// `number`, `text`, `bool`, `list`, `function`, `any`, or a type's name.
     pub kind: Option<String>,
     pub has_default: bool,
+    /// It says so, or its default is `nothing`: it can be that too.
+    pub or_nothing: bool,
+    /// The library its kind comes from, when that's a type from another file.
+    pub unit: Option<usize>,
+}
+
+impl FieldInfo {
+    pub(crate) fn of_field(field: &FieldDecl) -> FieldInfo {
+        FieldInfo {
+            name: field.name.text.clone(),
+            kind: field.kind.as_ref().map(|k| k.text.clone()),
+            has_default: field.default.is_some(),
+            or_nothing: field.or_nothing(),
+            unit: None,
+        }
+    }
+
+    pub(crate) fn of_param(param: &Param) -> FieldInfo {
+        FieldInfo {
+            name: param.name.text.clone(),
+            kind: param.kind.as_ref().map(|k| k.text.clone()),
+            has_default: param.default.is_some(),
+            or_nothing: param.or_nothing(),
+            unit: None,
+        }
+    }
+
+    /// Does it say it takes only one kind of value?
+    pub fn checks(&self) -> bool {
+        self.kind.as_ref().is_some_and(|k| k != "any")
+    }
+
+    /// As the files that use `module` see it: its type `Point` is `geo.Point`.
+    fn seen_from_outside(&mut self, module: &str, unit: usize, types: &[&str]) {
+        if let Some(kind) = self.kind.as_mut().filter(|k| types.contains(&k.as_str())) {
+            *kind = format!("{module}.{kind}");
+            self.unit = Some(unit);
+        }
+    }
 }
 
 impl TypeInfo {
     pub fn new(decl: &rove_reader::ast::TypeDecl) -> TypeInfo {
         TypeInfo {
             name: decl.name.text.clone(),
-            fields: decl
-                .fields
-                .iter()
-                .map(|f| FieldInfo {
-                    name: f.name.text.clone(),
-                    kind: f.kind.as_ref().map(|k| k.text.clone()),
-                    has_default: f.default.is_some(),
-                })
-                .collect(),
+            fields: decl.fields.iter().map(FieldInfo::of_field).collect(),
             operators: decl.operators.iter().map(|o| (o.op, o.function.text.clone())).collect(),
         }
     }
@@ -201,6 +240,8 @@ fn number_text(expr: &Expr) -> String {
 pub struct FnInfo {
     pub name: String,
     pub params: Vec<String>,
+    /// The same, with the kind of value each says it takes.
+    pub kinds: Vec<FieldInfo>,
     pub required: usize,
     pub settings: Vec<SettingInfo>,
     /// It can give back an `err(...)`: see results.rs.
@@ -221,10 +262,18 @@ pub struct FnInfo {
 }
 
 impl FnInfo {
+    /// Which library each kind like `geo.Point` comes from.
+    pub(crate) fn find_units(&mut self, function: &Function, units: &HashMap<Key, usize>) {
+        for (kind, param) in self.kinds.iter_mut().zip(&function.params) {
+            kind.unit = param.kind.as_ref().and_then(|k| units.get(&key(k.span)).copied());
+        }
+    }
+
     pub fn new(function: &Function) -> FnInfo {
         FnInfo {
             name: function.name.text.clone(),
             params: function.params.iter().map(|p| p.name.text.clone()).collect(),
+            kinds: function.params.iter().map(FieldInfo::of_param).collect(),
             required: function.params.iter().filter(|p| p.default.is_none()).count(),
             settings: function.settings.iter().map(SettingInfo::from_declared).collect(),
             can_fail: false,
@@ -233,7 +282,7 @@ impl FnInfo {
             likely: Vec::new(),
             gives: None,
             changes: HashMap::new(),
-            needs: function.has_needs(),
+            needs: function.needs_line(),
         }
     }
 }
@@ -258,6 +307,9 @@ pub struct Checked {
     /// The type each `Player(...)` case in a match is about, by the
     /// position of the case.
     pub patterns: HashMap<Key, Callee>,
+    /// Which library each kind like `geo.Point` comes from, by the position
+    /// of the kind.
+    pub kind_units: HashMap<Key, usize>,
     /// Every `c fn` line in this file, keyed by the position of its name.
     pub c_functions: HashMap<Key, CFnInfo>,
     /// The `use c` lines, in order.
@@ -305,6 +357,22 @@ impl Checked {
     /// [`FnInfo::changes`].
     pub fn changes(&self, callee: &Callee) -> &HashMap<usize, bool> {
         &self.function(callee).changes
+    }
+
+    /// Which of the values a function or type takes each of these is, once
+    /// the call is known to be right: `f(1, z: 2)`.
+    pub fn slots(&self, callee: &Callee, args: &[Expr]) -> Vec<usize> {
+        let place = |name: &str| match self.type_info(callee) {
+            Some(made) => made.fields.iter().position(|f| f.name == name),
+            None => self.function(callee).params.iter().position(|p| p == name),
+        };
+        args.iter()
+            .enumerate()
+            .map(|(i, arg)| match &arg.kind {
+                ExprKind::Named { name, .. } => place(&name.text).unwrap_or(usize::MAX),
+                _ => i,
+            })
+            .collect()
     }
 
     /// The type a call makes, if it makes one.
@@ -358,12 +426,22 @@ pub fn interface(
         fields: checked.fields.clone(),
         ..ModuleInterface::default()
     };
+    let types: Vec<&str> = program
+        .statements
+        .iter()
+        .filter_map(|s| match &s.kind {
+            StmtKind::Type(decl) => Some(decl.name.text.as_str()),
+            _ => None,
+        })
+        .collect();
     for stmt in &program.statements {
         match &stmt.kind {
             // Not the checks Rove adds, like "mean's promises".
             StmtKind::Function(function) if !function.name.text.contains('\'') => {
                 let mut info = FnInfo::new(function);
                 info.name = format!("{module}.{}", function.name.text);
+                info.find_units(function, &checked.kind_units);
+                info.kinds.iter_mut().for_each(|k| k.seen_from_outside(module, unit, &types));
                 if let Some(found) = checked.functions.get(&key(function.name.span)) {
                     info.can_fail = found.can_fail;
                     info.can_be_nothing = found.can_be_nothing;
@@ -378,6 +456,7 @@ pub fn interface(
             StmtKind::Type(decl) => {
                 let mut info = TypeInfo::new(decl);
                 info.name = format!("{module}.{}", decl.name.text);
+                info.fields.iter_mut().for_each(|f| f.seen_from_outside(module, unit, &types));
                 out.types.insert(decl.name.text.clone(), info);
             }
             _ => {}

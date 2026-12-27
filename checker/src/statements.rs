@@ -193,6 +193,10 @@ impl Checker {
                         entry.arity = Some(lambda_arity(params));
                     }
                     entry.mixed_list = self.is_mixed_list(value);
+                    if let Some(callee) = self.function_named(value) {
+                        self.second_names.insert(key(name.span), callee);
+                        entry.second_name = Some(key(name.span));
+                    }
                 }
                 self.define(name, entry)?;
                 let call = matches!(value.kind, ExprKind::Call { .. } | ExprKind::Tagged { .. })
@@ -413,6 +417,24 @@ impl Checker {
     }
 
     /// The function `module.name`, for a call.
+    /// The function `value` is a name for, when it's written in Rove.
+    fn function_named(&mut self, value: &Expr) -> Option<Callee> {
+        match &value.kind {
+            ExprKind::Name(name) => match self.scopes.find(name)? {
+                Entry { made_with: MadeWith::Fn, function: Some(k), .. } => Some(Callee::User(k)),
+                Entry { second_name: Some(k), .. } => self.second_names.get(&k).cloned(),
+                _ => None,
+            },
+            ExprKind::Field { target, name } => match &target.kind {
+                ExprKind::Name(module) if self.is_module(module) => {
+                    self.module_function(module, name).ok().filter(|c| matches!(c, Callee::Module { .. }))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(super) fn module_function(&mut self, module: &str, name: &Name) -> CheckResult<Callee> {
         match &self.imports[module] {
             Import::Builtin(m) => match m.function(&name.text) {
@@ -549,7 +571,9 @@ impl Checker {
     }
 
     pub(super) fn function_in_scope(&mut self, function: &Function) -> CheckResult<()> {
-        let given = self.params(&function.params);
+        let mut reassigned = HashSet::new();
+        collect_reassigned(&function.body, self.info.operators, &mut reassigned);
+        let given = self.params(&function.params, &reassigned);
         self.keep(given, ());
         // Not for the checks Rove adds, like "mean's promises".
         for param in function.params.iter().filter(|_| !function.name.text.contains('\'')) {
@@ -562,8 +586,6 @@ impl Checker {
         if !function.settings.is_empty() {
             self.scopes.define("settings", Entry::settings(key(function.name.span)));
         }
-        let mut reassigned = HashSet::new();
-        collect_reassigned(&function.body, self.info.operators, &mut reassigned);
         let wider = &self.reassigned | &reassigned;
         let saved = std::mem::replace(&mut self.reassigned, wider);
         let result = self.block_in_scope(&function.body);
@@ -703,7 +725,7 @@ impl Checker {
                     let Some(declared) = info.field(&field.text) else {
                         return Err(self.no_such_field(&info, field));
                     };
-                    let field_ty = self.kind_ty(declared.kind.as_deref());
+                    let field_ty = self.held_ty(declared);
                     self.check_pattern(inner, field_ty)?;
                 }
                 match callee {

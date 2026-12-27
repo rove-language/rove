@@ -1,0 +1,6 @@
+# Nothing in the file says what the list holds, so it's found when it runs.
+fn add(item: text, price: number) = "{item}: {price * 2}"
+
+let prices = [3, "4"]
+for price in prices:
+    print(add("tea", price))

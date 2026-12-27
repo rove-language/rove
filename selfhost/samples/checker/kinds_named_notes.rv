@@ -1,0 +1,16 @@
+fn add(item: text, price: number = 5, count = 1) = "{item} {price} {count}"
+fn put(xs, n):
+    xs.add(n)
+fn area(width, height) = width * height
+let t = "a"
+let n = 3
+print(area(height: t, width: n))
+fn move(from, to) = "{from}{to}"
+let from = 1
+let to = 2
+print(move(from: to, to: from), move(to: 1, from: 2))
+type Box:
+    w: number
+    note: text = nothing
+let b = Box(w: t)
+print(Box(note: n, w: 3), b)

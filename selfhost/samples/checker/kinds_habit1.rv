@@ -1,0 +1,3 @@
+fn f(n: int, s: String, o: Boolean):
+    return n
+print(f(1))

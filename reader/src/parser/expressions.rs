@@ -490,7 +490,7 @@ impl Parser {
             TokenKind::Keyword("nothing") => ExprKind::Nothing,
             TokenKind::Keyword("fn") => {
                 self.advance();
-                let params = self.parameters()?;
+                let params = self.parameters(false)?;
                 self.expect_sym("=", "after the parameters, like fn(x) = x * 2")?;
                 let body = self.expression()?;
                 return Ok(Expr { kind: ExprKind::Lambda { params, body: Box::new(body) }, span });

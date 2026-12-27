@@ -1,0 +1,29 @@
+use kinds_geo
+let far = kinds_geo.far
+let again = far
+fn part(tag: text, class = "none", kids: list = []) = "{tag} {class} {kids}"
+let p = part
+print(far(kinds_geo.Point(2), 3), again(by: 2, p: kinds_geo.Point(5)), p("a", kids: [1]))
+fn outer(k):
+    fn inner(a: number, b = k) = a * b
+    let i = inner
+    let f = fn(x) = i(b: x, a: 2)
+    return [i(3), f(4), map([1, 2], i)]
+print(outer(10))
+fn loud(word: text) <style: a | b>:
+    return "{word} {settings.style}"
+let l = loud
+print(l("x") <style: b>, l("y"))
+fn early() = q(b: 1, a: 2)
+fn two(a, b) = "{a}{b}"
+let q = two
+print(early())
+fn save(x):
+    needs x > 0
+    return if x == 1: ok(x) else: err("no")
+let s = save
+print(s(1))
+print(attempt(fn() = s(number("-1"))))
+var changing = part
+changing = two
+print(changing(1, 2))

@@ -124,7 +124,7 @@ fn lower_function(f):
         parser.MatchArm(parser.PAnything(place(5)), nothing, []),
     ]
     let start = [parser.Let(name("result", 2), read("given"), true, at), parser.Match(read("given"), arms, at)]
-    let params = [parser.Param(name("given", 6), nothing)] + map(f.params, fn(p) = parser.Param(p.name, nothing))
+    let params = [parser.Param(name("given", 6), nothing, nothing)] + map(f.params, fn(p) = parser.Param(p.name, nothing, nothing))
     let checks = parser.Function(checks_name, params, [], start + promise_lines + [give_back], false, f.span)
     return [with_body(f, body), checks]
 

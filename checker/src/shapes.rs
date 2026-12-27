@@ -158,6 +158,11 @@ struct Names<'a> {
 pub(super) fn find_shapes(statements: &[Stmt], info: &mut Checked) {
     let mut functions = Vec::new();
     all_functions(statements, &mut functions);
+    for function in &functions {
+        if let Some(known) = info.functions.get_mut(&key(function.name.span)) {
+            known.find_units(function, &info.kind_units);
+        }
+    }
     for _ in 0..10 {
         let mut changed = false;
         let top = Names::new(&[], statements, info).held;
@@ -165,7 +170,7 @@ pub(super) fn find_shapes(statements: &[Stmt], info: &mut Checked) {
         for function in &functions {
             let k = key(function.name.span);
             let names = Names::new(&function.params, &function.body, info);
-            let takes: Vec<_> = function.params.iter().map(|p| names.known(&p.name.text)).collect();
+            let takes: Vec<_> = function.params.iter().map(|p| declared(p).or_else(|| names.known(&p.name.text))).collect();
             let likely: Vec<_> = function.params.iter().map(|p| names.held[p.name.text.as_str()].likely(None)).collect();
             let mut given = Vec::new();
             names.gives(&function.body, &top, &mut given);
@@ -196,6 +201,11 @@ pub(super) fn find_shapes(statements: &[Stmt], info: &mut Checked) {
     }
 }
 
+/// What a parameter says it takes, like `width: number`.
+fn declared(param: &Param) -> Option<Shape> {
+    param.kind.as_ref().and_then(|k| Shape::of_field(&k.text))
+}
+
 /// What every call gives to each function.
 struct Given(HashMap<String, Vec<(Key, Vec<Option<Shape>>)>>);
 
@@ -203,7 +213,11 @@ impl Given {
     fn new(statements: &[Stmt], info: &Checked) -> Given {
         let mut given = Given(HashMap::new());
         every_call(statements, info, &mut |names, top, _, call, callee, args| {
-            let shapes = args.iter().map(|a| names.shape(a, top, Some(key(call.span)))).collect();
+            let mut shapes = Vec::new();
+            for (slot, arg) in info.slots(callee, args).into_iter().zip(args).filter(|(slot, _)| *slot != usize::MAX) {
+                shapes.resize(shapes.len().max(slot + 1), None);
+                shapes[slot] = names.shape(without_name(arg), top, Some(key(call.span)));
+            }
             given.0.entry(format!("{callee:?}")).or_default().push((key(call.span), shapes));
         });
         given
@@ -278,6 +292,13 @@ impl<'a> Names<'a> {
     fn make_all(&mut self, params: &'a [Param]) {
         for param in params {
             self.make(&param.name.text);
+            if param.kind.is_some() {
+                let held = self.held.get_mut(param.name.text.as_str()).expect("just made");
+                // Or nothing, for some: then what it holds when it's there.
+                held.made_as = declared(param);
+                held.unclear |= held.made_as.is_none();
+                continue;
+            }
             if let Some(shape) = param.default.as_ref().and_then(Shape::written) {
                 self.held.get_mut(param.name.text.as_str()).expect("just made").hints.push(Use { shape, sure: false, given_to: None });
             }
@@ -471,7 +492,7 @@ impl<'a> Names<'a> {
             },
             Some(callee @ (Callee::User(_) | Callee::Module { .. })) => {
                 let function = info.function(callee);
-                for (i, arg) in args.iter().enumerate() {
+                for (i, arg) in info.slots(callee, args).into_iter().zip(args.iter().map(without_name)) {
                     if let Some(shape) = function.takes.get(i).copied().flatten() {
                         self.used(arg, Use { shape, sure, given_to: Some(key(call.span)) });
                     } else if let Some(shape) = function.likely.get(i).copied().flatten() {
@@ -488,8 +509,9 @@ impl<'a> Names<'a> {
                 }
             }
             Some(callee @ (Callee::Type(_) | Callee::ModuleType { .. })) => {
-                for (arg, wanted) in args.iter().zip(places(callee, info).1) {
-                    if let Some(shape) = wanted {
+                let takes = places(callee, info).1;
+                for (i, arg) in info.slots(callee, args).into_iter().zip(args.iter().map(without_name)) {
+                    if let Some(shape) = takes.get(i).copied().flatten() {
                         self.used(arg, Use { shape, sure, given_to: Some(key(call.span)) });
                     }
                 }
@@ -670,15 +692,20 @@ fn wrong_place(
     callee: &Callee,
     args: &[Expr],
 ) -> Option<RoveError> {
-    let (params, takes, likely) = places(callee, names.info);
-    if args.iter().any(|a| matches!(a.kind, ExprKind::Named { .. })) || args.len() > params.len() {
+    let (all, takes, likely) = places(callee, names.info);
+    let slots = names.info.slots(callee, args);
+    if slots.iter().any(|slot| *slot >= all.len()) {
         return None;
     }
+    let params: Vec<&String> = slots.iter().map(|slot| &all[*slot]).collect();
+    let by_name = args.iter().any(|a| matches!(a.kind, ExprKind::Named { .. }));
+    let args: Vec<&Expr> = args.iter().map(without_name).collect();
     let this = Some(key(call.span));
     let is: Vec<_> = args.iter().map(|a| names.shape(a, top, this)).collect();
-    let wanted: Vec<_> = (0..args.len()).map(|i| takes.get(i).copied().flatten()).collect();
+    let wanted: Vec<_> = slots.iter().map(|slot| takes.get(*slot).copied().flatten()).collect();
     let name = called(call);
-    let order = format!("the order is: {name}({})", params.join(", "));
+    let order =
+        if by_name { format!("it takes: {}", all.join(", ")) } else { format!("the order is: {name}({})", all.join(", ")) };
     let differ = |a: Option<Shape>, b: Option<Shape>| a.is_some() && b.is_some() && a != b;
     let same = |a: Option<Shape>, b: Option<Shape>| a.is_some() && a == b;
     let word = |i: usize| match &args[i].kind {
@@ -715,7 +742,7 @@ fn wrong_place(
     }
     // Two that would each fit where the other one is.
     let fits: Vec<_> = (0..args.len())
-        .map(|i| wanted[i].or(likely.get(i).copied().flatten()).or_else(|| given.agreed(callee, i, this)))
+        .map(|i| wanted[i].or(likely.get(slots[i]).copied().flatten()).or_else(|| given.agreed(callee, slots[i], this)))
         .collect();
     let maybe: Vec<_> = args.iter().zip(&is).map(|(a, is)| is.or_else(|| names.likely(a, top, this))).collect();
     for i in 0..args.len() {
@@ -723,12 +750,12 @@ fn wrong_place(
             let by_shape = differ(maybe[i], fits[i])
                 && same(maybe[i], fits[j])
                 && (same(maybe[j], fits[i]) || is[i].is_some() && maybe[j].is_none());
-            let has_its_name = word(i) == Some(&params[j]) && word(j) != Some(&params[j]);
+            let has_its_name = word(i) == Some(params[j]) && word(j) != Some(params[j]);
             let by_name = has_its_name
                 && same(maybe[i], fits[j])
                 && !same(maybe[i], fits[i])
                 && !same(maybe[j], fits[j]);
-            let by_both_names = i < j && has_its_name && word(j) == Some(&params[i]) && params[i].len() > 1 && params[j].len() > 1;
+            let by_both_names = i < j && has_its_name && word(j) == Some(params[i]) && params[i].len() > 1 && params[j].len() > 1;
             if by_shape || by_name || by_both_names {
                 return Some(
                     note(format!("{name} gets \"{}\" where \"{}\" goes.", params[j], params[i]), args[i].span, order)

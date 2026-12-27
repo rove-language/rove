@@ -403,7 +403,8 @@ impl<'a> Walk<'a> {
                     for (i, param) in f.params.iter().enumerate() {
                         let name = param.name.text.as_str();
                         inside.remove(name);
-                        if self.given.contains(&(key(f.name.span), i)) && !self.assigned.contains(name) {
+                        let says = param.kind.as_ref().is_some_and(|k| k.text == "list") && !param.or_nothing();
+                        if (says || self.given.contains(&(key(f.name.span), i))) && !self.assigned.contains(name) {
                             inside.insert(name, Known::SomeList);
                         }
                     }
@@ -559,7 +560,7 @@ impl<'a> Walk<'a> {
 
     /// Does this call break one of the function's `needs` lines?
     fn needs(&mut self, expr: &Expr, f: &'a Function, args: &'a [Expr], names: &Names<'a>) {
-        if !f.has_needs() {
+        if !f.needs_line() {
             return;
         }
         let mut given: Names = HashMap::new();

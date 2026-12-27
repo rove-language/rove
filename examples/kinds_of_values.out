@@ -1,0 +1,11 @@
+11
+Hello, Ana! Hello, you there!
+Cart(owner: "Ana", lines: [{"item": "tea", "price": 3, "count": 1}, {"item": "cake", "price": 5, "count": 1}, {"item": "milk", "price": 1.5, "count": 2}], note: nothing)
+looking at cake
+looking at tea
+tea, then cake
+tea, then a nap
+added
+add needs a number for price, but it was given "2".
+[2, 4]
+err("double needs a number for n, but it was given \"2\".")

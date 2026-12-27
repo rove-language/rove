@@ -21,6 +21,23 @@ change the language.
   the program runs as before.
 
 ### Added
+- **A function can say what kind of value it takes.**
+  `fn add(item: text, price: number)`: a call that gives something else is a
+  mistake before running when Rove can tell, and otherwise the program stops
+  at that call. `rove check` uses it in every file, so more values in the
+  wrong place are found. A function that says nothing works as before, and
+  saying it doesn't make a program slower. A type from a library is written
+  `geo.Point`.
+- **`or nothing`** after a kind, for a value that has to be given but may be
+  missing: `fn greet(name: text or nothing)`. It works for a type's fields
+  too. A default of `nothing` now means the same, so a field written
+  `note: text = nothing` can hold text later.
+- **Functions take values by name**, as types do:
+  `add(price: 3, item: "tea")`, in any order. What's left out has its
+  default.
+- **A second name for a function is checked like the function.** After
+  `let part = look.part`, `rove check` knows what `part(...)` takes and
+  whether it can fail, and `part` takes a settings tag and values by name.
 - **`rove add evals`**: a new package that asks a model many questions, saves
   every answer as it arrives, and gives no score when some are missing.
 - **`rove add photo`**: a new package for smaller copies of pictures, the

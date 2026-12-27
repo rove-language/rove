@@ -134,7 +134,7 @@ impl Checker {
             }
             ExprKind::Named { name, .. } => {
                 return Err(error(
-                    format!("only a type's fields can be given by name, like Player({}: ...).", name.text),
+                    format!("only the values of a call can be given by name, like Player({}: ...).", name.text),
                     name.span,
                 ))
             }
@@ -143,7 +143,7 @@ impl Checker {
                 self.in_function = true;
                 self.loop_depth = 0;
                 self.scopes.push();
-                let result = self.params(params).and_then(|_| self.expr(body));
+                let result = self.params(params, &HashSet::new()).and_then(|_| self.expr(body));
                 self.scopes.pop();
                 (self.in_function, self.loop_depth) = saved;
                 result?;
@@ -258,7 +258,7 @@ impl Checker {
         if let Ty::Record(k, _) = ty {
             let info = self.info.types[&k].clone();
             return match info.field(&name.text) {
-                Some(field) => Ok(self.kind_ty(field.kind.as_deref())),
+                Some(field) => Ok(self.held_ty(field)),
                 None => Err(self.no_such_field(&info, name)),
             };
         }

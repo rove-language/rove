@@ -94,9 +94,7 @@ fn show_stmt(stmt, depth, out):
         "TypeDecl" =>
             line(depth, "type {stmt.name.text}:", out)
             for field in stmt.fields:
-                var code = field.name.text
-                if field.kind != nothing:
-                    code += ": {field.kind.text}"
+                var code = said(field)
                 if field.default != nothing:
                     code += " = {show_expr(field.default)}"
                 line(depth + 1, code, out)
@@ -172,10 +170,17 @@ fn show_function(f, depth, out):
         line(depth, "{head}:", out)
         show_block(f.body, depth + 1, out)
 
-fn show_param(p):
-    if p.default == nothing:
+# `name: kind`, for a field or a parameter.
+fn said(p):
+    if p.kind == nothing:
         return p.name.text
-    return "{p.name.text} = {show_expr(p.default)}"
+    return "{p.name.text}: {p.kind.text}{if p.maybe: " or nothing" else: ""}"
+
+fn show_param(p):
+    var out = said(p)
+    if p.default != nothing:
+        out += " = {show_expr(p.default)}"
+    return out
 
 fn show_params(params) = join(map(params, show_param)) <with: ", ">
 

@@ -1,0 +1,9 @@
+fn add(item: text, price: number = 5, count = 1) = "{item} {price} {count}"
+fn put(xs, n):
+    xs.add(n)
+type A:
+    x: number = nothing
+    y: text = 3
+let a = A()
+print(a.x, a.y)
+a.y = 3

@@ -275,6 +275,7 @@ typedef enum { RVK_ANY, RVK_NUMBER, RVK_TEXT, RVK_BOOL, RVK_LIST, RVK_DICT, RVK_
 typedef struct {
     RvFieldKindTag tag;
     const RvType *type; /* for RVK_TYPE */
+    bool or_nothing;    /* it starts as nothing, so it can be that too */
 } RvFieldKind;
 
 /* Every function, written in Rove or built in, is called the same way.
@@ -1215,8 +1216,9 @@ static void rv_expect_check(const char *code, RV value, RvWhere w) {
 
 /* --------------------------------------------------- needs and promises */
 
-/* The call being made to a function with a `needs` line, so a report can
+/* The call being made to a function that can refuse it, so a report can
  * point at the call instead of at the function. */
+#define RV_RARELY(test) __builtin_expect(!!(test), 0)
 static RvWhere rv_called_from = {0, 0, 0, 0};
 static RvWhere rv_take_call(void) {
     RvWhere from = rv_called_from;
@@ -2868,7 +2870,8 @@ static const char *rv_kind_word(RvFieldKind k) {
     }
 }
 
-static bool rv_fits_kind(RV v, RvFieldKind k) {
+static inline bool rv_fits_kind(RV v, RvFieldKind k) {
+    if (k.or_nothing && v.kind == RV_NOTHING) return true;
     switch (k.tag) {
     case RVK_NUMBER: return rv_is_number(v);
     case RVK_TEXT: return v.kind == RV_TEXT;
@@ -2879,6 +2882,15 @@ static bool rv_fits_kind(RV v, RvFieldKind k) {
     case RVK_TYPE: return v.kind == RV_NOTHING || (v.kind == RV_RECORD && v.as.r->type == k.type);
     default: return true;
     }
+}
+
+/* A value that isn't the kind a function's parameter says it takes. The
+ * report points at the call, when that's known. */
+static RV_SLOW void rv_wrong_kind(const char *function, const char *param, RvFieldKind k, RV v, RvWhere from, RvWhere w) {
+    rv_broke = RV_BROKE_NEEDS;
+    rv_broke_depth = rv_depth;
+    rv_stop(from.line > 0 ? from : w, NULL, "%s needs %s for %s, but it was given %s.", function, rv_kind_word(k), param,
+            rv_brief(v));
 }
 
 /* A new record; every field's value is checked against its kind. */

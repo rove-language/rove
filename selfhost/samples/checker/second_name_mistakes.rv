@@ -1,0 +1,16 @@
+use kinds_geo
+let far = kinds_geo.far
+fn part(tag: text, class: text, kids: list) = "{tag} {class} {kids}"
+let p = part
+fn f(xs):
+    print(p("a", xs, "b"), p("a"), far(3), p("a", "b", [], 3))
+    return p(tag: "a", clas: "b", kids: [])
+f(1)
+fn save(x) = err("no")
+let s = save
+s(1)
+print(map([1], p))
+let put = fn(a) = a
+put(a: 3)
+var v = part
+print(v(tag: "a"))

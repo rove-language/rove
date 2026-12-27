@@ -1,0 +1,10 @@
+fn add(item: text, price: number = 5, count = 1) = "{item} {price} {count}"
+fn put(xs, n):
+    xs.add(n)
+type A:
+    x: text or nothing
+    y: number or nothing = 3
+fn f(a: A or nothing, p: dict or nothing, n: number or nothing = 3):
+    return "{a} {p} {n}"
+print(f(nothing, nothing), f(A(nothing), {"a": 1}, nothing), f(p: nothing, a: A("a", nothing)))
+print(attempt(fn() = f(nothing, [3][0])))

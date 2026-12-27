@@ -1,0 +1,4 @@
+# true and false say what they are, as text and numbers do.
+fn label() = "a"
+fn shown(piece, live: bool) = if live: piece else: ""
+print(shown(true, label()))

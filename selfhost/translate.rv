@@ -563,19 +563,28 @@ fn top_block(statements):
     scopes.pop()
     return chunks
 
-fn field_kind_c(label):
-    var k = "any"
-    if label != nothing:
-        k = label.text
+# The kind of value a field or a parameter says it holds.
+fn field_kind_c(f):
+    if f.kind == nothing:
+        return kind_c("any", nothing, checker.takes_nothing(f))
+    return kind_c(f.kind.text, checked.kind_units.get(key(f.kind.span), nothing), checker.takes_nothing(f))
+
+# `unit`: the library a type comes from, or nothing for this file.
+fn kind_c(k, unit, or_nothing):
+    let maybe = if or_nothing: ", true" else: ""
     match k:
-        "number" => return "\{RVK_NUMBER, NULL\}"
-        "text" => return "\{RVK_TEXT, NULL\}"
-        "bool" => return "\{RVK_BOOL, NULL\}"
-        "list" => return "\{RVK_LIST, NULL\}"
-        "dict" => return "\{RVK_DICT, NULL\}"
-        "function" => return "\{RVK_FUNCTION, NULL\}"
-        "any" => return "\{RVK_ANY, NULL\}"
-        _ => return "\{RVK_TYPE, &T_{tag}{ccode.ident(k)}\}"
+        "number" => return "\{RVK_NUMBER, NULL{maybe}\}"
+        "text" => return "\{RVK_TEXT, NULL{maybe}\}"
+        "bool" => return "\{RVK_BOOL, NULL{maybe}\}"
+        "list" => return "\{RVK_LIST, NULL{maybe}\}"
+        "dict" => return "\{RVK_DICT, NULL{maybe}\}"
+        "function" => return "\{RVK_FUNCTION, NULL{maybe}\}"
+        "any" => return "\{RVK_ANY, NULL{maybe}\}"
+        _ => nothing
+    let from = if unit == nothing: tag else: tags[unit]
+    let dot = k.find(".")
+    let name = if dot == nothing: k else: k.slice(dot + 1, k.length)
+    return "\{RVK_TYPE, &T_{from}{ccode.ident(name)}{maybe}\}"
 
 # A `type`: its description for the runtime, and the function that
 # fills in defaults for fields that weren't given.
@@ -587,7 +596,7 @@ fn type_decl(decl):
     var kinds = "\{RVK_ANY, NULL\}"
     if n > 0:
         names = join(map(decl.fields, fn(f) = ccode.string(f.name.text))) <with: ", ">
-        kinds = join(map(decl.fields, fn(f) = field_kind_c(f.kind))) <with: ", ">
+        kinds = join(map(decl.fields, field_kind_c)) <with: ", ">
     let described = checker.described(decl.name.text)
     # What its operators call, in the order the runtime counts them.
     var operators = ""
@@ -1009,6 +1018,12 @@ fn function(f, code):
     if checker.has_needs(f):
         ccode.line(body, "RvWhere _from = rv_take_call();")
     params(f.params, body)
+    let from = if checker.has_needs(f): "_from" else: "rv_take_call()"
+    for p in f.params:
+        if checker.checks_kind(p):
+            let at = place(key(p.name.span))
+            let k = field_kind_c(p)
+            ccode.line(body, "if (!rv_fits_kind({at}, (RvFieldKind){k})) rv_wrong_kind({ccode.string(f.name.text)}, {ccode.string(p.name.text)}, (RvFieldKind){k}, {at}, {from}, {rw(p.name.span)});")
 
     if f.settings.length > 0:
         var defaults = []
@@ -1040,7 +1055,7 @@ fn params(list, out):
         var value = "argv[{i}]"
         if p.default != nothing:
             let default = expr(p.default)
-            value = "argc > {i} ? argv[{i}] : {default.code}"
+            value = "argc > {i} && argv[{i}].kind != RV_UNSET ? argv[{i}] : {default.code}"
         bind_new(p.name, value, out)
         i += 1
 
@@ -1521,35 +1536,30 @@ fn call(c, func, args):
         "c" => return c_call(callee, args, w)
         _ => return user_call(c, callee, func, args, shown, w)
 
+# Each value in its own place among the `n` a call hands over.
+fn in_places(values, slots, n):
+    var argv = []
+    while argv.length < n:
+        argv.add("rv_unset()")
+    var i = 0
+    for value in values:
+        argv[slots[i]] = value
+        i += 1
+    return argv
+
 # Making a value of a type: Player(name, 3) or Player(score: 3).
 fn construct(callee, args, w):
     let named = type_c_name(callee)
     let info = named[1]
     let n = info.fields.length
     # Which field each value goes in.
-    var slots = []
-    var i = 0
-    while i < args.length:
-        let a = args[i]
-        if kind(a) == "NamedArg":
-            slots.add(field_index(info, a.name.text))
-        else:
-            slots.add(i)
-        i += 1
+    let slots = checker.slots_among(map(info.fields, fn(f) = f.name), args)
     var parts = []
     for a in args:
         parts.add(expr(a))
     let make = "make_" + named[0].slice(2, named[0].length)
     let o = in_order(parts)
-    var argv = []
-    var k = 0
-    while k < max([n, 1]):
-        argv.add("rv_unset()")
-        k += 1
-    i = 0
-    while i < o[0].length:
-        argv[slots[i]] = o[0][i]
-        i += 1
+    let argv = in_places(o[0], slots, max([n, 1]))
     return done(o, "{make}((RV[])\{{joined(argv)}\}, {w})")
 
 fn c_call(callee, args, w):
@@ -1619,11 +1629,15 @@ fn user_call(c, callee, func, args, shown, w):
     var parts = []
     for a in args:
         parts.add(expr(a))
-    let n = parts.length
+    # Values given by name go where the function has them; one left out
+    # before another is filled in by the function.
+    let slots = checker.slots_among(info.params, args)
+    let n = if slots.length == 0: 0 else: max(slots) + 1
     let o = in_order(parts)
+    let values = in_places(o[0], slots, n)
     var argv = "NULL"
     if n > 0:
-        argv = "(RV[])\{{joined(o[0])}\}"
+        argv = "(RV[])\{{joined(values)}\}"
     # A function that needs something is told where it was called, once its
     # values are worked out.
     var before = ""
@@ -1632,9 +1646,21 @@ fn user_call(c, callee, func, args, shown, w):
         before = "(rv_called_from = {w}, "
         after = ")"
     else if info.needs:
-        before = "(\{ RV _a[] = \{{joined(o[0])}\}; rv_called_from = {w}; "
+        before = "(\{ RV _a[] = \{{joined(values)}\}; rv_called_from = {w}; "
         argv = "_a"
         after = "; \})"
+    else:
+        # Or only when it's about to refuse one of them: looking costs less
+        # than telling it each time.
+        var refused = []
+        for slot in slots:
+            let k = info.kinds[slot]
+            if checker.info_checks(k):
+                refused.add("!rv_fits_kind(_a[{slot}], (RvFieldKind){kind_c(k.kind, k.unit, k.or_nothing)})")
+        if refused.length > 0:
+            before = "(\{ RV _a[] = \{{joined(values)}\}; if (RV_RARELY({join(refused) <with: " || ">})) rv_called_from = {w}; "
+            argv = "_a"
+            after = "; \})"
     if direct != nothing and callee.kind == "module":
         # A call into a library remembers where it was made, so a report
         # from inside the library can say.

@@ -1,0 +1,6 @@
+tea: 6
+Stopped: add needs a number for price, but it was given "4".
+  --> wrong_kind_given.rv, line 6
+   |
+ 6 |     print(add("tea", price))
+   |           ^^^

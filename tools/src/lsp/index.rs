@@ -271,7 +271,7 @@ impl Walker {
             match &stmt.kind {
                 StmtKind::Function(f) => {
                     let kind = DefKind::Function {
-                        params: f.params.iter().map(|p| p.name.text.clone()).collect(),
+                        params: f.params.iter().map(|p| p.said()).collect(),
                         settings: f.settings.clone(),
                     };
                     let end = last_line(&f.body, stmt.span.line);
@@ -436,6 +436,11 @@ impl Walker {
 
     fn params(&mut self, params: &[Param], function: &str) {
         for param in params {
+            if let Some(kind) = &param.kind {
+                if let Some(at) = self.find(&kind.text) {
+                    self.mention(name_span(kind), Target::Def(at));
+                }
+            }
             if let Some(default) = &param.default {
                 self.expr(default);
             }

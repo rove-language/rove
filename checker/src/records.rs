@@ -3,6 +3,19 @@
 
 use super::*;
 
+/// What other languages call the kinds of value.
+fn kind_from_other_languages(kind: &str) -> Option<&'static str> {
+    Some(match kind.to_lowercase().as_str() {
+        "int" | "integer" | "float" | "double" | "decimal" | "num" => "number",
+        "str" | "string" | "char" => "text",
+        "boolean" => "bool",
+        "array" | "tuple" | "vec" | "set" => "list",
+        "object" | "map" | "dictionary" | "hash" => "dict",
+        "func" | "callable" | "fn" => "function",
+        _ => return None,
+    })
+}
+
 impl Checker {
     /// The type called `name` (or `module.name`).
     pub(super) fn type_named(&mut self, module: Option<&Name>, name: &Name) -> CheckResult<Callee> {
@@ -67,6 +80,53 @@ impl Checker {
         }
     }
 
+    /// The type a value read from here has, as far as the checker knows.
+    pub(super) fn held_ty(&self, field: &FieldInfo) -> Ty {
+        if field.or_nothing { Ty::Unknown } else { self.kind_ty(field.kind.as_deref()) }
+    }
+
+    /// What `field` should be given, when a `got` can surely not go there.
+    pub(super) fn wrong_kind(&self, field: &FieldInfo, got: Ty) -> Option<String> {
+        let kind = field.kind.as_deref()?;
+        if field.or_nothing && got == Ty::Nothing {
+            return None;
+        }
+        // A record made from a library's type is unknown here.
+        if kind.contains('.') {
+            return (got.is_known() && got != Ty::Nothing).then(|| described(kind));
+        }
+        let want = self.kind_ty(Some(kind));
+        kind_clash(want, got).then(|| want.to_string())
+    }
+
+    /// The kind of value a field or a parameter says it holds must exist.
+    fn kind_exists(&mut self, kind: &Name, holder: &str) -> CheckResult<()> {
+        if let Some((module, name)) = kind.text.split_once('.') {
+            let part = |text: &str, after: usize| Name {
+                text: text.to_string(),
+                span: Span::new(kind.span.line, kind.span.col + after, text.chars().count()),
+            };
+            let (module, name) = (part(module, 0), part(name, module.chars().count() + 1));
+            if let Callee::ModuleType { unit, .. } = self.type_named(Some(&module), &name)? {
+                self.info.kind_units.insert(key(kind.span), unit);
+            }
+            return Ok(());
+        }
+        let known = FIELD_KINDS.contains(&kind.text.as_str())
+            || matches!(self.scopes.find(&kind.text), Some(Entry { type_key: Some(_), .. }));
+        if known {
+            return Ok(());
+        }
+        let mut options: Vec<String> = FIELD_KINDS.iter().map(|k| k.to_string()).collect();
+        options.extend(self.scopes.type_names());
+        let err = error(format!("I don't know the kind \"{}\".", kind.text), kind.span);
+        let guess = kind_from_other_languages(&kind.text).map(String::from);
+        Err(match guess.or_else(|| did_you_mean(&kind.text, options.iter().map(String::as_str))) {
+            Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+            None => err.with_fix(format!("a {holder} can hold: {}, or a type", FIELD_KINDS.join(", "))),
+        })
+    }
+
     /// The fields of a `type` line: their kinds must exist, and defaults
     /// are checked like any value.
     pub(super) fn type_statement(&mut self, decl: &TypeDecl) -> CheckResult<()> {
@@ -81,31 +141,19 @@ impl Checker {
     pub(super) fn type_fields(&mut self, decl: &TypeDecl) -> CheckResult<()> {
         for field in &decl.fields {
             if let Some(kind) = &field.kind {
-                let known = FIELD_KINDS.contains(&kind.text.as_str())
-                    || matches!(self.scopes.find(&kind.text), Some(Entry { type_key: Some(_), .. }));
-                if !known {
-                    let mut options: Vec<String> = FIELD_KINDS.iter().map(|k| k.to_string()).collect();
-                    options.extend(self.scopes.type_names());
-                    let err = error(format!("I don't know the kind \"{}\".", kind.text), kind.span);
-                    return Err(match did_you_mean(&kind.text, options.iter().map(String::as_str)) {
-                        Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
-                        None => {
-                            err.with_fix(format!("a field can hold: {}, or a type", FIELD_KINDS.join(", ")))
-                        }
-                    });
-                }
+                self.kind_exists(kind, "field")?;
             }
+            let info = FieldInfo::of_field(field);
             if let Some(default) = &field.default {
                 let ty = self.expr(default)?;
-                let want = self.kind_ty(field.kind.as_ref().map(|k| k.text.as_str()));
-                if kind_clash(want, ty) {
+                if let Some(want) = self.wrong_kind(&info, ty) {
                     return Err(error(
                         format!("{} should be {want}, but its default is {ty}.", field.name.text),
                         default.span,
                     ));
                 }
             }
-            let ty = self.kind_ty(field.kind.as_ref().map(|k| k.text.as_str()));
+            let ty = self.held_ty(&info);
             self.define(&field.name, Entry::value(MadeWith::Var, ty))?;
         }
         Ok(())
@@ -183,9 +231,8 @@ impl Checker {
                 return Err(error(format!("{} is given twice.", info.fields[index].name), span));
             }
             given[index] = Some(span);
-            let want = self.kind_ty(info.fields[index].kind.as_deref());
             let ty = arg_types[i];
-            if kind_clash(want, ty) {
+            if let Some(want) = self.wrong_kind(&info.fields[index], ty) {
                 return Err(error(
                     format!(
                         "{}'s {} should be {want}, but this is {ty}.",
@@ -217,13 +264,31 @@ impl Checker {
         })
     }
 
+    /// What one parameter says it takes, and its default.
+    fn param(&mut self, param: &Param, info: &FieldInfo) -> CheckResult<()> {
+        if let Some(kind) = &param.kind {
+            self.kind_exists(kind, "parameter")?;
+        }
+        let Some(default) = &param.default else { return Ok(()) };
+        let ty = self.expr(default)?;
+        match self.wrong_kind(info, ty) {
+            Some(want) => Err(error(
+                format!("{} should be {want}, but its default is {ty}.", param.name.text),
+                default.span,
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Parameters can change, and a default can use the ones before it.
-    pub(super) fn params(&mut self, params: &[Param]) -> CheckResult<()> {
+    /// `changed`: names the function gives a whole new value.
+    pub(super) fn params(&mut self, params: &[Param], changed: &HashSet<String>) -> CheckResult<()> {
         for param in params {
-            if let Some(default) = &param.default {
-                self.expr(default)?;
-            }
-            self.define(&param.name, Entry::value(MadeWith::Var, Ty::Unknown))?;
+            let info = FieldInfo::of_param(param);
+            let said = self.param(param, &info);
+            self.keep(said, ());
+            let ty = if changed.contains(&param.name.text) { Ty::Unknown } else { self.held_ty(&info) };
+            self.define(&param.name, Entry::value(MadeWith::Var, ty))?;
         }
         Ok(())
     }

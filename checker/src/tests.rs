@@ -208,7 +208,7 @@ fn type_mistakes() {
     assert!(report(&format!("{t}let p = P(name: \"a\")\np.score = 1")).contains("made with let"));
     assert!(report(&format!("{t}let p = P(\"a\", 1, 2)")).contains("has 2 field(s)"));
     assert!(report(&format!("{t}let x = P")).contains("is a type"));
-    assert!(report(&format!("{t}print(sum(x: 1))")).contains("only a type's fields"));
+    assert!(report(&format!("{t}print(sum(x: 1))")).contains("only types and functions made with fn take values by name"));
     assert!(report("type Q:\n    pos: Pnt\n").contains("kind \"Pnt\""));
     assert!(report(&format!("{t}match 1:\n    Q(x: 1) => print(1)")).contains("type called \"Q\""));
     assert!(report(&format!("{t}match P(name: \"a\"):\n    P(nme: n) => print(n)"))
@@ -580,4 +580,53 @@ fn lines_that_would_stop() {
     for rest in ["if xs.length > 3:\n    print(xs[3])", "print(xs.length > 3 and xs[3] > 1)", "print(attempt(fn() = xs[3]))", "fn f():\n    let xs = [1, 2, 3, 4]\n    print(xs[3])\nf()"] {
         assert!(notes(&format!("{xs}{rest}")).is_empty(), "{rest}");
     }
+}
+
+#[test]
+fn parameters_can_say_their_kind() {
+    let f = "fn add(item: text, price: number = 5, count = 1):\n    return \"{item} {price} {count}\"\n";
+    let says = |rest: &str| report(&format!("{f}{rest}"));
+    ok(&format!("{f}print(add(\"a\"), add(\"a\", 2), add(price: 2, item: \"a\"), add(\"a\", count: 2))"));
+    assert!(says("print(add(3))").contains("add needs text for item, but this is a number."));
+    assert!(says("print(add(item: 3))").contains("add needs text for item, but this is a number."));
+    assert!(says("print(add(\"a\", cuont: 3))").contains("did you mean \"count\"?"));
+    assert!(says("print(add(\"a\", item: \"b\"))").contains("item is given twice."));
+    assert!(says("print(add(price: 3))").contains("add needs item too."));
+    assert!(says("let g = fn(item) = item\nprint(g(item: \"a\"))").contains("item can't be named here."));
+    ok(&format!("{f}let g = add\nprint(g(item: \"a\"))"));
+    // The body knows what it was given, until it gets a new value.
+    assert!(report("fn f(n: number):\n    return n.upper()\nprint(f(1))").contains("a number doesn't have an action"));
+    ok("fn f(n: number):\n    n = text(n)\n    return n.upper()\nprint(f(1))");
+    for (word, kind) in [("int", "number"), ("String", "text"), ("boolean", "bool"), ("array", "list"), ("object", "dict")] {
+        assert!(report(&format!("fn f(x: {word}):\n    return x\nprint(f(1))")).contains(&format!("did you mean \"{kind}\"?")));
+    }
+    // One mistake is told once.
+    let twice = report("fn f(x: numbr):\n    return x\nprint(f(1))");
+    assert!(twice.contains("did you mean \"number\"?") && !twice.contains("mistakes"), "{twice}");
+    assert!(report("fn f(x: text = 3):\n    return x\nprint(f())").contains("x should be text, but its default is a number."));
+}
+
+#[test]
+fn a_kind_or_nothing() {
+    for f in ["fn f(x: text or nothing):\n    return x\n", "fn f(x: text = nothing):\n    return x\n"] {
+        ok(&format!("{f}print(f(nothing), f(\"a\"))"));
+        assert!(report(&format!("{f}print(f(3))")).contains("f needs text for x, but this is a number."));
+    }
+    ok("type T:\n    a: text or nothing\n    b: number = nothing\nprint(T(nothing), T(\"a\", 3))");
+    assert!(report("fn f(x: text):\n    return x\nprint(f(nothing))").contains("f needs text for x, but this is nothing."));
+    // What it holds when it's there still can't go where another kind does.
+    let notes = |source: &str| checked(source).unwrap().notes.into_iter().map(|n| n.message).collect::<Vec<_>>();
+    let mixed = "fn g(code: dict or nothing):\n    return code\nfn f(code: text or nothing):\n    return g(code)\nprint(f(\"a\"))";
+    assert!(notes(mixed)[0].contains("g needs a dictionary or a record for code, but code is text."));
+}
+
+#[test]
+fn kinds_from_a_library() {
+    let lib = "type Point:\n    x: number\nfn far(p: Point, by: number = 1):\n    return p.x * by\n";
+    assert!(with_lib(lib, "use geo\nfn f(p: geo.Point) = geo.far(by: 2, p: p)\nprint(f(geo.Point(1)))").is_ok());
+    let wrong = |source: &str| with_lib(lib, source).expect_err("expected a mistake").message;
+    assert_eq!(wrong("use geo\nprint(geo.far(3))"), "geo.far needs a Point for p, but this is a number.");
+    assert_eq!(wrong("use geo\nfn f(p: geo.Pint) = p\nprint(f(1))"), "geo doesn't have anything called \"Pint\".");
+    // Its Point isn't this file's Point.
+    assert!(with_lib(lib, "use geo\ntype Point:\n    y: text\nprint(geo.far(geo.Point(1)), Point(\"a\"))").is_ok());
 }

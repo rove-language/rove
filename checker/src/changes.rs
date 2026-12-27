@@ -159,8 +159,10 @@ impl Walk<'_> {
         match self.checker.info.calls.get(&key(expr.span)) {
             Some(callee @ (Callee::User(_) | Callee::Module { .. })) => {
                 let checker = self.checker;
+                let slots = checker.info.slots(callee, args);
                 for (i, sure) in checker.info.changes(callee) {
-                    self.changed(args.get(*i).and_then(|a| part_of(a, given)), always && *sure);
+                    let arg = slots.iter().position(|s| s == i).map(|at| without_name(&args[at]));
+                    self.changed(arg.and_then(|a| part_of(a, given)), always && *sure);
                 }
             }
             Some(_) => {}
@@ -194,7 +196,8 @@ pub(super) fn can_leave(stmt: &Stmt) -> bool {
 impl Checker {
     /// Remember every value in this call that was made with `let`.
     pub(super) fn given_let(&mut self, callee: &Callee, called: &str, args: &[Expr], types: &[Ty]) {
-        for (index, (arg, ty)) in args.iter().zip(types).enumerate() {
+        for (index, (arg, ty)) in self.info.slots(callee, args).into_iter().zip(args.iter().zip(types)) {
+            let arg = without_name(arg);
             // Only these can change at all.
             if !matches!(ty, Ty::Unknown | Ty::List | Ty::Dict | Ty::Record(..)) {
                 continue;

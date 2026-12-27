@@ -277,8 +277,7 @@ fn describe_def(index: &Index, def: &Def) -> String {
         DefKind::Type { fields } => {
             let mut out = format!("type {}:", def.name);
             for field in fields {
-                let kind = field.kind.as_ref().map(|k| format!(": {}", k.text)).unwrap_or_default();
-                out.push_str(&format!("\n    {}{kind}", field.name.text));
+                out.push_str(&format!("\n    {}", field.said()));
             }
             out
         }

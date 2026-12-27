@@ -182,6 +182,8 @@ fn lower_block(statements: &mut Vec<Stmt>) {
             }
             let params = if takes_it {
                 vec![Param {
+                    kind: None,
+                    maybe: false,
                     name: Name { text: "it".into(), span: name.span },
                     default: Some(Expr { kind: ExprKind::Nothing, span: name.span }),
                 }]

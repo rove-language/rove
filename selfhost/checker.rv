@@ -116,6 +116,10 @@ type FieldInfo:
     # number, text, bool, list, function, any, a type's name, or nothing.
     kind
     has_default: bool
+    # It says so, or its default is nothing: it can be that too.
+    or_nothing: bool = false
+    # The library its kind comes from, when that's a type from another file.
+    unit = nothing
 
 type TypeInfo:
     name: text
@@ -153,6 +157,8 @@ type FnInfo:
     takes: list = []
     likely: list = []
     gives = nothing
+    # Its params again, each a FieldInfo with the kind of value it takes.
+    kinds: list = []
 
 # Everything the checker found out, for the stages after it. The keys
 # are places, as key() makes them.
@@ -179,6 +185,8 @@ type Checked:
     # Every field of every type in this file and in the libraries it uses,
     # and the ones they use: a value can come from any of them.
     fields: dict
+    # Which library each kind like geo.Point comes from, by where it is.
+    kind_units: dict
 
 # A library a file can `use`: one that comes with Rove ("builtin", with
 # its catalog entry in `module`), or one written in Rove ("rove", with
@@ -225,17 +233,30 @@ fn fn_info(f):
     for p in f.params:
         if p.default == nothing:
             required += 1
-    return FnInfo(f.name.text, map(f.params, fn(p) = p.name.text), required, map(f.settings, setting_from_declared), has_needs(f))
+    var info = FnInfo(f.name.text, map(f.params, fn(p) = p.name.text), required, map(f.settings, setting_from_declared), has_needs(f))
+    info.kinds = map(f.params, field_info)
+    return info
 
-# Does the function have a `needs` line?
+# Does it have a `needs` line?
 fn has_needs(f):
     for stmt in f.body:
         if kind(stmt) == "Promise" and stmt.needs:
             return true
     return false
 
+# Does this parameter say it takes only one kind of value?
+fn checks_kind(p) = p.kind != nothing and p.kind.text != "any"
+
+fn info_checks(f) = f.kind != nothing and f.kind != "any"
+
+# `to: text = nothing` can be left out, so it takes nothing too.
+fn takes_nothing(p) = p.maybe or p.default != nothing and kind(p.default) == "NothingValue"
+
+# What a field or a parameter says it holds.
+fn field_info(f) = FieldInfo(f.name.text, kind_text(f.kind), f.default != nothing, takes_nothing(f))
+
 fn type_info_of(decl):
-    let fields = map(decl.fields, fn(f) = FieldInfo(f.name.text, kind_text(f.kind), f.default != nothing))
+    let fields = map(decl.fields, field_info)
     var operators = {}
     for o in decl.operators:
         operators[o.op] = o.function.text
@@ -304,8 +325,26 @@ fn c_fn_info(f):
             params = [[after_colons(method[0]).lower(), "pointer"]] + params
     return CFnInfo(f.name.text, c_rove_name(f).text, params, returns, f.cpp, kind_text(f.free))
 
+# What each of a function's parameters says it takes, and from which library.
+fn kinds_of(f, units):
+    var kinds = []
+    for p in f.params:
+        var info = field_info(p)
+        if p.kind != nothing:
+            info.unit = units.get(key(p.kind.span), nothing)
+        kinds.add(info)
+    return kinds
+
+# What a library's `f` holds, as the files that use it see it: its type
+# Point is geo.Point.
+fn seen_from_outside(f, module, unit, types):
+    if f.kind == nothing or not types.contains(f.kind):
+        return f
+    return FieldInfo(f.name, "{module}.{f.kind}", f.has_default, f.or_nothing, unit)
+
 # What a checked library offers to the files that use it.
 fn interface(statements, checked, unit, module):
+    let own = map(filter(statements, fn(s) = kind(s) == "TypeDecl"), fn(s) = s.name.text)
     var functions = {}
     var values = []
     var types = {}
@@ -316,11 +355,12 @@ fn interface(statements, checked, unit, module):
                 if not stmt.name.text.contains("'"):
                     let info = fn_info(stmt)
                     let made = checked.functions[key(stmt.name.span)]
-                    functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings, info.needs, made.can_fail, made.can_be_nothing, made.changes, made.takes, made.likely, made.gives)
+                    let kinds = map(kinds_of(stmt, checked.kind_units), fn(f) = seen_from_outside(f, module, unit, own))
+                    functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings, info.needs, made.can_fail, made.can_be_nothing, made.changes, made.takes, made.likely, made.gives, kinds)
             "Let" => values.add(stmt.name.text)
             "TypeDecl" =>
                 let info = type_info_of(stmt)
-                types[stmt.name.text] = TypeInfo("{module}.{stmt.name.text}", info.fields, info.operators)
+                types[stmt.name.text] = TypeInfo("{module}.{stmt.name.text}", map(info.fields, fn(f) = seen_from_outside(f, module, unit, own)), info.operators)
             _ => nothing
     return ModuleInterface(unit, functions, values, types, checked.operators, checked.fields)
 
@@ -338,6 +378,9 @@ type Entry:
     settings_of = nothing
     # For a `let` holding a function with no name: [required, total].
     arity = nothing
+    # For a `let` that is another name for a function, like
+    # `let part = look.part`: that function, a Callee.
+    second_name = nothing
     # For a `let` made from a list written out in full that mixes values
     # that can't be put in order together, like [1, "a"].
     mixed_list: bool = false
@@ -445,6 +488,7 @@ var imported = {}
 var types = {}
 var imported_types = {}
 var patterns = {}
+var kind_units = {}
 var c_functions = {}
 var c_uses = []
 var operators = false
@@ -549,6 +593,7 @@ fn check(statements, given, library = false):
     types = {}
     imported_types = {}
     patterns = {}
+    kind_units = {}
     c_functions = {}
     c_uses = []
     mistakes = []
@@ -593,7 +638,7 @@ fn check(statements, given, library = false):
             kept.add(m)
         mistakes = kept
         fail(mistakes[0])
-    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes, operators, fields)
+    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes, operators, fields, kind_units)
 
 # Can every call to this function be seen in the file? (After check.)
 fn followed(function) = not for_others and not passed_around.contains(function)
@@ -690,7 +735,7 @@ fn find_failing(statements):
                 found.add(k)
         for k in found:
             let f = functions[k]
-            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, true, f.can_be_nothing, f.changes, f.takes, f.likely, f.gives)
+            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, true, f.can_be_nothing, f.changes, f.takes, f.likely, f.gives, f.kinds)
             looking = true
 
 # Can running these lines make their function give back an err(...)?
@@ -855,7 +900,7 @@ fn find_changes(statements):
                 changes_in(f.body, by_function[i], true, found)
                 let known = functions[k]
                 if found.length > 0 and found != known.changes:
-                    functions[k] = FnInfo(known.name, known.params, known.required, known.settings, known.needs, known.can_fail, known.can_be_nothing, found, known.takes, known.likely, known.gives)
+                    functions[k] = FnInfo(known.name, known.params, known.required, known.settings, known.needs, known.can_fail, known.can_be_nothing, found, known.takes, known.likely, known.gives, known.kinds)
                     looking = true
             i += 1
 
@@ -937,9 +982,11 @@ fn changes_by(e, held, always, found):
     else if callee.kind == "user" or callee.kind == "module":
         let changes = function_of(callee).changes
         if changes != nothing:
+            let slots = slots_of(callee, e.args)
             for i in changes.keys():
-                if i < e.args.length:
-                    changed(part_of(e.args[i], held), always and changes[i], found)
+                let at = first_place(slots, i)
+                if at != nothing:
+                    changed(part_of(without_name(e.args[at]), held), always and changes[i], found)
 
 # Can this line end its function, or skip the rest of it?
 fn can_leave(stmt):
@@ -967,14 +1014,16 @@ fn has_try(e):
 
 # Remember every value in this call that was made with `let`.
 fn given_let(callee, called, args, arg_types):
+    let slots = slots_of(callee, args)
     var i = 0
-    for arg in args:
+    for given in args:
+        let arg = without_name(given)
         let ty = arg_types[i]
         # Only these can change at all.
         if ty == "unknown" or ty == "list" or ty == "dict" or is_record(ty):
             let name = locked(arg)
             if name != nothing:
-                given_lets.add(Given(callee, i, called, name, root_span(arg)))
+                given_lets.add(Given(callee, slots[i], called, name, root_span(arg)))
         i += 1
 
 # The ones given to a function that changes them: mistakes when it always
@@ -1114,7 +1163,7 @@ fn find_missing(statements):
                 found.add(k)
         for k in found:
             let f = functions[k]
-            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, f.can_fail, true, f.changes, f.takes, f.likely, f.gives)
+            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, f.can_fail, true, f.changes, f.takes, f.likely, f.gives, f.kinds)
             looking = true
 
 fn gives_nothing(statements):
@@ -1290,10 +1339,13 @@ fn shape_written(e):
     match kind(e):
         "Whole" | "Decimal" => return "number"
         "Text" | "TextWithSlots" => return "text"
-        "BoolValue" => return "bool"
+        "Bool" => return "bool"
         "ListValue" => return "list"
         "DictValue" => return "named"
         _ => return nothing
+
+# What a parameter says it takes, like `width: number`.
+fn shape_declared(p) = shape_of_field(kind_text(p.kind))
 
 # The one shape all of these are, or nothing.
 fn agreed_shape(shapes):
@@ -1337,13 +1389,16 @@ fn likely_shape(held, but):
 fn find_shapes(statements):
     var all = []
     all_functions(statements, all)
+    for f in all:
+        if functions.contains(key(f.name.span)):
+            functions[key(f.name.span)].kinds = kinds_of(f, kind_units)
     for _round in 1...10:
         var changed = false
         let top = names_held([], statements)
         for f in all:
             let k = key(f.name.span)
             let names = names_held(f.params, f.body)
-            let takes = map(f.params, fn(p) = sure_shape(names[p.name.text], nothing))
+            let takes = map(f.params, fn(p) = shape_declared(p) or sure_shape(names[p.name.text], nothing))
             let likely = map(f.params, fn(p) = likely_shape(names[p.name.text], nothing))
             var given = []
             shapes_given_back(f.body, names, top, given)
@@ -1351,7 +1406,7 @@ fn find_shapes(statements):
             if functions.contains(k):
                 let was = functions[k]
                 if was.takes != takes or was.likely != likely or was.gives != gives:
-                    functions[k] = FnInfo(was.name, was.params, was.required, was.settings, was.needs, was.can_fail, was.can_be_nothing, was.changes, takes, likely, gives)
+                    functions[k] = FnInfo(was.name, was.params, was.required, was.settings, was.needs, was.can_fail, was.can_be_nothing, was.changes, takes, likely, gives, was.kinds)
                     changed = true
         if not changed:
             break
@@ -1364,7 +1419,7 @@ fn find_shapes(statements):
             var likely = []
             for i in 0...(was.likely.length - 1):
                 likely.add(was.likely[i] or calls_agree(given, "user {k}", i, nothing))
-            functions[k] = FnInfo(was.name, was.params, was.required, was.settings, was.needs, was.can_fail, was.can_be_nothing, was.changes, was.takes, likely, was.gives)
+            functions[k] = FnInfo(was.name, was.params, was.required, was.settings, was.needs, was.can_fail, was.can_be_nothing, was.changes, was.takes, likely, was.gives, was.kinds)
 
 fn callee_id(callee) = if callee.key != nothing: "{callee.kind} {callee.key}" else: "{callee.kind} {callee.unit} {callee.name}"
 
@@ -1379,7 +1434,16 @@ fn add_given(given, names, top, call, callee):
     let at = key(call.span)
     if not given.contains(id):
         given[id] = []
-    given[id].add([at, map(call.args, fn(a) = shape_of(a, names, top, at))])
+    let slots = slots_of(callee, call.args)
+    var shapes = []
+    var i = 0
+    for arg in call.args:
+        if slots[i] != nothing:
+            while shapes.length <= slots[i]:
+                shapes.add(nothing)
+            shapes[slots[i]] = shape_of(without_name(arg), names, top, at)
+        i += 1
+    given[id].add([at, shapes])
 
 # The shape that at least two calls give for this value, when no call gives
 # another.
@@ -1457,6 +1521,12 @@ fn hold(name, names):
 fn hold_all(params, names):
     for p in params:
         hold(p.name.text, names)
+        if p.kind != nothing:
+            var held = names[p.name.text]
+            # Or nothing, for some: then what it holds when it's there.
+            held.made_as = shape_declared(p)
+            held.unclear = held.unclear or held.made_as == nothing
+            continue
         let shape = if p.default == nothing: nothing else: shape_written(p.default)
         if shape != nothing:
             names[p.name.text].hints.add(Use(shape, false))
@@ -1624,13 +1694,18 @@ fn uses_by_call(call, sure, names):
         _ =>
             let to = places_of(callee)
             let at = key(call.span)
-            var i = 0
-            for arg in args:
+            let slots = slots_of(callee, args)
+            var n = 0
+            for given in args:
+                let i = slots[n]
+                let arg = without_name(given)
+                n += 1
+                if i == nothing:
+                    continue
                 if i < to.takes.length and to.takes[i] != nothing:
                     used_as(arg, to.takes[i], sure, at, names)
                 else if i < to.likely.length:
                     hint(arg, to.likely[i], at, names)
-                i += 1
     return true
 
 # The shape of a value, when there's no doubt. `top`: the names at the top
@@ -1715,25 +1790,29 @@ fn shapes_same(a, b) = a != nothing and a == b
 fn item_or_none(items, i) = if i < items.length: items[i] else: nothing
 
 fn wrong_place(names, top, inside, given, call, callee):
-    let args = call.args
     let to = places_of(callee)
-    if args.length > to.params.length or filter(args, fn(a) = kind(a) == "NamedArg").length > 0:
-        return
+    let slots = slots_of(callee, call.args)
+    for slot in slots:
+        if slot == nothing or slot >= to.params.length:
+            return
+    let params = map(slots, fn(slot) = to.params[slot])
+    let by_name_too = has_names(call.args)
+    let args = map(call.args, without_name)
     let this = key(call.span)
     let shapes = map(args, fn(a) = shape_of(a, names, top, this))
     let last = args.length - 1
     let name = called(call)
-    let order = "the order is: {name}({join(to.params)})"
+    let order = if by_name_too: "it takes: {join(to.params)}" else: "the order is: {name}({join(to.params)})"
     let words = map(args, fn(a) = if kind(a) == "Var": a.name else: nothing)
     # It can only stop.
     for i in 0...last:
-        let wanted = item_or_none(to.takes, i)
+        let wanted = item_or_none(to.takes, slots[i])
         if shapes_differ(shapes[i], wanted):
-            let told = note_at("{name} needs {SHAPE_WORDS[wanted]} for {to.params[i]}, but {words[i] or "this"} is {SHAPE_WORDS[shapes[i]]}.", args[i].span, order)
+            let told = note_at("{name} needs {SHAPE_WORDS[wanted]} for {params[i]}, but {words[i] or "this"} is {SHAPE_WORDS[shapes[i]]}.", args[i].span, order)
             for j in 0...last:
-                let there = item_or_none(to.takes, j)
+                let there = item_or_none(to.takes, slots[j])
                 if j != i and not shapes_differ(shapes[i], there) and not shapes_differ(shapes[j], wanted) and (shapes_same(shapes[i], there) or shapes_same(shapes[j], wanted)):
-                    found_notes.add(problems.with_pointer(told, "swapped with {to.params[j]}?"))
+                    found_notes.add(problems.with_pointer(told, "swapped with {params[j]}?"))
                     return
             found_notes.add(told)
             return
@@ -1744,18 +1823,18 @@ fn wrong_place(names, top, inside, given, call, callee):
     var fits = []
     var maybe = []
     for i in 0...last:
-        fits.add(item_or_none(to.takes, i) or item_or_none(to.likely, i) or calls_agree(given, callee_id(callee), i, this))
+        fits.add(item_or_none(to.takes, slots[i]) or item_or_none(to.likely, slots[i]) or calls_agree(given, callee_id(callee), slots[i], this))
         maybe.add(shapes[i] or likely_of(args[i], names, top, this))
     for i in 0...last:
         for j in 0...last:
             if i == j:
                 continue
             let by_shape = shapes_differ(maybe[i], fits[i]) and shapes_same(maybe[i], fits[j]) and (shapes_same(maybe[j], fits[i]) or (shapes[i] != nothing and maybe[j] == nothing))
-            let has_its_name = words[i] == to.params[j] and words[j] != to.params[j]
+            let has_its_name = words[i] == params[j] and words[j] != params[j]
             let by_name = has_its_name and shapes_same(maybe[i], fits[j]) and not shapes_same(maybe[i], fits[i]) and not shapes_same(maybe[j], fits[j])
-            let by_both_names = i < j and has_its_name and words[j] == to.params[i] and to.params[i].length > 1 and to.params[j].length > 1
+            let by_both_names = i < j and has_its_name and words[j] == params[i] and params[i].length > 1 and params[j].length > 1
             if by_shape or by_name or by_both_names:
-                found_notes.add(problems.with_pointer(note_at("{name} gets \"{to.params[j]}\" where \"{to.params[i]}\" goes.", args[i].span, order), "swapped with {to.params[j]}?"))
+                found_notes.add(problems.with_pointer(note_at("{name} gets \"{params[j]}\" where \"{params[i]}\" goes.", args[i].span, order), "swapped with {params[j]}?"))
                 return
 
 fn likely_of(e, names, top, but):
@@ -2162,6 +2241,9 @@ fn arity_of(e):
         if entry.function != nothing and functions.contains(entry.function):
             let f = functions[entry.function]
             return [f.required, f.params.length]
+        if entry.second_name != nothing:
+            let f = function_of(entry.second_name)
+            return [f.required, f.params.length]
         return entry.arity
     let b = catalog.builtin(name)
     if b == nothing:
@@ -2295,7 +2377,7 @@ fn block_in_scope(statements):
             if in_function or depth() > 1:
                 mistakes.add(error("type goes at the top level of the file, not inside a block.", stmt.span))
             let k = key(stmt.name.span)
-            keep(fn() = define(stmt.name, Entry("type", "unknown", nothing, nothing, nothing, false, k)), nothing)
+            keep(fn() = define(stmt.name, Entry("type", "unknown", type_key: k)), nothing)
             types[k] = type_info_of(stmt)
     for stmt in statements:
         if kind(stmt) == "CFunction":
@@ -2395,7 +2477,10 @@ fn statement(stmt):
                 var arity = nothing
                 if kind(stmt.value) == "Lambda":
                     arity = lambda_arity(stmt.value.params)
-                define(stmt.name, Entry("let", ty, nothing, nothing, arity, is_mixed_list(stmt.value)))
+                var entry = Entry("let", ty, nothing, nothing, arity)
+                entry.mixed_list = is_mixed_list(stmt.value)
+                entry.second_name = function_named(stmt.value)
+                define(stmt.name, entry)
             var from = nothing
             if kind(stmt.value) == "Call" or kind(stmt.value) == "Tagged":
                 from = stmt.value
@@ -2517,6 +2602,22 @@ fn not_in_module(module, name):
     return problems.with_fix(p, "what {module} has: {join(names) <with: ", ">}")
 
 # The function `module.name`, for a call.
+# The function `value` is a name for, when it's written in Rove.
+fn function_named(value):
+    if kind(value) == "Var":
+        let entry = find(value.name)
+        if entry == nothing:
+            return nothing
+        if entry.made_with == "fn" and entry.function != nothing:
+            return Callee("user", nothing, entry.function)
+        return entry.second_name
+    if kind(value) != "Field" or kind(value.target) != "Var" or not is_module(value.target.name):
+        return nothing
+    let i = imports[value.target.name]
+    if i.kind == "builtin" or not i.offers.functions.contains(value.name.text):
+        return nothing
+    return module_function(value.target.name, value.name)
+
 fn module_function(module, name):
     let i = imports[module]
     if i.kind == "builtin":
@@ -2608,15 +2709,15 @@ fn function_body(f):
     in_test = saved[3]
 
 fn function_in_scope(f):
-    keep(fn() = params(f.params), nothing)
+    var mine = {}
+    collect_reassigned(f.body, mine)
+    keep(fn() = params(f.params, mine), nothing)
     # Not for the checks Rove adds, like "mean's promises".
     if not f.name.text.contains("'"):
         for p in f.params:
             made.add(Made(p.name, block_ids[-1], "param", false, nothing, key(f.name.span), f.name.text))
     if f.settings.length > 0:
         scope_define("settings", Entry("settings", "unknown", nothing, key(f.name.span)))
-    var mine = {}
-    collect_reassigned(f.body, mine)
     var wider = {}
     for name in reassigned.keys():
         wider[name] = true
@@ -2717,7 +2818,7 @@ fn check_pattern(p, subject):
                 let declared = field_of(info, pair[0].text)
                 if declared == nothing:
                     fail(no_such_field(info, pair[0]))
-                check_pattern(pair[1], kind_ty(declared.kind))
+                check_pattern(pair[1], held_ty(declared))
             if callee.kind != "type":
                 return
             ty = record_ty(callee.key, info.name)
@@ -2816,13 +2917,13 @@ fn expr(e):
             if known(ty) and ty != "nothing":
                 fail_at("? passes an err(...) or nothing up to the caller, but this is always {shown(ty)}, so ? does nothing here.", e.span)
             return "unknown"
-        "NamedArg" => fail_at("only a type's fields can be given by name, like Player({e.name.text}: ...).", e.name.span)
+        "NamedArg" => fail_at("only the values of a call can be given by name, like Player({e.name.text}: ...).", e.name.span)
         "Lambda" =>
             let saved = [in_function, loop_depth]
             in_function = true
             loop_depth = 0
             push_scope()
-            params(e.params)
+            params(e.params, {})
             expr(e.body)
             pop_scope()
             in_function = saved[0]
@@ -2910,7 +3011,7 @@ fn field(target, name):
         let declared = field_of(info, name.text)
         if declared == nothing:
             fail(no_such_field(info, name))
-        return kind_ty(declared.kind)
+        return held_ty(declared)
     if name.text == "length" and ["list", "text", "dict", "unknown"].contains(ty):
         return "number"
     # `row.total` is row["total"]. Any value the checker can't pin down might
@@ -3034,9 +3135,6 @@ fn call(c, func, args, tag):
         if kind(func) == "Field":
             name_span = func.name.span
         return construct(c, type_call, name_span, args, arg_types, tag)
-    for arg in args:
-        if kind(arg) == "NamedArg":
-            fail_with_fix("only a type's fields can be given by name, but this isn't making a type, so {arg.name.text} can't be named.", arg.name.span, "give the values in order, without names.")
 
     # A function from a library, like math.sqrt(2) or robot_sim.follow(path)
     if kind(func) == "Field" and kind(func.target) == "Var" and is_module(func.target.name):
@@ -3045,6 +3143,12 @@ fn call(c, func, args, tag):
         let callee = module_function(module, name)
         let name_span = problems.span(name.span.line, name.span.col, name.text.length)
         return finish_call(c, callee, "{module}.{name.text}", name_span, args, arg_types, tag)
+
+    var own = nothing
+    if kind(func) == "Var":
+        own = find(func.name)
+    if own == nothing or (own.second_name == nothing and (own.made_with != "fn" or own.function == nothing)):
+        no_names(args)
 
     # A method, like scores.add(5) or name.upper()
     if kind(func) == "Field":
@@ -3090,6 +3194,8 @@ fn call(c, func, args, tag):
         callee = Callee("c", nothing, entry.function)
     else if entry != nothing and entry.function != nothing:
         callee = Callee("user", nothing, entry.function)
+    else if entry != nothing and entry.second_name != nothing:
+        callee = entry.second_name
     else if entry != nothing:
         if known(entry.ty) and entry.ty != "function":
             fail_at("\"{name}\" is {shown(entry.ty)}, not a function, so it can't be called.", func.span)
@@ -3112,6 +3218,8 @@ fn call(c, func, args, tag):
 # The checks every call to a known function gets: the number of values,
 # sure kind mistakes, and its settings tag.
 fn finish_call(c, callee, name, name_span, args, arg_types, tag):
+    if callee.kind != "user" and callee.kind != "module":
+        no_names(args)
     calls[key(c.span)] = callee
     var returns = "unknown"
     if callee.kind == "builtin":
@@ -3142,16 +3250,92 @@ fn finish_call(c, callee, name, name_span, args, arg_types, tag):
     else:
         let f = function_of(callee)
         let total = f.params.length
-        if args.length < f.required or args.length > total:
+        if args.length > total or (args.length < f.required and not has_names(args)):
             var wanted = "{total}"
             if f.required != total:
                 wanted = "{f.required} to {total}"
             fail_at("{name} needs {values(wanted, total)} ({join(f.params) <with: ", ">}), but got {args.length}.", name_span)
+        let slots = places_for(callee, name, name_span, args)
+        var i = 0
+        for arg in args:
+            let param = f.kinds[slots[i]]
+            let want = wrong_kind(param, arg_types[i])
+            if want != nothing:
+                fail_at("{name} needs {want} for {param.name}, but this is {shown(arg_types[i])}.", without_name(arg).span)
+            i += 1
         given_let(callee, name, args, arg_types)
         returns = "unknown"
     if tag != nothing:
         check_tag(name, settings_of(callee), tag[0])
     return returns
+
+# Only the program's own functions and types take values by name.
+fn no_names(args):
+    for arg in args:
+        if kind(arg) == "NamedArg":
+            fail_with_fix("only types and functions made with fn take values by name, so {arg.name.text} can't be named here.", arg.name.span, "give the values in order, without names.")
+
+fn has_names(args):
+    for arg in args:
+        if kind(arg) == "NamedArg":
+            return true
+    return false
+
+# The value in `name: value`, or the whole of a value without a name.
+fn without_name(arg) = if kind(arg) == "NamedArg": arg.value else: arg
+
+fn first_place(items, item):
+    var i = 0
+    for one in items:
+        if one == item:
+            return i
+        i += 1
+    return nothing
+
+# Which of `names` each of these values is for: f(1, z: 2). nothing for a
+# name it doesn't have.
+fn slots_among(names, args):
+    var slots = []
+    for arg in args:
+        slots.add(if kind(arg) == "NamedArg": first_place(names, arg.name.text) else: slots.length)
+    return slots
+
+# The same, for a call to a function or a type written in Rove.
+fn slots_of(callee, args):
+    if not has_names(args):
+        return slots_among([], args)
+    let made = type_info(callee)
+    if made != nothing:
+        return slots_among(map(made.fields, fn(f) = f.name), args)
+    return slots_among(function_of(callee).params, args)
+
+# Which of the function's values each of these is. Every name must be one
+# it has, and everything without a default must be given.
+fn places_for(callee, name, name_span, args):
+    let f = function_of(callee)
+    let slots = slots_of(callee, args)
+    var i = 0
+    for arg in args:
+        if kind(arg) == "NamedArg":
+            let given = arg.name
+            if slots[i] == nothing:
+                let p = error("{name} doesn't take anything called \"{given.text}\".", given.span)
+                let guess = problems.did_you_mean(given.text, f.params)
+                if guess != nothing:
+                    fail(problems.with_pointer(p, "did you mean \"{guess}\"?"))
+                fail(problems.with_fix(p, "it takes: {join(f.params) <with: ", ">}"))
+            if first_place(slots, slots[i]) < i:
+                fail_at("{given.text} is given twice.", given.span)
+        i += 1
+    var missing = []
+    var k = 0
+    for param in f.kinds:
+        if not param.has_default and not slots.contains(k):
+            missing.add(param.name)
+        k += 1
+    if missing.length > 0:
+        fail_at("{name} needs {join(missing) <with: " and ">} too.", name_span)
+    return slots
 
 # Catch the argument mistakes we can be sure of, like sum("hello").
 fn builtin_arg_types(name, arg_types, args, name_span):
@@ -3285,6 +3469,62 @@ fn kind_ty(declared):
 # `nothing` fits a field that holds a type, so a Node's `next` can end.
 fn kind_clash(want, got) = known(want) and known(got) and want != got and not (is_record(want) and got == "nothing")
 
+# The type a value read from here has, as far as the checker knows.
+fn held_ty(f) = if f.or_nothing: "unknown" else: kind_ty(f.kind)
+
+# What `f` should be given, when a `got` can surely not go there.
+fn wrong_kind(f, got):
+    if f.kind == nothing or (f.or_nothing and got == "nothing"):
+        return nothing
+    # A record made from a library's type is unknown here.
+    if f.kind.contains("."):
+        return if known(got) and got != "nothing": described(f.kind) else: nothing
+    let want = kind_ty(f.kind)
+    return if kind_clash(want, got): shown(want) else: nothing
+
+# What other languages call the kinds of value.
+fn kind_from_other_languages(word):
+    match word.lower():
+        "int" | "integer" | "float" | "double" | "decimal" | "num" => return "number"
+        "str" | "string" | "char" => return "text"
+        "boolean" => return "bool"
+        "array" | "tuple" | "vec" | "set" => return "list"
+        "object" | "map" | "dictionary" | "hash" => return "dict"
+        "func" | "callable" | "fn" => return "function"
+        _ => return nothing
+
+# The kind of value a field or a parameter says it holds must exist.
+fn kind_exists(label, holder):
+    let dot = label.text.find(".")
+    if dot != nothing:
+        let module = parser.Label(label.text.slice(0, dot), problems.span(label.span.line, label.span.col, dot))
+        let rest = label.text.slice(dot + 1, label.text.length)
+        let name = parser.Label(rest, problems.span(label.span.line, label.span.col + dot + 1, rest.length))
+        let callee = type_named(module, name)
+        if callee.kind == "module_type":
+            kind_units[key(label.span)] = callee.unit
+        return
+    let entry = find(label.text)
+    let is_type = entry != nothing and entry.type_key != nothing
+    if FIELD_KINDS.contains(label.text) or is_type:
+        return
+    let options = FIELD_KINDS + type_names()
+    let p = error("I don't know the kind \"{label.text}\".", label.span)
+    let guess = kind_from_other_languages(label.text) or problems.did_you_mean(label.text, options)
+    if guess != nothing:
+        fail(problems.with_pointer(p, "did you mean \"{guess}\"?"))
+    fail(problems.with_fix(p, "a {holder} can hold: {join(FIELD_KINDS) <with: ", ">}, or a type"))
+
+# What a field or a parameter says it holds, and its default.
+fn kind_and_default(f, holder):
+    if f.kind != nothing:
+        kind_exists(f.kind, holder)
+    if f.default != nothing:
+        let ty = expr(f.default)
+        let want = wrong_kind(field_info(f), ty)
+        if want != nothing:
+            fail_at("{f.name.text} should be {want}, but its default is {shown(ty)}.", f.default.span)
+
 # The fields of a `type` line: their kinds must exist, and defaults are
 # checked like any value.
 fn type_statement(decl):
@@ -3308,23 +3548,8 @@ fn type_operators(decl):
 
 fn type_fields(decl):
     for f in decl.fields:
-        if f.kind != nothing:
-            let entry = find(f.kind.text)
-            let is_type = entry != nothing and entry.type_key != nothing
-            if not FIELD_KINDS.contains(f.kind.text) and not is_type:
-                let options = FIELD_KINDS + type_names()
-                let p = error("I don't know the kind \"{f.kind.text}\".", f.kind.span)
-                let guess = problems.did_you_mean(f.kind.text, options)
-                if guess != nothing:
-                    fail(problems.with_pointer(p, "did you mean \"{guess}\"?"))
-                fail(problems.with_fix(p, "a field can hold: {join(FIELD_KINDS) <with: ", ">}, or a type"))
-        let declared = kind_text(f.kind)
-        if f.default != nothing:
-            let ty = expr(f.default)
-            let want = kind_ty(declared)
-            if kind_clash(want, ty):
-                fail_at("{f.name.text} should be {shown(want)}, but its default is {shown(ty)}.", f.default.span)
-        define(f.name, value_entry("var", kind_ty(declared)))
+        kind_and_default(f, "field")
+        define(f.name, value_entry("var", held_ty(field_info(f))))
 
 # Player(name: "Zed"): every field is given or has a default, no field is
 # given twice, and values are the right kind when that's sure.
@@ -3356,10 +3581,10 @@ fn construct(c, callee, name_span, args, arg_types, tag):
         if given[index] != nothing:
             fail_at("{info.fields[index].name} is given twice.", at)
         given[index] = at
-        let want = kind_ty(info.fields[index].kind)
         let ty = arg_types[i]
-        if kind_clash(want, ty):
-            fail_at("{info.name}'s {info.fields[index].name} should be {shown(want)}, but this is {shown(ty)}.", at)
+        let want = wrong_kind(info.fields[index], ty)
+        if want != nothing:
+            fail_at("{info.name}'s {info.fields[index].name} should be {want}, but this is {shown(ty)}.", at)
         i += 1
     var missing = []
     var k = 0
@@ -3376,11 +3601,12 @@ fn construct(c, callee, name_span, args, arg_types, tag):
     return "unknown"
 
 # Parameters can change, and a default can use the ones before it.
-fn params(list):
+# `changed_names`: names the function gives a whole new value.
+fn params(list, changed_names):
     for p in list:
-        if p.default != nothing:
-            expr(p.default)
-        define(p.name, value_entry("var", "unknown"))
+        keep(fn() = kind_and_default(p, "parameter"), nothing)
+        let ty = if changed_names.contains(p.name.text): "unknown" else: held_ty(field_info(p))
+        define(p.name, value_entry("var", ty))
 
 fn assign(target, op, value):
     let value_ty = expr(value)

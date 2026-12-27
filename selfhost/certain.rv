@@ -358,7 +358,8 @@ fn block(statements, given):
                 var inside = without(names, map(stmt.params, fn(p) = p.name))
                 var i = 0
                 for p in stmt.params:
-                    if given_lists.contains("{checker.key(stmt.name.span)} {i}") and not assigned.contains(p.name.text):
+                    let says = p.kind != nothing and p.kind.text == "list" and not checker.takes_nothing(p)
+                    if (says or given_lists.contains("{checker.key(stmt.name.span)} {i}")) and not assigned.contains(p.name.text):
                         inside[p.name.text] = Known("some_list")
                     i += 1
                 block(stmt.body, inside)

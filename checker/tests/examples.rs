@@ -27,7 +27,7 @@ const CHECKER_ERRORS: [&str; 13] = [
     "unknown_setting.rv",
 ];
 /// Its report shows several mistakes; `rove test examples` checks it whole.
-const SEVERAL_MISTAKES: [&str; 1] = ["several_mistakes.rv"];
+const SEVERAL_MISTAKES: [&str; 2] = ["several_mistakes.rv", "wrong_kind.rv"];
 const READER_ERRORS: [&str; 2] = ["missing_colon.rv", "if_without_else.rv"];
 /// Programs that use libraries written in Rove, which need the whole
 /// loader: `rove test examples` checks them.

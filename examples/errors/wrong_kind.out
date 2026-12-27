@@ -1,0 +1,19 @@
+Error: add needs text for item, but this is a number.
+  --> wrong_kind.rv, line 4
+   |
+ 4 | print(add(3, "tea"))
+   |           ^
+
+Error: add doesn't take anything called "cuont".
+  --> wrong_kind.rv, line 5
+   |
+ 5 | print(add("tea", 3, cuont: 2))
+   |                     ^^^^^ did you mean "count"?
+
+Error: add needs price too.
+  --> wrong_kind.rv, line 6
+   |
+ 6 | print(add(item: "tea"))
+   |       ^^^
+
+That's 3 mistakes.

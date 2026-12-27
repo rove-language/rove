@@ -1,0 +1,7 @@
+use kinds_geo
+fn add(item: text, price: number = 5, count = 1) = "{item} {price} {count}"
+fn put(xs, n):
+    xs.add(n)
+fn g(p: kinds_geo.Point, q: kinds_geo.Point = nothing):
+    return p
+print(g(kinds_geo.Point(1)), g(4))

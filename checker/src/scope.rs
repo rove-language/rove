@@ -33,6 +33,10 @@ pub struct Entry {
     /// For a `let` holding a function with no name, like
     /// `let double = fn(x) = x * 2`: how many values it takes.
     pub arity: Option<(usize, usize)>,
+    /// For a `let` that is another name for a function, like
+    /// `let part = look.part`: where the name is written. See
+    /// `Checker::second_names`.
+    pub second_name: Option<Key>,
     /// For a `let` made from a list written out in full: true when it holds
     /// values that can't be put in order together, like `[1, "a"]`.
     pub mixed_list: bool,
@@ -48,6 +52,7 @@ impl Entry {
             function: None,
             settings_of: None,
             arity: None,
+            second_name: None,
             mixed_list: false,
             type_key: None,
         }
@@ -60,6 +65,7 @@ impl Entry {
             function: Some(k),
             settings_of: None,
             arity: None,
+            second_name: None,
             mixed_list: false,
             type_key: None,
         }
@@ -80,6 +86,7 @@ impl Entry {
             function: None,
             settings_of: Some(k),
             arity: None,
+            second_name: None,
             mixed_list: false,
             type_key: None,
         }
