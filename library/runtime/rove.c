@@ -331,6 +331,18 @@ static inline RV rv_unset(void) { RV v; v.kind = RV_UNSET; v.as.i = 0; return v;
 static inline bool rv_is_number(RV v) { return v.kind == RV_WHOLE || v.kind == RV_DECIMAL; }
 static inline double rv_as_double(RV v) { return v.kind == RV_WHOLE ? (double)v.as.i : v.as.d; }
 
+/* How likely a check is to be true, and functions to keep out of the way of
+ * the short ones that call them. */
+#if defined(__GNUC__)
+#define RV_LIKELY(x) __builtin_expect(!!(x), 1)
+#define RV_RARE __attribute__((noinline, cold))
+#define RV_SLOW __attribute__((noinline)) /* out of the way, but not rare */
+#else
+#define RV_LIKELY(x) (x)
+#define RV_RARE
+#define RV_SLOW
+#endif
+
 /* ---------------------------------------------------------------- memory */
 
 /*
@@ -376,8 +388,11 @@ static const size_t rv_size_classes[] = {16, 32, 48, 64, 96, 128, 192, 256, 384,
 #define RV_FIRST_MARKS 256
 #else
 #define RV_PAGE ((size_t)1 << 16)
-static const size_t rv_size_classes[] = {16,  32,   48,   64,   96,   128,  192,   256,   384,  512,
-                                         768, 1024, 1536, 2048, 3072, 4096, 8192, 16384, 32768};
+/* Lists and text grow to 64, 128, 256... bytes, and an object has one byte
+ * more than was asked for. So there are sizes just above those numbers: a
+ * list of 512 numbers takes 4160 bytes instead of 8192. */
+static const size_t rv_size_classes[] = {16,  32,   48,   64,   80,   96,   128,  144,  192,   272,   384,  528,
+                                         768, 1040, 1536, 2112, 3072, 4160, 5456, 9360, 13104, 21840, 32768};
 #define RV_FIRST_TRIGGER ((size_t)8 << 20)
 #define RV_MOST_OUTSIDE ((size_t)256 << 20) /* of garbage outside the heap, before collecting */
 #define RV_FIRST_MAP 1024
@@ -1316,29 +1331,34 @@ static const char *rv_type_name(RV v) {
 }
 
 /* Reading a name before the line that makes it has run. */
+static RV_RARE void rv_not_made_yet(const char *name, RvWhere w) {
+    char fix[256];
+    snprintf(fix, sizeof fix, "make sure the line that makes \"%s\" runs before this one.", name);
+    rv_stop(w, fix, "\"%s\" hasn't been given a value yet when this line runs.", name);
+}
 static inline RV rv_read(RV v, const char *name, RvWhere w) {
-    if (__builtin_expect(v.kind == RV_UNSET, 0)) {
-        char fix[256];
-        snprintf(fix, sizeof fix, "make sure the line that makes \"%s\" runs before this one.", name);
-        rv_stop(w, fix, "\"%s\" hasn't been given a value yet when this line runs.", name);
-    }
+    if (__builtin_expect(v.kind == RV_UNSET, 0)) rv_not_made_yet(name, w);
     return v;
 }
 
-/* Every function starts with this. `w` is where its name is written. */
+static RV_RARE void rv_too_deep(RvWhere w, const char *name) {
+    char message[256];
+    if (strcmp(name, "fn") == 0)
+        snprintf(message, sizeof message, "a function kept calling itself and never stopped.");
+    else
+        snprintf(message, sizeof message, "%s kept calling itself and never stopped.", name);
+    rv_depth = 0; /* so the report, and an attempt(...) that catches it, can call again */
+    rv_stop(w,
+            name[0] == '<' ? "make sure the section doesn't run itself, directly or through code it runs."
+                           : "make sure it has a way to stop, like:\n    if n == 0:\n        return 0",
+            "%s", message);
+}
+
+/* Every function starts with this. `w` is where its name is written. The
+ * report is made in a function of its own: its text would otherwise take
+ * room on the stack in every call. */
 static inline void rv_enter(RvWhere w, const char *name) {
-    if (__builtin_expect(++rv_depth > RV_MAX_DEPTH, 0)) {
-        char message[256];
-        if (strcmp(name, "fn") == 0)
-            snprintf(message, sizeof message, "a function kept calling itself and never stopped.");
-        else
-            snprintf(message, sizeof message, "%s kept calling itself and never stopped.", name);
-        rv_depth = 0; /* so the report, and an attempt(...) that catches it, can call again */
-        rv_stop(w,
-                name[0] == '<' ? "make sure the section doesn't run itself, directly or through code it runs."
-                               : "make sure it has a way to stop, like:\n    if n == 0:\n        return 0",
-                "%s", message);
-    }
+    if (__builtin_expect(++rv_depth > RV_MAX_DEPTH, 0)) rv_too_deep(w, name);
 }
 static inline void rv_leave(void) { rv_depth--; }
 
@@ -1660,15 +1680,6 @@ static void rv_show_number(RV v, RvBuf *b) {
  * position inside it) is short and `inline`, so the C compiler can put it
  * right where it's used and work on numbers without a call. Everything
  * else is in a function of its own ending in _slow, kept out of the way. */
-#if defined(__GNUC__)
-#define RV_LIKELY(x) __builtin_expect(!!(x), 1)
-#define RV_RARE __attribute__((noinline, cold))
-#define RV_SLOW __attribute__((noinline)) /* out of the way, but not rare */
-#else
-#define RV_LIKELY(x) (x)
-#define RV_RARE
-#define RV_SLOW
-#endif
 
 /* ---------------------------------------------------------------- lists */
 
@@ -2622,12 +2633,13 @@ static RV rv_range(RV start, RV end, RvWhere w) {
 
 /* How many numbers `for i in s...e` walks through: none when e is below s.
  * (The step is always 1; it's kept for the translated loops.) */
-static uint64_t rv_range_count(RV start, RV end, RvWhere w, int64_t *s, int64_t *step) {
-    *s = rv_whole_of(start, w, RV_RANGE_MESSAGE);
-    int64_t e = rv_whole_of(end, w, RV_RANGE_MESSAGE);
+static inline uint64_t rv_range_count(RV start, RV end, RvWhere w, int64_t *s, int64_t *step) {
+    /* It's short and inline so the loop can count in a register. */
+    int64_t from = start.kind == RV_WHOLE ? start.as.i : rv_whole_of(start, w, RV_RANGE_MESSAGE);
+    int64_t to = end.kind == RV_WHOLE ? end.as.i : rv_whole_of(end, w, RV_RANGE_MESSAGE);
+    *s = from;
     *step = 1;
-    if (e < *s) return 0;
-    return (uint64_t)e - (uint64_t)*s + 1;
+    return to < from ? 0 : (uint64_t)to - (uint64_t)from + 1;
 }
 
 static RV rv_text_chars(RV t) {
@@ -2720,9 +2732,9 @@ static RV rv_lock(RV v) {
 typedef struct { void **from, **to; size_t cap, used; } RvCopies;
 
 /* Lists, dictionaries and records are the values that can change. */
-static bool rv_can_change(RV v) { return v.kind == RV_LIST || v.kind == RV_DICT || v.kind == RV_RECORD; }
+static inline bool rv_can_change(RV v) { return v.kind == RV_LIST || v.kind == RV_DICT || v.kind == RV_RECORD; }
 
-static bool rv_is_locked(RV v) {
+static inline bool rv_is_locked(RV v) {
     return v.kind == RV_LIST ? v.as.l->locked : v.kind == RV_DICT ? v.as.dict->locked : v.as.r->locked;
 }
 
@@ -2834,7 +2846,8 @@ static RV rv_lock_new_slow(RV v) {
 }
 static inline RV rv_lock_new(RV v) { return RV_LIKELY(!rv_can_change(v)) ? v : rv_lock_new_slow(v); }
 
-static RV rv_unlocked(RV v);
+static RV_SLOW RV rv_unlocked_slow(RV v);
+static inline RV rv_unlocked(RV v) { return RV_LIKELY(!rv_can_change(v) || !rv_is_locked(v)) ? v : rv_unlocked_slow(v); }
 
 /* A let list put into a var list or dictionary (by .add, [ ] = or a var
  * literal) goes in as a copy that can change, as var x = it would be. */
@@ -2850,8 +2863,7 @@ static RV rv_unlock_parts(RV v) {
 }
 
 /* `var ys = xs` of a let list takes a copy that can change. */
-static RV rv_unlocked(RV v) {
-    if (!rv_can_change(v) || !rv_is_locked(v)) return v;
+static RV_SLOW RV rv_unlocked_slow(RV v) {
     if (rv_copy_flat(&v, false)) return v;
     RvCopies seen = {rv_alloc(sizeof(void *) * 16), rv_alloc(sizeof(void *) * 16), 16, 0};
     return rv_copy_with(v, &seen, false);
@@ -2997,6 +3009,49 @@ static void rv_set_field(RV v, const char *name, RV value, RvWhere w) {
     v.as.r->fields[i] = rv_owned(value);
 }
 
+/* Each `p.score` in a program remembers the type it last met and where that
+ * type keeps the field, because the next value there is nearly always the
+ * same type. Then it needn't look for the name again. */
+typedef struct {
+    const RvType *type; /* NULL until it has met a record with this field */
+    int field;
+} RvSpot;
+
+static RV_SLOW RV rv_get_new_spot(RV v, const char *name, RvSpot *spot, RvWhere w) {
+    if (v.kind == RV_RECORD) {
+        int i = rv_field_index(v, name);
+        if (i >= 0) *spot = (RvSpot){v.as.r->type, i};
+    }
+    return rv_get_field(v, name, w);
+}
+static RV_SLOW void rv_set_new_spot(RV v, const char *name, RV value, RvSpot *spot, RvWhere w) {
+    rv_set_field(v, name, value, w);
+    if (v.kind == RV_RECORD) *spot = (RvSpot){v.as.r->type, rv_field_index(v, name)};
+}
+
+static inline RV rv_get_at_spot(RV v, const char *name, RvSpot *spot, RvWhere w) {
+    if (RV_LIKELY(v.kind == RV_RECORD && v.as.r->type == spot->type)) return v.as.r->fields[spot->field];
+    return rv_get_new_spot(v, name, spot, w);
+}
+/* Numbers are the values that change in a busy loop, and they need nothing
+ * but the check that the field takes them. */
+static inline void rv_set_at_spot(RV v, const char *name, RV value, RvSpot *spot, RvWhere w) {
+    if (RV_LIKELY(v.kind == RV_RECORD && v.as.r->type == spot->type && !v.as.r->locked && rv_is_number(value) &&
+                  v.as.r->type->kinds[spot->field].tag <= RVK_NUMBER))
+        v.as.r->fields[spot->field] = value;
+    else rv_set_new_spot(v, name, value, spot, w);
+}
+
+/* What the translator writes for a field. A board has little memory to
+ * remember things in, so there it looks for the name each time. */
+#ifdef RV_BOARD
+#define rv_field_get(v, name, w) rv_get_field(v, name, w)
+#define rv_field_set(v, name, value, w) rv_set_field(v, name, value, w)
+#else
+#define rv_field_get(v, name, w) ({ static RvSpot _spot; rv_get_at_spot(v, name, &_spot, w); })
+#define rv_field_set(v, name, value, w) ({ static RvSpot _spot; rv_set_at_spot(v, name, value, &_spot, w); })
+#endif
+
 static inline bool rv_is_type(RV v, const RvType *t) { return v.kind == RV_RECORD && v.as.r->type == t; }
 
 /* ---------------------------------------------------------------- match */
@@ -3041,13 +3096,15 @@ static inline void rv_set_index(RV items, RV index, RV value, RvWhere w) {
 
 static RV rv_get_field(RV v, const char *name, RvWhere w);
 
-static RV rv_length(RV v, RvWhere w) {
+static RV_SLOW RV rv_length_slow(RV v, RvWhere w) {
     if (v.kind == RV_RECORD) return rv_get_field(v, "length", w);
-    if (v.kind == RV_LIST) return rv_whole(v.as.l->len);
     if (v.kind == RV_DICT) return rv_whole(v.as.dict->len - v.as.dict->dead);
     if (v.kind == RV_TEXT) return rv_whole(rv_utf8_count(v.as.t->data, v.as.t->len));
     rv_stop(w, NULL, "%s doesn't have anything called \".length\".", rv_type_name(v));
     return rv_nothing();
+}
+static inline RV rv_length(RV v, RvWhere w) {
+    return RV_LIKELY(v.kind == RV_LIST) ? rv_whole(v.as.l->len) : rv_length_slow(v, w);
 }
 
 /* ------------------------------------------------------------- methods */
@@ -4613,10 +4670,13 @@ static RV rv_number_result(double d) {
     return rv_decimal(d);
 }
 
-static RV rv_math_sqrt(RV x, RvWhere w) {
+static RV_SLOW RV rv_math_sqrt_slow(RV x, RvWhere w) {
     double d = rv_num(x, "sqrt", w);
     if (d < 0) rv_stop(w, NULL, "math.sqrt can't take the square root of a negative number (%s).", rv_brief(x));
     return rv_decimal(sqrt(d));
+}
+static inline RV rv_math_sqrt(RV x, RvWhere w) {
+    return RV_LIKELY(x.kind == RV_DECIMAL && x.as.d >= 0) ? rv_decimal(sqrt(x.as.d)) : rv_math_sqrt_slow(x, w);
 }
 static RV rv_math_abs(RV x, RvWhere w) {
     if (x.kind == RV_WHOLE) return x.as.i < 0 ? rv_neg(x, w) : x;

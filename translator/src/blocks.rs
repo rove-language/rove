@@ -397,8 +397,8 @@ impl<'a> Gen<'a> {
                 out.line(format!("RV _rec = {};", record.code));
                 let field = c::string(&name.text);
                 let w = self.rw(name.span);
-                let current = format!("rv_get_field(_rec, {field}, {w})");
-                out.line(format!("rv_set_field(_rec, {field}, {}, {w});", combine(&current, "_v")));
+                let current = format!("rv_field_get(_rec, {field}, {w})");
+                out.line(format!("rv_field_set(_rec, {field}, {}, {w});", combine(&current, "_v")));
                 out.close("}");
             }
             _ => unreachable!("the checker only allows names, positions and fields on the left of ="),

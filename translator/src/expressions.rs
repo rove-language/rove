@@ -256,7 +256,7 @@ impl<'a> Gen<'a> {
             return CExpr::complex(format!("rv_length({}, {})", target.code, self.rw(name.span)));
         }
         CExpr::complex(format!(
-            "rv_get_field({}, {}, {})",
+            "rv_field_get({}, {}, {})",
             target.code,
             c::string(&name.text),
             self.rw(name.span)

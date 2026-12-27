@@ -369,3 +369,16 @@ lines 1 to 49 run.
    `library/runtime/rove.c`.
 3. Add its call to `builtin_call` in `translator/src/lib.rs`.
 4. Add an example with its `.out` in `examples/`.
+
+### Fields
+
+`body.x` is written as `rv_field_get(body, "x", ...)`, and `body.x = 1` as
+`rv_field_set`. Each place in the program has an `RvSpot` that remembers the
+type it last met and the field's position in it. The same type again needs
+one comparison. Another type, or a dictionary, goes through `rv_get_field`,
+which looks for the name. On a board there are no spots, since each takes 16
+bytes of memory.
+
+Reports that hold their text in an array (`rv_too_deep`, `rv_not_made_yet`)
+stay in functions of their own. Written inside `rv_enter`, that array took
+room on the stack in every Rove call.

@@ -218,7 +218,7 @@ impl<'a> Gen<'a> {
                     format!("(RV[]){{{}}}", c[1..].join(", "))
                 };
                 format!(
-                    "rv_call(rv_get_field({}, {}, {w}), {}, {argv}, {w})",
+                    "rv_call(rv_field_get({}, {}, {w}), {}, {argv}, {w})",
                     c[0],
                     c::string(field),
                     c.len() - 1

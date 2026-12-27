@@ -1,0 +1,13 @@
+Tom! 2
+Rex! 3
+Kiki! 4
+Bo! 3
+Mia! 10
+Tom!! 3
+Rex!! 4
+Kiki!! 5
+Bo!! 4
+Mia!! 11
+err("Cat's age should be a number, but it was given \"old\".")
+err("this Box was made with let, so its fields can't change.")
+20 [5]

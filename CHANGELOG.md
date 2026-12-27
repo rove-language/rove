@@ -146,6 +146,10 @@ change the language.
   gives the bytes as numbers, for files that aren't text.
 
 ### Changed
+- **Programs that read and change the fields of a type in a loop are about
+  three times faster.** Each `body.x` remembers where the field is instead of
+  looking for its name again. Function calls are about 10% faster, and long
+  lists can take less memory.
 - Comparing two pieces of text, and looking for one in a list, is faster.
 - Programs that make many small values are faster, servers most of all: a
   [harbor](https://github.com/rove-language/harbor) server answers about

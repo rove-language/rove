@@ -1,0 +1,38 @@
+# One line that reads or changes a field meets values of different types,
+# and dictionaries, with the field in another place each time.
+type Cat:
+    name: text
+    age: number = 1
+
+type Dog:
+    age: number = 2
+    owner: text or nothing = nothing
+    name: text = "Rex"
+
+type Box:
+    age = nothing
+
+var pets = [Cat("Tom"), Dog(), {"name": "Kiki", "age": 3}, Dog(name: "Bo"), Cat("Mia", 9)]
+
+for round in 1...2:
+    for pet in pets:
+        pet.age += 1
+        pet.name = "{pet.name}!"
+        print(pet.name, pet.age)
+
+fn older(thing, age):
+    thing.age = age
+
+let box = Box()
+fn locked_box():
+    return box
+
+older(pets[0], 20)
+let tried = attempt(fn() = older(pets[0], "old"))
+print(tried)
+print(attempt(fn() = older(locked_box(), 5)))
+var other = Box()
+older(other, 5)
+older(other, "five")
+older(other, [5])
+print(pets[0].age, other.age)

@@ -846,8 +846,8 @@ fn assign(target, op, value_expr, out):
             ccode.line(out, "RV _rec = {record.code};")
             let field = ccode.string(target.name.text)
             let wf = rw(target.name.span)
-            let current = "rv_get_field(_rec, {field}, {wf})"
-            ccode.line(out, "rv_set_field(_rec, {field}, {combine(op, current, "_v", w)}, {wf});")
+            let current = "rv_field_get(_rec, {field}, {wf})"
+            ccode.line(out, "rv_field_set(_rec, {field}, {combine(op, current, "_v", w)}, {wf});")
             ccode.close(out, "\}")
 
 # Each case is tried in turn; the first that fits (and whose `if` holds)
@@ -1373,7 +1373,7 @@ fn field(target, name):
     let t = expr(target)
     if name.text == "length":
         return complex("rv_length({t.code}, {rw(name.span)})")
-    return complex("rv_get_field({t.code}, {ccode.string(name.text)}, {rw(name.span)})")
+    return complex("rv_field_get({t.code}, {ccode.string(name.text)}, {rw(name.span)})")
 
 fn text_with_slots(parts):
     let b = fresh("_b")
@@ -1695,7 +1695,7 @@ fn method(target, name, args):
     var argv = "NULL"
     if c.length > 1:
         argv = "(RV[])\{{joined(c.slice(1, c.length))}\}"
-    return done(o, "rv_call(rv_get_field({c[0]}, {ccode.string(name.text)}, {w}), {c.length - 1}, {argv}, {w})")
+    return done(o, "rv_call(rv_field_get({c[0]}, {ccode.string(name.text)}, {w}), {c.length - 1}, {argv}, {w})")
 
 fn builtin_call(b, args, call_key, at, w):
     let chosen = settings.call_settings(resolved, call_key)
