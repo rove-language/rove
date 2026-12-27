@@ -48,6 +48,7 @@ pub use info::{
     ModuleInterface, SettingInfo, TypeInfo,
 };
 pub use shapes::Shape;
+pub use results::{expressions, parts};
 pub use tries::why_not_try;
 use scope::{Entry, MadeWith, Scopes};
 pub use types::described;

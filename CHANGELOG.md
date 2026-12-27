@@ -56,6 +56,14 @@ change the language.
   A server with 30 long answers coming in at once takes less than half the
   processor time. A header with a new line in it is refused with `err`, and
   `http.request("HEAD", ...)` works with https addresses.
+- **`rove check` reads your SQL.** What a program asks through cellar is
+  tried on an empty database in memory with the project's own tables, so
+  `SELECT titel FROM notes` gets a note, with "did you mean "title"?", and so
+  does a misspelt key in `cellar.insert`. It follows functions of your own
+  that pass SQL on. It needs SQLite on the computer, as cellar does.
+- **`rove check` looks at the whole folder.** A word like "cutt" that's put
+  in `state` in one program, where another one looks for "cut", gets a note.
+  So does `row.words - 1` when words is text everywhere it's made.
 - **`rove check` notices a mistyped key from another file.** `row.nmae` gets
   a note when a file this one uses makes `name`. It looked within one file
   before, and only at names of five letters or more.

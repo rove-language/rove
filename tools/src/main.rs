@@ -17,11 +17,13 @@
 mod add;
 mod board;
 mod compile;
+mod database;
 mod load;
 mod lsp;
 mod new;
 mod files;
 mod pieces;
+mod project;
 mod settings;
 mod examples;
 mod test;

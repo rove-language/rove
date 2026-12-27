@@ -129,8 +129,13 @@ pub fn notes(source: &Source) -> Result<Vec<Mistake>, Failure> {
     to_c(source)?;
     let again = Source { path: source.path.clone(), filename: source.filename.clone(), text: source.text.clone() };
     let mut loaded = crate::load::load_all(again)?;
+    let found = crate::project::notes(&loaded);
     let main = loaded.pop().expect("the program itself is last");
-    Ok(main.checked.notes.into_iter().map(|n| Mistake::new(n, &main.source)).collect())
+    let mut all: Vec<RoveError> = main.checked.notes.into_iter().chain(found).collect();
+    all.sort_by_key(|n| n.span.map_or((0, 0), rove_checker::key));
+    // One place, one note: the first is the more certain one.
+    all.dedup_by_key(|n| n.span.map(rove_checker::key));
+    Ok(all.into_iter().map(|n| Mistake::new(n, &main.source)).collect())
 }
 
 /// The C for a web page's WebAssembly. A page never runs `test` blocks, so

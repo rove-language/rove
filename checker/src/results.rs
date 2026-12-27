@@ -118,7 +118,7 @@ fn passes_up(expr: &Expr, info: &Checked, held: &HashSet<String>) -> bool {
 }
 
 /// The expressions written straight in a statement, not in its blocks.
-pub(super) fn expressions(stmt: &Stmt) -> Vec<&Expr> {
+pub fn expressions(stmt: &Stmt) -> Vec<&Expr> {
     match &stmt.kind {
         StmtKind::Let { value, .. } => vec![value],
         StmtKind::Assign { target, value, .. } => vec![target, value],
@@ -137,7 +137,7 @@ pub(super) fn expressions(stmt: &Stmt) -> Vec<&Expr> {
 
 /// The expressions inside an expression. A function with no name keeps
 /// its `?` to itself, so what's inside one isn't listed.
-pub(super) fn parts(expr: &Expr) -> Vec<&Expr> {
+pub fn parts(expr: &Expr) -> Vec<&Expr> {
     match &expr.kind {
         ExprKind::TextWithSlots(parts) => parts
             .iter()
