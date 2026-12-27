@@ -7,6 +7,11 @@ change the language.
 ## [Unreleased]
 
 ### Breaking
+- **Two kinds of patterns are refused because they meant different things in
+  programs and in the browser.** `.*?` asks some languages for as little text
+  as possible, but a Rove program took as much as possible without saying so.
+  Use something narrower, like `[^"]*` for the text up to the next `"`. And a
+  `)` with no `(` before it has to be written `[)]`.
 - **Giving something made with `let` to a function that always changes it is
   a mistake before running.** It stopped the program before, on a line far
   from the `let`. Make it with `var`:
@@ -210,6 +215,9 @@ change the language.
   33 seconds to build takes 11 the first time and 1 to 4 after an edit.
 
 ### Fixed
+- **What's wrong with a broken pattern is said in Rove's words**, the same
+  in programs and in the browser: `"[a" isn't a pattern I can read: a [ is
+  never closed with a ].` It was the C library's or JavaScript's own words.
 - **A function of `board` can be given to another one.** `let turn = board.write`
   passed `rove check`, but the program couldn't be built.
 - **`\` inside `[ ]` in a pattern works, as in every other language.**

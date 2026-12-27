@@ -1,0 +1,21 @@
+err("\"[a\" isn't a pattern I can read: a [ is never closed with a ].")
+err("\"(a\" isn't a pattern I can read: a ( is never closed with a ).")
+err("\"a)\" isn't a pattern I can read: a ) has no ( before it. To look for a ), write [)].")
+err("\"*a\" isn't a pattern I can read: there's nothing before the * for it to repeat.")
+err("\"a|+\" isn't a pattern I can read: there's nothing before the + for it to repeat.")
+err("\"a\\\\\" isn't a pattern I can read: it ends with a \\, which needs something after it.")
+err("\"[z-a]\" isn't a pattern I can read: z-a is the wrong way round.")
+err("\"[]\" isn't a pattern I can read: a [ is never closed with a ].")
+err("\"[^]\" isn't a pattern I can read: a [ is never closed with a ].")
+err("\"a{2,1}\" isn't a pattern I can read.")
+err("\"a**\" isn't a pattern I can read: the * comes after something that already repeats.")
+err("\"a.*?\" isn't a pattern I can read: the ? comes after something that already repeats.")
+err("\"{name}\" isn't a pattern I can read: a { needs a count, like {3} or {1,3}. To look for a {, write [\\{].")
+err("\"^*\" isn't a pattern I can read: there's nothing before the * for it to repeat.")
+Stopped: "([0-9]+" isn't a pattern I can read: a ( is never closed with a ).
+  --> broken_pattern.rv, line 7
+   |
+ 7 | "tea".matches("([0-9]+")
+   |       ^^^^^^^
+
+  Fix: patterns are like "[0-9]+" (digits), "a|b" (either), ".*" (anything).

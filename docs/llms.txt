@@ -63,6 +63,7 @@ shows one, with its settings.
   `filter(scores, fn(s) = s > 50)`, `sum(scores)`, `join(words)`.
   They are NOT actions: `scores.filter(...)` and `scores.sum()` are
   mistakes.
+- Patterns: no `.*?` (refused; use `[^x]*`), and `[)]` for a real `)`.
 - Big files: `for line in files.lines(path)` reads a piece at a time, whatever
   the file's size. `let all = files.lines(path)` holds every line in memory.
 - Actions (methods) that do exist:

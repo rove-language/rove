@@ -2215,6 +2215,52 @@ const RV_POSIX_CLASSES = {
     graph: "\\x21-\\x7e\\u00a1-\\u{10ffff}",
 };
 
+// What is wrong with a pattern, or "" when nothing is known to be: the same
+// as rv_pattern_trouble in rove.c, which says more.
+function rv_pattern_trouble(p) {
+    const plain = (c) => c !== undefined && /[A-Za-z0-9]/.test(c);
+    let open = 0;
+    let before = "nothing"; // what a * or + here would repeat
+    for (let i = 0; i < p.length; i++) {
+        const c = p[i];
+        if (c === "\\") {
+            if (i + 1 === p.length) return ": it ends with a \\, which needs something after it";
+            i++;
+        } else if (c === "[") {
+            i++;
+            if (p[i] === "^") i++;
+            const start = i;
+            while (i < p.length && (p[i] !== "]" || i === start)) {
+                const named = p.startsWith("[:", i) ? p.indexOf(":]", i + 2) : -1;
+                if (named > 0) i = named + 1; // like [:alpha:]
+                else if (p[i] === "\\" && i + 1 < p.length) i++;
+                else if (plain(p[i]) && p[i + 1] === "-" && plain(p[i + 2]) && p[i] > p[i + 2])
+                    return `: ${p.slice(i, i + 3)} is the wrong way round`;
+                i++;
+            }
+            if (i >= p.length) return ": a [ is never closed with a ]";
+        } else if (c === "(" || c === "|" || c === "^") {
+            if (c === "(") open++;
+            before = "nothing";
+            continue;
+        } else if (c === ")") {
+            if (open-- === 0) return ": a ) has no ( before it. To look for a ), write [)]";
+        } else if ("*+?{".includes(c)) {
+            if (c === "{") {
+                const count = /^\{[0-9,]+\}/.exec(p.slice(i));
+                if (!count) return ": a { needs a count, like {3} or {1,3}. To look for a {, write [\\{]";
+                i += count[0].length - 1;
+            }
+            if (before === "nothing") return `: there's nothing before the ${c} for it to repeat`;
+            if (before === "repeated") return `: the ${c} comes after something that already repeats`;
+            before = "repeated";
+            continue;
+        }
+        before = "something";
+    }
+    return open > 0 ? ": a ( is never closed with a )" : "";
+}
+
 function rv_pattern(pattern, whole, method, w) {
     if (typeof pattern !== "string") rv_stop(w, null, `.${method}() needs a pattern as text, but got ${rv_brief(pattern)}.`);
     const key = (whole ? "w" : "p") + pattern;
@@ -2260,16 +2306,24 @@ function rv_pattern(pattern, whole, method, w) {
             continue;
         }
         if (c === "]" && in_brackets) in_brackets = false;
+        else if (!in_brackets && c === "{") {
+            // {,3} is {0,3} to JavaScript.
+            const count = pattern.slice(i, pattern.indexOf("}", i) + 1);
+            source += count.replace("{,", "{0,");
+            i += Math.max(count.length, 1) - 1;
+            continue;
+        } else if (!in_brackets && (c === "]" || c === "}")) source += "\\"; // an ordinary letter here
         source += c;
     }
+    const trouble = rv_pattern_trouble(pattern);
     try {
+        if (trouble) throw trouble;
         re = new RegExp(whole ? `^(?:${source})$` : source, whole ? "u" : "gu");
     } catch (e) {
-        const why = String(e.message).replace(/^Invalid regular expression: \/.*\/[a-z]*: /, "");
         rv_stop(
             w,
             'patterns are like "[0-9]+" (digits), "a|b" (either), ".*" (anything).',
-            `${rv_brief(pattern)} isn't a pattern I can read: ${why}.`
+            `${rv_brief(pattern)} isn't a pattern I can read${trouble}.`
         );
     }
     if (rv_patterns.size > 64) rv_patterns.clear();

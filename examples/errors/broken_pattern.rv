@@ -1,0 +1,7 @@
+# What's wrong with a pattern is said the same way on every computer.
+fn tried(pattern):
+    print(attempt(fn() = "tea 12".find_all(pattern)))
+
+for pattern in ["[a", "(a", "a)", "*a", "a|+", "a\\", "[z-a]", "[]", "[^]", "a\{2,1\}", "a**", "a.*?", "\{name\}", "^*"]:
+    tried(pattern)
+"tea".matches("([0-9]+")
