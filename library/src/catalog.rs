@@ -810,6 +810,18 @@ pub static NET: &[Builtin] = &[
         "wait until any of a list of servers and connections has something to read, and give back those that do; \
          [] if the seconds pass first (0 waits as long as it takes)",
     ),
+    tool(
+        "run",
+        &["command", "options"],
+        Returns::Number,
+        "start a program and give back a connection to it, for net.ready and net.receive: what it prints arrives as it's printed. command and options are as for system.run, with \"input\", \"folder\" and \"env\"; without \"input\", net.send types into it. net.close stops it",
+    ),
+    tool(
+        "outcome",
+        &["connection"],
+        Returns::Dict,
+        "how a program from net.run ended, once net.receive gives \"\": a dictionary of its code, signal and errors. This closes the connection",
+    ),
     tool("close", &["handle"], Returns::Nothing, "hang up a connection, or stop a server"),
     tool("port", &["server"], Returns::Number, "the port a server is listening on"),
     tool("byte_size", &["text"], Returns::Number, "how many bytes text takes when it's sent (letters like é take two or more)"),

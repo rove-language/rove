@@ -25,6 +25,13 @@ change the language.
   every answer as it arrives, and gives no score when some are missing.
 - **`rove add photo`**: a new package for smaller copies of pictures, the
   right way up and without where they were taken.
+- **A program can hear another program, or another website, while it does
+  other things.** `net.run(command, options)` starts a program and gives a
+  connection to it, for `net.ready` and `net.receive`; `net.outcome` says how
+  it ended, and `net.close` stops it. `http.start` asks a server for something
+  without waiting, and `http.more` gives the answer piece by piece as it's
+  written. harbor uses them so that a server waiting for another server keeps
+  serving everyone else.
 - **An `if` can give a value.** `let word = if late: "evening" else:
   "morning"` works anywhere a value goes: in a list, in `{ }` inside text,
   in a setting, after `return`. It always has an `else`, and `else if` adds
@@ -96,6 +103,9 @@ change the language.
   33 seconds to build takes 11 the first time and 1 to 4 after an edit.
 
 ### Fixed
+- **Keys in an https request could be seen by others on the same computer.**
+  `http` gave its headers and body to curl on its command line, which shows
+  in the list of running programs. It now gives them through curl's input.
 - A program in a folder of its own name, like `shop/shop.rv`, used a package
   from a folder next to it (`cellar/`) before the copy in its own
   `rove_packages`. Its own copy comes first now.

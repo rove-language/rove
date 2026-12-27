@@ -455,6 +455,7 @@ fn module_wants(module: &str, name: &str) -> &'static [Ty] {
         ("net", "connect") => &[Ty::Text, Ty::Number, Ty::Number],
         ("net", "send" | "send_file" | "websocket" | "send_message") => &[Ty::Number, Ty::Text],
         ("net", "byte_size") => &[Ty::Text],
+        ("net", "run") => &[Ty::Unknown, Ty::Dict],
         ("net", "ready") => &[Ty::List, Ty::Number],
         ("net", _) => &[Ty::Number, Ty::Number],
         _ => &[],

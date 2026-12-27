@@ -68,3 +68,58 @@ fn a_connection_that_stops_reading_holds_up_nobody() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+const PROGRAMS: &str = r#"use net
+use time
+
+fn all(connection):
+    var got = ""
+    while true:
+        let more = net.receive(connection, 10)
+        if more == nothing or more == "":
+            return got
+        got += more
+
+# One that is told everything at once, and fails.
+let counting = net.run(["sh", "-c", "cat; echo oh >&2; exit 3"], {"input": "a \"b\" $HOME\n"})
+print(net.ready([counting], 10) == [counting])
+print(all(counting).trim())
+let how = net.outcome(counting)
+print("{how["code"]} {how["errors"].trim()}")
+
+# One that is typed to.
+let echo = net.run(["cat"], {})
+net.send(echo, "one\n")
+print(net.receive(echo, 10).trim())
+net.send(echo, "two\n")
+print(net.receive(echo, 10).trim())
+
+# Two at once, and stopping one that would take a minute.
+let start = time.now()
+let slow = net.run(["sleep", "60"], {})
+let quick = net.run(["echo", "quick"], {})
+print(net.ready([slow, quick], 10) == [quick])
+net.close(slow)
+net.close(echo)
+print(time.now() - start < 30)
+
+match attempt(fn() = net.run(["no-such-program-here"], {})):
+    ok(_) => print("started")
+    err(why) => print(why.contains("no-such-program-here"))
+"#;
+
+#[test]
+fn programs_run_beside_the_connections() {
+    let dir = std::env::temp_dir().join(format!("rove-net-run-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("programs.rv");
+    std::fs::write(&source, PROGRAMS).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_rove")).arg("run").arg(&source).current_dir(&dir).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "true\na \"b\" $HOME\n3 oh\none\ntwo\ntrue\ntrue\ntrue\n",
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

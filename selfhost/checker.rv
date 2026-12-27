@@ -2007,6 +2007,7 @@ fn module_wants(module, name):
             "connect" => wanted = ["text", "number", "number"]
             "send" | "send_file" | "websocket" | "send_message" => wanted = ["number", "text"]
             "byte_size" => wanted = ["text"]
+            "run" => wanted = ["unknown", "dict"]
             "ready" => wanted = ["list", "number"]
             _ => wanted = ["number", "number"]
     return wanted

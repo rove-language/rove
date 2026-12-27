@@ -7110,6 +7110,8 @@ typedef struct {
     char *in, *message;   /* what has arrived of a frame, and of a message */
     size_t in_len, in_room, message_len;
     char peer[INET6_ADDRSTRLEN]; /* who it is, once net.peer was asked */
+    pid_t program;        /* from net.run: the program at the other end */
+    int errors;           /* the file its errors go to */
 } RvLine;
 
 static RvLine *rv_net_lines = NULL;
@@ -7180,6 +7182,11 @@ static void rv_net_forget(int fd) {
             if (rv_net_sending[i] == fd) { rv_net_sending[i] = rv_net_sending[--rv_net_sending_len]; break; }
     free(l->in);
     free(l->message);
+    if (l->program) { /* hung up on: nobody will hear what it says, so end it */
+        close(l->errors);
+        kill(-l->program, SIGKILL);
+        while (waitpid(l->program, NULL, 0) < 0 && errno == EINTR) {}
+    }
     memset(l, 0, sizeof *l);
 }
 
@@ -7583,6 +7590,99 @@ static RV rv_net_receive(RV conn, RV seconds, RvWhere w) {
     return rv_text_n(chunk, (int64_t)got);
 }
 
+/* A file that is gone once it's closed, for a program's input or errors. */
+static int rv_net_scratch(const RvText *holds) {
+    char path[] = "/tmp/rove-run-XXXXXX";
+    int fd = mkstemp(path);
+    if (fd < 0) return -1;
+    unlink(path);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    int64_t at = 0;
+    while (holds && at < holds->len) {
+        ssize_t n = write(fd, holds->data + at, (size_t)(holds->len - at));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { close(fd); return -1; }
+        at += n;
+    }
+    lseek(fd, 0, SEEK_SET);
+    return fd;
+}
+
+/* Start a program and give back a connection to it: what it prints comes
+ * from net.receive, and net.ready watches it with the rest, so a server
+ * can wait for a slow program without keeping anyone waiting. What
+ * net.send sends is typed into it, unless the "input" option says all it
+ * gets. net.outcome tells how it ended; net.close stops it. */
+static RV rv_net_run(RV command, RV options, RvWhere w) {
+    RvJob job;
+    rv_job_setup(&job, command, options, w);
+    if (job.limit > 0 || job.memory || job.keep_input_open || job.terminal || job.passthrough)
+        rv_stop(w, "it takes \"input\", \"folder\" and \"env\". For a time limit, use net.close once it has had long enough.",
+                "net.run has fewer options than system.run.");
+    bool has_input = options.kind == RV_DICT && rv_option(rv_tidy(options.as.dict), "input").kind != RV_UNSET;
+    int ends[2], errors = rv_net_scratch(NULL), in = has_input ? rv_net_scratch(job.input.as.t) : -1;
+    if (errors < 0 || (has_input && in < 0) || socketpair(AF_UNIX, SOCK_STREAM, 0, ends) != 0)
+        rv_stop(w, NULL, "net.run couldn't start \"%s\": %s.", job.words[0], strerror(errno));
+    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+    fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+    int yes = 1;
+    setsockopt(ends[0], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes);
+#endif
+    RvWiring wiring;
+    memset(&wiring, 0, sizeof wiring);
+    wiring.folder = job.folder;
+    wiring.env = job.env;
+    char why[1024];
+    pid_t pid = rv_spawn(job.words, has_input ? in : ends[1], ends[1], errors, 0, &wiring, why, sizeof why);
+    close(ends[1]);
+    if (in >= 0) close(in);
+    if (pid < 0) {
+        close(ends[0]);
+        close(errors);
+        rv_stop(w, NULL, "%s.", why);
+    }
+    RvLine *l = rv_net_line(ends[0]);
+    l->peer[0] = 0;
+    l->program = pid;
+    l->errors = errors;
+    return rv_whole(ends[0]);
+}
+
+/* How a program from net.run ended: its code, signal and errors. It's
+ * asked once net.receive has given "", so the program is about to end;
+ * one that goes on for 5 seconds more is stopped. Its connection is
+ * closed. */
+static RV rv_net_outcome(RV conn, RvWhere w) {
+    int fd = rv_net_handle(conn, "outcome", w);
+    if (rv_net_closed(fd) || fd >= rv_net_lines_size || !rv_net_lines[fd].program)
+        rv_stop(w, NULL, "net.outcome needs a program from net.run, but %d isn't one (or it was closed).", fd);
+    RvLine *l = &rv_net_lines[fd];
+    shutdown(fd, SHUT_RDWR); /* it can't be stuck printing to us */
+    int status = 0;
+    double end = rv_net_now() + 5;
+    while (true) {
+        pid_t got = waitpid(l->program, &status, WNOHANG);
+        if (got == l->program || (got < 0 && errno != EINTR)) break;
+        if (rv_net_now() > end) kill(-l->program, SIGKILL);
+        usleep(500);
+    }
+    RvBuf said;
+    rv_buf_init(&said);
+    char chunk[4096];
+    ssize_t n;
+    lseek(l->errors, 0, SEEK_SET);
+    while (said.len < 1 << 20 && (n = read(l->errors, chunk, sizeof chunk)) > 0) rv_buf_add(&said, chunk, n);
+    close(l->errors);
+    l->program = 0;
+    rv_net_forget(fd);
+    close(fd);
+    RvDict *d = rv_dict_new(3);
+    rv_status_into(d, status);
+    rv_dict_put(d, rv_text("errors"), rv_buf_done(&said));
+    return rv_dict_value(d);
+}
+
 static bool rv_ws_has_frame(int fd);
 
 /* Wait until any of several servers or connections has something to
@@ -7673,6 +7773,7 @@ static RV rv_net_peer(RV conn, RvWhere w) {
     struct sockaddr_storage a;
     socklen_t len = sizeof a;
     if (getpeername(fd, (struct sockaddr *)&a, &len) != 0) return rv_nothing();
+    if (a.ss_family != AF_INET && a.ss_family != AF_INET6) return rv_nothing(); /* a program from net.run */
     char name[INET6_ADDRSTRLEN] = "";
     if (a.ss_family == AF_INET6) inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&a)->sin6_addr, name, sizeof name);
     else inet_ntop(AF_INET, &((struct sockaddr_in *)&a)->sin_addr, name, sizeof name);
@@ -7955,6 +8056,8 @@ static RV rv_net_send(RV c, RV t, RvWhere w) { (void)c; (void)t; return rv_net_m
 static RV rv_net_receive(RV c, RV t, RvWhere w) { (void)c; (void)t; return rv_net_missing(w); }
 static RV rv_net_send_file(RV c, RV p, RvWhere w) { (void)c; (void)p; return rv_net_missing(w); }
 static RV rv_net_close(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
+static RV rv_net_run(RV c, RV o, RvWhere w) { (void)c; (void)o; return rv_net_missing(w); }
+static RV rv_net_outcome(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_port(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_peer(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_ready(RV h, RV t, RvWhere w) { (void)h; (void)t; return rv_net_missing(w); }
@@ -8302,7 +8405,7 @@ RV_LIB1(json, parse) RV_LIB1(json, text) RV_LIB1(json, pretty)
 #define RV_LIB3(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], argv[1], argv[2], RV_NOWHERE); }
 RV_LIB2(net, listen) RV_LIB2(net, accept) RV_LIB3(net, connect) RV_LIB2(net, send) RV_LIB2(net, send_file) RV_LIB2(net, receive)
 RV_LIB1(net, close) RV_LIB1(net, port) RV_LIB1(net, peer) RV_LIB2(net, ready) RV_LIB1(net, byte_size)
-RV_LIB2(net, websocket) RV_LIB2(net, send_message) RV_LIB2(net, receive_message)
+RV_LIB2(net, run) RV_LIB1(net, outcome) RV_LIB2(net, websocket) RV_LIB2(net, send_message) RV_LIB2(net, receive_message)
 RV_LIB2(js, call) RV_LIB3(js, method) RV_LIB1(js, get) RV_LIB2(js, set) RV_LIB2(js, new) RV_LIB2(js, run)
 RV_LIB2(js, load) RV_LIB1(js, free) RV_LIB0(js, in_browser)
 RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(random, shuffle) RV_LIB1(random, seed) RV_LIB1(random, token)
