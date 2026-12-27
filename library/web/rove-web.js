@@ -696,6 +696,7 @@
         flushOutput();
         return;
       }
+      if (!drawn && next.length === 0) console.warn("The view gave back nothing, so the page is empty. If it should show something, check that it ends with return.");
       patchChildren(mount, drawn || [], next, false);
       drawn = next;
       saveKeptSoon();
@@ -953,8 +954,24 @@
     // With keys: reuse each element whose key is still there, in its new
     // place, moving as few as possible.
     function patchKeyed(parent, oldKids, newKids, inSvg) {
+      // Most changes leave most of a list as it was, so first take what
+      // matches at the start, and at the end.
+      const matches = (old, node) => isKeyed(old) && isKeyed(node) && sameKind(old, node) && old.el;
+      let start = 0;
+      let oldEnd = oldKids.length;
+      let newEnd = newKids.length;
+      while (start < oldEnd && start < newEnd && matches(oldKids[start], newKids[start])) {
+        patch(oldKids[start], newKids[start], inSvg);
+        start++;
+      }
+      while (oldEnd > start && newEnd > start && matches(oldKids[oldEnd - 1], newKids[newEnd - 1])) {
+        patch(oldKids[--oldEnd], newKids[--newEnd], inSvg);
+      }
+      if (start === oldEnd && start === newEnd) return;
+      let at = start ? oldKids[start - 1].el.nextSibling : parent.firstChild;
+      oldKids = oldKids.slice(start, oldEnd);
+      newKids = newKids.slice(start, newEnd);
       const els = [];
-      let at = parent.firstChild;
       for (const old of oldKids) {
         const el = typeof old === "string" ? at : old.el;
         els.push(el);

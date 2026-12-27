@@ -33,6 +33,7 @@ change the language.
 - Looking for text in a long text (`.contains`, `.find`, `.replace`,
   `.split`) is many times faster, and so is making small values. With the
   newest `harbor`, a web server answers about twice as many requests.
+- Pages with long lists draw changes about a third faster.
 
 ### Changed
 - A program that uses packages also starts about 0.1 seconds after an
@@ -43,6 +44,20 @@ change the language.
   for true/false, down from 16. Finding the primes up to 5 million runs
   more than three times as fast and uses 17 MB instead of 256. Nothing
   you can see changes, and any list can still hold anything.
+
+### Fixed
+- **One visitor could freeze a server.** In a program that uses
+  `net.ready`, as `harbor` does, sending now never waits for someone who
+  has stopped reading, and a half-sent WebSocket message holds up nobody.
+  What can't go out yet is sent while the program waits for others; a
+  connection that takes nothing for 30 seconds is hung up. `net.close`
+  still sends what was sent before it.
+- Running out of open files no longer stops a server from answering, and
+  it can have up to 10,240 connections open.
+- A page built as JavaScript could show data from a server as a piece of
+  the page, scripts and all, if the data had a "tag" but no "on". Now it
+  is shown as text.
+- A page whose view gives back nothing says so in the browser's console.
 
 ## [0.4.0] - 2026-12-27
 

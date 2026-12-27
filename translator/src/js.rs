@@ -482,8 +482,8 @@ impl<'a> Gen<'a> {
             }
             StmtKind::Assign { target, op, value } => self.assign(target, *op, value, out),
             StmtKind::If { condition, body, else_body } => {
-                let condition = self.expr(condition);
-                out.open(format!("if (rv_truthy({condition})) {{"));
+                let condition = self.yes_or_no(condition);
+                out.open(format!("if ({condition}) {{"));
                 self.block(body, out, |_, _| {});
                 match else_body {
                     Some(else_body) => {
@@ -497,8 +497,8 @@ impl<'a> Gen<'a> {
             }
             StmtKind::While { condition, body } => {
                 out.open("for (;;) {");
-                let condition = self.expr(condition);
-                out.line(format!("if (!rv_truthy({condition})) break;"));
+                let condition = self.yes_or_no(condition);
+                out.line(format!("if (!({condition})) break;"));
                 if self.tests == Tests::Keep && self.unit.program.has_promises() {
                     out.line("rv_still_trying();");
                 }
@@ -646,9 +646,9 @@ impl<'a> Gen<'a> {
                 out.line(format!("let {local} = {code};"));
                 self.bind(&name.text, key(name.span), Storage::Local(local));
             }
-            let guard = arm.guard.as_ref().map(|g| self.expr(g));
+            let guard = arm.guard.as_ref().map(|g| self.yes_or_no(g));
             if let Some(guard) = &guard {
-                out.open(format!("if (rv_truthy({guard})) {{"));
+                out.open(format!("if ({guard}) {{"));
             }
             self.block_in_scope(&arm.body, out);
             out.line(format!("break {done};"));
@@ -1021,13 +1021,13 @@ impl<'a> Gen<'a> {
                 format!("rv_try({value})")
             }
             ExprKind::Unary { op, operand } => {
-                let operand = self.expr(operand);
                 match op {
                     UnaryOp::Negative => {
+                        let operand = self.expr(operand);
                         let w = self.rw(expr.span);
                         format!("rv_neg({operand}, {w})")
                     }
-                    UnaryOp::Not => format!("!rv_truthy({operand})"),
+                    UnaryOp::Not => format!("!({})", self.yes_or_no(operand)),
                 }
             }
             ExprKind::Binary { op, left, right } => self.binary(*op, left, right, expr.span),
@@ -1051,6 +1051,22 @@ impl<'a> Gen<'a> {
             ExprKind::Field { target, name } => self.field(target, name),
             ExprKind::Named { value, .. } => self.expr(value),
             ExprKind::Lambda { params, body } => self.lambda(params, body, expr.span),
+        }
+    }
+
+    /// JavaScript that is true or false for an expression used as a
+    /// question: after `if`, `while`, `not`, and around `and` and `or` there.
+    fn yes_or_no(&mut self, expr: &Expr) -> String {
+        match &expr.kind {
+            ExprKind::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right } => {
+                let left = self.yes_or_no(left);
+                let right = self.yes_or_no(right);
+                format!("({left} {} {right})", if *op == BinaryOp::And { "&&" } else { "||" })
+            }
+            ExprKind::Binary { op: BinaryOp::Equal | BinaryOp::NotEqual, .. } | ExprKind::Unary { op: UnaryOp::Not, .. } => {
+                self.expr(expr)
+            }
+            _ => format!("rv_truthy({})", self.expr(expr)),
         }
     }
 
@@ -1081,9 +1097,17 @@ impl<'a> Gen<'a> {
                     BinaryOp::GreaterOrEqual => "rv_greater_eq",
                     BinaryOp::And | BinaryOp::Or => unreachable!(),
                 };
+                // Nothing else is equal to a text or to nothing, so for those
+                // JavaScript's own comparison is right, and quicker.
+                let simple = |e: &Expr| matches!(e.kind, ExprKind::Text(_) | ExprKind::Nothing);
+                let plain = simple(left) || simple(right);
                 let left = self.expr(left);
                 let right = self.expr(right);
-                if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
+                if plain && op == BinaryOp::Equal {
+                    format!("({left} === {right})")
+                } else if plain && op == BinaryOp::NotEqual {
+                    format!("({left} !== {right})")
+                } else if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
                     format!("{function}({left}, {right})")
                 } else {
                     let w = self.rw_len(span, op.symbol().len());

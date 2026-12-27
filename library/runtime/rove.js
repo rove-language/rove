@@ -4332,23 +4332,29 @@ function rv_web_pieces(out, v, depth) {
     if (v === null || v === undefined || v === false) return;
     if (depth > 1000) rv_stop(RV_NOWHERE, null, "this value holds itself, or is nested more than 1000 levels, so it can't go to the page.");
     if (v instanceof RvDict) {
-        const piece = { tag: null, attrs: rv_web_nothing_named, on: rv_web_nothing_named, key: null, kids: [], html: null, el: null };
-        let inside = null;
-        const parts = v.flat();
-        for (let i = 0; i < parts.length; i += 2) {
-            const name = parts[i];
-            const value = parts[i + 1];
-            if (name === "tag") piece.tag = value;
-            else if (name === "attrs") piece.attrs = rv_web_named(value, rv_web_plain);
-            else if (name === "on") piece.on = rv_web_named(value, rv_web_handler);
-            else if (name === "kids") inside = value;
-            else if (name === "key") piece.key = rv_web_plain(value);
-            else if (name === "html") piece.html = rv_web_plain(value);
-        }
-        if (piece.tag && piece.on && piece.kids) {
-            piece.tag = String(rv_web_plain(piece.tag));
-            rv_web_pieces(piece.kids, inside, depth + 1);
-            out.push(piece);
+        // Long lists come through here at every draw, so this looks each
+        // part up once and makes nothing it doesn't keep.
+        const few = v.few;
+        const usual = few !== null && few[0] === "tag" && few[2] === "attrs" && few[4] === "on" && few[6] === "kids" && few[8] === "key";
+        const tag = usual ? few[1] : v.get("tag");
+        const on = usual ? few[5] : v.get("on");
+        const inside = usual ? few[7] : v.get("kids");
+        // All three, as page.element makes them. Data that has fewer isn't a
+        // piece, and rove-web.js keeps data from having all three.
+        if (typeof tag === "string" && tag !== "" && on instanceof RvDict && inside instanceof RvList) {
+            const key = usual ? few[9] : v.get("key");
+            const html = usual && few.length === 10 ? undefined : v.get("html");
+            const kids = [];
+            for (const kid of inside.items) rv_web_pieces(kids, kid, depth + 1);
+            out.push({
+                tag,
+                attrs: rv_web_named(usual ? few[3] : v.get("attrs"), rv_web_plain),
+                on: rv_web_named(on, rv_web_handler),
+                key: key === undefined ? null : rv_web_plain(key),
+                kids,
+                html: html === undefined ? null : rv_web_plain(html),
+                el: null,
+            });
             return;
         }
     } else if (v instanceof RvList) {
@@ -4368,7 +4374,10 @@ function rv_web_named(d, change) {
     if (!(d instanceof RvDict) || d.size === 0) return rv_web_nothing_named;
     const named = {};
     const parts = d.flat();
-    for (let i = 0; i < parts.length; i += 2) named[typeof parts[i] === "string" ? parts[i] : rv_to_text(parts[i])] = change(parts[i + 1]);
+    for (let i = 0; i < parts.length; i += 2) {
+        const name = parts[i];
+        named[typeof name === "string" ? name : rv_to_text(name)] = change(parts[i + 1]);
+    }
     return named;
 }
 

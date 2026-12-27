@@ -1414,10 +1414,17 @@ static RV rv_buf_done(RvBuf *b) {
 
 /* Characters, not bytes: "héllo" has 5. */
 static int64_t rv_utf8_count(const char *s, int64_t n) {
-    int64_t count = 0;
-    for (int64_t i = 0; i < n; i++)
-        if (((unsigned char)s[i] & 0xC0) != 0x80) count++;
-    return count;
+    /* Every byte but a letter's later ones (10xxxxxx) starts a letter. */
+    int64_t later = 0, i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t eight;
+        memcpy(&eight, s + i, 8);
+        if (!(eight & UINT64_C(0x8080808080808080))) continue; /* all plain */
+        eight = eight >> 7 & ~(eight >> 6) & UINT64_C(0x0101010101010101);
+        later += (int64_t)(eight * UINT64_C(0x0101010101010101) >> 56);
+    }
+    for (; i < n; i++) later += ((unsigned char)s[i] & 0xC0) == 0x80;
+    return n - later;
 }
 
 /* Add one character, by its number, as UTF-8. */
@@ -1433,8 +1440,14 @@ static void rv_utf8_put(RvBuf *b, uint32_t c) {
 
 /* The byte where character number `index` starts (index <= count). */
 static int64_t rv_utf8_offset(const char *s, int64_t n, int64_t index) {
-    int64_t seen = 0;
-    for (int64_t i = 0; i < n; i++) {
+    int64_t seen = 0, i = 0;
+    for (; i + 8 <= n && index - seen >= 8; i += 8) { /* plain letters, eight at a time */
+        uint64_t eight;
+        memcpy(&eight, s + i, 8);
+        if (eight & UINT64_C(0x8080808080808080)) break;
+        seen += 8;
+    }
+    for (; i < n; i++) {
         if (((unsigned char)s[i] & 0xC0) != 0x80) {
             if (seen == index) return i;
             seen++;
@@ -3677,6 +3690,15 @@ static RV rv_round(RV x, RV digits, RvWhere w) {
     int64_t places = rv_places(digits, "digits", w);
     if (x.kind == RV_WHOLE) return places == 0 ? x : rv_decimal((double)x.as.i);
     if (isnan(x.as.d) || isinf(x.as.d)) return x;
+    if (places >= 0 && places <= 9 && fabs(x.as.d) < 1e6) {
+        /* The quick way, for all but the few that are too close to halfway
+         * to tell. The last division gives the nearest decimal, just as
+         * reading the digits would. */
+        static const double tens[] = {1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9};
+        double moved = x.as.d * tens[places], near = nearbyint(moved);
+        if (fabs(moved) < 1e9 && fabs(fabs(moved - near) - 0.5) > 1e-6)
+            return places == 0 ? rv_whole((int64_t)near) : rv_decimal(near / tens[places]);
+    }
     RvBuf b;
     rv_buf_init(&b);
     rv_fixed(x, places, &b);
@@ -6800,13 +6822,309 @@ static int rv_net_wait_ms(RV seconds, const char *fn, RvWhere w) {
     return d > 2e6 ? 2000000000 : (int)(d * 1000);
 }
 
+/* ---- Serving many at once ----
+ *
+ * A program that calls net.ready talks with many others at once, so from
+ * then on none of them may hold it up. What one of them isn't ready to
+ * take yet is kept here, and goes out while the program waits for
+ * something (in net.ready, net.accept or net.receive). Programs that
+ * never call net.ready talk with one at a time: there, net.send simply
+ * waits. */
+static bool rv_net_many = false;
+
+/* Something still to send: bytes, or the rest of a file. */
+typedef struct RvUnsent {
+    char *data; /* NULL for a file */
+    int file;
+    int64_t at, len;
+    struct RvUnsent *next;
+} RvUnsent;
+
+/* What is known about one connection, by its number. */
+typedef struct {
+    RvUnsent *first, *last;
+    int64_t unsent;       /* bytes in all */
+    int64_t kept;         /* what they take in memory, about */
+    double moved;         /* when some of it last went out */
+    bool sending;         /* in rv_net_sending? */
+    bool closed;          /* the program hung up: close it once all is sent */
+    bool lingering;       /* a WebSocket's goodbye is out: wait for theirs */
+    bool websocket;
+    bool in_message;      /* part of a WebSocket message has arrived */
+    char *in, *message;   /* what has arrived of a frame, and of a message */
+    size_t in_len, in_room, message_len;
+} RvLine;
+
+static RvLine *rv_net_lines = NULL;
+static int rv_net_lines_size = 0;
+/* The connections with something still to send. */
+static int *rv_net_sending = NULL;
+static int rv_net_sending_len = 0, rv_net_sending_room = 0;
+
+/* More than this kept in memory, and the other side isn't reading: hang
+ * up. A WebSocket carries small messages, and there can be many. */
+#define RV_NET_MOST_UNSENT ((int64_t)64 << 20)
+#define RV_NET_MOST_UNSENT_MESSAGES ((int64_t)16 << 20)
+/* What a file counts for: its bytes stay on the disk, but it's kept open. */
+#define RV_NET_FILE_COUNTS ((int64_t)1 << 20)
+/* Taking nothing for this many seconds means the same. */
+#define RV_NET_STALLED 30.0
+/* Closed connections that are still sending, at most. */
+#define RV_NET_MOST_CLOSED 200
+/* A connection sends at most this much before the next one's turn. */
+#define RV_NET_TURN ((int64_t)256 << 10)
+
+#ifdef MSG_NOSIGNAL
+#define RV_NET_FLAGS MSG_NOSIGNAL /* a closed connection is an answer, not a crash */
+#else
+#define RV_NET_FLAGS 0
+#endif
+
+static double rv_net_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+static RvLine *rv_net_line(int fd) {
+    if (fd >= rv_net_lines_size) {
+        int size = rv_net_lines_size ? rv_net_lines_size : 64;
+        while (size <= fd) size *= 2;
+        RvLine *bigger = realloc(rv_net_lines, (size_t)size * sizeof *bigger);
+        if (!bigger) rv_out_of_memory();
+        memset(bigger + rv_net_lines_size, 0, (size_t)(size - rv_net_lines_size) * sizeof *bigger);
+        rv_net_lines = bigger;
+        rv_net_lines_size = size;
+    }
+    return &rv_net_lines[fd];
+}
+
+/* Has the program closed this one, though it is still sending? */
+static bool rv_net_closed(int fd) { return fd < rv_net_lines_size && rv_net_lines[fd].closed; }
+
+static void rv_net_drop_first(RvLine *l) {
+    RvUnsent *u = l->first;
+    l->first = u->next;
+    if (!l->first) l->last = NULL;
+    l->unsent -= u->len - u->at;
+    l->kept -= u->data ? u->len : RV_NET_FILE_COUNTS;
+    if (!u->data) close(u->file);
+    free(u->data);
+    free(u);
+}
+
+/* Forget all about a connection. */
+static void rv_net_forget(int fd) {
+    if (fd >= rv_net_lines_size) return;
+    RvLine *l = &rv_net_lines[fd];
+    while (l->first) rv_net_drop_first(l);
+    if (l->sending)
+        for (int i = 0; i < rv_net_sending_len; i++)
+            if (rv_net_sending[i] == fd) { rv_net_sending[i] = rv_net_sending[--rv_net_sending_len]; break; }
+    free(l->in);
+    free(l->message);
+    memset(l, 0, sizeof *l);
+}
+
+/* Stop sending to a connection that takes nothing. If the program still
+ * has it open, it finds out as with any hang-up: receive gives "". */
+static void rv_net_give_up(int fd) {
+    bool closed = rv_net_lines[fd].closed;
+    if (closed) {
+        rv_net_forget(fd);
+        close(fd);
+        return;
+    }
+    RvLine *l = &rv_net_lines[fd];
+    while (l->first) rv_net_drop_first(l);
+    shutdown(fd, SHUT_RDWR);
+}
+
+/* Send what a connection will take now. False if it's gone. */
+static bool rv_net_send_some(int fd) {
+    RvLine *l = &rv_net_lines[fd];
+    int64_t turn = RV_NET_TURN;
+    static char chunk[1 << 16];
+    while (l->first && turn > 0) {
+        RvUnsent *u = l->first;
+        const char *data = u->data ? u->data + u->at : chunk;
+        int64_t n = u->len - u->at;
+        if (!u->data && n > 0) {
+            if (n > (int64_t)sizeof chunk) n = sizeof chunk;
+            n = pread(u->file, chunk, (size_t)n, (off_t)u->at);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return false; /* the file got shorter: don't pretend it's all there */
+        }
+        if (n > turn) n = turn;
+        ssize_t sent = n ? send(fd, data, (size_t)n, RV_NET_FLAGS | MSG_DONTWAIT) : 0;
+        if (sent < 0) {
+            if (errno == EINTR) continue;
+            return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS;
+        }
+        u->at += sent;
+        l->unsent -= sent;
+        turn -= sent;
+        if (sent) l->moved = rv_net_now();
+        if (u->at == u->len) rv_net_drop_first(l);
+    }
+    return true;
+}
+
+/* A connection's turn: send some, and finish with it if that was all. */
+static void rv_net_take_turn(int fd, short events) {
+    RvLine *l = &rv_net_lines[fd];
+    double quiet = rv_net_now() - l->moved;
+    if (l->lingering) {
+        char sink[4096];
+        ssize_t got = events ? recv(fd, sink, sizeof sink, MSG_DONTWAIT) : 1;
+        bool again = got < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK);
+        if ((got <= 0 && !again) || quiet > 1) { rv_net_forget(fd); close(fd); }
+        return;
+    }
+    if (events && !rv_net_send_some(fd)) { rv_net_give_up(fd); return; }
+    if (l->first) {
+        if (quiet > RV_NET_STALLED && rv_net_now() - l->moved > RV_NET_STALLED) rv_net_give_up(fd);
+    } else if (!l->closed) {
+        l->sending = false; /* the caller takes it off the list */
+    } else if (l->websocket) {
+        shutdown(fd, SHUT_WR);
+        l->lingering = true;
+        l->moved = rv_net_now();
+    } else {
+        rv_net_forget(fd);
+        close(fd);
+    }
+}
+
+/* poll(), but meanwhile everything still to be sent goes out. */
+static int rv_net_poll(struct pollfd *watch, int n, int ms) {
+    int got;
+    if (!rv_net_sending_len) {
+        double end = ms > 0 ? rv_net_now() + ms / 1000.0 : 0;
+        while ((got = poll(watch, (nfds_t)n, ms)) < 0 && errno == EINTR)
+            if (ms > 0) {
+                double left = end - rv_net_now();
+                ms = left > 0 ? (int)(left * 1000) + 1 : 0;
+            }
+        return got;
+    }
+    double end = rv_net_now() + ms / 1000.0;
+    for (;;) {
+        int extra = rv_net_sending_len;
+        struct pollfd *all = malloc((size_t)(n + extra + 1) * sizeof *all);
+        if (!all) rv_out_of_memory();
+        if (n) memcpy(all, watch, (size_t)n * sizeof *all);
+        for (int i = 0; i < extra; i++) {
+            int fd = rv_net_sending[i];
+            all[n + i] = (struct pollfd){fd, rv_net_lines[fd].lingering ? POLLIN : POLLOUT, 0};
+        }
+        double left = ms < 0 ? 1e9 : (end - rv_net_now()) * 1000;
+        if (extra && left > 1000) left = 1000; /* to notice who has stalled */
+        got = poll(all, (nfds_t)(n + extra), left <= 0 ? 0 : left > 2e9 ? 2000000000 : (int)left + 1);
+        int ready = 0;
+        if (got >= 0) {
+            for (int i = 0; i < n; i++) {
+                watch[i].revents = all[i].revents;
+                if (watch[i].revents) ready++;
+            }
+            for (int i = 0; i < extra; i++) rv_net_take_turn(all[n + i].fd, all[n + i].revents);
+            int kept = 0;
+            for (int i = 0; i < rv_net_sending_len; i++)
+                if (rv_net_lines[rv_net_sending[i]].sending) rv_net_sending[kept++] = rv_net_sending[i];
+            rv_net_sending_len = kept;
+        }
+        int why = errno;
+        free(all);
+        errno = why;
+        if (got < 0 && errno != EINTR) return got;
+        if (ready || (ms >= 0 && rv_net_now() >= end)) return ready;
+    }
+}
+
+/* A program that ends first sends what is left, to those still taking it. */
+static void rv_net_finish(void) {
+    double end = rv_net_now() + 5;
+    int64_t before = -1;
+    while (rv_net_sending_len) {
+        int64_t left = 0;
+        for (int i = 0; i < rv_net_sending_len; i++) left += rv_net_lines[rv_net_sending[i]].unsent;
+        if (left == 0) return;
+        if (left != before) end = rv_net_now() + 5;
+        else if (rv_net_now() > end) return;
+        before = left;
+        rv_net_poll(NULL, 0, 100);
+    }
+}
+
+/* Keep something to send later. The data (or file) belongs to the queue. */
+static void rv_net_keep_unsent(int fd, char *data, int file, int64_t at, int64_t len) {
+    RvLine *l = rv_net_line(fd);
+    RvUnsent *u = malloc(sizeof *u);
+    if (!u) rv_out_of_memory();
+    *u = (RvUnsent){data, file, at, len, NULL};
+    if (l->last) l->last->next = u;
+    else { l->first = u; l->moved = rv_net_now(); }
+    l->last = u;
+    l->unsent += len - at;
+    l->kept += data ? len : RV_NET_FILE_COUNTS;
+    if (l->sending) return;
+    l->sending = true;
+    if (rv_net_sending_len == rv_net_sending_room) {
+        rv_net_sending_room = rv_net_sending_room ? rv_net_sending_room * 2 : 64;
+        rv_net_sending = realloc(rv_net_sending, (size_t)rv_net_sending_room * sizeof *rv_net_sending);
+        if (!rv_net_sending) rv_out_of_memory();
+    }
+    rv_net_sending[rv_net_sending_len++] = fd;
+}
+
+/* Is there room to keep more for this connection? If not, hang up. */
+static bool rv_net_has_room(int fd) {
+    if (fd >= rv_net_lines_size) return true;
+    int64_t most = rv_net_lines[fd].websocket ? RV_NET_MOST_UNSENT_MESSAGES : RV_NET_MOST_UNSENT;
+    if (rv_net_lines[fd].kept <= most) return true;
+    rv_net_give_up(fd);
+    return false;
+}
+
+/* Send all of some bytes. False if the other side has hung up. */
+static bool rv_net_send_all(int fd, const char *data, size_t left) {
+    if (rv_net_closed(fd)) { errno = EBADF; return false; }
+    if (rv_net_many && !rv_net_has_room(fd)) return false;
+    bool behind = fd < rv_net_lines_size && rv_net_lines[fd].first;
+    while (left > 0) {
+        ssize_t sent = behind ? -1 : send(fd, data, left, RV_NET_FLAGS | (rv_net_many ? MSG_DONTWAIT : 0));
+        if (sent < 0) {
+            if (!behind && errno == EINTR) continue;
+            if (!behind && !(rv_net_many && (errno == EAGAIN || errno == EWOULDBLOCK))) return false;
+            char *copy = malloc(left);
+            if (!copy) rv_out_of_memory();
+            memcpy(copy, data, left);
+            rv_net_keep_unsent(fd, copy, -1, 0, (int64_t)left);
+            return true;
+        }
+        data += sent;
+        left -= (size_t)sent;
+    }
+    return true;
+}
+
 /* Wait until there's something to read. False if the time ran out. */
 static bool rv_net_wait_for(int fd, int ms) {
     struct pollfd p = {fd, POLLIN, 0};
     fflush(stdout); /* show what was printed before waiting */
-    int got;
-    while ((got = poll(&p, 1, ms)) < 0 && errno == EINTR) {}
-    return got != 0;
+    return rv_net_poll(&p, 1, ms) != 0;
+}
+
+/* Let a server have more connections open than the 1,024 (or 256) many
+ * systems start a program with. */
+static void rv_net_allow_many(void) {
+    struct rlimit most;
+    if (getrlimit(RLIMIT_NOFILE, &most) != 0) return;
+    rlim_t want = 10240;
+    if (most.rlim_max != RLIM_INFINITY && most.rlim_max < want) want = most.rlim_max;
+    if (most.rlim_cur == RLIM_INFINITY || most.rlim_cur >= want) return;
+    most.rlim_cur = want;
+    setrlimit(RLIMIT_NOFILE, &most);
 }
 
 /* Look up a name like "example.com" or "127.0.0.1". The caller frees it. */
@@ -6854,6 +7172,7 @@ static RV rv_net_listen(RV host, RV port, RvWhere w) {
         rv_stop(w, NULL, "net.listen couldn't start on port %d: %s.", p, strerror(err));
     }
     fcntl(fd, F_SETFD, FD_CLOEXEC);
+    rv_net_allow_many();
     return rv_whole(fd);
 }
 
@@ -6881,6 +7200,8 @@ static RV rv_net_accept(RV server, RV seconds, RvWhere w) {
         if (errno == EMFILE || errno == ENFILE) { /* too many open: give the others time to finish */
             struct timespec t = {0, 10000000};
             nanosleep(&t, NULL);
+            /* Only the program can close the ones it has open. */
+            if (rv_net_many) return rv_nothing();
             continue;
         }
         rv_stop(w, NULL, "net.accept failed: %s.", strerror(errno));
@@ -6944,24 +7265,12 @@ static RV rv_net_connect(RV host, RV port, RV seconds, RvWhere w) {
 static RV rv_net_send(RV conn, RV text, RvWhere w) {
     int fd = rv_net_handle(conn, "send", w);
     const char *data = rv_net_text(text, "send", "what to send", w);
-    int64_t left = text.as.t->len;
-#ifdef MSG_NOSIGNAL
-    int flags = MSG_NOSIGNAL; /* a closed connection is an answer, not a crash */
-#else
-    int flags = 0;
-#endif
-    while (left > 0) {
-        ssize_t sent = send(fd, data, (size_t)left, flags);
-        if (sent < 0) {
-            if (errno == EINTR) continue;
-            if (errno == EBADF || errno == ENOTSOCK)
-                rv_stop(w, NULL, "net.send needs an open connection, but %d isn't one (or it was closed).", fd);
-            return rv_bool(false);
-        }
-        data += sent;
-        left -= sent;
-    }
-    return rv_bool(true);
+    if (text.as.t->len == 0) return rv_bool(true);
+    errno = 0;
+    if (rv_net_send_all(fd, data, (size_t)text.as.t->len)) return rv_bool(true);
+    if (errno == EBADF || errno == ENOTSOCK)
+        rv_stop(w, NULL, "net.send needs an open connection, but %d isn't one (or it was closed).", fd);
+    return rv_bool(false);
 }
 
 /* Send everything in a file, straight from the disk: pictures and other
@@ -6972,24 +7281,22 @@ static RV rv_net_send_file(RV conn, RV path, RvWhere w) {
     const char *p = rv_net_text(path, "send_file", "the file's path", w);
     FILE *f = fopen(p, "rb");
     if (!f) rv_stop(w, NULL, "net.send_file couldn't read \"%s\": %s.", p, rv_file_why(errno));
-#ifdef MSG_NOSIGNAL
-    int flags = MSG_NOSIGNAL;
-#else
-    int flags = 0;
-#endif
+    struct stat about;
+    if (rv_net_many && !rv_net_closed(fd) && fstat(fileno(f), &about) == 0 && S_ISREG(about.st_mode) &&
+        about.st_size > (1 << 16)) {
+        /* A big file goes out piece by piece, so the others get their turn. */
+        int file = rv_net_has_room(fd) ? fcntl(fileno(f), F_DUPFD_CLOEXEC, 0) : -1;
+        fclose(f);
+        if (file < 0) return rv_bool(false);
+        rv_net_keep_unsent(fd, NULL, file, 0, (int64_t)about.st_size);
+        if (rv_net_send_some(fd)) return rv_bool(true);
+        rv_net_give_up(fd);
+        return rv_bool(false);
+    }
     char chunk[1 << 16];
     size_t got;
     bool sent_all = true;
-    while (sent_all && (got = fread(chunk, 1, sizeof chunk, f)) > 0) {
-        const char *at = chunk;
-        while (got > 0) {
-            ssize_t sent = send(fd, at, got, flags);
-            if (sent < 0 && errno == EINTR) continue;
-            if (sent < 0) { sent_all = false; break; }
-            at += sent;
-            got -= (size_t)sent;
-        }
-    }
+    while (sent_all && (got = fread(chunk, 1, sizeof chunk, f)) > 0) sent_all = rv_net_send_all(fd, chunk, got);
     fclose(f);
     return rv_bool(sent_all);
 }
@@ -7002,6 +7309,8 @@ static RV rv_net_receive(RV conn, RV seconds, RvWhere w) {
     int fd = rv_net_handle(conn, "receive", w);
     int ms = rv_net_wait_ms(seconds, "receive", w);
     if (!rv_net_wait_for(fd, ms)) return rv_nothing();
+    if (rv_net_closed(fd))
+        rv_stop(w, NULL, "net.receive needs an open connection, but %d isn't one (or it was closed).", fd);
     char chunk[1 << 16];
     ssize_t got;
     while ((got = recv(fd, chunk, sizeof chunk, 0)) < 0 && errno == EINTR) {}
@@ -7012,6 +7321,8 @@ static RV rv_net_receive(RV conn, RV seconds, RvWhere w) {
     }
     return rv_text_n(chunk, (int64_t)got);
 }
+
+static bool rv_ws_has_frame(int fd);
 
 /* Wait until any of several servers or connections has something to
  * read (a connection to accept, or text to receive), and give back the
@@ -7024,46 +7335,36 @@ static RV rv_net_ready(RV handles, RV seconds, RvWhere w) {
     int ms = rv_net_wait_ms(seconds, "ready", w);
     int64_t n = handles.as.l->len;
     if (n > 100000) rv_stop(w, NULL, "net.ready can watch at most 100000 at once, but was given %" PRId64 ".", n);
+    if (!rv_net_many) {
+        rv_net_many = true;
+        atexit(rv_net_finish);
+    }
     struct pollfd *watch = calloc((size_t)(n ? n : 1), sizeof *watch);
     if (!watch) rv_out_of_memory();
     for (int64_t i = 0; i < n; i++) {
-        watch[i].fd = rv_net_handle(rv_item(handles.as.l, i), "ready", w);
+        int fd = rv_net_handle(rv_item(handles.as.l, i), "ready", w);
+        if (rv_net_closed(fd)) {
+            free(watch);
+            rv_stop(w, NULL, "net.ready was given %d, which isn't an open server or connection.", fd);
+        }
+        watch[i].fd = fd;
         watch[i].events = POLLIN;
+        if (rv_ws_has_frame(fd)) ms = 0; /* it came with the one before */
     }
     fflush(stdout); /* show what was printed before waiting */
-    int got;
-    while ((got = poll(watch, (nfds_t)n, ms)) < 0 && errno == EINTR) {}
+    int got = rv_net_poll(watch, (int)n, ms);
     RvList *out = rv_list_new(0);
-    for (int64_t i = 0; got > 0 && i < n; i++) {
+    for (int64_t i = 0; got >= 0 && i < n; i++) {
         if (watch[i].revents & POLLNVAL) {
+            int fd = watch[i].fd;
             free(watch);
-            rv_stop(w, NULL, "net.ready was given %d, which isn't an open server or connection.", watch[i].fd);
+            rv_stop(w, NULL, "net.ready was given %d, which isn't an open server or connection.", fd);
         }
         /* A hang-up or error counts as ready: receive then gives "". */
-        if (watch[i].revents & (POLLIN | POLLHUP | POLLERR)) rv_list_push(out, rv_item(handles.as.l, i));
+        if (watch[i].revents & (POLLIN | POLLHUP | POLLERR) || rv_ws_has_frame(watch[i].fd)) rv_list_push(out, rv_item(handles.as.l, i));
     }
     free(watch);
     return rv_list_value(out);
-}
-
-/* Which connections net.websocket has turned into WebSockets, so that
- * net.close can say goodbye properly on them (see rv_ws_goodbye). */
-static bool *rv_ws_open = NULL;
-static int rv_ws_open_size = 0;
-
-static void rv_ws_mark(int fd, bool open) {
-    if (fd < 0) return;
-    if (fd >= rv_ws_open_size) {
-        if (!open) return;
-        int size = rv_ws_open_size ? rv_ws_open_size : 64;
-        while (size <= fd) size *= 2;
-        bool *bigger = realloc(rv_ws_open, (size_t)size * sizeof *bigger);
-        if (!bigger) rv_out_of_memory();
-        memset(bigger + rv_ws_open_size, 0, (size_t)(size - rv_ws_open_size) * sizeof *bigger);
-        rv_ws_open = bigger;
-        rv_ws_open_size = size;
-    }
-    rv_ws_open[fd] = open;
 }
 
 static void rv_ws_goodbye(int fd);
@@ -7073,7 +7374,21 @@ static void rv_ws_goodbye(int fd);
  * browser sees a clean close (code 1000) instead of a dropped line. */
 static RV rv_net_close(RV handle, RvWhere w) {
     int fd = rv_net_handle(handle, "close", w);
-    if (fd < rv_ws_open_size && rv_ws_open[fd]) rv_ws_goodbye(fd);
+    if (rv_net_closed(fd)) return rv_nothing();
+    if (fd < rv_net_lines_size && rv_net_lines[fd].websocket) rv_ws_goodbye(fd);
+    if (fd < rv_net_lines_size && (rv_net_lines[fd].first || rv_net_lines[fd].lingering)) {
+        rv_net_lines[fd].closed = true; /* closed for real once all is sent */
+        int closed = 0, slowest = fd;
+        for (int i = 0; i < rv_net_sending_len; i++) {
+            int other = rv_net_sending[i];
+            if (!rv_net_lines[other].closed) continue;
+            closed++;
+            if (rv_net_lines[other].moved < rv_net_lines[slowest].moved) slowest = other;
+        }
+        if (closed > RV_NET_MOST_CLOSED) rv_net_give_up(slowest);
+        return rv_nothing();
+    }
+    rv_net_forget(fd);
     close(fd);
     return rv_nothing();
 }
@@ -7143,23 +7458,6 @@ static void rv_sha1(const unsigned char *data, size_t len, unsigned char out[20]
     for (int i = 0; i < 20; i++) out[i] = (unsigned char)(h[i / 4] >> (24 - 8 * (i % 4)));
 }
 
-/* Send all of some bytes. False if the other side has hung up. */
-static bool rv_net_send_all(int fd, const unsigned char *data, size_t left) {
-#ifdef MSG_NOSIGNAL
-    int flags = MSG_NOSIGNAL;
-#else
-    int flags = 0;
-#endif
-    while (left > 0) {
-        ssize_t sent = send(fd, data, left, flags);
-        if (sent < 0 && errno == EINTR) continue;
-        if (sent <= 0) return false;
-        data += sent;
-        left -= (size_t)sent;
-    }
-    return true;
-}
-
 /* Answer a browser's request for a WebSocket: key is its
  * Sec-WebSocket-Key header. Gives back true, or false if the other side
  * has hung up. */
@@ -7192,8 +7490,8 @@ static RV rv_net_websocket(RV conn, RV key, RvWhere w) {
     int n = snprintf(reply, sizeof reply,
                      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                      "Sec-WebSocket-Accept: %s\r\n\r\n", accept);
-    bool sent = rv_net_send_all(fd, (const unsigned char *)reply, (size_t)n);
-    rv_ws_mark(fd, sent);
+    bool sent = rv_net_send_all(fd, reply, (size_t)n);
+    rv_net_line(fd)->websocket = sent;
     return rv_bool(sent);
 }
 
@@ -7208,7 +7506,7 @@ static bool rv_ws_frame(int fd, int opcode, const char *data, int64_t len) {
         head[n++] = 127;
         for (int i = 7; i >= 0; i--) head[n++] = (unsigned char)((uint64_t)len >> (8 * i));
     }
-    return rv_net_send_all(fd, head, (size_t)n) && rv_net_send_all(fd, (const unsigned char *)data, (size_t)len);
+    return rv_net_send_all(fd, (const char *)head, (size_t)n) && rv_net_send_all(fd, data, (size_t)len);
 }
 
 /* Say goodbye on a WebSocket before hanging up: send a close frame
@@ -7216,8 +7514,20 @@ static bool rv_ws_frame(int fd, int opcode, const char *data, int64_t len) {
  * to answer. Reading what it still sends keeps the system from cutting
  * the line hard, which a browser would see as a dropped connection. */
 static void rv_ws_goodbye(int fd) {
-    rv_ws_mark(fd, false);
     static const char normal[2] = {0x03, (char)0xE8};
+    if (rv_net_many) { /* the same, but without holding up the others */
+        char *frame = malloc(4);
+        if (!frame) rv_out_of_memory();
+        memcpy(frame, "\x88\x02", 2);
+        memcpy(frame + 2, normal, 2);
+        rv_net_keep_unsent(fd, frame, -1, 0, 4);
+        if (!rv_net_send_some(fd)) while (rv_net_lines[fd].first) rv_net_drop_first(&rv_net_lines[fd]);
+        else if (!rv_net_lines[fd].first) {
+            shutdown(fd, SHUT_WR);
+            rv_net_lines[fd].lingering = rv_net_lines[fd].closed = true;
+        }
+        return;
+    }
     if (!rv_ws_frame(fd, 8, normal, 2)) return;
     shutdown(fd, SHUT_WR);
     unsigned char sink[512];
@@ -7237,23 +7547,48 @@ static RV rv_net_send_message(RV conn, RV text, RvWhere w) {
     return rv_bool(rv_ws_frame(fd, 1, data, text.as.t->len));
 }
 
-/* Read exactly n bytes, waiting up to ms for each piece. False if the
- * other side hung up or went quiet in the middle. */
-static bool rv_ws_read(int fd, unsigned char *into, size_t n, int ms) {
-    while (n > 0) {
-        if (!rv_net_wait_for(fd, ms)) return false;
-        ssize_t got = recv(fd, into, n, 0);
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) return false;
-        into += got;
-        n -= (size_t)got;
-    }
-    return true;
-}
-
 /* The biggest message net.receive_message takes: a bigger one ends the
  * connection rather than filling the memory. */
 #define RV_WS_MOST ((uint64_t)16 << 20)
+
+/* Look at the frame that starts at from in what has arrived: 1 if all of
+ * it is here, 0 if more has to come, -1 if it breaks the rules. */
+static int rv_ws_measure(RvLine *l, size_t from, size_t *head, uint64_t *len) {
+    const unsigned char *in = (const unsigned char *)l->in + from;
+    size_t have = l->in_len - from;
+    if (have < 2) return 0;
+    int opcode = in[0] & 0x0F;
+    *len = in[1] & 0x7F;
+    int extra = *len == 126 ? 2 : *len == 127 ? 8 : 0;
+    /* A browser always masks; control frames are small and whole. */
+    if (!(in[1] & 0x80) || (opcode >= 8 && (*len > 125 || !(in[0] & 0x80)))) return -1;
+    if (have < (size_t)(2 + extra)) return 0;
+    if (extra) *len = 0;
+    for (int i = 0; i < extra; i++) *len = *len << 8 | in[2 + i];
+    if (*len > RV_WS_MOST || (opcode < 8 && l->message_len + *len > RV_WS_MOST)) return -1;
+    *head = (size_t)(2 + extra + 4); /* with the mask */
+    return have >= *head + *len;
+}
+
+/* Is there something here already for net.receive_message to take? */
+static bool rv_ws_has_frame(int fd) {
+    if (fd >= rv_net_lines_size || !rv_net_lines[fd].in_len) return false;
+    size_t head;
+    uint64_t len;
+    return rv_ws_measure(&rv_net_lines[fd], 0, &head, &len) != 0;
+}
+
+/* Done with the first bytes of what has arrived. */
+static void rv_ws_used(RvLine *l, size_t bytes) {
+    if (!bytes) return;
+    l->in_len -= bytes;
+    if (l->in_len) memmove(l->in, l->in + bytes, l->in_len);
+    else { /* most connections are quiet most of the time: keep nothing for them */
+        free(l->in);
+        l->in = NULL;
+        l->in_room = 0;
+    }
+}
 
 /* Receive one whole message from a WebSocket, waiting up to seconds for
  * it to start (0 waits as long as it takes). Gives back its text, "" once
@@ -7263,72 +7598,84 @@ static bool rv_ws_read(int fd, unsigned char *into, size_t n, int ms) {
 static RV rv_net_receive_message(RV conn, RV seconds, RvWhere w) {
     int fd = rv_net_handle(conn, "receive_message", w);
     int ms = rv_net_wait_ms(seconds, "receive_message", w);
-    if (!rv_net_wait_for(fd, ms)) return rv_nothing();
-    /* Once a message has started, the rest must come within 10 seconds. */
-    int rest_ms = 10000;
-    char *message = NULL;
-    uint64_t size = 0;
-    bool started = false;
+    if (rv_net_closed(fd))
+        rv_stop(w, NULL, "net.receive_message needs an open connection, but %d isn't one (or it was closed).", fd);
+    RvLine *l = rv_net_line(fd);
+    if (!rv_ws_has_frame(fd) && !rv_net_wait_for(fd, ms)) return rv_nothing();
+    bool read = false;
     for (;;) {
-        unsigned char head[2];
-        if (!rv_ws_read(fd, head, 2, rest_ms)) goto gone;
-        bool fin = head[0] & 0x80;
-        int opcode = head[0] & 0x0F;
-        bool masked = head[1] & 0x80;
-        uint64_t len = head[1] & 0x7F;
-        if (len == 126) {
-            unsigned char ext[2];
-            if (!rv_ws_read(fd, ext, 2, rest_ms)) goto gone;
-            len = (uint64_t)ext[0] << 8 | ext[1];
-        } else if (len == 127) {
-            unsigned char ext[8];
-            if (!rv_ws_read(fd, ext, 8, rest_ms)) goto gone;
-            len = 0;
-            for (int i = 0; i < 8; i++) len = len << 8 | ext[i];
-        }
-        /* A browser always masks; control frames are small and whole. */
-        if (!masked || (opcode >= 8 && (len > 125 || !fin))) goto gone;
-        if (opcode < 8 && size + len > RV_WS_MOST) goto gone;
-        unsigned char mask[4];
-        if (!rv_ws_read(fd, mask, 4, rest_ms)) goto gone;
-        unsigned char control[126];
-        unsigned char *into;
-        if (opcode >= 8) into = control;
-        else {
-            char *bigger = realloc(message, (size_t)(size + len + 1));
-            if (!bigger) { free(message); rv_out_of_memory(); }
-            message = bigger;
-            into = (unsigned char *)message + size;
-        }
-        if (len > 0 && !rv_ws_read(fd, into, (size_t)len, rest_ms)) goto gone;
-        for (uint64_t i = 0; i < len; i++) into[i] ^= mask[i % 4];
-        if (opcode == 8) { /* close: say goodbye back */
-            rv_ws_frame(fd, 8, (const char *)control, len >= 2 ? 2 : 0);
-            goto gone;
-        }
-        if (opcode == 9) { /* ping: answer with a pong */
-            if (!rv_ws_frame(fd, 10, (const char *)control, (int64_t)len)) goto gone;
-        }
-        if (opcode >= 8) {
-            if (!started) { free(message); return rv_nothing(); }
-            continue; /* a ping or pong in the middle of a long message */
-        }
-        if ((opcode == 0) != started) goto gone; /* a piece out of place */
-        if (opcode == 1 || opcode == 2 || opcode == 0) {
-            started = true;
-            size += len;
-            if (fin) {
-                RV v = rv_text_n(message ? message : "", (int64_t)size);
-                free(message);
+        /* Take the frames that are here. */
+        size_t from = 0;
+        for (;;) {
+            unsigned char *in = (unsigned char *)l->in + from;
+            size_t head;
+            uint64_t len;
+            int is = rv_ws_measure(l, from, &head, &len);
+            if (is < 0) goto gone;
+            if (is == 0) break;
+            bool fin = in[0] & 0x80;
+            int opcode = in[0] & 0x0F;
+            unsigned char *body = in + head;
+            for (uint64_t i = 0; i < len; i++) body[i] ^= body[(int64_t)(i % 4) - 4];
+            from += head + (size_t)len;
+            if (opcode == 8) { /* close: say goodbye back */
+                rv_ws_frame(fd, 8, (const char *)body, len >= 2 ? 2 : 0);
+                goto gone;
+            }
+            if (opcode >= 8) {
+                /* a ping: answer with a pong */
+                if (opcode == 9 && !rv_ws_frame(fd, 10, (const char *)body, (int64_t)len)) goto gone;
+                if (l->in_message) continue; /* it came in the middle of a long message */
+                rv_ws_used(l, from);
+                return rv_nothing();
+            }
+            /* A piece out of place, or an opcode no one has defined. */
+            if ((opcode == 0) != l->in_message || opcode > 2) goto gone;
+            if (fin && !l->in_message) { /* the usual case: one whole message */
+                RV v = rv_text_n((const char *)body, (int64_t)len);
+                rv_ws_used(l, from);
                 return v;
             }
-            continue;
+            char *bigger = realloc(l->message, l->message_len + (size_t)len + 1);
+            if (!bigger) rv_out_of_memory();
+            memcpy(bigger + l->message_len, body, (size_t)len);
+            l->message = bigger;
+            l->message_len += (size_t)len;
+            l->in_message = true;
+            if (fin) {
+                RV v = rv_text_n(l->message, (int64_t)l->message_len);
+                free(l->message);
+                l->message = NULL;
+                l->message_len = 0;
+                l->in_message = false;
+                rv_ws_used(l, from);
+                return v;
+            }
         }
-        goto gone; /* an opcode no one has defined */
+        rv_ws_used(l, from);
+        /* The rest is still to come. With others to serve, come back for it
+         * later; otherwise each piece has 10 seconds. */
+        if (read && rv_net_many) return rv_nothing();
+        if (read && !rv_net_wait_for(fd, 10000)) goto gone;
+        if (l->in_room - l->in_len < 1 << 14) {
+            size_t room = l->in_room ? l->in_room * 2 : 1 << 15;
+            char *bigger = realloc(l->in, room);
+            if (!bigger) rv_out_of_memory();
+            l->in = bigger;
+            l->in_room = room;
+        }
+        ssize_t got = recv(fd, l->in + l->in_len, l->in_room - l->in_len, rv_net_many ? MSG_DONTWAIT : 0);
+        read = true;
+        if (got < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (got <= 0) goto gone;
+        l->in_len += (size_t)got;
     }
 gone:
-    free(message);
-    rv_ws_mark(fd, false); /* nothing left to say goodbye to */
+    free(l->in);
+    free(l->message);
+    l->in = l->message = NULL;
+    l->in_len = l->in_room = l->message_len = 0;
+    l->in_message = l->websocket = false; /* nothing left to say goodbye to */
     return rv_text("");
 }
 
