@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::shapes::Shape;
 use rove_library::{Builtin, BuiltinModule, SettingKind, SettingSpec};
 use rove_reader::ast::{BinaryOp, DeclaredKind, Expr, ExprKind, Function, SettingDecl};
 use rove_reader::{RoveError, Span};
@@ -206,6 +207,12 @@ pub struct FnInfo {
     pub can_fail: bool,
     /// It can give back `nothing` in place of something: see missing.rs.
     pub can_be_nothing: bool,
+    /// What each value it takes has to be, and what it gives back, where
+    /// its lines leave no doubt: see shapes.rs.
+    pub takes: Vec<Option<Shape>>,
+    /// What each value most likely is, where only a hint says so.
+    pub likely: Vec<Option<Shape>>,
+    pub gives: Option<Shape>,
     /// Which of the values it's given it changes, and whether it always
     /// does (true) or only sometimes: see changes.rs.
     pub changes: HashMap<usize, bool>,
@@ -222,6 +229,9 @@ impl FnInfo {
             settings: function.settings.iter().map(SettingInfo::from_declared).collect(),
             can_fail: false,
             can_be_nothing: false,
+            takes: Vec::new(),
+            likely: Vec::new(),
+            gives: None,
             changes: HashMap::new(),
             needs: function.has_needs(),
         }
@@ -357,6 +367,9 @@ pub fn interface(
                 if let Some(found) = checked.functions.get(&key(function.name.span)) {
                     info.can_fail = found.can_fail;
                     info.can_be_nothing = found.can_be_nothing;
+                    info.takes = found.takes.clone();
+                    info.likely = found.likely.clone();
+                    info.gives = found.gives;
                     info.changes = found.changes.clone();
                 }
                 out.functions.insert(function.name.text.clone(), info);

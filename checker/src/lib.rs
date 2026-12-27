@@ -27,6 +27,7 @@ mod missing;
 mod records;
 mod results;
 mod scope;
+mod shapes;
 mod statements;
 mod tags;
 mod tries;
@@ -46,6 +47,7 @@ pub use info::{
     interface, key, CFnInfo, CUse, Callee, Checked, FieldInfo, FnInfo, Import, Imports, Key, Kind,
     ModuleInterface, SettingInfo, TypeInfo,
 };
+pub use shapes::Shape;
 pub use tries::why_not_try;
 use scope::{Entry, MadeWith, Scopes};
 pub use types::described;
@@ -132,12 +134,14 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
     checker.keep(checked, ());
     results::find_failing(&program.statements, &mut checker.info);
     missing::find_missing(&program.statements, &mut checker.info);
+    shapes::find_shapes(&program.statements, &mut checker.info);
     // What was never used is only certain once every line was understood.
     let understood = checker.mistakes.is_empty();
     changes::find_changes(&program.statements, &mut checker);
     let changed = checker.changed_lets();
     keys::mistyped_keys(&program.statements, &mut checker);
     missing::never_checked(&program.statements, &checker.info, &mut checker.notes);
+    shapes::wrong_places(&program.statements, &checker.info, &mut checker.notes);
     results::thrown_away(&program.statements, &checker.info, &mut checker.mistakes);
     if understood {
         checker.never_used();
@@ -432,8 +436,8 @@ fn lambda_arity(params: &[Param]) -> (usize, usize) {
 }
 
 /// Sure kind mistakes in calls to the built-in libraries, like files.read(5).
-fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> CheckResult<()> {
-    let wanted: &[Ty] = match (module, name) {
+fn module_wants(module: &str, name: &str) -> &'static [Ty] {
+    match (module, name) {
         ("math", _) => &[Ty::Number, Ty::Number, Ty::Number],
         ("files", "write" | "append" | "copy" | "move") => &[Ty::Text, Ty::Text],
         ("files", "wait_for_change") => &[Ty::Unknown, Ty::Number],
@@ -454,7 +458,11 @@ fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> Ch
         ("net", "ready") => &[Ty::List, Ty::Number],
         ("net", _) => &[Ty::Number, Ty::Number],
         _ => &[],
-    };
+    }
+}
+
+fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> CheckResult<()> {
+    let wanted = module_wants(module, name);
     for ((ty, arg), want) in types.iter().zip(args).zip(wanted) {
         if ty.is_known() && want.is_known() && ty != want {
             let fix = if *want == Ty::Text { "turn it into text first with text(...)" } else { "" };

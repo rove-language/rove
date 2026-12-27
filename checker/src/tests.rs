@@ -478,6 +478,39 @@ fn names_that_may_be_nothing() {
 }
 
 #[test]
+fn values_in_the_wrong_place() {
+    let made = "fn grid(things, shop) = map(things, fn(p) = card(p, shop))\nfn card(p, shop) = \"{p.name} {shop.currency}\"\nfn move(from, to) = \"{from} {to}\"\nfn half(n) = n / 2\nfn found() = filter([1], fn(x) = x > 1)\n";
+    let notes = |code: &str| checked(&format!("{made}{code}")).unwrap().notes;
+    let one = |code: &str, says: &str| {
+        let found = notes(code);
+        assert!(found.len() == 1 && found[0].message.contains(says), "{code}: {found:?}");
+    };
+    one("let shop = {\"currency\": \"INR\"}\nprint(grid(shop, found()))", "grid needs a list for things, but shop is a dictionary or a record.");
+    // By what else is done with it.
+    one("fn page(s, more):\n    print(s.name)\n    return grid(s, more)", "grid needs a list for things, but s is");
+    one("print(half(\"a\"))", "half needs a number for n, but this is text.");
+    one("fn f(to, from) = move(to, from)", "move gets \"to\" where \"from\" goes.");
+    // By what the other calls give.
+    one("fn tag(name, kids) = [name, kids]\nprint(tag(\"a\", [1]), tag(\"b\", [2]), tag([3], \"c\"))", "tag gets \"kids\" where \"name\" goes.");
+    for fine in [
+        "print(grid(found(), {\"currency\": \"INR\"}), half(3))",
+        // It's looked at first, so it can be either.
+        "fn all(v) = if kind(v) == \"list\": v else: [v.name]\nprint(all([1]), all({\"name\": 1}))",
+        "fn show(v, plain) = if plain: v else: join(v)\nprint(show(\"a\", true), show([1], false))",
+        // A function that turns its own values round.
+        "fn swap(first, second) = if first > second: swap(second, first) else: first\nprint(swap(2, 1))",
+        "fn far(a, b) = a - b\nprint(sort([1, 2]) <by: fn(x) = x>, map([1], fn(b) = far(b, 1)))",
+        "var v = [1]\nv = 5\nprint(half(v))",
+        "print(attempt(fn() = half(\"a\")))",
+        "test \"it stops\":\n    expect half(\"a\") == 1",
+        "fn made(kids = []) = [kids]\nprint(made(\"a\"), made(\"b\"))",
+    ] {
+        let found = notes(fine);
+        assert!(found.is_empty(), "{fine}: {found:?}");
+    }
+}
+
+#[test]
 fn slices_to_the_end_and_letters_of_text() {
     ok("print([1, 2].slice(1), \"abc\".slice(1).upper(), \"abc\".slice_bytes(1))");
     assert!(report("print([1].slice())").contains(".slice() needs 1 or 2 values, but got 0."));

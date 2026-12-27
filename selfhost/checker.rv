@@ -148,6 +148,11 @@ type FnInfo:
     # Which of the values it's given it changes, by place, and whether it
     # always does or only sometimes: see "Changing what let holds".
     changes = nothing
+    # What each value it takes has to be, what each most likely is, and what
+    # it gives back: see "Values in the wrong place".
+    takes: list = []
+    likely: list = []
+    gives = nothing
 
 # Everything the checker found out, for the stages after it. The keys
 # are places, as key() makes them.
@@ -311,7 +316,7 @@ fn interface(statements, checked, unit, module):
                 if not stmt.name.text.contains("'"):
                     let info = fn_info(stmt)
                     let made = checked.functions[key(stmt.name.span)]
-                    functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings, info.needs, made.can_fail, made.can_be_nothing, made.changes)
+                    functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings, info.needs, made.can_fail, made.can_be_nothing, made.changes, made.takes, made.likely, made.gives)
             "Let" => values.add(stmt.name.text)
             "TypeDecl" =>
                 let info = type_info_of(stmt)
@@ -562,12 +567,14 @@ fn check(statements, given, library = false):
     keep(fn() = block(statements, []), nothing)
     find_failing(statements)
     find_missing(statements)
+    find_shapes(statements)
     # What was never used is only certain once every line was understood.
     let understood = mistakes.length == 0
     find_changes(statements)
     let changed = changed_lets()
     mistyped_keys(statements)
     never_checked(statements)
+    wrong_places(statements)
     thrown_away(statements)
     var notes = []
     if understood:
@@ -683,7 +690,7 @@ fn find_failing(statements):
                 found.add(k)
         for k in found:
             let f = functions[k]
-            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, true, f.can_be_nothing, f.changes)
+            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, true, f.can_be_nothing, f.changes, f.takes, f.likely, f.gives)
             looking = true
 
 # Can running these lines make their function give back an err(...)?
@@ -848,7 +855,7 @@ fn find_changes(statements):
                 changes_in(f.body, by_function[i], true, found)
                 let known = functions[k]
                 if found.length > 0 and found != known.changes:
-                    functions[k] = FnInfo(known.name, known.params, known.required, known.settings, known.needs, known.can_fail, known.can_be_nothing, found)
+                    functions[k] = FnInfo(known.name, known.params, known.required, known.settings, known.needs, known.can_fail, known.can_be_nothing, found, known.takes, known.likely, known.gives)
                     looking = true
             i += 1
 
@@ -1107,7 +1114,7 @@ fn find_missing(statements):
                 found.add(k)
         for k in found:
             let f = functions[k]
-            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, f.can_fail, true, f.changes)
+            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, f.can_fail, true, f.changes, f.takes, f.likely, f.gives)
             looking = true
 
 fn gives_nothing(statements):
@@ -1218,6 +1225,545 @@ fn seen_by(e, seen):
         _ => nothing
     for part in parts_of(e):
         seen_by(part, seen)
+
+# ---- Values in the wrong place ----
+#
+# fn grid(things, shop) doesn't say what it takes, but its lines do: one
+# goes through `things` with map, another reads shop.currency. So
+# grid(shop, found) can only stop, and `rove check` points at the value
+# with a note.
+#
+# What a name holds is worked out from what every run of its function does
+# with it: "list" for map, "number" to multiply, "named" for a dictionary
+# or a record, whose parts have names. When two lines disagree, or a line
+# asks for its kind, or it gets a new value later, nothing is said about
+# it. The same goes for what a function gives back.
+#
+# Two values of the same kind, like move(to, from) where the function says
+# fn move(from, to), are told apart by their names.
+
+# What is known about one name.
+type Held:
+    # It's made once, from a value of this shape.
+    made_as = nothing
+    uses: list = []
+    # What it's compared with, what it is when it's left out, and what the
+    # functions it's given to most likely take.
+    hints: list = []
+    # It could hold several things, so nothing is said about it.
+    unclear: bool = false
+
+# One use of a name. `sure`: every run of the function uses it that way.
+# `given_to`: the call it was given to, if that's what the use is.
+type Use:
+    shape: text
+    sure: bool
+    given_to = nothing
+
+let SHAPE_WORDS = {
+    "number": "a number", "text": "text", "bool": "true or false", "list": "a list",
+    "named": "a dictionary or a record", "function": "a function",
+}
+
+# The shape for the words the catalog, a field and a C function use.
+fn shape_of_returns(word):
+    match word:
+        "number" | "text" | "bool" | "list" => return word
+        "same_list" => return "list"
+        "dict" => return "named"
+        _ => return nothing
+
+fn shape_of_field(word):
+    match word:
+        nothing | "any" => return nothing
+        "number" | "text" | "bool" | "list" | "function" => return word
+        _ => return "named"
+
+fn shape_of_c(word):
+    match word:
+        "text" => return "text"
+        "int" | "long" | "float" | "double" => return "number"
+        _ => return nothing
+
+# Text, a number and so on, written out.
+fn shape_written(e):
+    match kind(e):
+        "Whole" | "Decimal" => return "number"
+        "Text" | "TextWithSlots" => return "text"
+        "BoolValue" => return "bool"
+        "ListValue" => return "list"
+        "DictValue" => return "named"
+        _ => return nothing
+
+# The one shape all of these are, or nothing.
+fn agreed_shape(shapes):
+    if shapes.length == 0:
+        return nothing
+    for shape in shapes:
+        if shape == nothing or shape != shapes[0]:
+            return nothing
+    return shapes[0]
+
+# The shape a name surely has. `but`: a call that's being looked at. What
+# it was given says nothing about what it should have been given.
+fn sure_shape(held, but):
+    if held.unclear or held.made_as != nothing:
+        return if held.unclear: nothing else: held.made_as
+    var first = nothing
+    var sure = false
+    for use_ in held.uses:
+        if but == nothing or use_.given_to != but:
+            if first != nothing and use_.shape != first:
+                return nothing
+            first = use_.shape
+            sure = sure or use_.sure
+    return if sure: first else: nothing
+
+# The same, with less to go on.
+fn likely_shape(held, but):
+    if held.unclear or held.made_as != nothing:
+        return if held.unclear: nothing else: held.made_as
+    var first = nothing
+    for some in [held.uses, held.hints]:
+        for use_ in some:
+            if but == nothing or use_.given_to != but:
+                if first != nothing and use_.shape != first:
+                    return nothing
+                first = use_.shape
+    return first
+
+# Work out what every function takes and gives back. One hands its values
+# on to another, so look until nothing changes.
+fn find_shapes(statements):
+    var all = []
+    all_functions(statements, all)
+    for _round in 1...10:
+        var changed = false
+        let top = names_held([], statements)
+        for f in all:
+            let k = key(f.name.span)
+            let names = names_held(f.params, f.body)
+            let takes = map(f.params, fn(p) = sure_shape(names[p.name.text], nothing))
+            let likely = map(f.params, fn(p) = likely_shape(names[p.name.text], nothing))
+            var given = []
+            shapes_given_back(f.body, names, top, given)
+            let gives = agreed_shape(given)
+            if functions.contains(k):
+                let was = functions[k]
+                if was.takes != takes or was.likely != likely or was.gives != gives:
+                    functions[k] = FnInfo(was.name, was.params, was.required, was.settings, was.needs, was.can_fail, was.can_be_nothing, was.changes, takes, likely, gives)
+                    changed = true
+        if not changed:
+            break
+    # What this file's own calls agree on, for the files that use it.
+    let given = shapes_given(statements)
+    for f in all:
+        let k = key(f.name.span)
+        if functions.contains(k):
+            let was = functions[k]
+            var likely = []
+            for i in 0...(was.likely.length - 1):
+                likely.add(was.likely[i] or calls_agree(given, "user {k}", i, nothing))
+            functions[k] = FnInfo(was.name, was.params, was.required, was.settings, was.needs, was.can_fail, was.can_be_nothing, was.changes, was.takes, likely, was.gives)
+
+fn callee_id(callee) = if callee.key != nothing: "{callee.kind} {callee.key}" else: "{callee.kind} {callee.unit} {callee.name}"
+
+# What every call gives to each function: its place, and the shapes.
+fn shapes_given(statements):
+    var given = {}
+    every_call(statements, fn(names, top, _inside, call, callee) = add_given(given, names, top, call, callee))
+    return given
+
+fn add_given(given, names, top, call, callee):
+    let id = callee_id(callee)
+    let at = key(call.span)
+    if not given.contains(id):
+        given[id] = []
+    given[id].add([at, map(call.args, fn(a) = shape_of(a, names, top, at))])
+
+# The shape that at least two calls give for this value, when no call gives
+# another.
+fn calls_agree(given, id, place, but):
+    var shapes = []
+    for call in given.get(id, []):
+        if call[0] != but and place < call[1].length and call[1][place] != nothing:
+            shapes.add(call[1][place])
+    return if shapes.length < 2: nothing else: agreed_shape(shapes)
+
+# A note for each call that gets a value where another one goes.
+fn wrong_places(statements):
+    let given = shapes_given(statements)
+    every_call(statements, fn(names, top, inside, call, callee) = wrong_place(names, top, inside, given, call, callee))
+
+# Show `seen` each call to a function or a type written in Rove: the names
+# around it, the names at the top of the file, and the function it's in.
+fn every_call(statements, seen):
+    let top = names_held([], statements)
+    calls_in(statements, fn(call, callee) = seen(top, top, nothing, call, callee))
+    var all = []
+    all_functions(statements, all)
+    for f in all:
+        let names = names_held(f.params, f.body)
+        let inside = key(f.name.span)
+        calls_in(f.body, fn(call, callee) = seen(names, top, inside, call, callee))
+
+fn calls_in(statements, seen):
+    for stmt in statements:
+        # A test that stops has failed, as it should.
+        if kind(stmt) == "Function" or kind(stmt) == "Test":
+            continue
+        for e in expressions_of(stmt):
+            calls_by(e, seen)
+        for inside in blocks_of(stmt):
+            calls_in(inside, seen)
+
+fn calls_by(e, seen):
+    if kind(e) == "Lambda":
+        calls_by(e.body, seen)
+    else if kind(e) == "Call":
+        let callee = calls.get(key(e.span), nothing)
+        if callee != nothing:
+            if callee.kind == "builtin" and callee.builtin.name == "attempt":
+                return
+            if ["user", "module", "type", "module_type"].contains(callee.kind):
+                seen(e, callee)
+    for part in parts_of(e):
+        calls_by(part, seen)
+
+# What a method can only be called on, like text for .trim().
+fn shape_with(method):
+    fn has(methods) = filter(methods, fn(m) = m.name == method).length > 0
+    let of_text = has(catalog.TEXT_METHODS)
+    let of_list = has(catalog.LIST_METHODS)
+    if of_text and not of_list and not has(catalog.DICT_METHODS):
+        return "text"
+    if of_list and not of_text and not has(catalog.DICT_METHODS):
+        return "list"
+    return if of_text or of_list: nothing else: "named"
+
+# The names made in a function, or at the top of the file, each a Held.
+fn names_held(params, body):
+    var names = {}
+    hold_all(params, names)
+    find_held(body, names)
+    changed_inside(body, names)
+    uses_in(body, true, names)
+    return names
+
+# A name made twice could hold two things.
+fn hold(name, names):
+    names[name] = Held(nothing, [], [], names.contains(name))
+
+fn hold_all(params, names):
+    for p in params:
+        hold(p.name.text, names)
+        let shape = if p.default == nothing: nothing else: shape_written(p.default)
+        if shape != nothing:
+            names[p.name.text].hints.add(Use(shape, false))
+
+fn is_unclear(e, names):
+    if kind(e) == "Var" and names.contains(e.name):
+        names[e.name].unclear = true
+
+# A function inside this one has names of its own, but it can change one
+# of these.
+fn changed_inside(statements, names):
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            set_inside(stmt.body, names)
+        for inside in blocks_of(stmt):
+            changed_inside(inside, names)
+
+fn set_inside(statements, names):
+    for stmt in statements:
+        if kind(stmt) == "Assign":
+            is_unclear(stmt.target, names)
+        for inside in blocks_of(stmt):
+            set_inside(inside, names)
+
+fn find_held(statements, names):
+    for stmt in statements:
+        match kind(stmt):
+            "Let" | "For" => hold(stmt.name.text, names)
+            "Function" | "Test" => continue
+            "Match" =>
+                for arm in stmt.arms:
+                    for name in parser.pattern_names(arm.pattern):
+                        hold(name.text, names)
+            _ => nothing
+        for e in expressions_of(stmt):
+            held_by(e, names)
+        for inside in blocks_of(stmt):
+            find_held(inside, names)
+
+fn held_by(e, names):
+    if kind(e) == "Lambda":
+        hold_all(e.params, names)
+        held_by(e.body, names)
+    for part in parts_of(e):
+        held_by(part, names)
+
+# `e` is used as a `shape`. `sure`: each time the function runs.
+fn used_as(e, shape, sure, given_to, names):
+    if shape != nothing and kind(e) == "Var" and names.contains(e.name):
+        names[e.name].uses.add(Use(shape, sure, given_to))
+
+fn hint(e, shape, given_to, names):
+    if shape != nothing and kind(e) == "Var" and names.contains(e.name):
+        names[e.name].hints.add(Use(shape, false, given_to))
+
+fn uses_in(statements, sure, names):
+    for stmt in statements:
+        let k = kind(stmt)
+        var inside_sure = sure
+        match k:
+            "Function" | "Test" => continue
+            "If" | "While" =>
+                hint(stmt.condition, "bool", nothing, names)
+                inside_sure = false
+            "Match" => inside_sure = false
+            "Assign" =>
+                if stmt.op == "=":
+                    is_unclear(stmt.target, names)
+            "Let" => names[stmt.name.text].made_as = shape_of(stmt.value, names, {}, nothing)
+            _ => nothing
+        var i = 0
+        for e in expressions_of(stmt):
+            # Only what comes first in a match is always looked at.
+            uses_by(e, sure and (i == 0 or k != "Match"), names)
+            i += 1
+        for inside in blocks_of(stmt):
+            uses_in(inside, inside_sure, names)
+
+fn uses_by(e, sure, names):
+    match kind(e):
+        "Binary" =>
+            if ["and", "or", "or else"].contains(e.op):
+                uses_by(e.left, sure, names)
+                uses_by(e.right, false, names)
+                return
+            if not operators:
+                if ["-", "*", "/", "%"].contains(e.op):
+                    used_as(e.left, "number", sure, nothing, names)
+                    used_as(e.right, "number", sure, nothing, names)
+                else:
+                    for pair in [[e.left, e.right], [e.right, e.left]]:
+                        let shape = shape_written(pair[1])
+                        if e.op == "==" or e.op == "!=":
+                            hint(pair[0], shape, nothing, names)
+                        else:
+                            used_as(pair[0], shape, sure, nothing, names)
+        "Unary" =>
+            if e.op == "not":
+                hint(e.operand, "bool", nothing, names)
+        "IfValue" =>
+            hint(e.condition, "bool", nothing, names)
+            uses_by(e.condition, sure, names)
+            uses_by(e.yes, false, names)
+            uses_by(e.no, false, names)
+            return
+        "Lambda" => uses_by(e.body, sure, names)
+        "Field" =>
+            if e.name.text != "length":
+                used_as(e.target, "named", sure, nothing, names)
+        "Index" =>
+            if kind(e.index) == "Text":
+                used_as(e.target, "named", sure, nothing, names)
+        "Call" =>
+            if uses_by_call(e, sure, names):
+                for arg in e.args:
+                    uses_by(arg, sure, names)
+            return
+        _ => nothing
+    for part in parts_of(e):
+        uses_by(part, sure, names)
+
+# What a call says about the values it's given. false when what's inside
+# says nothing.
+fn uses_by_call(call, sure, names):
+    let callee = calls.get(key(call.span), nothing)
+    let args = call.args
+    if callee == nothing:
+        if kind(call.func) != "Field":
+            uses_by(call.func, sure, names)
+            return true
+        if not fields.contains(call.func.name.text):
+            used_as(call.func.target, shape_with(call.func.name.text), sure, nothing, names)
+        uses_by(call.func.target, sure, names)
+        return true
+    match callee.kind:
+        "builtin" =>
+            let b = callee.builtin
+            if b.module != nothing:
+                let wanted = module_wants(b.module, b.name)
+                var i = 0
+                for arg in args:
+                    if i < wanted.length:
+                        used_as(arg, shape_of_returns(wanted[i]), sure, nothing, names)
+                    i += 1
+                return true
+            match b.name:
+                # It may be there to stop.
+                "attempt" => return false
+                "kind" =>
+                    for arg in args:
+                        is_unclear(arg, names)
+                "round" => used_as(args[0], "number", sure, nothing, names)
+                "map" | "filter" =>
+                    used_as(args[0], "list", sure, nothing, names)
+                    used_as(args[1], "function", sure, nothing, names)
+                "sort" | "average" | "sum" | "min" | "max" | "join" => used_as(args[0], "list", sure, nothing, names)
+                _ => nothing
+        "c" =>
+            let params = c_functions[callee.key].params
+            var i = 0
+            for arg in args:
+                if i < params.length:
+                    used_as(arg, shape_of_c(params[i][1]), sure, nothing, names)
+                i += 1
+        _ =>
+            let to = places_of(callee)
+            let at = key(call.span)
+            var i = 0
+            for arg in args:
+                if i < to.takes.length and to.takes[i] != nothing:
+                    used_as(arg, to.takes[i], sure, at, names)
+                else if i < to.likely.length:
+                    hint(arg, to.likely[i], at, names)
+                i += 1
+    return true
+
+# The shape of a value, when there's no doubt. `top`: the names at the top
+# of the file. `but`: see sure_shape.
+fn shape_of(e, names, top, but):
+    let written = shape_written(e)
+    if written != nothing:
+        return written
+    match kind(e):
+        "Lambda" => return "function"
+        "Var" =>
+            if names.contains(e.name):
+                return sure_shape(names[e.name], but)
+            return if top.contains(e.name): sure_shape(top[e.name], but) else: nothing
+        "Tagged" => return shape_of(e.expr, names, top, but)
+        "Field" => return if e.name.text == "length" and not fields.contains("length"): "number" else: nothing
+        "IfValue" =>
+            if gives_none(e.yes):
+                return shape_of(e.no, names, top, but)
+            let shape = shape_of(e.yes, names, top, but)
+            return if gives_none(e.no) or shape_of(e.no, names, top, but) == shape: shape else: nothing
+        "Binary" =>
+            if e.op == "+":
+                let shape = shape_of(e.left, names, top, but)
+                return if not operators and shape_of(e.right, names, top, but) == shape: shape else: nothing
+            if ["-", "*", "/", "%"].contains(e.op):
+                return if operators: nothing else: "number"
+            return if ["and", "or", "or else"].contains(e.op): nothing else: "bool"
+        "Call" =>
+            let callee = calls.get(key(e.span), nothing)
+            if callee == nothing:
+                if kind(e.func) != "Field" or fields.contains(e.func.name.text) or shape_with(e.func.name.text) == nothing:
+                    return nothing
+                for m in catalog.TEXT_METHODS + catalog.LIST_METHODS + catalog.DICT_METHODS:
+                    if m.name == e.func.name.text:
+                        return shape_of_returns(m.returns)
+                return nothing
+            match callee.kind:
+                "builtin" => return shape_of_returns(callee.builtin.returns)
+                "user" | "module" => return function_of(callee).gives
+                "c" => return shape_of_c(c_functions[callee.key].returns)
+                _ => return "named"
+        _ => return nothing
+
+# nothing, or a stop(...): it says nothing about the rest.
+fn gives_none(e):
+    if kind(e) == "NothingValue":
+        return true
+    if kind(e) != "Call":
+        return false
+    let callee = calls.get(key(e.span), nothing)
+    return callee != nothing and callee.kind == "builtin" and callee.builtin.name == "stop"
+
+# The shape of everything these lines give back.
+fn shapes_given_back(statements, names, top, given):
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            continue
+        if kind(stmt) == "Return" and stmt.value != nothing and not gives_none(stmt.value):
+            given.add(shape_of(stmt.value, names, top, nothing))
+        for inside in blocks_of(stmt):
+            shapes_given_back(inside, names, top, given)
+
+# The names of what a function or a type takes, what each has to be, and
+# what each most likely is.
+type Places:
+    params: list
+    takes: list
+    likely: list
+
+fn places_of(callee):
+    let made = type_info(callee)
+    if made != nothing:
+        return Places(map(made.fields, fn(f) = f.name), map(made.fields, fn(f) = shape_of_field(f.kind)), [])
+    let f = function_of(callee)
+    return Places(f.params, f.takes, f.likely)
+
+fn shapes_differ(a, b) = a != nothing and b != nothing and a != b
+
+fn shapes_same(a, b) = a != nothing and a == b
+
+fn item_or_none(items, i) = if i < items.length: items[i] else: nothing
+
+fn wrong_place(names, top, inside, given, call, callee):
+    let args = call.args
+    let to = places_of(callee)
+    if args.length > to.params.length or filter(args, fn(a) = kind(a) == "NamedArg").length > 0:
+        return
+    let this = key(call.span)
+    let shapes = map(args, fn(a) = shape_of(a, names, top, this))
+    let last = args.length - 1
+    let name = called(call)
+    let order = "the order is: {name}({join(to.params)})"
+    let words = map(args, fn(a) = if kind(a) == "Var": a.name else: nothing)
+    # It can only stop.
+    for i in 0...last:
+        let wanted = item_or_none(to.takes, i)
+        if shapes_differ(shapes[i], wanted):
+            let told = note_at("{name} needs {SHAPE_WORDS[wanted]} for {to.params[i]}, but {words[i] or "this"} is {SHAPE_WORDS[shapes[i]]}.", args[i].span, order)
+            for j in 0...last:
+                let there = item_or_none(to.takes, j)
+                if j != i and not shapes_differ(shapes[i], there) and not shapes_differ(shapes[j], wanted) and (shapes_same(shapes[i], there) or shapes_same(shapes[j], wanted)):
+                    found_notes.add(problems.with_pointer(told, "swapped with {to.params[j]}?"))
+                    return
+            found_notes.add(told)
+            return
+    # Turning them round is often what a function calls itself for.
+    if callee.kind == "user" and callee.key == inside:
+        return
+    # Two that would each fit where the other one is.
+    var fits = []
+    var maybe = []
+    for i in 0...last:
+        fits.add(item_or_none(to.takes, i) or item_or_none(to.likely, i) or calls_agree(given, callee_id(callee), i, this))
+        maybe.add(shapes[i] or likely_of(args[i], names, top, this))
+    for i in 0...last:
+        for j in 0...last:
+            if i == j:
+                continue
+            let by_shape = shapes_differ(maybe[i], fits[i]) and shapes_same(maybe[i], fits[j]) and (shapes_same(maybe[j], fits[i]) or (shapes[i] != nothing and maybe[j] == nothing))
+            let has_its_name = words[i] == to.params[j] and words[j] != to.params[j]
+            let by_name = has_its_name and shapes_same(maybe[i], fits[j]) and not shapes_same(maybe[i], fits[i]) and not shapes_same(maybe[j], fits[j])
+            let by_both_names = i < j and has_its_name and words[j] == to.params[i] and to.params[i].length > 1 and to.params[j].length > 1
+            if by_shape or by_name or by_both_names:
+                found_notes.add(problems.with_pointer(note_at("{name} gets \"{to.params[j]}\" where \"{to.params[i]}\" goes.", args[i].span, order), "swapped with {to.params[j]}?"))
+                return
+
+fn likely_of(e, names, top, but):
+    if kind(e) != "Var":
+        return nothing
+    if names.contains(e.name):
+        return likely_shape(names[e.name], but)
+    return if top.contains(e.name): likely_shape(top[e.name], but) else: nothing
 
 # Every line that throws away a result that can be an err(...).
 fn thrown_away(statements):
@@ -1425,7 +1971,7 @@ fn lambda_arity(params):
     return [required, params.length]
 
 # Sure kind mistakes in calls to the built-in libraries, like files.read(5).
-fn module_arg_types(module, name, arg_types, args):
+fn module_wants(module, name):
     var wanted = []
     if module == "math":
         wanted = ["number", "number", "number"]
@@ -1463,6 +2009,10 @@ fn module_arg_types(module, name, arg_types, args):
             "byte_size" => wanted = ["text"]
             "ready" => wanted = ["list", "number"]
             _ => wanted = ["number", "number"]
+    return wanted
+
+fn module_arg_types(module, name, arg_types, args):
+    let wanted = module_wants(module, name)
     var i = 0
     while i < arg_types.length and i < args.length and i < wanted.length:
         let ty = arg_types[i]

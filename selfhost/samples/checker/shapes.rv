@@ -1,0 +1,13 @@
+fn grid(things, shop) = map(things, fn(p) = card(p, shop))
+fn card(p, shop) = "{p.name} {shop.currency}"
+fn found() = filter([1, 2], fn(x) = x > 1)
+fn move(from, to) = "{from} {to}"
+fn double(n) = n * 2
+let shop = {"currency": "INR"}
+let more = found()
+print(grid(shop, more))
+print(grid(more, shop))
+print(double("a"))
+let from = 1
+let to = 2
+print(move(to, from))

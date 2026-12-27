@@ -72,7 +72,9 @@ program if the result is an `err(...)` being thrown away.
 A value nothing uses is a note: worth a look, but the program still runs.
 So is a line that would stop the program whenever it runs (`certain.rs`),
 like `days[9]` for a list of two written out in the file, or a loop that goes
-one past the end of its list.
+one past the end of its list. What a function's own lines and its other
+calls say about each value it takes (`shapes.rs`) gives a note for a value
+in the wrong place.
 
 It also records which function every call and `using` line refers to
 (`Checked`), keyed by source position, so later stages don't repeat that.

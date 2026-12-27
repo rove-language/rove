@@ -46,6 +46,12 @@ change the language.
   compares the name with `nothing`, there's a note at the first `row.name`.
   Check it, or say that it has to be there:
   `let row = find(id) or else stop("there's no {id}")`.
+- **`rove check` points out values given in the wrong order.** Nothing has to
+  be written for it: what a function does with a value says what it needs,
+  and so do the other calls to it. `grid(shop, found)` gets "grid needs a
+  list for things, but shop is a dictionary or a record", and
+  `move(to, from)` gets "move gets "to" where "from" goes". It's a note, and
+  nothing is said when a value could be several things.
 - `rove check` points out mistyped keys. A name that's written after a dot
   once, and is one slip away from another name in the file, gets a note:
   `row.prise`, where the rest says `row.price`.
