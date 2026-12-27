@@ -184,6 +184,8 @@ pub const TEXT_METHODS: &[Method] = &[
     Method { name: "slice_bytes", args: 2, returns: Returns::Text },
     // Each byte of the text as a number from 0 to 255.
     Method { name: "bytes", args: 0, returns: Returns::List },
+    // False for a file's bytes that aren't text, like a picture's.
+    Method { name: "is_text", args: 0, returns: Returns::Bool },
 ];
 
 const fn setting(

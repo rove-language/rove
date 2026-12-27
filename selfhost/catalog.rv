@@ -112,7 +112,8 @@ let TEXT_METHODS = [
     Method("find_all", 1, "list"),
     Method("code", 0, "number"),
     Method("slice_bytes", 2, "text"),
-    Method("bytes", 0, "list")
+    Method("bytes", 0, "list"),
+    Method("is_text", 0, "bool")
 ]
 
 # Methods whose last value can be left out: xs.slice(2) goes to the end.

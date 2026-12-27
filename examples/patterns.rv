@@ -1,0 +1,31 @@
+# Patterns: matches asks whether all of a text fits one, and find_all
+# gives every piece that does.
+
+fn show(pattern, words) = print("{pattern} {words.find_all(pattern)}")
+
+print("2026-12-27".matches("[0-9]+-[0-9]+-[0-9]+"), "soon".matches("[0-9]+"))
+show("[0-9]+", "3 cats, 12 mice")
+show("\\w+", "Zoë's café")
+
+# In [ ], a \ makes the next letter mean itself.
+show("[\\[\\]]", "a[1]")
+show("[^\\]\\[ ]+", "x[1] y")
+show("[a\\-c]", "a-b-c")
+show("[\\^a]", "a^2")
+show("[\\\\/]", "C:\\this/that")
+show("[\\w\\-]+", "well-known words")
+show("[\\s\\S]+", "two\nlines")
+show("[\\S,]+", "one, two")
+show("[\\n\\t]", "a\tb\nc")
+
+# A range can be in any language.
+show("[à-ü]+", "déjà vu")
+show("[\u{900}-\u{97f}]+", "नमस्ते means hello")
+show("[^a-z\u{900}-\u{97f} ]", "नमस्ते, hello!")
+
+# Text can also hold the bytes of a file that isn't text.
+print("नमस्ते".is_text(), "".is_text(), "a\u{0}b".is_text())
+
+match attempt(fn() = "a".matches("[a")):
+    ok(_) => print("fits")
+    err(why) => print(why.starts_with("\"[a\" isn't a pattern I can read"))

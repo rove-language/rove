@@ -38,6 +38,8 @@ change the language.
 - What a harbor route refuses with, like `err("a note needs some words")`,
   arrives in the browser as those words, without "400 Bad Request: " before
   them.
+- `.is_text()` says whether text is really text, and not the bytes of a
+  picture or another file.
 - **An `if` can give a value.** `let word = if late: "evening" else:
   "morning"` works anywhere a value goes: in a list, in `{ }` inside text,
   in a setting, after `return`. It always has an `else`, and `else if` adds
@@ -109,6 +111,11 @@ change the language.
   33 seconds to build takes 11 the first time and 1 to 4 after an edit.
 
 ### Fixed
+- **`\` inside `[ ]` in a pattern works, as in every other language.**
+  `[^\]]`, `[a\-z]` and `[\s\S]` quietly meant something else in a built
+  program than in a browser. A range can also have letters of any
+  language, like `[à-ü]`, and `\w` in a browser takes letters like é, as it
+  always did elsewhere.
 - **Keys in an https request could be seen by others on the same computer.**
   `http` gave its headers and body to curl on its command line, which shows
   in the list of running programs. It now gives them through curl's input.

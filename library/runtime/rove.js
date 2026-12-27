@@ -1972,6 +1972,12 @@ function rv_m_slice_bytes_from(target, from, w) {
 }
 
 // Each byte as a number from 0 to 255.
+function rv_m_is_text(target, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "is_text", [], w);
+    if (typeof target !== "string") rv_no_method(target, "is_text", w);
+    return !/[\0\ufffd]/.test(target);
+}
+
 function rv_m_bytes(target, w) {
     if (target instanceof RvRecord) return rv_field_call(target, "bytes", [], w);
     if (typeof target !== "string") rv_no_method(target, "bytes", w);
@@ -2084,7 +2090,15 @@ function rv_pattern(pattern, whole, method, w) {
     for (let i = 0; i < pattern.length; i++) {
         const c = pattern[i];
         if (c === "\\" && i + 1 < pattern.length) {
-            source += c + pattern[++i];
+            // A \ that isn't needed is a mistake to JavaScript.
+            const next = pattern[++i];
+            // \w is letters and digits of every language, as in C.
+            if (next === "w" || (next === "W" && !in_brackets)) {
+                source += in_brackets ? `${RV_POSIX_CLASSES.alnum}_` : `[${next === "W" ? "^" : ""}${RV_POSIX_CLASSES.alnum}_]`;
+                continue;
+            }
+            const plain = !/[\p{L}\p{N}^$\\.*+?()[\]{}|\/]/u.test(next) && !(next === "-" && in_brackets);
+            source += plain ? next : c + next;
             continue;
         }
         if (c === "[" && !in_brackets) {
