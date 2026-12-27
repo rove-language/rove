@@ -9282,9 +9282,12 @@ RV_LIB1(json, parse) RV_LIB1(json, text) RV_LIB1(json, pretty)
 #define RV_LIB3(lib, name) static RV rvb_##lib##_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_##lib##_##name(argv[0], argv[1], argv[2], RV_NOWHERE); }
 RV_LIB2(net, listen) RV_LIB2(net, accept) RV_LIB3(net, connect) RV_LIB2(net, send) RV_LIB2(net, send_file) RV_LIB2(net, receive)
 RV_LIB1(net, close) RV_LIB1(net, port) RV_LIB1(net, peer) RV_LIB2(net, ready) RV_LIB1(net, byte_size)
-RV_LIB2(net, run) RV_LIB1(net, outcome) RV_LIB2(net, websocket) RV_LIB2(net, send_message) RV_LIB2(net, receive_message)
+RV_LIB1(net, ask) RV_LIB2(net, run) RV_LIB1(net, outcome) RV_LIB2(net, websocket) RV_LIB2(net, send_message) RV_LIB2(net, receive_message)
 RV_LIB2(js, call) RV_LIB3(js, method) RV_LIB1(js, get) RV_LIB2(js, set) RV_LIB2(js, new) RV_LIB2(js, run)
 RV_LIB2(js, load) RV_LIB1(js, free) RV_LIB0(js, in_browser)
+RV_LIB1(board, output) RV_LIB2(board, write) RV_LIB1(board, read) RV_LIB1(board, analog_read) RV_LIB2(board, analog_write)
+RV_LIB0(board, led) RV_LIB0(board, on_board) RV_LIB2(board, pretend)
+static RV rvb_board_input(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_board_input(argv[0], 0, RV_NOWHERE); }
 RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(random, shuffle) RV_LIB1(random, seed) RV_LIB1(random, token)
 
 /* ------------------------------------------------- trying out promises */

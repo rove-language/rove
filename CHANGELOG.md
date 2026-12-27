@@ -208,6 +208,8 @@ change the language.
   33 seconds to build takes 11 the first time and 1 to 4 after an edit.
 
 ### Fixed
+- **A function of `board` can be given to another one.** `let turn = board.write`
+  passed `rove check`, but the program couldn't be built.
 - **`\` inside `[ ]` in a pattern works, as in every other language.**
   `[^\]]`, `[a\-z]` and `[\s\S]` quietly meant something else in a built
   program than in a browser. A range can also have letters of any

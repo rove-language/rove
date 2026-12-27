@@ -971,6 +971,31 @@ mod tests {
         }
     }
 
+    /// `let f = board.write` needs a function in rove.c that takes its values
+    /// as a list, and a missing one only shows when a C compiler sees it.
+    #[test]
+    fn every_function_can_be_a_value() {
+        let c = crate::RUNTIME_C;
+        for b in BUILTINS {
+            assert!(c.contains(&format!("rvb_{}(", b.name)), "{}", b.name);
+        }
+        let mut missing = Vec::new();
+        for m in MODULES {
+            for f in m.functions {
+                let (module, name) = (m.name, f.name);
+                let short = if module == "math" { format!("({name})") } else { format!("({module}, {name})") };
+                let by_macro = c.match_indices(&short).any(|(at, _)| {
+                    let before = c[..at].trim_end_matches(|d: char| d.is_ascii_digit());
+                    before.ends_with("RV_LIB") || before.ends_with("RV_MATH")
+                });
+                if !by_macro && !c.contains(&format!("rvb_{module}_{name}(")) {
+                    missing.push(format!("{module}.{name}"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "rove.c has no rvb_ function for {missing:?}");
+    }
+
     #[test]
     fn names_are_unique() {
         for (i, b) in BUILTINS.iter().enumerate() {
