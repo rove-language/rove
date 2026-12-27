@@ -69,7 +69,7 @@ fn function_of(checked, callee):
         return checked.functions[callee.key]
     return checked.imported["{callee.unit} {callee.name}"]
 
-# The type a "type", "module_type" or "from" callee makes.
+# The type a "type", "module_type", "from" or "list_from" callee makes.
 fn type_of(checked, callee):
     if callee.key != nothing:
         return checked.types[callee.key]
@@ -78,7 +78,7 @@ fn type_of(checked, callee):
 fn settings_of(checked, callee):
     match callee.kind:
         "builtin" => return map(callee.builtin.settings, checker.setting_from_builtin)
-        "type" | "module_type" | "from" | "c" => return []
+        "type" | "module_type" | "from" | "list_from" | "c" => return []
         _ => return function_of(checked, callee).settings
 
 # Whether two callees are the same function. Either may be nothing

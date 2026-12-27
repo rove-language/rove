@@ -628,7 +628,7 @@ fn holds(expr: &Expr, checked: Option<&Checked>, params: &Params) -> Option<Hold
                     Callee::User(_) | Callee::Module { .. } => {
                         checked.and_then(|c| c.function(callee).gives).and_then(Holds::of_shape)
                     }
-                    Callee::From(_) | Callee::C(_) => None,
+                    Callee::From { .. } | Callee::C(_) => None,
                 };
             }
             match &func.kind {

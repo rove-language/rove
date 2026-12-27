@@ -97,7 +97,7 @@ pub(super) fn can_fail(expr: &Expr, info: &Checked) -> bool {
         ExprKind::Binary { op: BinaryOp::OrElse, right, .. } => can_fail(right, info),
         ExprKind::Call { .. } => match info.calls.get(&key(expr.span)) {
             Some(Callee::Builtin(b)) => module_of(b).is_none() && matches!(b.name, "err" | "attempt"),
-            Some(Callee::From(_)) => true,
+            Some(Callee::From { .. }) => true,
             Some(Callee::User(k)) => info.functions.get(k).is_some_and(|f| f.can_fail),
             Some(Callee::Module { unit, name }) => {
                 info.imported.get(&(*unit, name.clone())).is_some_and(|f| f.can_fail)

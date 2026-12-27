@@ -141,7 +141,7 @@ impl Checker {
                         expr.span,
                     ));
                 }
-                Ty::Unknown
+                self.said_when_ok(inner).map_or(Ty::Unknown, |said| self.held_ty(&said.field("this")))
             }
             ExprKind::Named { name, .. } => {
                 return Err(error(

@@ -130,6 +130,7 @@ fn rows_have_what_their_query_asks_for() {
         // What it asks for isn't known here.
         "fn find(columns) = all(\"SELECT {columns} FROM notes\")\nprint(map(find(\"id, title\"), fn(n) = n.title))",
         "match Note.from(cellar.first(db, \"SELECT id, title FROM notes\")):\n    ok(n) => print(n.stars)\n    err(why) => print(why)",
+        "type Row:\n    id: number\n    size: number = 3\n    note: text or nothing\nprint(Row.list_from(all(\"SELECT id FROM notes\")))",
         // Only read when it's there.
         "fn maybe(n):\n    if n.contains(\"title\"):\n        print(n.title)\nmaybe(cellar.first(db, \"SELECT id FROM notes\"))",
     ] {
@@ -145,6 +146,8 @@ fn rows_have_what_their_query_asks_for() {
         ("let some: list of Note = all(\"SELECT id, stars FROM notes\")\nprint(some)", "a Note needs \"title\", but the query these rows came from"),
         ("print(map(all(\"SELECT id, stars AS title, stars FROM notes\"), shown))", "a Note needs text for title, but in this row it's a number."),
         ("print(Note.from(cellar.first(db, \"SELECT id FROM notes\")))", "a Note needs \"title\""),
+        ("print(Note.list_from(all(\"SELECT id FROM notes\")))", "a Note needs \"title\", but the query this row came from"),
+        ("type Row:\n    id: number\n    size: number\nprint(Row.from(cellar.first(db, \"SELECT id FROM notes\")))", "a Row needs \"size\""),
         ("each(all(\"SELECT id FROM notes\"))", "each reads \"title\" from these rows, but the query doesn't give it."),
         ("print(all(\"SELECT id FROM notes WHERE {db} AND titel = 1\"))", "no column called \"titel\""),
     ] {

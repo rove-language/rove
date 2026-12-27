@@ -83,8 +83,10 @@ fn key(at) = "{at.line}:{at.col}"
 #                  `unit` is the library's place in the list of files, `name` its name
 #   "type"         making a value of a `type` in this file; `key` as for "user"
 #   "module_type"  making a value of a type from a library; `unit` and `name`
-#   "from"         `Message.from(value)`: a dictionary that holds what
-#                  `dict Message:` says; named as "type" or "module_type" are
+#   "from"         `Message.from(value)`: what `dict Message:` or
+#                  `type Message:` says, made from a value from outside;
+#                  named as "type" or "module_type" are
+#   "list_from"    a whole list of them, `Message.list_from(value)`
 #   "c"            a C function from a `c fn` line; `key` as for "user"
 type Callee:
     kind: text
@@ -838,7 +840,7 @@ fn can_fail(e):
         "builtin" =>
             let name = callee.builtin.name
             return name == "attempt" or name == "err"
-        "from" => return true
+        "from" | "list_from" => return true
         "user" => return functions.contains(callee.key) and functions[callee.key].can_fail
         "module" => return function_of(callee).can_fail
         _ => return false
@@ -1775,7 +1777,7 @@ fn uses_by_call(call, sure, names):
                 if i < params.length:
                     used_as(arg, shape_of_c(params[i][1]), sure, nothing, names)
                 i += 1
-        "from" => nothing
+        "from" | "list_from" => nothing
         _ =>
             let to = places_of(callee)
             let at = key(call.span)
@@ -1832,7 +1834,7 @@ fn shape_of(e, names, top, but):
                 "builtin" => return shape_of_returns(callee.builtin.returns)
                 "user" | "module" => return function_of(callee).gives
                 "c" => return shape_of_c(c_functions[callee.key].returns)
-                "from" => return nothing
+                "from" | "list_from" => return nothing
                 _ => return "named"
         _ => return nothing
 
@@ -2422,25 +2424,28 @@ fn function_of(callee):
         return functions[callee.key]
     return imported["{callee.unit} {callee.name}"]
 
+# Whether it's `Message.from` or `Message.list_from`.
+fn is_from(callee) = callee.kind == "from" or callee.kind == "list_from"
+
 # The type a call makes, if it makes one.
 fn type_info(callee):
-    if callee.kind == "type" or (callee.kind == "from" and callee.key != nothing):
+    if callee.key != nothing and (callee.kind == "type" or is_from(callee)):
         return types.get(callee.key, nothing)
-    if callee.kind == "module_type" or callee.kind == "from":
+    if callee.kind == "module_type" or is_from(callee):
         return imported_types.get("{callee.unit} {callee.name}", nothing)
     return nothing
 
 fn settings_of(callee):
     match callee.kind:
         "builtin" => return map(callee.builtin.settings, setting_from_builtin)
-        "type" | "module_type" | "from" | "c" => return []
+        "type" | "module_type" | "from" | "list_from" | "c" => return []
         _ => return function_of(callee).settings
 
 fn name_of(callee):
     match callee.kind:
         "builtin" => return callee.builtin.name
         "type" | "module_type" => return type_info(callee).name
-        "from" => return "{type_info(callee).name}.from"
+        "from" | "list_from" => return "{type_info(callee).name}.{callee.kind}"
         "c" => return c_functions[callee.key].rove_name
         _ => return function_of(callee).name
 
@@ -2881,6 +2886,8 @@ fn match_statement(subject, arms):
         for name in names:
             var entry = value_entry("var", "unknown")
             entry.said = if reassigned.contains(name.text): nothing else: made
+            if entry.said != nothing:
+                entry.ty = held_ty(named_field(made, name.text))
             define(name, entry)
         if arm.guard != nothing:
             expr(arm.guard)
@@ -3043,7 +3050,8 @@ fn expr(e):
             let ty = expr(e.inner)
             if known(ty) and ty != "nothing":
                 fail_at("? passes an err(...) or nothing up to the caller, but this is always {shown(ty)}, so ? does nothing here.", e.span)
-            return "unknown"
+            let made = said_when_ok(e.inner)
+            return if made == nothing: "unknown" else: held_ty(named_field(made, "this"))
         "NamedArg" => fail_at("only the values of a call can be given by name, like Player({e.name.text}: ...).", e.name.span)
         "Lambda" =>
             let saved = [in_function, loop_depth]
@@ -3786,13 +3794,14 @@ fn said_when_ok(e):
     if kind(e) != "Call" or kind(e.func) != "Field":
         return nothing
     let callee = calls.get(key(e.span), nothing)
-    if callee == nothing or callee.kind != "from":
+    if callee == nothing or not is_from(callee):
         return nothing
     let target = e.func.target
-    return Said(if kind(target) == "Var": target.name else: "{target.target.name}.{target.name.text}", nothing, false)
+    let name = if kind(target) == "Var": target.name else: "{target.target.name}.{target.name.text}"
+    return Said(if callee.kind == "from": name else: "list of {name}", nothing, false)
 
-# The type before `.from`, in `Message.from(value)` or
-# `chats.Message.from(value)`.
+# What `Message.from(value)` or `chats.Message.list_from(value)` calls, if
+# `func` is written like that.
 fn kind_before_from(func):
     if kind(func) != "Field":
         return nothing
@@ -3811,14 +3820,13 @@ fn kind_before_from(func):
     if callee == nothing:
         return nothing
     let info = type_info(callee)
-    if not info.is_dict:
-        fail_at("{info.name} is a type. To make one, call it, like {info.name}(...).", target.span)
-    if func.name.text != "from":
-        fail_with_fix("{info.name} only has .from(...).", func.name.span, "to check a value from outside:  {info.name}.from(value)?")
-    return Callee("from", nothing, callee.key, callee.unit, callee.name)
+    if not ["from", "list_from"].contains(func.name.text):
+        let make = if info.is_dict: "" else: "to make one:  {info.name}(...)\n"
+        fail_with_fix("{info.name} only has .from(...) and .list_from(...).", func.name.span, "{make}to check a value from outside:  {info.name}.from(value)?")
+    return Callee(func.name.text, nothing, callee.key, callee.unit, callee.name)
 
 # `Message.from(value)`: ok(message) when `value` holds what a Message has
-# to, or err(why).
+# to, or err(why). The same for a list with `Message.list_from`.
 fn from_outside(c, callee, func, args, tag):
     let named = name_of(callee)
     if tag != nothing:

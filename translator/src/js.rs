@@ -366,9 +366,16 @@ impl<'a> Gen<'a> {
         let kinds: Vec<String> = decl
             .fields
             .iter()
-            .map(|f| self.kind_in(f.kind.as_ref(), f.or_nothing(), decl.dict))
+            .map(|f| self.kind_in(f.kind.as_ref(), f.or_nothing(), true))
             .collect();
         self.type_kinds.push(format!("T_{id}.kinds = [{}];", kinds.join(", ")));
+        if !decl.dict {
+            // For `Order.from(value)`.
+            self.type_kinds.push(format!("T_{id}.make = make_{id};"));
+            if let Some(defaults) = decl.defaults() {
+                self.type_kinds.push(format!("T_{id}.defaults = {};", js_string(&defaults)));
+            }
+        }
         if !decl.operators.is_empty() {
             let codes: Vec<String> = decl
                 .operators
@@ -388,14 +395,14 @@ impl<'a> Gen<'a> {
         self.kind_in(kind, or_nothing, false)
     }
 
-    /// `in_dict`: for a key of a `dict`, which says what is in a list too.
-    /// Only `Message.from(value)` looks at that.
-    fn kind_in(&self, kind: Option<&Name>, or_nothing: bool, in_dict: bool) -> String {
+    /// `in_type`: for a field of a `type` or a key of a `dict`, which say
+    /// what is in a list too. Only `Message.from(value)` looks at that.
+    fn kind_in(&self, kind: Option<&Name>, or_nothing: bool, in_type: bool) -> String {
         let code = match kind.map(|k| (k.text.as_str(), k.span)) {
             Some((k @ ("number" | "text" | "bool" | "list" | "dict" | "function"), _)) => js_string(k),
             Some(("any", _)) | None => "\"any\"".to_string(),
             Some((k, span)) if list_of(k).is_some() => {
-                if !in_dict {
+                if !in_type {
                     return self.kind(Some(&Name { text: "list".into(), span }), or_nothing);
                 }
                 // Its kinds are filled in once every type is there.
@@ -1349,7 +1356,9 @@ impl<'a> Gen<'a> {
                 let make = js_type.replacen("T_", "make_", 1);
                 in_places(&slots, values, n, |argv| format!("{make}([{argv}], {w})"))
             }
-            Some(Callee::From(kind)) => format!("rv_from_outside({}, {})", self.expr(&args[0]), self.type_js_name(&kind).0),
+            Some(Callee::From { kind, list }) => {
+                format!("rv_from_outside({}, {}, {list}, {w})", self.expr(&args[0]), self.type_js_name(&kind).0)
+            }
             Some(Callee::Builtin(b)) => {
                 if let Some(m) = rove_library::catalog::module_of(b) {
                     let mut values: Vec<String> = args.iter().map(|a| self.expr(a)).collect();

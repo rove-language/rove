@@ -72,7 +72,9 @@ change the language.
   `parts[0].size should be a number, but it's "two"`. The message has only the
   keys that `dict Message:` lists, so what else somebody sends goes no
   further. A key that's `or nothing` may be missing. In a harbor route:
-  `let sent = Rename.from(harbor.json_body(request)?)?`.
+  `let sent = Rename.from(harbor.json_body(request)?)?`. With a `type` it
+  makes a value of that type, and what wasn't sent gets its default.
+  `Message.list_from(value)` checks a whole list.
 - **`rove check` knows what a query's rows hold.** After `SELECT id FROM
   notes`, `row.title` gets a note, and so does giving the row to a function
   that reads its title or says it needs a `Note`. It follows rows through

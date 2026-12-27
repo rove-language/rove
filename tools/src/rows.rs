@@ -163,8 +163,9 @@ impl<'a> Tables<'a> {
                             }
                         }
                     }
-                    Callee::From(kind) => {
-                        let (Some(info), Some(rows)) = (main.checked.type_info(kind), self.rows(&args[0], at, held)) else { return };
+                    Callee::From { kind, list } => {
+                        let rows = if *list { self.each_of(&args[0], at, held) } else { self.rows(&args[0], at, held) };
+                        let (Some(info), Some(rows)) = (main.checked.type_info(kind), rows) else { return };
                         self.dict_fits(&rows, &info.clone(), true, args[0].span, out);
                     }
                     // map(rows, shown)
@@ -301,7 +302,7 @@ impl<'a> Tables<'a> {
         let a = rove_checker::described(&want.name);
         for field in want.fields.iter().filter(|f| !self.added.contains(f.name.as_str())) {
             let Some((name, holds)) = columns.iter().find(|c| c.0 == field.name) else {
-                if may_lack && field.or_nothing {
+                if may_lack && (field.or_nothing || field.has_default) {
                     continue;
                 }
                 out.push(

@@ -315,6 +315,15 @@ pub struct TypeDecl {
     pub operators: Vec<OperatorDecl>,
 }
 
+impl TypeDecl {
+    /// "011" when the second and third field have a default, or nothing
+    /// when none has.
+    pub fn defaults(&self) -> Option<String> {
+        let has = |f: &FieldDecl| if f.default.is_some() { '1' } else { '0' };
+        self.fields.iter().any(|f| f.default.is_some()).then(|| self.fields.iter().map(has).collect())
+    }
+}
+
 /// `+ = plus` in a type: `a + b` calls `plus(a, b)` when a or b is one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OperatorDecl {

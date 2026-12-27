@@ -572,9 +572,9 @@ fn field_kind_c(f):
         return kind_c("any", nothing, checker.takes_nothing(f))
     return kind_c(f.kind.text, checked.kind_units.get(key(f.kind.span), nothing), checker.takes_nothing(f))
 
-# The same for a key of a `dict`, with what is in a list too: only
-# `Message.from(value)` looks at that.
-fn key_kind_c(f):
+# The same for a field of a `type` or a key of a `dict`, with what is in a
+# list too: only `Message.from(value)` looks at that.
+fn made_kind_c(f):
     let of = if f.kind == nothing: nothing else: parser.list_of(f.kind.text)
     if of == nothing:
         return field_kind_c(f)
@@ -616,7 +616,7 @@ fn type_decl(decl):
     var kinds = "\{RVK_ANY, NULL\}"
     if n > 0:
         names = join(map(decl.fields, fn(f) = ccode.string(f.name.text))) <with: ", ">
-        kinds = join(map(decl.fields, if decl.is_dict: key_kind_c else: field_kind_c)) <with: ", ">
+        kinds = join(map(decl.fields, made_kind_c)) <with: ", ">
     let described = checker.described(decl.name.text)
     # What its operators call, in the order the runtime counts them.
     var operators = ""
@@ -633,6 +633,12 @@ fn type_decl(decl):
         operators = ", TO_{id}"
     if decl.is_dict:
         operators = ", NULL, true"
+    else:
+        # For `Order.from(value)`.
+        type_defs.add("static RV make_{id}(RV *argv, RvWhere w);")
+        let has = join(map(decl.fields, fn(f) = if f.default == nothing: "0" else: "1")) <with: "">
+        let defaults = if has.contains("1"): ccode.string(has) else: "NULL"
+        operators = "{if operators == "": ", NULL" else: operators}, false, {defaults}, make_{id}"
     type_defs.add("static const char *const TF_{id}[] = \{{names}\};\nstatic const RvFieldKind TK_{id}[] = \{{kinds}\};\nstatic RvType T_{id} = \{{ccode.string(decl.name.text)}, {ccode.string(described)}, {n}, TF_{id}, TK_{id}{operators}\};")
     if decl.is_dict:
         return
@@ -658,7 +664,6 @@ fn type_decl(decl):
     scopes.pop()
     ccode.line(body, "return rv_record_new(&T_{id}, f, w);")
     let signature = "static RV make_{id}(RV *argv, RvWhere w)"
-    prototypes.add("{signature};")
     functions.add("/* type {decl.name.text} */\n{signature} \{\n{ccode.text_of(body)}\}\n")
 
 # A block in a new scope.
@@ -1566,9 +1571,9 @@ fn call(c, func, args):
         return done(o, "rv_call({o[0][0]}, {n}, {argv}, {w})")
     match callee.kind:
         "type" | "module_type" => return construct(callee, args, w)
-        "from" =>
+        "from" | "list_from" =>
             let o = in_order([expr(args[0])])
-            return done(o, "rv_from_outside({o[0][0]}, &{type_c_name(callee)[0]})")
+            return done(o, "rv_from_outside({o[0][0]}, &{type_c_name(callee)[0]}, {callee.kind == "list_from"}, {w})")
         "builtin" =>
             let b = callee.builtin
             # A function from a built-in library, like math.sqrt or

@@ -160,6 +160,8 @@ class RvType {
         this.kinds = kinds;
         this.operators = null; // what +, -, *, / and % call: see rv_by_type
         this.is_dict = is_dict;
+        this.defaults = null; // "011" when the second and third field have a default
+        this.make = null; // makes one, with the defaults for what isn't given
         if (!is_dict) rv_known_type(this);
     }
 }
@@ -1754,37 +1756,42 @@ class RvMisfit {
 const RV_MOST_PARTS = 500;
 
 // `v` as a value of kind `k`: a dictionary with only the keys that its `dict`
-// lists, and the same for what's inside it. `part`: where it is, like
-// `messages[2].role`. When it doesn't fit, an RvMisfit.
-function rv_make_fit(v, k, part, depth) {
+// lists, or a value of a `type` made from a dictionary, and the same for
+// what's inside it. `part`: where it is, like `messages[2].role`. When it
+// doesn't fit, an RvMisfit.
+function rv_make_fit(v, k, part, depth, w) {
     if (depth > RV_MOST_PARTS) return new RvMisfit("this goes too deep");
     if (Array.isArray(k)) {
         if (v === null) return v;
         k = k[0];
     }
-    if (k.is_dict ? !(v instanceof RvDict) : !rv_fits_kind(v, k))
+    const from_dict = k instanceof RvType && !(v instanceof RvRecord && v.type === k);
+    if (from_dict ? !(v instanceof RvDict) : !rv_fits_kind(v, k))
         return new RvMisfit(`${part || "this"} should be ${rv_kind_word(k)}, but it's ${rv_brief(v)}`);
-    if (k.is_dict) {
-        const made = new RvDict([]);
+    if (from_dict) {
+        const made = k.is_dict ? new RvDict([]) : null;
+        const fields = [];
         for (let i = 0; i < k.fields.length; i++) {
             const name = k.fields[i];
             const at = part ? `${part}.${name}` : name;
             let value = v.get(name);
             if (value === undefined) {
+                if (k.defaults && k.defaults[i] === "1") continue;
                 if (!Array.isArray(k.kinds[i])) return new RvMisfit(`${at} is missing`);
                 value = null;
             } else {
-                value = rv_make_fit(value, k.kinds[i], at, depth + 1);
+                value = rv_make_fit(value, k.kinds[i], at, depth + 1, w);
                 if (value instanceof RvMisfit) return value;
             }
-            made.put(name, value);
+            if (made) made.put(name, value);
+            else fields[i] = value;
         }
-        return made;
+        return made || k.make(fields, w);
     }
     if (k instanceof RvListOf) {
         const items = [];
         for (let i = 0; i < v.items.length; i++) {
-            const value = rv_make_fit(v.items[i], k.of, `${part}[${i}]`, depth + 1);
+            const value = rv_make_fit(v.items[i], k.of, `${part}[${i}]`, depth + 1, w);
             if (value instanceof RvMisfit) return value;
             items.push(value);
         }
@@ -1793,9 +1800,10 @@ function rv_make_fit(v, k, part, depth) {
     return rv_owned(v);
 }
 
-// `Message.from(value)`: ok(message), or err("title is missing").
-function rv_from_outside(v, t) {
-    const made = rv_make_fit(v, t, "", 0);
+// `Message.from(value)`: ok(message), or err("title is missing"). `list`: a
+// whole list of them, `Message.list_from(value)`.
+function rv_from_outside(v, t, list, w) {
+    const made = rv_make_fit(v, list ? new RvListOf(t) : t, "", 0, w);
     return made instanceof RvMisfit ? rv_err(made.why) : rv_ok(made);
 }
 

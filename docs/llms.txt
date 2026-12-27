@@ -51,7 +51,9 @@ shows one, with its settings.
   listed key has to be there; read others with `m.get("other", nothing)`.
   Check what comes from outside with `Message.from(value)`: it gives
   `ok(message)` with only the listed keys, or `err("title is missing")`. In a
-  route: `let sent = Rename.from(harbor.json_body(request)?)?`. Use
+  route: `let sent = Rename.from(harbor.json_body(request)?)?`. It works for a
+  `type` too, `Order.from(value)`, where what's missing gets its default, and
+  `Order.list_from(value)` checks a whole list. Use
   `type` when the program makes the values itself, and `dict` for rows, JSON
   and other data that comes as dictionaries.
 - Values can be given by name: `add("tea", 3, note: nothing, count: 2)`. Do

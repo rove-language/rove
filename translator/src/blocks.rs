@@ -60,7 +60,7 @@ impl<'a> Gen<'a> {
         let kinds: Vec<String> = decl
             .fields
             .iter()
-            .map(|f| if decl.dict { self.key_kind(f.kind.as_ref(), f.or_nothing()) } else { self.kind(f.kind.as_ref(), f.or_nothing()) })
+            .map(|f| self.field_kind(f.kind.as_ref(), f.or_nothing()))
             .collect();
         let described = rove_checker::described(&decl.name.text);
         // What its operators call, in the order the runtime counts them.
@@ -84,6 +84,12 @@ impl<'a> Gen<'a> {
         }
         if decl.dict {
             operators = ", NULL, true".to_string();
+        } else {
+            // For `Order.from(value)`.
+            self.type_defs.push(format!("static RV make_{id}(RV *argv, RvWhere w);"));
+            let operators_or_none = if operators.is_empty() { ", NULL" } else { &operators };
+            let defaults = decl.defaults().map_or("NULL".to_string(), |d| c::string(&d));
+            operators = format!("{operators_or_none}, false, {defaults}, make_{id}");
         }
         self.type_defs.push(format!(
             "static const char *const TF_{id}[] = {{{}}};\nstatic const RvFieldKind TK_{id}[] = {{{}}};\n\
@@ -118,7 +124,6 @@ impl<'a> Gen<'a> {
         self.scopes.pop();
         body.line(format!("return rv_record_new(&T_{id}, f, w);"));
         let signature = format!("static RV make_{id}(RV *argv, RvWhere w)");
-        self.prototypes.push(format!("{signature};"));
         self.functions.push(format!("/* type {} */\n{signature} {{\n{}}}\n", decl.name.text, body.text));
     }
 
@@ -327,9 +332,9 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// The kind of value a key of a `dict` holds, with what is in a list too: only
-    /// `Message.from(value)` looks at that.
-    fn key_kind(&self, kind: Option<&Name>, or_nothing: bool) -> String {
+    /// The kind of value a field of a `type` or a key of a `dict` holds, with
+    /// what is in a list too: only `Message.from(value)` looks at that.
+    fn field_kind(&self, kind: Option<&Name>, or_nothing: bool) -> String {
         match kind.and_then(|k| list_of(&k.text)) {
             Some(of) => {
                 let unit = kind.and_then(|k| self.checked.kind_units.get(&key(k.span)).copied());

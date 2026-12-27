@@ -691,7 +691,8 @@ impl Checker {
                         }
                         _ => None,
                     };
-                    self.define(name, Entry { said, ..Entry::value(MadeWith::Var, Ty::Unknown) })?;
+                    let ty = said.map_or(Ty::Unknown, |said| self.held_ty(&said.field(&name.text)));
+                    self.define(name, Entry { said, ..Entry::value(MadeWith::Var, ty) })?;
                 }
                 if let Some(guard) = &arm.guard {
                     self.expr(guard)?;

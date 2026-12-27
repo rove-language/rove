@@ -1,0 +1,34 @@
+# `.from` also makes a value of a `type`, and what isn't sent gets its
+# default. `.list_from` does the same for a whole list.
+#
+# Run it with: rove run examples/type_from_outside.rv
+
+use json
+
+type Booking:
+    name: text
+    seats: number = 1
+    price: number = seats * 12
+    extras: list of Extra = []
+
+type Extra:
+    what: drink | snack
+    note: text or nothing
+
+fn total(sent):
+    let bookings = Booking.list_from(json.parse(sent))?
+    for b in bookings:
+        print("  {b.name}: {b.seats} for {b.price}, {b.extras.length} extras")
+    return ok(sum(map(bookings, fn(b) = b.price)))
+
+for sent in [
+    "[\{\"name\": \"Ana\"\}, \{\"name\": \"Bo\", \"seats\": 3, \"extras\": [\{\"what\": \"snack\"\}]\}]",
+    "[\{\"name\": \"Ana\"\}, \{\"seats\": 2\}]",
+    "[\{\"name\": \"Ana\", \"extras\": [\{\"what\": \"pony\"\}]\}]",
+    "\{\"name\": \"Ana\"\}",
+]:
+    match total(sent):
+        ok(price) => print("together: {price}")
+        err(why) => print("no: {why}")
+
+print(Booking.from({"name": "Cy", "seats": 2}))

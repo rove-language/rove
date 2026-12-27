@@ -245,6 +245,6 @@ fn shown(all: list of Message):
     );
     editor.mistakes();
     let from = editor.ask("textDocument/completion", &at(&uri, 6, 16));
-    assert!(from.contains(r#""label":"from""#) && !from.contains(r#""label":"add""#), "{from}");
+    assert!(from.contains(r#""label":"from""#) && from.contains(r#""label":"list_from""#) && !from.contains(r#""label":"add""#), "{from}");
     let _ = std::fs::remove_dir_all(&folder);
 }

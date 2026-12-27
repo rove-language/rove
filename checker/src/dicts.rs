@@ -95,14 +95,15 @@ impl Checker {
     /// What the value in the ok(...) that `expr` gives holds.
     pub(super) fn said_when_ok(&self, expr: &Expr) -> Option<Said> {
         let ExprKind::Call { func, .. } = &expr.kind else { return None };
-        let (Some(Callee::From(_)), ExprKind::Field { target, .. }) = (self.info.calls.get(&key(expr.span)), &func.kind) else {
+        let (Some(Callee::From { list, .. }), ExprKind::Field { target, .. }) = (self.info.calls.get(&key(expr.span)), &func.kind) else {
             return None;
         };
-        Some(Said { kind: written_kind(target)?, unit: None, maybe: false })
+        let kind = written_kind(target)?;
+        Some(Said { kind: if *list { format!("list of {kind}") } else { kind }, unit: None, maybe: false })
     }
 
-    /// The type before `.from`, in `Message.from(value)` or
-    /// `chats.Message.from(value)`.
+    /// What `Message.from(value)` or `chats.Message.list_from(value)` calls,
+    /// if `func` is written like that.
     pub(super) fn kind_before_from(&mut self, func: &Expr) -> CheckResult<Option<Callee>> {
         let ExprKind::Field { target, name } = &func.kind else { return Ok(None) };
         let kind = match &target.kind {
@@ -122,28 +123,26 @@ impl Checker {
             _ => return Ok(None),
         };
         let info = self.info.type_info(&kind).expect("just found");
-        if !info.dict {
-            return Err(error(format!("{} is a type. To make one, call it, like {0}(...).", info.name), target.span));
+        if !["from", "list_from"].contains(&name.text.as_str()) {
+            let make = if info.dict { String::new() } else { format!("to make one:  {}(...)\n", info.name) };
+            return Err(error(format!("{} only has .from(...) and .list_from(...).", info.name), name.span)
+                .with_fix(format!("{make}to check a value from outside:  {}.from(value)?", info.name)));
         }
-        if name.text != "from" {
-            return Err(error(format!("{} only has .from(...).", info.name), name.span)
-                .with_fix(format!("to check a value from outside:  {}.from(value)?", info.name)));
-        }
-        Ok(Some(kind))
+        Ok(Some(Callee::From { kind: Box::new(kind), list: name.text == "list_from" }))
     }
 
     /// `Message.from(value)`: ok(message) when `value` holds what a Message
-    /// has to, or err(why).
+    /// has to, or err(why). The same for a list with `Message.list_from`.
     pub(super) fn from_outside(
         &mut self,
         call: &Expr,
-        kind: Callee,
+        callee: Callee,
         func: &Expr,
         args: &[Expr],
         tag: Option<(&[Setting], Span)>,
     ) -> CheckResult<Ty> {
         let ExprKind::Field { name, .. } = &func.kind else { unreachable!("it has a dot") };
-        let shown = format!("{}.from", self.info.name_of(&kind));
+        let shown = self.info.name_of(&callee);
         if let Some((_, at)) = tag {
             return Err(error(format!("{shown} doesn't have any settings."), at).with_fix("remove this tag."));
         }
@@ -154,7 +153,7 @@ impl Checker {
             return Err(error(format!("{shown} needs 1 value, but got {}.", args.len()), name.span)
                 .with_fix(format!("give it what came from outside, like:  {shown}(json.parse(sent))")));
         }
-        self.info.calls.insert(key(call.span), Callee::From(Box::new(kind)));
+        self.info.calls.insert(key(call.span), callee);
         Ok(Ty::Unknown)
     }
 

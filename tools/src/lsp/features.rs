@@ -727,15 +727,17 @@ pub fn completion(doc: &Document, line: usize, col: usize) -> Json {
             }
             return Json::List(items);
         }
-        // The name of a `dict`: what it can check.
+        // The name of a `type` or a `dict`: what it can check.
         let library = target.split_once('.').and_then(|(library, _)| doc.libraries.get(library)?.index.as_ref());
-        let is_dict = |index: &Index| {
+        let is_type = |index: &Index| {
             let name = target.rsplit('.').next();
-            index.defs.iter().any(|d| d.top && Some(d.name.as_str()) == name && matches!(d.kind, DefKind::Type { dict: true, .. }))
+            index.defs.iter().any(|d| d.top && Some(d.name.as_str()) == name && matches!(d.kind, DefKind::Type { .. }))
         };
-        if library.or(doc.index.as_ref()).is_some_and(is_dict) {
+        if library.or(doc.index.as_ref()).is_some_and(is_type) {
             let about = format!("{target}.from(value)");
-            items.push(item("from", kind::FUNCTION, &about, "ok(...) with the keys it lists, or err(why) when the value doesn't have them"));
+            items.push(item("from", kind::FUNCTION, &about, "ok(...) when a value from outside holds what it should, or err(why)"));
+            let about = format!("{target}.list_from(value)");
+            items.push(item("list_from", kind::FUNCTION, &about, "the same for a whole list of them"));
             return Json::List(items);
         }
         // A value made from a type: its fields.

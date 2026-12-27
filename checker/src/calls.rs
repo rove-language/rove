@@ -64,8 +64,8 @@ impl Checker {
             };
             return self.construct(call, callee, name_span, args, &arg_types, tag);
         }
-        if let Some(kind) = self.kind_before_from(func)? {
-            return self.from_outside(call, kind, func, args, tag);
+        if let Some(callee) = self.kind_before_from(func)? {
+            return self.from_outside(call, callee, func, args, tag);
         }
         // A function from a library, like math.sqrt(2) or robot_sim.follow(path)
         if let ExprKind::Field { target, name } = &func.kind {
@@ -199,7 +199,7 @@ impl Checker {
         }
         self.info.calls.insert(key(call.span), callee.clone());
         let returns = match &callee {
-            Callee::Type(_) | Callee::ModuleType { .. } | Callee::From(_) => unreachable!("types are made in construct"),
+            Callee::Type(_) | Callee::ModuleType { .. } | Callee::From { .. } => unreachable!("types are made in construct"),
             Callee::Builtin(b) => {
                 let max = b.max_args().unwrap_or(usize::MAX);
                 if args.len() < b.required_args() || args.len() > max {

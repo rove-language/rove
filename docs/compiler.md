@@ -242,8 +242,10 @@ says what it takes.
 `Message.from(value)` is the other way: it looks at everything, once. The
 checker records it as `Callee::From`, and `rv_make_fit` in the runtime makes a
 new dictionary with the listed keys, and stops at the first part that doesn't
-fit. Only there does it matter what a list holds, so only the keys of a `dict`
-have it in their description (`RvFieldKind.of`).
+fit. For a `type` it calls the same `make_` function as `Order(...)` does, so
+defaults work the same (`RvType.make` and `.defaults`). Only there does it
+matter what a list holds, so only fields and keys have it in their description
+(`RvFieldKind.of`), and parameters don't.
 
 ## Running soon after an edit
 
