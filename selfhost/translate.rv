@@ -973,8 +973,24 @@ fn for_loop(name, items, body, out):
         bind_new(name, "rv_whole(_k)", out)
         block_in_scope(body, out)
         scopes.pop()
+        ccode.close(out, "\}")
+        ccode.close(out, "\}")
+        return
+    let items_code = expr(items)
+    if items_code.code.starts_with("rv_files_lines("):
+        # A piece of the file at a time, without making a list. A call is
+        # always written as a call, so nothing comes after its last bracket.
+        let path = items_code.code.slice("rv_files_lines(".length)
+        let lines = fresh("_lines")
+        let line = fresh("_line")
+        ccode.line(out, "__attribute__((cleanup(rv_lines_close))) RvLines *{lines} = rv_lines_open({path};")
+        ccode.line(out, "RV {line};")
+        ccode.open(out, "while (rv_lines_next({lines}, &{line})) \{")
+        scopes.add({})
+        bind_new(name, line, out)
+        block_in_scope(body, out)
+        scopes.pop()
     else:
-        let items_code = expr(items)
         let list = fresh("_list")
         let i = fresh("_i")
         ccode.line(out, "RvList *{list} = rv_iterate({items_code.code}, {rw(items.span)});")

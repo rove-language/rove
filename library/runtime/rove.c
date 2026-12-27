@@ -1122,6 +1122,21 @@ static void rv_report(const char *label, RvWhere w, const char *message, const c
 static bool rv_testing = false;
 static const char *rv_test_only = NULL; /* a test's name (part of it), or a <section> */
 static bool rv_in_test = false;
+/* A file being walked through by `for line in files.lines(path)`. See
+ * rv_lines_open. */
+typedef struct RvLines {
+    char *data; /* what has been read and not handed out: from start to end */
+    size_t start, end, cap;
+    int fd; /* -1 once everything is in data */
+    int64_t at, size; /* how much of the file has been read, and all of it */
+    char *path;
+    RvWhere where;
+    struct RvLines *outer;
+} RvLines;
+static RvLines *rv_open_lines = NULL; /* the innermost such loop running now */
+
+static void rv_lines_close_to(RvLines *keep);
+
 static jmp_buf rv_test_jump;
 static int rv_tests_passed = 0, rv_tests_failed = 0;
 static const char *rv_test_name = NULL;
@@ -1198,6 +1213,7 @@ static void rv_test_fail(const char *why, RvWhere w) {
     rv_depth = rv_test_saved_depth;
     rv_section_depth = rv_test_saved_sections;
     rv_library_depth = rv_test_saved_library_depth;
+    rv_lines_close_to(NULL);
     longjmp(rv_test_jump, 1);
 }
 
@@ -1257,6 +1273,7 @@ typedef struct RvAttempt {
     struct RvAttempt *outer;
     int depth, library_depth;
     size_t sections;
+    RvLines *lines;
     bool show_place;   /* <place: shown> */
     char message[1024];
     char place[512];   /* like " (shop.rv, line 12)", when it's shown */
@@ -4625,6 +4642,7 @@ static RV rv_attempt(RV f, int show_place, RvWhere w) {
     a->depth = rv_depth;
     a->library_depth = rv_library_depth;
     a->sections = rv_section_depth;
+    a->lines = rv_open_lines;
     rv_attempts = a;
 #ifdef RV_WEB
     RvAttemptCall *call = rv_alloc(sizeof(RvAttemptCall));
@@ -4635,6 +4653,7 @@ static RV rv_attempt(RV f, int show_place, RvWhere w) {
         rv_depth = a->depth;
         rv_library_depth = a->library_depth;
         rv_section_depth = a->sections;
+        rv_lines_close_to(a->lines);
         return rv_attempt_failed(a);
     }
     rv_attempts = a->outer;
@@ -4645,6 +4664,7 @@ static RV rv_attempt(RV f, int show_place, RvWhere w) {
         rv_depth = a->depth;
         rv_library_depth = a->library_depth;
         rv_section_depth = a->sections;
+        rv_lines_close_to(a->lines);
         return rv_attempt_failed(a);
     }
     RV got = rv_call(f, 0, NULL, w);
@@ -4752,11 +4772,112 @@ static RV rv_files_lines(RV path, RvWhere w) {
     return rv_lines_of(text.as.t->data, text.as.t->len);
 }
 
+/* `for line in files.lines(path)` reads a big file a piece at a time, so a
+ * file bigger than the computer's memory can be walked through. It gives
+ * the same lines as the list would, and the program can't tell them apart:
+ *
+ * - The lines are those of the file as it was when the loop began. A line
+ *   added while the loop runs isn't seen, and before this program writes
+ *   over the file, the rest of it is read (rv_lines_before_writing).
+ * - A small file is read at once, as files.lines does.
+ *
+ * rv_lines_close runs however the loop is left, except when the program
+ * stops inside it. attempt(...) closes those: see rv_lines_close_to. */
+#define RV_LINES_AT_ONCE ((int64_t)1 << 20)
+#define RV_LINES_PIECE ((size_t)1 << 18)
+
+static void rv_lines_close_to(RvLines *keep) {
+    while (rv_open_lines != keep) {
+        RvLines *l = rv_open_lines;
+        rv_open_lines = l->outer;
+        if (l->fd >= 0) close(l->fd);
+        free(l->data);
+        free(l->path);
+        free(l);
+    }
+}
+static void rv_lines_close(RvLines **l) { rv_lines_close_to((*l)->outer); }
+
+static RvLines *rv_lines_open(RV path, RvWhere w) {
+    int fd = -1;
+    struct stat info;
+#ifndef RV_WEB
+    fd = open(rv_path(path, "read", w), O_RDONLY | O_CLOEXEC);
+    if (fd >= 0 && (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= RV_LINES_AT_ONCE)) {
+        close(fd);
+        fd = -1;
+    }
+#endif
+    RV text = rv_nothing();
+    if (fd < 0) text = rv_files_read(path, w); /* this says why when it can't be read */
+    RvLines *l = rv_malloc(sizeof(RvLines));
+    *l = (RvLines){.fd = fd, .path = rv_malloc((size_t)path.as.t->len + 1), .where = w, .outer = rv_open_lines};
+    memcpy(l->path, path.as.t->data, (size_t)path.as.t->len + 1);
+    if (fd < 0) {
+        l->cap = l->end = (size_t)text.as.t->len;
+        l->data = rv_malloc(l->cap);
+        memcpy(l->data, text.as.t->data, l->cap);
+    } else {
+        l->size = info.st_size;
+        l->cap = RV_LINES_PIECE;
+        l->data = rv_malloc(l->cap);
+    }
+    rv_open_lines = l;
+    return l;
+}
+
+/* Read the next piece of the file, after what is still to be handed out. */
+static void rv_lines_more(RvLines *l) {
+    if (l->start > 0) memmove(l->data, l->data + l->start, l->end - l->start);
+    l->end -= l->start;
+    l->start = 0;
+    if (l->end == l->cap) l->data = rv_malloc_realloc(l->data, l->cap *= 2);
+    size_t want = l->cap - l->end;
+    if ((int64_t)want > l->size - l->at) want = (size_t)(l->size - l->at);
+    ssize_t got = pread(l->fd, l->data + l->end, want, (off_t)l->at);
+    if (got < 0 && errno == EINTR) return;
+    if (got < 0) rv_stop(l->where, NULL, "I couldn't read \"%s\": %s.", l->path, rv_file_why(errno));
+    l->end += (size_t)got;
+    l->at += got;
+    if (got == 0 || l->at == l->size) { /* got == 0: another program made it shorter */
+        close(l->fd);
+        l->fd = -1;
+    }
+}
+
+/* The next line, without its "\n" (or "\r\n"), as rv_lines_of has them. */
+static bool rv_lines_next(RvLines *l, RV *line) {
+    size_t looked = 0;
+    char *stop;
+    while (!(stop = memchr(l->data + l->start + looked, '\n', l->end - l->start - looked)) && l->fd >= 0) {
+        looked = l->end - l->start;
+        rv_lines_more(l);
+    }
+    if (!stop && l->start == l->end) return false;
+    size_t end = stop ? (size_t)(stop - l->data) : l->end;
+    size_t length = end - l->start;
+    if (length > 0 && l->data[end - 1] == '\r') length--;
+    *line = rv_text_n(l->data + l->start, (int64_t)length);
+    l->start = stop ? end + 1 : end;
+    return true;
+}
+
+/* This program is about to write over a file: loops that walk through that
+ * file's lines take in the rest first. */
+static void rv_lines_before_writing(const char *path) {
+    struct stat it, file;
+    if (!rv_open_lines || stat(path, &it) != 0) return;
+    for (RvLines *l = rv_open_lines; l; l = l->outer)
+        if (l->fd >= 0 && fstat(l->fd, &file) == 0 && file.st_dev == it.st_dev && file.st_ino == it.st_ino)
+            while (l->fd >= 0) rv_lines_more(l);
+}
+
 static RV rv_file_put(RV path, RV text, const char *fn, const char *mode, RvWhere w) {
     const char *p = rv_path(path, fn, w);
     if (text.kind != RV_TEXT)
         rv_stop(w, "turn it into text first, like text(x).", "files.%s needs text to write, but got %s.", fn,
                 rv_type_name(text));
+    if (mode[0] == 'w') rv_lines_before_writing(p);
     FILE *f = fopen(p, mode);
     if (!f) rv_stop(w, NULL, "I couldn't write to \"%s\": %s.", p, rv_file_why(errno));
     size_t put = fwrite(text.as.t->data, 1, (size_t)text.as.t->len, f);
@@ -4857,6 +4978,7 @@ static RV rv_files_make_folder(RV path, RvWhere w) {
 static void rv_copy_file(const char *from, const char *to, RvWhere w) {
     FILE *in = fopen(from, "rb");
     if (!in) rv_stop(w, NULL, "I couldn't copy \"%s\": %s.", from, rv_file_why(errno));
+    rv_lines_before_writing(to);
     FILE *out = fopen(to, "wb");
     if (!out) {
         int why = errno;
@@ -5121,6 +5243,10 @@ static RV rv_files_missing(const char *name, RvWhere w) {
 }
 static RV rv_files_read(RV path, RvWhere w) { (void)path; return rv_files_missing("files.read", w); }
 static RV rv_files_lines(RV path, RvWhere w) { (void)path; return rv_files_missing("files.lines", w); }
+static RvLines *rv_lines_open(RV path, RvWhere w) { rv_files_lines(path, w); return NULL; }
+static bool rv_lines_next(RvLines *l, RV *line) { (void)l; (void)line; return false; }
+static void rv_lines_close(RvLines **l) { (void)l; }
+static void rv_lines_close_to(RvLines *keep) { (void)keep; }
 static RV rv_files_write(RV path, RV text, RvWhere w) { (void)path; (void)text; return rv_files_missing("files.write", w); }
 static RV rv_files_append(RV path, RV text, RvWhere w) { (void)path; (void)text; return rv_files_missing("files.append", w); }
 static RV rv_files_exists(RV path, RvWhere w) { (void)path; return rv_files_missing("files.exists", w); }
@@ -6433,6 +6559,7 @@ static void rv_wiring_setup(RvWiring *wiring, RV options, const char *who, const
 /* Open a file for a program's input, output or errors, or say why not. */
 static int rv_wiring_open(const char *path, bool writing, bool append, RvWhere w) {
     int flags = writing ? O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC) : O_RDONLY;
+    if (writing && !append) rv_lines_before_writing(path);
     int fd = open(path, flags | O_CLOEXEC, 0644);
     if (fd < 0) {
         int e = errno;
@@ -9117,6 +9244,7 @@ static int rv_try_once(const char *name, RV f, int n, const RV *values, bool sma
     a->depth = rv_depth;
     a->library_depth = rv_library_depth;
     a->sections = rv_section_depth;
+    a->lines = rv_open_lines;
     rv_attempts = a;
     rv_broke = RV_BROKE_NOTHING;
     rv_try_slow = false;
@@ -9134,6 +9262,7 @@ static int rv_try_once(const char *name, RV f, int n, const RV *values, bool sma
     rv_depth = a->depth;
     rv_library_depth = a->library_depth;
     rv_section_depth = a->sections;
+    rv_lines_close_to(a->lines);
     if (rv_try_slow) return small ? RV_TRY_ENDLESS : RV_TRY_NOT_ALLOWED;
     /* Its own needs weren't met: these values were never meant for it. */
     if (rv_broke == RV_BROKE_NEEDS && rv_broke_depth == a->depth + 1) return RV_TRY_NOT_ALLOWED;

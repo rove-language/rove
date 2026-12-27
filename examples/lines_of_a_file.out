@@ -1,0 +1,14 @@
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true true
+20001 gone
+40
+20001 false
+err("I couldn't read \"nowhere.txt\": there's no file or folder with that name.")

@@ -1,0 +1,65 @@
+use files
+
+# What the lines of a file are, walked through one by one and as a list.
+fn same(name):
+    var walked = []
+    for line in files.lines(name):
+        walked.add(line)
+    return walked == files.lines(name)
+
+let folder = files.temp_folder()
+let small = "{folder}/small.txt"
+for text in ["", "a", "a\n", "\n", "a\r\nb\r\n", "a\n\nb", "a\r", "\r\n\r", "é\n🙂"]:
+    files.write(small, text)
+    print(same(small))
+
+# Big enough to be read a piece at a time, with one very long line.
+let big = "{folder}/big.txt"
+let line = "0123456789 abcdefg".repeat(5)
+var parts = []
+for i in 1...20000:
+    parts.add("{i} {line}")
+    if i == 9000:
+        parts.add("long ".repeat(200000))
+files.write(big, join(parts) <with: "\r\n">)
+print(same(big), files.size(big) > 1000000)
+
+# The lines are those from when the loop began.
+var seen = 0
+for line in files.lines(big):
+    seen += 1
+    if seen == 1:
+        files.append(big, "\r\nmore\r\nmore")
+    if seen == 5:
+        files.write(big, "gone")
+print(seen, files.read(big))
+
+# Left early, in every way there is.
+files.write(big, join(parts) <with: "\n">)
+fn first(name):
+    for line in files.lines(name):
+        return line.slice(0, 3)
+fn stops(name):
+    for line in files.lines(name):
+        for other in files.lines(name):
+            stop("enough")
+var good = 0
+for i in 1...40:
+    if first(big) == "1 0" and attempt(fn() = stops(big)) == err("enough"):
+        good += 1
+    for line in files.lines(big):
+        if line.starts_with("2"):
+            break
+print(good)
+
+# Deleted while it's read, and one that isn't there.
+seen = 0
+for line in files.lines(big):
+    seen += 1
+    if seen == 1:
+        files.delete(big)
+print(seen, files.exists(big))
+fn read(name):
+    for line in files.lines(name):
+        print(line)
+print(attempt(fn() = read("nowhere.txt")))

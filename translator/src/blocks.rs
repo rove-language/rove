@@ -547,14 +547,33 @@ impl<'a> Gen<'a> {
             self.block(body, out, |gen, out| bind_item(gen, out, "rv_whole(_k)"));
         } else {
             let items_code = self.expr(items);
-            let list = self.fresh("_list");
-            let i = self.fresh("_i");
-            out.line(format!("RvList *{list} = rv_iterate({}, {});", items_code.code, self.rw(items.span)));
-            out.open(format!("for (int64_t {i} = 0; {i} < {list}->len; {i}++) {{"));
-            let item = format!("rv_item({list}, {i})");
-            self.block(body, out, |gen, out| bind_item(gen, out, &item));
+            if let Some(path) = file_lines(&items_code.code) {
+                // A piece of the file at a time, without making a list.
+                let lines = self.fresh("_lines");
+                let line = self.fresh("_line");
+                out.line(format!(
+                    "__attribute__((cleanup(rv_lines_close))) RvLines *{lines} = rv_lines_open({path};"
+                ));
+                out.line(format!("RV {line};"));
+                out.open(format!("while (rv_lines_next({lines}, &{line})) {{"));
+                self.block(body, out, |gen, out| bind_item(gen, out, &line));
+            } else {
+                let list = self.fresh("_list");
+                let i = self.fresh("_i");
+                out.line(format!("RvList *{list} = rv_iterate({}, {});", items_code.code, self.rw(items.span)));
+                out.open(format!("for (int64_t {i} = 0; {i} < {list}->len; {i}++) {{"));
+                let item = format!("rv_item({list}, {i})");
+                self.block(body, out, |gen, out| bind_item(gen, out, &item));
+            }
         }
         out.close("}");
         out.close("}");
     }
+}
+
+/// What comes after `rv_files_lines(` when a loop walks straight through a
+/// file's lines, as in `for line in files.lines(path)`. A call is always
+/// written as a call, so nothing can come after its last bracket.
+fn file_lines(items: &str) -> Option<&str> {
+    items.strip_prefix("rv_files_lines(")
 }

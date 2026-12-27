@@ -49,6 +49,8 @@ shows one, with its settings.
   `filter(scores, fn(s) = s > 50)`, `sum(scores)`, `join(words)`.
   They are NOT actions: `scores.filter(...)` and `scores.sum()` are
   mistakes.
+- Big files: `for line in files.lines(path)` reads a piece at a time, whatever
+  the file's size. `let all = files.lines(path)` holds every line in memory.
 - Actions (methods) that do exist:
   - list: `.add(x)`, `.contains(x)`, `.pop()`, `.remove(x)`, `.find(x)`,
     `.slice(a, b)` (or `.slice(a)`, to the end), and `.length` (no parentheses)
@@ -240,6 +242,8 @@ A list from `view()` goes one piece under another. The short ways first:
   `wire.show(notes, fn(list) = map(list, note))` ("Loading...", the data,
   or what went wrong). `wire.post("/api/notes", fields, notes)` sends, and
   puts the answer in `notes`. `wire.again(notes)` asks again.
+- Files: `page.file_box("Add a photo", picked) <kinds: "image/*">`, and
+  `wire.post("/photos", wire.form({"photo": files[0]}), done)` sends them.
 
 Pieces: `page.heading`, `page.paragraph`, `page.button(label, on_click)`,
 `page.text_box(value, on_change)`, `page.text_area`, `page.checkbox(ticked,
@@ -353,6 +357,10 @@ doesn't reconnect). A page written in Rove talks to a socket route with the
 `wire` package: `let s = wire.connect("/poll", heard, changed)` (JSON
 messages arrive as dicts; `changed` gets "open"/"closed") and
 `wire.say(s, {"vote": "tea"})` (the route sees `event.form`).
+A route that needs another server first must not wait for it, or everyone
+waits: `let going = http.start("GET", url)?`, then `return harbor.later(going,
+fn(answer) = shown(answer))`. `harbor.follow(going, fn(going, piece) = ...)`
+hears an answer piece by piece.
 harbor itself speaks plain HTTP. Online, put a proxy that does HTTPS (Caddy,
 nginx) in front of it and serve with `harbor.serve(app) <mode: production,
 proxy: https>`: cookies are then Secure and `request.ip` is the visitor's.
@@ -412,7 +420,10 @@ for step in 1...200:
 ```
 
 There are no methods (`tensor.mean(x)`, not `x.mean()`), `*` is number by
-number, and memory frees itself.
+number, and memory frees itself. `tensor.linear(x, w)` takes w as `[out, in]`
+like `nn.Linear`; `tensor.layer(x, w)` takes `[in, out]`. NumPy files:
+`tensor.load_numpy`, `tensor.save_numpy`; CSV: `tensor.load_csv`.
+`llm.open(folder)` runs a Hugging Face Llama, Qwen 2, Mistral or SmolLM folder.
 
 ## Calling C
 
@@ -432,9 +443,9 @@ Rove calls `close_it` once nothing holds the pointer.
 - `rove add NAME`: add a package. Web: page, wire, kit, motion, harbor,
   photo (smaller copies of pictures). Data:
   cellar, data, shape, markdown, chart. Business: login (accounts), pay
-  (Stripe, Razorpay), mail, money, calendar, secrets. AI: talk (ask models,
-  streaming, tools), tensor, llm, grade
-  (graders), evals (test a model on many questions).
+  (Stripe, Razorpay), mail, money, calendar, secrets. AI: tensor, llm, grade
+  (graders), evals (test a model on many questions), talk (ask Claude, GPT
+  and others, with answers word by word).
   Jobs that run by themselves: clockwork. `rove add` lists all
 - `rove settings [NAME]`: the built-ins and their settings
 - `rove lsp`: editor help (mistakes as you type, hover, completion)

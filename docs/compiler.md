@@ -382,3 +382,13 @@ bytes of memory.
 Reports that hold their text in an array (`rv_too_deep`, `rv_not_made_yet`)
 stay in functions of their own. Written inside `rv_enter`, that array took
 room on the stack in every Rove call.
+
+### The lines of a file
+
+`for line in files.lines(path)` is written with `rv_lines_open`,
+`rv_lines_next` and `rv_lines_close` instead of a list. Only a loop straight
+over that call is: `files.lines(path).slice(1)` still makes the list. The
+lines are those of the file when the loop began: `rv_lines_before_writing`
+takes in the rest before this program writes over the same file. A file of up
+to 1 MB is read at once. The C compiler's `cleanup` closes the file when the
+loop is left, and `attempt(...)` closes the ones a stop jumped out of.

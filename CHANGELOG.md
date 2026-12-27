@@ -146,6 +146,10 @@ change the language.
   gives the bytes as numbers, for files that aren't text.
 
 ### Changed
+- **`for line in files.lines(path)` reads a big file a piece at a time.** A
+  file of 2 million lines (276 MB) needs 13 MB of memory instead of 1,166
+  MB, in about half the time. The program is written the same way and gets
+  the same lines. In JavaScript the whole file is still read first.
 - **Programs that read and change the fields of a type in a loop are about
   three times faster.** Each `body.x` remembers where the field is instead of
   looking for its name again. Function calls are about 10% faster, and long
