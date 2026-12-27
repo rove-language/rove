@@ -84,6 +84,11 @@ change the language.
   line, the checker now says which line to add.
 
 ### Changed
+- Heavy number work is faster in native programs: a loop over a long list
+  about twice as fast, decimals in lists of lists more than three times,
+  and reading and changing a record's fields a third quicker. The
+  compiler written in Rove runs a fifth faster. What programs print hasn't
+  changed.
 - Rove and its packages are now under the Apache License 2.0 only. They
   used to be under either the MIT license or Apache 2.0, at your choice.
 - JavaScript builds (`rove build --web`, `rove web`, `rove js`, `rove run
