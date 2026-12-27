@@ -10,6 +10,10 @@
 //!   the short `inline` functions, and a line for each other function and
 //!   variable. The C compiler reads it ahead of time (`runtime.h.gch`).
 //!
+//! The libraries and packages a program uses are kept the same way, as one
+//! file for each set of them (`libraries-....o`). A package can bring a lot
+//! of C, and compiling it took seconds.
+//!
 //! `rove build` still compiles everything together: that's a little faster
 //! when it runs, and leaves out what the program doesn't use.
 //!
@@ -21,8 +25,12 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::fs;
+use std::time::SystemTime;
 
 use rove_library::RUNTIME_C;
+use rove_translator::{LIBRARIES_MARK, PROGRAM_MARK};
+
+use crate::compile::own_headers;
 
 // The pieces are for every program, so they allow operators on types.
 const FLAGS: [&str; 5] = ["-O1", "-w", "-std=gnu11", "-ffp-contract=off", "-DRV_OPERATORS"];
@@ -40,6 +48,29 @@ pub fn compile(cc: &str, c_code: &str, output: &Path, cache: &Path, folders: &[S
     let code = code.strip_prefix(rove_translator::OPERATORS_MARK).unwrap_or(code);
     let Some(program) = code.strip_prefix(RUNTIME_C) else { return false };
     let Some(pieces) = ready(cc, cache) else { return false };
+    let headers_in = |c: &str| own_headers(&format!("{}{c}", &c_code[..marks]));
+    let parts = Parts::of(program).filter(|p| !p.share_a_header(&headers_in));
+    if let Some(parts) = parts {
+        let headers = headers_in(parts.libraries_c);
+        let kept = parts.kept(&pieces, cache, folders, &headers);
+        let whole = kept.with_extension("whole");
+        if !whole.exists() {
+            if parts.compile(cc, output, &pieces, &kept, folders, links) {
+                return true;
+            }
+            // Something about these libraries needs them to be compiled with
+            // the program. If that works, don't try again for every edit.
+            let worked = one_file(cc, program, output, &pieces, folders, links);
+            if worked {
+                let _ = fs::write(whole, "");
+            }
+            return worked;
+        }
+    }
+    one_file(cc, program, output, &pieces, folders, links)
+}
+
+fn one_file(cc: &str, program: &str, output: &Path, pieces: &Path, folders: &[String], links: &[String]) -> bool {
     let c_path = output.with_extension("c");
     fs::write(&c_path, program).is_ok()
         && quietly(
@@ -55,6 +86,116 @@ pub fn compile(cc: &str, c_code: &str, output: &Path, cache: &Path, folders: &[S
                 .args(links)
                 .args(["-lm", "-lpthread"]),
         )
+}
+
+/// A program that uses libraries, taken apart.
+struct Parts<'a> {
+    /// The lines of every file, for error reports.
+    lines: &'a str,
+    /// The headers the libraries use, and what they call from them.
+    libraries_c: &'a str,
+    libraries: &'a str,
+    program: &'a str,
+}
+
+impl<'a> Parts<'a> {
+    /// None when there are no libraries.
+    fn of(code: &'a str) -> Option<Parts<'a>> {
+        let (before, rest) = code.split_once(LIBRARIES_MARK)?;
+        let (libraries, program) = rest.split_once(&format!("\n{PROGRAM_MARK}"))?;
+        let files = before.find("\nstatic const RvFile rv_all_files[]")? + 1;
+        let end = files + before[files..].find('\n')? + 1;
+        let (lines, libraries_c) = before.split_at(end);
+        Some(Parts { lines, libraries_c, libraries, program })
+    }
+
+    /// Do the program's own file and a library use the same header? It may
+    /// keep something in a variable, and compiled in two places there would
+    /// be two of that, so such a program is compiled as one.
+    fn share_a_header(&self, headers_in: &dyn Fn(&str) -> Vec<PathBuf>) -> bool {
+        // After the C it uses, a file starts with the texts it holds.
+        let own_c = self.program.split("static RV L[").next().unwrap_or("");
+        let theirs: Vec<&str> = self.libraries_c.lines().filter(|l| l.starts_with("#include")).collect();
+        let files = headers_in(self.libraries_c);
+        own_c.lines().any(|l| theirs.contains(&l)) || headers_in(own_c).iter().any(|h| files.contains(h))
+    }
+
+    /// Where these libraries are kept compiled.
+    fn kept(&self, pieces: &Path, cache: &Path, folders: &[String], headers: &[PathBuf]) -> PathBuf {
+        let mut hasher = DefaultHasher::new();
+        pieces.hash(&mut hasher);
+        self.libraries_c.hash(&mut hasher);
+        self.libraries.hash(&mut hasher);
+        folders.hash(&mut hasher);
+        for header in headers {
+            fs::read(header).ok().hash(&mut hasher);
+        }
+        cache.join(format!("libraries-{:016x}.o", hasher.finish()))
+    }
+
+    fn compile(
+        &self, cc: &str, output: &Path, pieces: &Path, kept: &Path, folders: &[String], links: &[String],
+    ) -> bool {
+        let (header, body) = split(self.libraries);
+        let program = format!("{}{header}{}", self.lines, self.program);
+        if kept.exists() {
+            // Mark it as used, so cleaning keeps it.
+            let _ = fs::File::options().append(true).open(kept).and_then(|f| f.set_modified(SystemTime::now()));
+            let mut links = links.to_vec();
+            links.insert(0, kept.display().to_string());
+            return one_file(cc, &program, output, pieces, folders, &links);
+        }
+        // The first time, both at once.
+        let beside = |end: &str| PathBuf::from(format!("{}{end}", output.display()));
+        let (libraries_c, libraries_o) = (beside("-libraries.c"), beside("-libraries.o"));
+        let compiling = fs::write(&libraries_c, format!("{}{body}", self.libraries_c)).ok().and_then(|()| {
+            Command::new(cc)
+                .args(FLAGS)
+                .args(folders)
+                .arg("-include")
+                .arg(pieces.join("runtime.h"))
+                .arg("-c")
+                .arg("-o")
+                .arg(&libraries_o)
+                .arg(&libraries_c)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()
+        });
+        let Some(mut compiling) = compiling else { return false };
+        let (program_c, program_o) = (output.with_extension("c"), beside("-program.o"));
+        let program_done = fs::write(&program_c, program).is_ok()
+            && quietly(
+                Command::new(cc)
+                    .args(FLAGS)
+                    .args(folders)
+                    .arg("-include")
+                    .arg(pieces.join("runtime.h"))
+                    .arg("-c")
+                    .arg("-o")
+                    .arg(&program_o)
+                    .arg(&program_c),
+            );
+        let libraries_done = compiling.wait().is_ok_and(|s| s.success());
+        let done = program_done
+            && libraries_done
+            && quietly(
+                Command::new(cc)
+                    .arg("-o")
+                    .arg(output)
+                    .arg(&program_o)
+                    .arg(&libraries_o)
+                    .arg(pieces.join("runtime.o"))
+                    .args(links)
+                    .args(["-lm", "-lpthread"]),
+            )
+            && fs::rename(&libraries_o, kept).is_ok();
+        for leftover in [&libraries_c, &libraries_o, &program_o] {
+            let _ = fs::remove_file(leftover);
+        }
+        done
+    }
 }
 
 /// The program compiled whole but not with the pieces, so this C compiler
@@ -83,7 +224,7 @@ fn ready(cc: &str, cache: &Path) -> Option<PathBuf> {
         make(cc, &folder)?;
     }
     // Mark it as used, so cleaning keeps it.
-    let _ = fs::File::open(&folder).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    let _ = fs::File::open(&folder).and_then(|f| f.set_modified(SystemTime::now()));
     Some(folder)
 }
 
@@ -240,6 +381,25 @@ fn without_values(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn libraries_are_kept_unless_the_program_uses_their_header() {
+        let code = |own: &str| {
+            format!(
+                "static const char *const rv_lines0[] = {{\"x\"}};\nstatic const RvFile rv_all_files[] = {{}};\n\n\
+                 #include \"a.h\"\n{LIBRARIES_MARK}static RV Lx__[1];\n\n{PROGRAM_MARK}{own}static RV L[1];\n"
+            )
+        };
+        let share = |own: &str| Parts::of(&code(own)).unwrap().share_a_header(&|_| Vec::new());
+        assert!(!share(""));
+        assert!(!share("#include \"b.h\"\n"));
+        assert!(share("#include \"a.h\"\n"));
+        let text = code("");
+        let parts = Parts::of(&text).unwrap();
+        assert_eq!(parts.libraries, "static RV Lx__[1];\n");
+        assert_eq!(parts.libraries_c, "\n#include \"a.h\"\n");
+        assert!(Parts::of("static RV L[1];\n").is_none());
+    }
 
     #[test]
     fn a_function_and_a_variable() {

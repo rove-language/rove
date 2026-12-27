@@ -35,6 +35,9 @@ change the language.
   newest `harbor`, a web server answers about twice as many requests.
 
 ### Changed
+- A program that uses packages also starts about 0.1 seconds after an
+  edit. The packages are compiled once and kept, so a program with `tensor`
+  no longer waits almost 3 seconds each time.
 - A long list of only whole numbers, only decimals or only true/false
   takes much less memory in native programs: 8 bytes for a number and 1
   for true/false, down from 16. Finding the primes up to 5 million runs

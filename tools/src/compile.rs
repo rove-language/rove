@@ -516,7 +516,7 @@ pub fn cached_program(source: &Source) -> Result<Built, Failure> {
 /// The program's own C and C++ headers: the ones its `use c` lines name, and
 /// the ones those include in turn. The C code Rove makes has only their
 /// names, so a build also depends on what's in these files.
-fn own_headers(c_code: &str) -> Vec<PathBuf> {
+pub fn own_headers(c_code: &str) -> Vec<PathBuf> {
     let folders: Vec<PathBuf> = c_code
         .lines()
         .filter_map(|l| l.strip_prefix("/* rove-include: ")?.strip_suffix(" */"))

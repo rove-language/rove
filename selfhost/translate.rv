@@ -400,6 +400,36 @@ fn returns_of(f):
         return "void"
     return f.returns
 
+# The C for some of the files, with `mark` after the headers they use.
+fn add_group(out, parts, tags, mark):
+    for part in parts:
+        out.add(part.c_lines)
+    out.add(mark)
+    for part in parts:
+        out.add(part.declarations)
+    out.add("\n")
+    for part in parts:
+        out.add(part.prototypes)
+    out.add("\n")
+    for part in parts:
+        out.add(part.functions)
+        out.add("\n")
+    var i = 0
+    while i < parts.length:
+        let part = parts[i]
+        let t = tags[i]
+        var start = part.start
+        var long = ""
+        if part.chunks.length > 1:
+            long = "RV_LONG_TOP "
+        var j = 0
+        while j < part.chunks.length:
+            out.add("static {long}void start_{t}part{j}(void) \{\n{part.chunks[j]}\}\n\n")
+            start += "    start_{t}part{j}();\n"
+            j += 1
+        out.add("static void start_{t}(void) \{\n{start}\}\n\n")
+        i += 1
+
 fn assemble(units, all_tags, parts, runtime):
     var out = []
     # Only a program with operators on its types pays for looking for them.
@@ -427,32 +457,13 @@ fn assemble(units, all_tags, parts, runtime):
             calls_c = true
     if calls_c:
         out.add("/* rove-calls-c */\n")
-    for part in parts:
-        out.add(part.c_lines)
-    for part in parts:
-        out.add(part.declarations)
-    out.add("\n")
-    for part in parts:
-        out.add(part.prototypes)
-    out.add("\n")
-    for part in parts:
-        out.add(part.functions)
-        out.add("\n")
-    i = 0
-    while i < parts.length:
-        let part = parts[i]
-        let t = all_tags[i]
-        var start = part.start
-        var long = ""
-        if part.chunks.length > 1:
-            long = "RV_LONG_TOP "
-        var j = 0
-        while j < part.chunks.length:
-            out.add("{long}static void start_{t}part{j}(void) \{\n{part.chunks[j]}\}\n\n")
-            start += "    start_{t}part{j}();\n"
-            j += 1
-        out.add("static void start_{t}(void) \{\n{start}\}\n\n")
-        i += 1
+    # The libraries first and the program's own file after them, so `rove
+    # run` can keep the libraries compiled and build only the program.
+    let libraries = parts.length - 1
+    if libraries > 0:
+        add_group(out, parts.slice(0, libraries), all_tags.slice(0, libraries), "/* rove-libraries */\n")
+        out.add("/* rove-program */\n")
+    add_group(out, parts.slice(libraries, parts.length), all_tags.slice(libraries, parts.length), "")
     out.add("static void rove_main(void) \{\n")
     for t in all_tags:
         out.add("    start_{t}();\n")

@@ -514,6 +514,11 @@ impl<'a> Gen<'a> {
 
 /// Before the runtime, when a type says what `+` or another operator does.
 pub const OPERATORS_MARK: &str = "#define RV_OPERATORS\n";
+/// Before what the libraries come to in C (after the headers they use), and
+/// before what the program's own file does. Neither is there when a program
+/// uses no libraries written in Rove.
+pub const LIBRARIES_MARK: &str = "/* rove-libraries */\n";
+pub const PROGRAM_MARK: &str = "/* rove-program */\n";
 
 fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
     let mut out = String::new();
@@ -539,29 +544,44 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
     if parts.iter().any(|p| !p.c_lines.is_empty()) {
         out.push_str("/* rove-calls-c */\n");
     }
-    for part in &parts {
-        out.push_str(&part.c_lines);
-    }
-    for part in &parts {
-        out.push_str(&part.declarations);
-    }
-    out.push('\n');
-    for part in &parts {
-        out.push_str(&part.prototypes);
-    }
-    out.push('\n');
-    for part in &parts {
-        out.push_str(&part.functions);
-        out.push('\n');
-    }
-    for (part, tag) in parts.iter().zip(tags) {
-        let mut start = part.start.clone();
-        let long = if part.chunks.len() > 1 { "RV_LONG_TOP " } else { "" };
-        for (i, chunk) in part.chunks.iter().enumerate() {
-            out.push_str(&format!("{long}static void start_{tag}part{i}(void) {{\n{chunk}}}\n\n"));
-            start.push_str(&format!("    start_{tag}part{i}();\n"));
+    // The libraries first and the program's own file after them, so `rove
+    // run` can keep the libraries compiled and build only the program.
+    let libraries = parts.len() - 1;
+    for group in [0..libraries, libraries..parts.len()] {
+        if group.is_empty() {
+            continue;
         }
-        out.push_str(&format!("static void start_{tag}(void) {{\n{start}}}\n\n"));
+        let is_program = group.start == libraries;
+        if is_program && libraries > 0 {
+            out.push_str(PROGRAM_MARK);
+        }
+        for part in &parts[group.clone()] {
+            out.push_str(&part.c_lines);
+        }
+        if !is_program {
+            out.push_str(LIBRARIES_MARK);
+        }
+        for part in &parts[group.clone()] {
+            out.push_str(&part.declarations);
+        }
+        out.push('\n');
+        for part in &parts[group.clone()] {
+            out.push_str(&part.prototypes);
+        }
+        out.push('\n');
+        for part in &parts[group.clone()] {
+            out.push_str(&part.functions);
+            out.push('\n');
+        }
+        for (part, tag) in parts[group.clone()].iter().zip(&tags[group]) {
+            let mut start = part.start.clone();
+            let long = if part.chunks.len() > 1 { "RV_LONG_TOP " } else { "" };
+            for (i, chunk) in part.chunks.iter().enumerate() {
+                out.push_str(&format!("static {long}void start_{tag}part{i}(void) {{\n{chunk}}}\n\n"));
+                start.push_str(&format!("    start_{tag}part{i}();\n"));
+            }
+            out.push_str(&format!("static void start_{tag}(void) {{\n{start}}}\n\n"));
+        }
     }
     out.push_str("static void rove_main(void) {\n");
     for tag in tags {

@@ -210,6 +210,13 @@ The split goes by how `rove.c` is laid out: top-level lines start at the
 edge, and a function or struct ends with a `}` there. A test in `pieces.rs`
 fails if that stops being true.
 
+The libraries and packages a program uses are kept too, one
+`libraries-....o` for each set of them. The C puts what they do between
+the marks `/* rove-libraries */` and `/* rove-program */`, with the
+program's own file after both. When the program's own `use c` line names a
+header a library also uses, everything is compiled as one instead, because
+a header can keep something in a variable and there would be two of it.
+
 ## Calling C
 
 `use c "h.h" <link: lib>` and `c fn name(p: type) -> type` are read into
