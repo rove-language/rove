@@ -67,8 +67,11 @@ impl Database {
             return Some(Trouble { message, name: name.to_string(), near: closest(name, &columns()) });
         }
         if let Some(name) = says.strip_prefix("no such table: ") {
-            // It can be made somewhere this doesn't look.
-            let near = Some(closest(name, &self.tables)?);
+            // It can be made somewhere this doesn't look, unless it's no name.
+            let near = closest(name, &self.tables);
+            if near.is_none() && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                return None;
+            }
             let message = format!("the database has no table called \"{name}\".");
             return Some(Trouble { message, name: name.to_string(), near });
         }

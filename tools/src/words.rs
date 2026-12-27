@@ -8,7 +8,7 @@
 //! A word with nothing near it is left alone: it may be for another program.
 //! So is one that's written more than once: that's meant.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use rove_checker::{expressions, key, without_name, Callee, Checked, Key};
@@ -59,6 +59,9 @@ const BOTH_REAL: [(&str, &str); 14] = [
 struct Seen {
     made: BTreeSet<String>,
     looked_for: BTreeSet<String>,
+    /// Written down as one there can be, in a type, a `dict` or a list of
+    /// words, and how often.
+    listed: BTreeMap<String, usize>,
 }
 
 /// What a word is, where it's written in the program itself.
@@ -67,6 +70,9 @@ enum Role {
     Key { beside: Vec<String> },
     /// It goes with this key.
     With(String),
+    /// A key that a `dict` lists, or a word listed for this key; `beside`: the
+    /// others on the list.
+    Listed { of: Option<String>, beside: Vec<String> },
     Tag,
     Attribute,
     Header,
@@ -119,7 +125,7 @@ impl Words {
             ExprKind::Field { name, .. } => self.wrote(&name.text),
             _ => {}
         });
-        self.look(program, checked, ours);
+        self.look(program, checked, ours, 1);
     }
 
     fn wrote_often(&self, word: &str) -> bool {
@@ -130,9 +136,10 @@ impl Words {
         *self.times.entry(word.to_string()).or_default() += 1;
     }
 
-    fn look(&mut self, program: &Program, checked: Option<&Checked>, ours: bool) {
+    /// `first`: 1 when these lines weren't looked at before, or 0.
+    fn look(&mut self, program: &Program, checked: Option<&Checked>, ours: bool, first: usize) {
         self.places.clear();
-        Look { words: self, program, checked, ours }.block(&program.statements, &mut HashMap::new());
+        Look { words: self, program, checked, ours, first }.block(&program.statements, &mut HashMap::new());
     }
 
     /// The classes in the .css files here and in the folders below.
@@ -161,7 +168,7 @@ impl Words {
 
     pub fn slips(&mut self, main: &Loaded, out: &mut Vec<RoveError>) {
         // Once more, for where they are in this file.
-        self.look(&main.program, Some(&main.checked), true);
+        self.look(&main.program, Some(&main.checked), true, 0);
         let none = Seen::default();
         let mut told = HashSet::new();
         let known = |words: &str| words.split(' ').map(str::to_string).collect::<BTreeSet<_>>();
@@ -172,22 +179,29 @@ impl Words {
             }
             let (message, near) = match role {
                 Role::Key { beside } => {
-                    let theirs = self.keys.others(*is_made);
-                    if theirs.contains(word) || web.iter().any(|words| words.contains(word)) {
+                    if self.keys.has(word, *is_made) || web.iter().any(|words| words.contains(word)) {
                         continue;
                     }
-                    let candidates = theirs | &self.keys.often(self);
+                    let candidates = self.keys.others(*is_made, self);
                     let near = nearest(word, &candidates, |other| !beside.iter().any(|b| b == other));
                     (if *is_made { format!("nothing reads the key \"{word}\".") } else { format!("nothing makes the key \"{word}\".") }, near)
                 }
                 Role::With(name) => {
                     let with = self.with.get(name).unwrap_or(&none);
-                    let theirs = with.others(*is_made);
-                    if theirs.contains(word) || self.others.contains(word) {
+                    if with.has(word, *is_made) || self.others.contains(word) {
                         continue;
                     }
-                    let near = nearest(word, &(theirs | &with.often(self)), |other| !self.others.contains(other));
+                    let near = nearest(word, &with.others(*is_made, self), |other| !self.others.contains(other));
                     (if *is_made { format!("nothing looks for {name} \"{word}\".") } else { format!("nothing makes {name} \"{word}\".") }, near)
+                }
+                Role::Listed { of, beside } => {
+                    let seen = of.as_ref().map_or(Some(&self.keys), |of| self.with.get(of)).unwrap_or(&none);
+                    if seen.made.contains(word) || seen.looked_for.contains(word) || seen.listed.get(word) > Some(&1) {
+                        continue;
+                    }
+                    let candidates = &seen.others(true, self) | &seen.others(false, self);
+                    let near = nearest(word, &candidates, |other| !beside.iter().any(|b| b == other));
+                    (format!("nothing else here has {} \"{word}\".", of.as_deref().unwrap_or("the key")), near)
                 }
                 Role::Tag => (format!("a page has no tag called \"{word}\"."), near_known(word, &web[0])),
                 Role::Attribute => (format!("a page has no attribute called \"{word}\"."), near_known(word, &web[1])),
@@ -204,14 +218,18 @@ impl Words {
 }
 
 impl Seen {
-    /// The ones written more than once, so they're meant.
-    fn often(&self, words: &Words) -> BTreeSet<String> {
-        self.made.iter().chain(&self.looked_for).filter(|word| words.wrote_often(word)).cloned().collect()
+    /// Is a word among those it has to be: one that's made, the ones looked
+    /// for? One that's listed is both.
+    fn has(&self, word: &str, is_made: bool) -> bool {
+        let theirs = if is_made { &self.looked_for } else { &self.made };
+        theirs.contains(word) || self.listed.contains_key(word)
     }
 
-    /// What a word has to be among: one that's made, the ones looked for.
-    fn others(&self, is_made: bool) -> &BTreeSet<String> {
-        if is_made { &self.looked_for } else { &self.made }
+    /// Those, and the ones written more than once, so they're meant.
+    fn others(&self, is_made: bool, words: &Words) -> BTreeSet<String> {
+        let (theirs, own) = if is_made { (&self.looked_for, &self.made) } else { (&self.made, &self.looked_for) };
+        let often = own.iter().filter(|word| words.wrote_often(word));
+        theirs.iter().chain(self.listed.keys()).chain(often).cloned().collect()
     }
 }
 
@@ -250,6 +268,7 @@ struct Look<'w, 'a> {
     program: &'a Program,
     checked: Option<&'a Checked>,
     ours: bool,
+    first: usize,
 }
 
 impl<'a> Look<'_, 'a> {
@@ -277,8 +296,14 @@ impl<'a> Look<'_, 'a> {
                     }
                 }
                 StmtKind::Type(decl) => {
+                    let names: Vec<String> = decl.fields.iter().map(|f| f.name.text.clone()).collect();
+                    for Name { text, span } in decl.fields.iter().map(|f| &f.name) {
+                        *self.words.keys.listed.entry(text.clone()).or_default() += self.first;
+                        if decl.dict {
+                            self.place(Role::Listed { of: None, beside: names.clone() }, text, *span, true);
+                        }
+                    }
                     for field in &decl.fields {
-                        self.words.both(&field.name.text);
                         self.lists(&field.name.text, &field.kind);
                     }
                 }
@@ -316,10 +341,18 @@ impl<'a> Look<'_, 'a> {
 
     /// A field or a parameter that lists its words makes and knows them all.
     fn lists(&mut self, name: &str, kind: &Option<Name>) {
-        for word in kind.as_ref().and_then(|k| kind_words(&k.text)).unwrap_or_default() {
+        let Some(kind) = kind else { return };
+        let words: Vec<String> = kind_words(&kind.text).unwrap_or_default().into_iter().map(String::from).collect();
+        let mut at = kind.span.col;
+        for (word, written) in words.iter().zip(kind.text.split(" | ")) {
             let seen = self.words.with.entry(name.to_string()).or_default();
-            seen.made.insert(word.to_string());
-            seen.looked_for.insert(word.to_string());
+            *seen.listed.entry(word.clone()).or_default() += self.first;
+            let span = Span::new(kind.span.line, at, written.chars().count());
+            at += written.chars().count() + 3;
+            // Written closer together or further apart, it's somewhere else.
+            if kind.span.len == kind.text.chars().count() {
+                self.place(Role::Listed { of: Some(name.to_string()), beside: words.clone() }, word, span, true);
+            }
         }
     }
 

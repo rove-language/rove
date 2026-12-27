@@ -693,6 +693,23 @@ fn what_a_dictionary_holds() {
 }
 
 #[test]
+fn each_side_of_an_if_and_what_c_gives_back() {
+    let f = "fn f(t: text, w: a | b) = \"{t}{w}\"\n";
+    ok(&format!("{f}print(f(if 1 > 2: \"x\" else: \"y\", if 1 > 2: \"a\" else: \"b\"))"));
+    assert!(report(&format!("{f}print(f(if 1 > 2: 5 else: \"y\", \"a\"))")).contains("t should be text, but this is a number."));
+    assert!(report(&format!("{f}print(f(\"x\", if 1 > 2: \"a\" else: \"c\"))")).contains("w is never \"c\"."));
+    let notes = |source: &str| checked(source).unwrap().notes.into_iter().map(|n| n.message).collect::<Vec<_>>();
+    let c = "c fn malloc(size: long) -> pointer\nc fn free(p: pointer)\nlet mem = malloc(10)\nfn show(p, t: text):\n    free(p)\n    print(t)\n";
+    assert_eq!(notes(&format!("{c}show(mem, \"x\")")), Vec::<String>::new());
+    assert!(notes(&format!("{c}show(\"x\", mem)"))[0].contains("show needs something from C for p, but this is text."));
+    // A list that says what's in it is a list, and a name keeps to its kind.
+    let lists = "fn long(xs: list of text) = xs.length\nfn both(xs, by) = \"{long(xs)}{by}\"\nfn loud(t):\n    return t.upper()\n";
+    assert_eq!(notes(&format!("{lists}print(both([\"a\"], 2), loud(\"a\"))")), Vec::<String>::new());
+    let n = "fn made(x) = x\nvar n: number = made(1)\nn = made(2)\nprint(loud(n), both([], 1))";
+    assert!(notes(&format!("{lists}{n}"))[0].contains("loud needs text for t, but n is a number."));
+}
+
+#[test]
 fn dictionaries_of_a_library() {
     let lib = "dict Part:\n    size: number\ndict Whole:\n    parts: list of Part\nfn first(w: Whole) = w.parts[0]\n";
     assert!(with_lib(lib, "use geo\nfn f(w: geo.Whole) = w.parts[0].size\nlet w = {\"parts\": [{\"size\": 1}]}\nprint(f(w), geo.first(w))").is_ok());

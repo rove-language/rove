@@ -276,7 +276,7 @@ impl Askers {
                 Some((written_out(second, named_texts)?, second.span))
             }
             "insert" | "update" => {
-                let table = text_of(second).filter(|t| named(t))?;
+                let table = text_of(second)?.replace('"', "\"\"");
                 let row = arg(2)?;
                 let mut columns = Vec::new();
                 written_keys(row, &mut columns);
@@ -297,7 +297,7 @@ impl Askers {
                 Some((sql, row.span))
             }
             "delete" => {
-                let table = text_of(second).filter(|t| named(t))?;
+                let table = text_of(second)?.replace('"', "\"\"");
                 let place = arg(2)?;
                 Some((format!("DELETE FROM \"{table}\" WHERE {}", text_of(place)?), place.span))
             }
@@ -362,14 +362,7 @@ pub enum Holds {
 
 impl Holds {
     fn of_kind(kind: &str) -> Option<Holds> {
-        match kind {
-            "number" => Some(Holds::Number),
-            "text" => Some(Holds::Text),
-            "bool" => Some(Holds::Bool),
-            "list" => Some(Holds::List),
-            "function" | "any" => None,
-            _ => Some(Holds::Named),
-        }
+        Shape::of_field(kind).and_then(Holds::of_shape)
     }
 
     fn of_shape(shape: Shape) -> Option<Holds> {
@@ -379,7 +372,7 @@ impl Holds {
             Shape::Bool => Some(Holds::Bool),
             Shape::List => Some(Holds::List),
             Shape::Named => Some(Holds::Named),
-            Shape::Function => None,
+            Shape::Function | Shape::Pointer => None,
         }
     }
 

@@ -38,6 +38,7 @@ fn query(db, sql, values = []) = [db, sql, values]
 fn first(db, sql, values = []) = {\"asked\": [db, sql, values]}
 fn insert(db, table, row) = [db, table, row]
 fn update(db, table, changes, where, values = []) = [db, table, changes, where, values]
+fn delete(db, table, where, values = []) = [db, table, where, values]
 ";
 
 const TABLES: &str = "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL);\nINSERT INTO notes (title) VALUES ('a');\n";
@@ -84,6 +85,8 @@ fn sql_is_asked_of_the_projects_own_tables() {
     assert!(said.contains("no column called \"strs\""), "{said}");
     let said = check("print(cellar.insert(db, \"note\", {\"title\": \"c\"}))");
     assert!(said.contains("no table called \"note\"."), "{said}");
+    let said = check("print(cellar.delete(db, \"id = 1\", \"notes\"))");
+    assert!(said.contains("no table called \"id = 1\"."), "{said}");
     let said = check("print(all(\"SELECT id FORM notes\"))");
     assert!(said.contains("SQLite can't read this SQL"), "{said}");
     let said = check("print(all(\"SELECT lowr(title) AS title FROM notes\"))");
@@ -138,6 +141,12 @@ fn keys_one_slip_away() {
     // Written twice, or with the other one beside it: it's meant.
     assert_eq!(check("print({\"onwer\": 1}, {\"onwer\": 2})"), fine);
     assert_eq!(check("print({\"owner\": 1, \"onwer\": 2})"), fine);
+    // One that a `dict` lists, and the words it lists for a key.
+    let listed = |key: &str, words: &str| check(&format!("dict Job:\n    {key}: text\n    state: {words}\nfn f(j: Job) = j.state\nprint(f({{\"state\": \"off\", \"{key}\": \"Bo\"}}), {{\"state\": \"broken\"}})"));
+    assert_eq!(listed("owner", "off | broken"), fine);
+    let said = check("dict Job:\n    onwer: text\n    state: off | borken\nfn f(j: Job) = j.state\nprint(f, {\"state\": \"broken\"})");
+    assert!(said.contains("nothing else here has the key \"onwer\"."), "{said}");
+    assert!(said.contains("nothing else here has state \"borken\"."), "{said}");
     // More than one letter, or only the last one, makes another word.
     assert_eq!(check("print({\"states\": 1, \"power\": 2})"), fine);
 }

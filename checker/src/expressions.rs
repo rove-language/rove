@@ -72,9 +72,11 @@ impl Checker {
             }
             ExprKind::IfValue { condition, yes, no } => {
                 self.expr(condition)?;
-                let yes = self.expr(yes)?;
-                let no = self.expr(no)?;
-                yes.join(no)
+                let yes_ty = self.expr(yes)?;
+                let no_ty = self.expr(no)?;
+                self.parts_at.insert(key(yes.span), yes_ty);
+                self.parts_at.insert(key(no.span), no_ty);
+                yes_ty.join(no_ty)
             }
             ExprKind::Binary { op, left, right } => {
                 let left_ty = self.expr(left)?;

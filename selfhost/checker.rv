@@ -1373,6 +1373,8 @@ type Held:
     hints: list = []
     # It could hold several things, so nothing is said about it.
     unclear: bool = false
+    # It was made with its kind, so a new value has that kind too.
+    keeps: bool = false
 
 # One use of a name. `sure`: every run of the function uses it that way.
 # `given_to`: the call it was given to, if that's what the use is.
@@ -1383,7 +1385,7 @@ type Use:
 
 let SHAPE_WORDS = {
     "number": "a number", "text": "text", "bool": "true or false", "list": "a list",
-    "named": "a dictionary or a record", "function": "a function",
+    "named": "a dictionary or a record", "function": "a function", "pointer": "something from C",
 }
 
 # The shape for the words the catalog, a field and a C function use.
@@ -1397,6 +1399,8 @@ fn shape_of_returns(word):
 fn shape_of_field(word):
     if parser.kind_words(word) != nothing:
         return "text"
+    if parser.list_of(word) != nothing:
+        return "list"
     match word:
         nothing | "any" => return nothing
         "number" | "text" | "bool" | "list" | "function" => return word
@@ -1404,7 +1408,7 @@ fn shape_of_field(word):
 
 fn shape_of_c(word):
     match word:
-        "text" => return "text"
+        "text" | "pointer" => return word
         "int" | "long" | "float" | "double" => return "number"
         _ => return nothing
 
@@ -1418,7 +1422,7 @@ fn shape_written(e):
         "DictValue" => return "named"
         _ => return nothing
 
-# What a parameter says it takes, like `width: number`.
+# What a parameter says it takes, or a name holds, like `width: number`.
 fn shape_declared(p) = shape_of_field(kind_text(p.kind))
 
 # The one shape all of these are, or nothing.
@@ -1606,7 +1610,7 @@ fn hold_all(params, names):
             names[p.name.text].hints.add(Use(shape, false))
 
 fn is_unclear(e, names):
-    if kind(e) == "Var" and names.contains(e.name):
+    if kind(e) == "Var" and names.contains(e.name) and not names[e.name].keeps:
         names[e.name].unclear = true
 
 # A function inside this one has names of its own, but it can change one
@@ -1628,7 +1632,10 @@ fn set_inside(statements, names):
 fn find_held(statements, names):
     for stmt in statements:
         match kind(stmt):
-            "Let" | "For" => hold(stmt.name.text, names)
+            "Let" =>
+                hold(stmt.name.text, names)
+                names[stmt.name.text].keeps = stmt.kind != nothing
+            "For" => hold(stmt.name.text, names)
             "Function" | "Test" => continue
             "Match" =>
                 for arm in stmt.arms:
@@ -1669,7 +1676,7 @@ fn uses_in(statements, sure, names):
             "Assign" =>
                 if stmt.op == "=":
                     is_unclear(stmt.target, names)
-            "Let" => names[stmt.name.text].made_as = shape_of(stmt.value, names, {}, nothing)
+            "Let" => names[stmt.name.text].made_as = shape_declared(stmt) or shape_of(stmt.value, names, {}, nothing)
             _ => nothing
         var i = 0
         for e in expressions_of(stmt):
@@ -2980,6 +2987,8 @@ fn expr(e):
             expr(e.condition)
             let yes = expr(e.yes)
             let no = expr(e.no)
+            parts_at[key(e.yes.span)] = yes
+            parts_at[key(e.no.span)] = no
             return join_ty(yes, no)
         "Binary" =>
             let left = expr(e.left)
@@ -3799,12 +3808,12 @@ fn keeps_kind(f, value, ty):
 fn given_to(f, value):
     if f.kind == nothing:
         return
+    if kind(value) == "IfValue":
+        part_fits(f, value.yes)
+        part_fits(f, value.no)
+        return
     if parser.kind_words(f.kind) != nothing:
         known_words(f.kind, f.name, value)
-        return
-    if kind(value) == "IfValue":
-        given_to(f, value.yes)
-        given_to(f, value.no)
         return
     let of = parser.list_of(f.kind)
     if of != nothing:
@@ -3829,7 +3838,8 @@ fn given_to(f, value):
     if got != nothing:
         keys_fit(want, got, value.span)
 
-# A list's or a dictionary's part that's written out.
+# A part that's written out: of a list, a dictionary, or one side of an `if`
+# that's a value.
 fn part_fits(f, part):
     keeps_kind(f, part, parts_at.get(key(part.span), "unknown"))
 

@@ -141,12 +141,12 @@ impl Checker {
     /// right things in it. That it's the right kind of value is known.
     pub(super) fn given_to(&self, field: &FieldInfo, value: &Expr) -> CheckResult<()> {
         let Some(kind) = field.kind.as_deref() else { return Ok(()) };
+        if let ExprKind::IfValue { yes, no, .. } = &value.kind {
+            self.part_fits(field, yes)?;
+            return self.part_fits(field, no);
+        }
         if kind_words(kind).is_some() {
             return self.known_words(Some(kind), &field.name, value);
-        }
-        if let ExprKind::IfValue { yes, no, .. } = &value.kind {
-            self.given_to(field, yes)?;
-            return self.given_to(field, no);
         }
         if let Some(of) = list_of(kind) {
             let item = Said { kind: of.to_string(), unit: field.unit, maybe: false }.field("each thing in this list");
@@ -168,7 +168,8 @@ impl Checker {
         self.dict_held(value).map_or(Ok(()), |got| keys_fit(&want, &got, value.span))
     }
 
-    /// A list's or a dictionary's part that's written out.
+    /// A part that's written out: of a list, a dictionary, or one side of an
+    /// `if` that's a value.
     fn part_fits(&self, field: &FieldInfo, part: &Expr) -> CheckResult<()> {
         let ty = self.parts_at.get(&key(part.span)).copied().unwrap_or(Ty::Unknown);
         self.keeps_kind(field, part, ty)

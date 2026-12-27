@@ -27,6 +27,8 @@ pub enum Shape {
     /// A dictionary or a record: its parts have names.
     Named,
     Function,
+    /// Something C gave back, like an open database.
+    Pointer,
 }
 
 impl Shape {
@@ -38,13 +40,17 @@ impl Shape {
             Shape::List => "a list",
             Shape::Named => "a dictionary or a record",
             Shape::Function => "a function",
+            Shape::Pointer => "something from C",
         }
     }
 
     /// The kind a field is declared with. A name that isn't a kind is a type.
-    fn of_field(kind: &str) -> Option<Shape> {
+    pub fn of_field(kind: &str) -> Option<Shape> {
         if kind_words(kind).is_some() {
             return Some(Shape::Text);
+        }
+        if list_of(kind).is_some() {
+            return Some(Shape::List);
         }
         match kind {
             "number" => Some(Shape::Number),
@@ -71,6 +77,7 @@ impl Shape {
         match kind {
             "text" => Some(Shape::Text),
             "int" | "long" | "float" | "double" => Some(Shape::Number),
+            "pointer" => Some(Shape::Pointer),
             _ => None,
         }
     }
@@ -110,6 +117,8 @@ struct Held {
     hints: Vec<Use>,
     /// It could hold several things, so nothing is said about it.
     unclear: bool,
+    /// It was made with its kind, so a new value has that kind too.
+    keeps: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -310,7 +319,7 @@ impl<'a> Names<'a> {
 
     fn unclear(&mut self, expr: &Expr) {
         if let ExprKind::Name(name) = &expr.kind {
-            if let Some(held) = self.held.get_mut(name.as_str()) {
+            if let Some(held) = self.held.get_mut(name.as_str()).filter(|held| !held.keeps) {
                 held.unclear = true;
             }
         }
@@ -332,7 +341,11 @@ impl<'a> Names<'a> {
     fn find_names(&mut self, statements: &'a [Stmt]) {
         for stmt in statements {
             match &stmt.kind {
-                StmtKind::Let { name, .. } | StmtKind::For { name, .. } => self.make(&name.text),
+                StmtKind::Let { name, kind, .. } => {
+                    self.make(&name.text);
+                    self.held.get_mut(name.text.as_str()).expect("just made").keeps = kind.is_some();
+                }
+                StmtKind::For { name, .. } => self.make(&name.text),
                 StmtKind::Function(_) | StmtKind::Test { .. } => continue,
                 StmtKind::Match { arms, .. } => {
                     for name in arms.iter().flat_map(|a| a.pattern.names()) {
@@ -402,8 +415,9 @@ impl<'a> Names<'a> {
                 }
                 StmtKind::Match { .. } => inside = false,
                 StmtKind::Assign { target, op: AssignOp::Set, .. } => self.unclear(target),
-                StmtKind::Let { name, value, .. } => {
-                    let shape = self.shape(value, &HashMap::new(), None);
+                StmtKind::Let { name, value, kind, .. } => {
+                    let said = kind.as_ref().and_then(|kind| Shape::of_field(&kind.text));
+                    let shape = said.or_else(|| self.shape(value, &HashMap::new(), None));
                     self.held.get_mut(name.text.as_str()).expect("made in find_names").made_as = shape;
                 }
                 _ => {}

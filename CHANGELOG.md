@@ -73,6 +73,11 @@ change the language.
 - **`let` and `var` can say what they hold:** `var last: Message or nothing =
   nothing`. A `var` keeps to it: another kind of value is a mistake, before
   running where Rove can tell.
+- **`rove check` notices more values in the wrong place**: an open database
+  given for a table's name, or a name for the database; a table that isn't
+  one in `cellar.delete` and `cellar.update`; and both sides of
+  `if a: x else: y` where a value is given. It also looks for a slip in the
+  keys and the words that a `dict` or a type lists.
 - **A function or a type can list the words it takes.**
   `state: writing | done | failed = writing` in a type, or
   `fn part(tag: div | p | span, class: text)`: any other word stops the
