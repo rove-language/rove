@@ -1505,8 +1505,9 @@ body{margin:0;background:var(--rove-bg);color:var(--rove-ink);font:16px/1.5 syst
 #app h1,#app h2,#app h3{line-height:1.2;margin:0 0 .5em}
 #app p{margin:0 0 .75em}
 #app a{color:var(--rove-accent)}
-#app button{font:inherit;padding:.45em .9em;border-radius:8px;border:1px solid var(--rove-line);background:var(--rove-panel);color:var(--rove-ink);cursor:pointer}
-#app button:hover{filter:brightness(.96)}
+#app button,#app .rove-button{font:inherit;padding:.45em .9em;border-radius:8px;border:1px solid var(--rove-line);background:var(--rove-panel);color:var(--rove-ink);cursor:pointer}
+#app button:hover,#app .rove-button:hover{filter:brightness(.96)}
+#app .rove-button{position:relative} #app .rove-button:focus-within{outline:2px solid var(--rove-accent);outline-offset:2px}
 #app button.rove-primary{background:var(--rove-accent);border-color:var(--rove-accent);color:#fff}
 #app button.rove-danger{background:var(--rove-danger);border-color:var(--rove-danger);color:#fff}
 #app button.rove-subtle{background:none;border-color:transparent;color:var(--rove-accent)}
