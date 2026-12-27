@@ -51,6 +51,9 @@ change the language.
   without waiting, and `http.more` gives the answer piece by piece as it's
   written. harbor uses them so that a server waiting for another server keeps
   serving everyone else.
+- **`rove check` notices a mistyped key from another file.** `row.nmae` gets
+  a note when a file this one uses makes `name`. It looked within one file
+  before, and only at names of five letters or more.
 - **Pages that hear a lot stay quick.** What comes over `wire.connect` is
   drawn once for each frame of the screen, not once for each message. A
   long answer arriving in 1,950 pieces is on the page after 4 seconds, not 14.

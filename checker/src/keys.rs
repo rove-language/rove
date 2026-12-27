@@ -1,10 +1,11 @@
-//! Mistyped keys, like `row.prise` where the rest of the file says
+//! Mistyped keys, like `row.prise` where the rest of the program says
 //! `row.price`.
 //!
 //! What keys a dictionary has is only known once the program runs. But a
-//! name that's written after a dot once, nowhere else in the file, and is
-//! one slip away from another name in the file, is most likely a typing
-//! mistake. It could still be right, so `rove check` shows a note.
+//! name that's written after a dot once, nowhere else in the file or in the
+//! files it uses, and is one slip away from another name there, is most
+//! likely a typing mistake. It could still be right, so `rove check` shows a
+//! note.
 
 use super::results::{expressions, parts};
 use super::*;
@@ -16,29 +17,41 @@ struct Names {
     keys: HashMap<String, usize>,
     /// Words in text, like the columns in SQL.
     words: HashSet<String>,
+    /// The words in text that reads from a database.
+    columns: HashSet<String>,
 }
 
 pub(super) fn mistyped_keys(statements: &[Stmt], checker: &mut Checker) {
-    if checker.keys_read.is_empty() {
-        return;
-    }
     let mut names = Names::default();
     names.statements(statements);
+    let mut elsewhere: HashMap<String, bool> = HashMap::new();
+    for import in checker.imports.values() {
+        if let Import::Rove(offers) = import {
+            for (name, sure) in &offers.keys {
+                *elsewhere.entry(name.clone()).or_default() |= *sure;
+            }
+        }
+    }
     for field in &checker.info.fields {
         // The type says it's right.
         *names.keys.entry(field.clone()).or_default() += 2;
     }
-    let mut known: Vec<&String> = names.keys.keys().collect();
-    known.sort_unstable();
+    let mut known: HashMap<&String, usize> = names.keys.iter().map(|(name, times)| (name, *times)).collect();
+    known.extend(elsewhere.iter().filter(|(_, sure)| **sure).map(|(name, _)| (name, 2)));
+    let mut sorted: Vec<&String> = known.keys().copied().collect();
+    sorted.sort_unstable();
     let mut told = HashSet::new();
     for name in std::mem::take(&mut checker.keys_read) {
-        if names.keys.get(&name.text).is_some_and(|times| *times > 1) || names.words.contains(&name.text) {
+        if names.keys.get(&name.text).is_some_and(|times| *times > 1)
+            || names.words.contains(&name.text)
+            || elsewhere.contains_key(&name.text)
+        {
             continue;
         }
-        let near = known.iter().filter(|other| mistyped(&name.text, other));
-        if let Some(near) = near.max_by_key(|other| names.keys[**other].min(2)) {
+        let near = sorted.iter().filter(|other| mistyped(&name.text, other));
+        if let Some(near) = near.max_by_key(|other| known[**other].min(2)) {
             // When each is there once, either can be the mistake.
-            if names.keys[*near] == 1 && !told.insert(name.text.clone()) | told.contains(*near) {
+            if known[*near] == 1 && !told.insert(name.text.clone()) | told.contains(*near) {
                 continue;
             }
             let mut note = error(format!("nothing else here is called \"{}\".", name.text), name.span)
@@ -46,6 +59,14 @@ pub(super) fn mistyped_keys(statements: &[Stmt], checker: &mut Checker) {
             note.when = rove_reader::error::When::Note;
             checker.notes.push(note);
         }
+    }
+    let sure: Vec<String> = names.keys.into_iter().filter(|(_, times)| *times > 1).map(|(name, _)| name).collect();
+    checker.info.keys = elsewhere;
+    for word in names.columns {
+        checker.info.keys.entry(word).or_default();
+    }
+    for name in sure {
+        checker.info.keys.insert(name, true);
     }
 }
 
@@ -56,7 +77,11 @@ impl Names {
 
     fn text(&mut self, text: &str) {
         let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-        self.words.extend(words.filter(|w| !w.is_empty()).map(str::to_string));
+        let words: Vec<String> = words.filter(|w| !w.is_empty()).map(str::to_string).collect();
+        if text.contains("SELECT ") {
+            self.columns.extend(words.iter().cloned());
+        }
+        self.words.extend(words);
     }
 
     fn statements(&mut self, statements: &[Stmt]) {
@@ -104,13 +129,22 @@ impl Names {
 }
 
 /// Is `word` most likely `name` with one slip, like "scoer" or "scpre" for
-/// "score"? A short word, or one with another ending ("name", "names" and
-/// "named", "value1" and "value2"), may well be right.
+/// "score"? One with another ending ("name", "names" and "named", "value1"
+/// and "value2") may well be right, and so may a short one, unless it has
+/// the same letters, like "nmae".
 fn mistyped(word: &str, name: &str) -> bool {
     let start = |word: &str| word.chars().take(word.chars().count() - 1).collect::<String>();
-    word.len() > 4
-        && name.len() > 4
+    let letters = |word: &str| {
+        let mut letters: Vec<char> = word.chars().collect();
+        letters.sort_unstable();
+        letters
+    };
+    let short = word.len() < 5 || name.len() < 5;
+    !(short && (word.len() < 3 || letters(word) != letters(name) || REAL_WORDS.contains(&word)))
         && !word.starts_with(&start(name))
         && !name.starts_with(&start(word))
         && edit_distance(word, name) == 1
 }
+
+/// Short words that are another word with two letters swapped.
+const REAL_WORDS: [&str; 8] = ["form", "from", "own", "won", "two", "tow", "trial", "trail"];

@@ -1,0 +1,4 @@
+# Used by keys_in_another_file.rv.
+fn all() = [{"name": "Pen", "price": 3}]
+
+let SQL = "SELECT colour FROM pens"

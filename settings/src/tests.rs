@@ -130,8 +130,8 @@ fn text_slots() {
     let program = rove_reader::read(source).unwrap();
     let checked = rove_checker::check(&program).unwrap();
     let resolved = resolve(&program, &checked);
-    assert_eq!(show(resolved.slot((3, 9))), "digits=2(line 2) width=0(default) align=left(default)");
-    assert_eq!(show(resolved.slot((3, 13))), "digits=1(tag) width=0(default) align=left(default)");
+    assert_eq!(show(resolved.slot((3, 9))), "digits=2(line 2) width=0(default) align=left(default) commas=no(default)");
+    assert_eq!(show(resolved.slot((3, 13))), "digits=1(tag) width=0(default) align=left(default) commas=no(default)");
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn a_slot_setting_the_call_takes_goes_to_the_call() {
     let checked = rove_checker::check(&program).expect("checks");
     let resolved = resolve(&program, &checked);
     assert_eq!(show(resolved.call((3, 9))), "digits=2(tag)");
-    assert_eq!(show(resolved.slot((3, 9))), "digits=-(default) width=6(tag) align=left(default)");
+    assert_eq!(show(resolved.slot((3, 9))), "digits=-(default) width=6(tag) align=left(default) commas=no(default)");
 }
 
 #[test]

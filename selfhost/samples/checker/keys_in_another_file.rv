@@ -1,0 +1,9 @@
+use keys_library
+
+# A slip in a name the other file makes, also a short one with two letters
+# swapped. A column its SQL reads is right.
+for pen in keys_library.all():
+    print(pen.nmae)
+    print(pen.prise)
+    print(pen.colour)
+    print(pen.from)

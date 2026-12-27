@@ -443,6 +443,7 @@ fn keys_read_like_fields() {
     let notes = |code: &str| checked(&format!("type P:\n    score\n    name\n{code}")).unwrap().notes.len();
     assert_eq!(notes("fn f(p) = p.scoer"), 1);
     assert_eq!(notes("fn f(p) = p.scpre"), 1);
+    assert_eq!(notes("fn f(p) = p.nmae"), 1);
     assert_eq!(notes("fn f(p) = p.scores"), 0);
     assert_eq!(notes("fn f(p) = p.game"), 0);
     // So is one in a key, when the file has the right one too.

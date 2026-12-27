@@ -187,6 +187,10 @@ type Checked:
     fields: dict
     # Which library each kind like geo.Point comes from, by where it is.
     kind_units: dict
+    # The names of values in dictionaries in this file and in the ones it
+    # uses: true for one made or used more than once, and false for a word
+    # in some SQL, which can be a column.
+    keys: dict
 
 # A library a file can `use`: one that comes with Rove ("builtin", with
 # its catalog entry in `module`), or one written in Rove ("rove", with
@@ -203,9 +207,10 @@ type ModuleInterface:
     functions: dict
     values: list
     types: dict
-    # See Checked's operators and fields.
+    # See Checked's operators, fields and keys.
     operators: bool
     fields: dict
+    keys: dict
 
 fn setting_from_builtin(spec):
     match spec.kind:
@@ -362,7 +367,7 @@ fn interface(statements, checked, unit, module):
                 let info = type_info_of(stmt)
                 types[stmt.name.text] = TypeInfo("{module}.{stmt.name.text}", map(info.fields, fn(f) = seen_from_outside(f, module, unit, own)), info.operators)
             _ => nothing
-    return ModuleInterface(unit, functions, values, types, checked.operators, checked.fields)
+    return ModuleInterface(unit, functions, values, types, checked.operators, checked.fields, checked.keys)
 
 # ---- The names a piece of code can see: one dictionary per block ----
 
@@ -617,7 +622,7 @@ fn check(statements, given, library = false):
     let understood = mistakes.length == 0
     find_changes(statements)
     let changed = changed_lets()
-    mistyped_keys(statements)
+    let keys = mistyped_keys(statements)
     never_checked(statements)
     wrong_places(statements)
     thrown_away(statements)
@@ -638,7 +643,7 @@ fn check(statements, given, library = false):
             kept.add(m)
         mistakes = kept
         fail(mistakes[0])
-    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes, operators, fields, kind_units)
+    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes, operators, fields, kind_units, keys)
 
 # Can every call to this function be seen in the file? (After check.)
 fn followed(function) = not for_others and not passed_around.contains(function)
@@ -1046,50 +1051,64 @@ fn changed_lets():
 # ---- Mistyped keys ----
 #
 # What keys a dictionary has is only known once the program runs. But a
-# name that's written after a dot once, nowhere else in the file, and is
-# one slip away from another name in the file, is most likely a typing
-# mistake: row.prise, where the rest says row.price. It could still be
-# right, so `rove check` shows a note.
+# name that's written after a dot once, nowhere else in the file or in the
+# files it uses, and is one slip away from another name there, is most
+# likely a typing mistake: row.prise, where the rest says row.price. It
+# could still be right, so `rove check` shows a note.
+#
+# Gives back the names for the files that use this one: see Checked's keys.
 
 fn mistyped_keys(statements):
-    if keys_read.length == 0:
-        return
     # How often each name is there. A type's field, and a key where a
     # dictionary is made, count twice: they say that it's right.
     var found = {}
     for field in fields.keys():
         found[field] = 2
-    names_used(statements, fn(name, times) = count_name(found, name, times), nothing)
-    let known = sort(found.keys())
+    var words = {}
+    var columns = {}
+    names_used(statements, fn(name, times) = count_name(found, name, times), fn(t) = add_words(words, columns, t))
+    var elsewhere = {}
+    for i in imports.values():
+        if i.kind == "rove":
+            for name in i.offers.keys.keys():
+                elsewhere[name] = i.offers.keys[name] or elsewhere.get(name, false)
+    var known = {} + found
+    for name in elsewhere.keys():
+        if elsewhere[name]:
+            known[name] = 2
+    let sorted = sort(known.keys())
     var slips = []
     for name in keys_read:
-        if found.get(name.text, 0) == 1:
-            let near = filter(known, fn(other) = mistyped(name.text, other))
+        if found.get(name.text, 0) == 1 and not words.contains(name.text) and not elsewhere.contains(name.text):
+            let near = filter(sorted, fn(other) = mistyped(name.text, other))
             if near.length > 0:
-                let sure = filter(near, fn(other) = found[other] > 1)
+                let sure = filter(near, fn(other) = known[other] > 1)
                 slips.add([name, if sure.length > 0: sure[sure.length - 1] else: near[near.length - 1], sure.length > 0])
-    # Words in text are looked at only when there's something to look for.
-    if slips.length == 0:
-        return
-    var words = {}
-    names_used(statements, nothing, fn(words_here) = add_words(words, words_here))
     var told = {}
     for slip in slips:
         let name = slip[0]
-        if words.contains(name.text):
-            continue
         # When each is there once, either can be the mistake.
         let first = slip[2] or not told.contains(slip[1])
         told[name.text] = true
         if first:
             found_notes.add(problems.with_pointer(note_at("nothing else here is called \"{name.text}\".", name.span, nothing), "did you mean \".{slip[1]}\"?"))
+    for word in columns.keys():
+        if not elsewhere.contains(word):
+            elsewhere[word] = false
+    for name in found.keys():
+        if found[name] > 1:
+            elsewhere[name] = true
+    return elsewhere
 
 fn count_name(found, name, times):
     found[name] = found.get(name, 0) + times
 
-fn add_words(words, t):
+fn add_words(words, columns, t):
+    let from_a_database = t.contains("SELECT ")
     for word in t.find_all("[A-Za-z0-9_]+"):
         words[word] = true
+        if from_a_database:
+            columns[word] = true
 
 # Hand every key to `key_seen` and every piece of text to `text_seen`.
 fn names_used(statements, key_seen, text_seen):
@@ -1123,14 +1142,19 @@ fn names_in(e, key_seen, text_seen):
         names_in(part, key_seen, text_seen)
 
 # Is `word` most likely `name` with one slip, like "scoer" or "scpre" for
-# "score"? A short word, or one with another ending ("name", "names" and
-# "named", "value1" and "value2"), may well be right.
+# "score"? One with another ending ("name", "names" and "named", "value1"
+# and "value2") may well be right, and so may a short one, unless it has the
+# same letters, like "nmae".
 fn mistyped(word, name):
     if word.length < 5 or name.length < 5:
-        return false
+        if word.length < 3 or word.length != name.length or sort(word.find_all(".")) != sort(name.find_all(".")) or REAL_WORDS.contains(word):
+            return false
     if word.starts_with(name.slice(0, -1)) or name.starts_with(word.slice(0, -1)):
         return false
     return problems.edit_distance(word, name) == 1
+
+# Short words that are another word with two letters swapped.
+let REAL_WORDS = ["form", "from", "own", "won", "two", "tow", "trial", "trail"]
 
 # `.lenght` can only be a mistyped `.length`: it has the same letters.
 fn is_mixed_up_length(name) = name != "length" and sort(name.find_all(".")) == sort("length".find_all("."))

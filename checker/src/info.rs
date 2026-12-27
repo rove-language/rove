@@ -319,6 +319,10 @@ pub struct Checked {
     /// Every field of every type in this file and in the libraries it uses,
     /// and the ones they use: a value can come from any of them.
     pub fields: HashSet<String>,
+    /// The names of values in dictionaries in this file and in the ones it
+    /// uses: true for one made or used more than once, and false for a
+    /// word in some SQL, which can be a column.
+    pub keys: HashMap<String, bool>,
     /// Things worth a look that don't stop the program from running, like
     /// a value a function is given but never uses.
     pub notes: Vec<RoveError>,
@@ -407,6 +411,8 @@ pub struct ModuleInterface {
     pub operators: bool,
     /// See [`Checked::fields`].
     pub fields: HashSet<String>,
+    /// See [`Checked::keys`].
+    pub keys: HashMap<String, bool>,
 }
 
 /// The libraries a file can use, by name.
@@ -424,6 +430,7 @@ pub fn interface(
         unit,
         operators: checked.operators,
         fields: checked.fields.clone(),
+        keys: checked.keys.clone(),
         ..ModuleInterface::default()
     };
     let types: Vec<&str> = program
