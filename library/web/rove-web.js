@@ -287,7 +287,7 @@
       // [wasm]
       if (exports && !stopped) exports.rove_idle();
       // [/wasm]
-      if (pageView) drawSoon();
+      if (pageView) fromSocket ? drawNextFrame() : drawSoon();
     }
 
     // ---- What Rove asks for ----
@@ -671,7 +671,25 @@
       });
     }
 
+    // A server can say hundreds of things a second, like an answer that
+    // comes word by word. Those are drawn together, once for each frame the
+    // screen shows. A tab nobody looks at has no frames, so it has a timer.
+    let framePending = false;
+    let fromSocket = false;
+
+    function drawNextFrame() {
+      if (framePending || drawPending || drawing) return;
+      framePending = true;
+      if (win.requestAnimationFrame) win.requestAnimationFrame(drawIfWaiting);
+      win.setTimeout(drawIfWaiting, 100);
+    }
+
+    function drawIfWaiting() {
+      if (framePending) draw();
+    }
+
     function draw() {
+      framePending = false;
       if (!pageView || stopped || !mount) return;
       drawing = true;
       const found = [];
@@ -859,6 +877,8 @@
       }
     }
 
+    let eventNow = null; // for page.instead
+
     // `this` is the element the event was asked for on.
     function listener(e) {
       const el = this;
@@ -870,7 +890,9 @@
         const href = el.getAttribute("href") || "";
         if (!href || href.startsWith("#")) e.preventDefault();
       }
+      eventNow = e;
       const refused = callHandler(fn, eventValues(e, el));
+      eventNow = null;
       if (e.type === "change" && el.type === "file") el.value = ""; // so the same file can be chosen again
       if (e.type === "submit") {
         showRefused(el, refused);
@@ -1090,6 +1112,7 @@
             id,
             win.setTimeout(() => {
               timers.delete(id);
+              drawIfWaiting(); // it may look at what the page shows
               callRove(fn.roveId, []);
               releaseFn(fn);
             }, seconds * 1000)
@@ -1156,6 +1179,10 @@
             const el = doc && doc.querySelector(selector);
             if (el && el.focus) el.focus();
           });
+          return null;
+        },
+        instead() {
+          if (eventNow) eventNow.preventDefault();
           return null;
         },
         on_key(fn) {
@@ -1228,7 +1255,12 @@
             } catch (err) {
               /* plain text */
             }
-            callRove(onMessage.roveId, [data]);
+            fromSocket = true;
+            try {
+              callRove(onMessage.roveId, [data]);
+            } finally {
+              fromSocket = false;
+            }
           };
           if (onChange) {
             ws.onopen = () => callRove(onChange.roveId, ["open"]);

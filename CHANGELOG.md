@@ -32,6 +32,11 @@ change the language.
   without waiting, and `http.more` gives the answer piece by piece as it's
   written. harbor uses them so that a server waiting for another server keeps
   serving everyone else.
+- **Pages that hear a lot stay quick.** What comes over `wire.connect` is
+  drawn once for each frame of the screen, not once for each message. A
+  long answer arriving in 1,950 pieces is on the page after 4 seconds, not 14.
+- **`page.instead()`**, called while hearing an event, keeps the browser from
+  doing what it does by itself, like a new line for Enter.
 - **Files in browser apps.** page's `page.file_box` lets somebody choose
   files, `page.on(piece, "drop", ...)` and `"paste"` hear about others, and
   wire's `wire.form` sends them, to a harbor route's `request.files`.
