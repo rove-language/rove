@@ -81,7 +81,7 @@ fn add_from(what: &str, name: &str, from: &Path, update: bool) -> Result<ExitCod
     for needed in rove_file_in(&to, &name).map(|f| packages_used(&f)).unwrap_or_default() {
         if !Path::new("rove_packages").join(&needed).exists() && is_known(&needed) {
             println!("{name} uses {needed}, so:");
-            add(&[needed])?;
+            let _ = add(&[needed])?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -133,17 +133,23 @@ fn locate(what: &str) -> Result<(String, PathBuf, bool), Failure> {
 
 /// Rove's packages, each in its own repository, with what it's for.
 const PACKAGES: &[(&str, &str)] = &[
+    ("calendar", "days and dates: due dates, bookings, rotas and ages"),
     ("cellar", "keep data in a database file, with SQLite"),
     ("chart", "bar, line, pie and spark charts, drawn as SVG"),
     ("clockwork", "jobs that run by themselves: on a schedule, when files arrive, or when a service calls"),
     ("data", "numbers and tables: statistics, CSV files, grouping, lines of best fit and grids"),
+    ("grade", "score an AI's work, with graders that prove themselves first"),
     ("harbor", "web apps and sites: routes, pages, forms, sessions and live pages"),
     ("kit", "tabs, dialogs, toasts and more, for page apps"),
+    ("login", "accounts for harbor apps: sign up, sign in, roles and members-only pages"),
     ("markdown", "turn Markdown into HTML, safely"),
+    ("money", "exact amounts of money: prices, tax, discounts and splitting a bill"),
     ("motion", "animation for page apps: tweens, springs, reveals and turning in 3D"),
     ("page", "web apps that run in the browser, built from plain values"),
+    ("pay", "take payments in a harbor app, with Stripe or Razorpay"),
     ("robot", "building blocks for robot programs"),
     ("robot_sim", "a simulated 2D robot to try robot programs on"),
+    ("secrets", "keep passwords safely, and sign messages"),
     ("shape", "check that data has the shape you expect, with clear messages"),
     ("web", "websites from folders of Markdown, with a sidebar and search (more of the web joins it next)"),
     ("wire", "ask servers for data from the browser, and WebSockets"),

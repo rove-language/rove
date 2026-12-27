@@ -1,0 +1,8 @@
+# Keeping the result in a name doesn't count as looking at it.
+fn save(note):
+    if note == "":
+        return err("there's nothing to save")
+    return ok(note.length)
+
+let saved = save("")
+print("saved!")

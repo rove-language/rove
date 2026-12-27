@@ -22,7 +22,7 @@ use rove_reader::error::did_you_mean;
 use rove_reader::{Program, RoveError};
 use rove_settings::Resolved;
 
-use crate::compile::{is_rove_file, rove_file_in, Failure, Source};
+use crate::compile::{is_rove_file, rove_file_in, Failure, Mistake, Report, Source};
 
 /// One file, read, checked and with its settings resolved.
 pub struct Loaded {
@@ -56,7 +56,7 @@ struct Loader {
 
 impl Loader {
     fn load(&mut self, source: Source, module: String) -> Result<usize, Failure> {
-        let report = |err: RoveError| Failure::Rove(err.report(&source.filename, &source.text));
+        let report = |err: RoveError| Failure::Rove(Report::one(err, &source));
         let mut program = rove_reader::read(&source.text).map_err(report)?;
         rove_reader::lower::lower(&mut program).map_err(report)?;
         self.stack.push((module.clone(), full_path(&source.path)));
@@ -102,11 +102,13 @@ impl Loader {
                 }),
             }?;
             let lib = &self.done[unit];
-            imports.insert(name.text.clone(), Import::Rove(interface(&lib.program, unit, &name.text)));
+            imports.insert(name.text.clone(), Import::Rove(interface(&lib.program, &lib.checked, unit, &name.text)));
             uses.insert(name.text.clone(), unit);
         }
 
-        let checked = rove_checker::check_with(&program, &imports).map_err(report)?;
+        let checked = rove_checker::check_all(&program, &imports, !module.is_empty()).map_err(|mistakes| {
+            Failure::Rove(Report(mistakes.into_iter().map(|m| Mistake::new(m, &source)).collect()))
+        })?;
         let resolved = rove_settings::resolve(&program, &checked);
         self.stack.pop();
         self.done.push(Loaded { source, module: module.clone(), program, checked, resolved, uses });

@@ -2,7 +2,8 @@ use super::*;
 
 /// Checked with every built-in library available to `use`, as `rove` does.
 fn checked(source: &str) -> CheckResult<Checked> {
-    let program = rove_reader::read(source).expect("test code should read");
+    let mut program = rove_reader::read(source).expect("test code should read");
+    rove_reader::lower::lower(&mut program).expect("test code should lower");
     let imports =
         rove_library::catalog::MODULES.iter().map(|m| (m.name.to_string(), Import::Builtin(m))).collect();
     check_with(&program, &imports)
@@ -161,7 +162,7 @@ fn with_lib(lib: &str, source: &str) -> CheckResult<Checked> {
     let lib_program = rove_reader::read(lib).expect("library should read");
     let mut imports = Imports::new();
     imports.insert("math".into(), Import::Builtin(rove_library::builtin_module("math").unwrap()));
-    imports.insert("geo".into(), Import::Rove(interface(&lib_program, 0, "geo")));
+    imports.insert("geo".into(), Import::Rove(interface(&lib_program, &check(&lib_program).expect("library should check"), 0, "geo")));
     let program = rove_reader::read(source).expect("test code should read");
     check_with(&program, &imports)
 }
@@ -224,8 +225,64 @@ fn test_block_mistakes() {
     ok("fn add(a, b) = a + b\ntest \"adds\":\n    expect add(1, 2) == 3");
     assert!(report("expect 1 == 1").contains("goes inside a test"));
     assert!(report("fn f():\n    test \"x\":\n        expect true").contains("not inside a function"));
-    assert!(report("test \"x\":\n    return 1").contains("can't be used inside a test"));
+    assert!(report("test \"x\":\n    expect true\n    return 1").contains("can't be used inside a test"));
     assert!(report("test \"x\":\n    test \"y\":\n        expect true").contains("inside another test"));
+}
+
+#[test]
+fn failures_nobody_looks_at() {
+    let save = "fn save(x):\n    if x == 1:\n        return err(\"no\")\n    return ok(x)\n";
+    let with = |rest: &str| format!("{save}{rest}");
+    assert!(report(&with("save(2)")).contains("save can fail, but nothing looks at whether it worked."));
+    assert!(report(&with("let kept = save(2)\nprint(1)")).contains("kept holds whether save worked"));
+    // Failing passes from function to function, by `?`, by return or by a name.
+    for body in ["return ok(save(x)?)", "return save(x)", "let r = save(x)\n    return r"] {
+        assert!(report(&with(&format!("fn outer(x):\n    {body}\nouter(2)"))).contains("outer can fail"), "{body}");
+    }
+    assert!(report("fn f():\n    err(\"no\")\nf()").contains("err(...) on its own does nothing"));
+    assert!(report("attempt(fn() = 1)").contains("attempt can fail"));
+    ok(&with("let _ = save(1)\nlet _ = save(2)"));
+    ok(&with("match save(2):\n    ok(x) => print(x)\n    err(why) => print(why)"));
+    ok(&with("fn quiet(x):\n    let r = save(x)\n    print(r)\nquiet(1)"));
+    // A function that also promises something can fail all the same.
+    let promising = "fn f(x):\n    promises result > 0\n    if x == 1:\n        return err(\"no\")\n    return ok(x)\n";
+    assert!(report(&format!("{promising}f(2)")).contains("f can fail"));
+    ok("fn f(x):\n    promises result > 0\n    return x\nf(2)");
+    // A function inside that can fail doesn't make the outer one fail.
+    ok(&with("fn outer():\n    fn inner(x) = save(x)\n    print(inner(1))\nouter()"));
+}
+
+#[test]
+fn a_test_has_to_check_something() {
+    assert!(report("test \"x\":\n    print(1)").contains("this test never checks anything"));
+    ok("test \"x\":\n    for i in 1...3:\n        expect i > 0");
+}
+
+#[test]
+fn every_mistake_at_once() {
+    let mut program = rove_reader::read("print(one)\nlet x = two + 1\nprint(x + three)\nprint(one)").unwrap();
+    rove_reader::lower::lower(&mut program).unwrap();
+    let found = check_all(&program, &Default::default(), false).unwrap_err();
+    let names: Vec<_> = found.iter().map(|m| (m.span.unwrap().line, m.message.clone())).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert_eq!(names.iter().map(|n| n.0).collect::<Vec<_>>(), [1, 2, 3]);
+}
+
+#[test]
+fn values_never_used_are_only_noted() {
+    let notes = |source: &str| {
+        let mut program = rove_reader::read(source).unwrap();
+        rove_reader::lower::lower(&mut program).unwrap();
+        let checked = check_all(&program, &Default::default(), false).unwrap();
+        checked.notes.iter().map(|n| n.message.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(notes("let a = 1\nprint(2)"), ["a is made here, but nothing uses it."]);
+    assert_eq!(notes("fn f(a, b) = a\nprint(f(1, 2))"), ["f is given b, but never uses it."]);
+    // Given to other code, a function takes what that code gives it.
+    assert!(notes("fn f(a) = 1\nprint(map([1], f))").is_empty());
+    assert!(notes("let _a = 1\nprint(2)").is_empty());
+    // A file that only makes things is for others to use.
+    assert!(notes("let a = 1\nfn f() = 2").is_empty());
 }
 
 #[test]

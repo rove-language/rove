@@ -21,6 +21,7 @@ mod calls;
 mod expressions;
 mod info;
 mod records;
+mod results;
 mod scope;
 mod statements;
 mod tags;
@@ -76,13 +77,23 @@ fn number_value(e: &Expr) -> Option<f64> {
 pub type CheckResult<T> = Result<T, RoveError>;
 
 /// Check a whole program. On success, returns what the checker learned
-/// about calls and functions; on failure, the first mistake it found.
+/// about calls and functions; on failure, the first mistake in the file.
 pub fn check(program: &Program) -> CheckResult<Checked> {
     check_with(program, &Imports::new())
 }
 
 /// Check a file that may `use` the libraries in `imports`.
 pub fn check_with(program: &Program, imports: &Imports) -> CheckResult<Checked> {
+    check_all(program, imports, false).map_err(|mut mistakes| mistakes.remove(0))
+}
+
+/// Check a file, and on failure give back every mistake found, in the
+/// order they are in the file. After a mistake the checker carries on with
+/// the next line, treating what it couldn't work out as unknown, so that
+/// one mistake isn't reported as several.
+/// `library`: other files use this one, so a value it never uses itself
+/// may still be used.
+pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<Checked, Vec<RoveError>> {
     let mut checker = Checker {
         imports: imports.clone(),
         use_lines: HashMap::new(),
@@ -94,11 +105,126 @@ pub fn check_with(program: &Program, imports: &Imports) -> CheckResult<Checked> 
         in_test: false,
         test_names: HashMap::new(),
         loop_depth: 0,
+        mistakes: Vec::new(),
+        made: Vec::new(),
+        passed_around: HashSet::new(),
     };
     collect_reassigned(&program.statements, &mut checker.reassigned);
-    uses_come_first(&program.statements)?;
-    checker.block(&program.statements, None)?;
-    Ok(checker.info)
+    let order = uses_come_first(&program.statements);
+    checker.keep(order, ());
+    let checked = checker.block(&program.statements, None);
+    checker.keep(checked, ());
+    results::find_failing(&program.statements, &mut checker.info);
+    // What was never used is only certain once every line was understood.
+    let understood = checker.mistakes.is_empty();
+    results::thrown_away(&program.statements, &checker.info, &mut checker.mistakes);
+    if understood {
+        // A file that only makes things is there for other files to use.
+        checker.never_used(library || !does_something(&program.statements));
+    }
+    if checker.mistakes.is_empty() {
+        return Ok(checker.info);
+    }
+    let mut mistakes = checker.mistakes;
+    mistakes.sort_by_key(|m| m.span.map_or((0, 0), key));
+    // A name that doesn't exist is one mistake, however often it's written.
+    let mut unknown = HashSet::new();
+    mistakes.retain(|m| !m.message.starts_with(UNKNOWN_NAME) || unknown.insert(m.message.clone()));
+    Err(mistakes)
+}
+
+/// Does the file run anything itself, or only make functions and values?
+fn does_something(statements: &[Stmt]) -> bool {
+    statements.iter().any(|s| {
+        matches!(
+            s.kind,
+            StmtKind::Expr(_)
+                | StmtKind::If { .. }
+                | StmtKind::For { .. }
+                | StmtKind::While { .. }
+                | StmtKind::Match { .. }
+        )
+    })
+}
+
+/// How the report about a name that doesn't exist starts.
+const UNKNOWN_NAME: &str = "I don't know anything called";
+
+/// Something made in the file with a name, to see later if it was used.
+struct Made {
+    name: Name,
+    block: usize,
+    what: MadeAs,
+}
+
+enum MadeAs {
+    /// A `let` or `var`, at the top level or not. If it holds what a call
+    /// gave back: that call's place, and the name it's written with.
+    Value { top: bool, call: Option<(Expr, String)> },
+    /// What a function is given; which function, by its key and name.
+    Param { function: Key, of: String },
+}
+
+impl Checker {
+    /// Write a mistake down and carry on, with `otherwise` as the answer.
+    fn keep<T>(&mut self, result: CheckResult<T>, otherwise: T) -> T {
+        result.unwrap_or_else(|mistake| {
+            self.mistakes.push(mistake);
+            otherwise
+        })
+    }
+
+    /// Results that can be an `err(...)`, kept in a name nothing looks at,
+    /// are mistakes. Other values never used are only worth a note.
+    fn never_used(&mut self, library: bool) {
+        let mut notes = Vec::new();
+        for made in std::mem::take(&mut self.made) {
+            let name = &made.name.text;
+            if name.starts_with('_') || self.scopes.is_used(made.block, name) {
+                continue;
+            }
+            match &made.what {
+                MadeAs::Value { top: true, .. } if library => {}
+                MadeAs::Value { call: Some((call, called)), .. } if results::can_fail(call, &self.info) => {
+                    self.mistakes.push(
+                        error(
+                            format!("{name} holds whether {called} worked, but nothing looks at it."),
+                            made.name.span,
+                        )
+                        .with_fix(format!(
+                            "say what happens each way:\n    match {name}:\n        ok(value) => ...\n        err(why) => ...\n\
+                             or ignore it on purpose:  let _ = {called}(...)"
+                        )),
+                    );
+                }
+                MadeAs::Value { .. } => notes.push(note(
+                    format!("{name} is made here, but nothing uses it."),
+                    made.name.span,
+                    format!("use it, or remove it. To keep it anyway, start its name with _, like _{name}"),
+                )),
+                // A function handed to other code has to take what that code
+                // gives it, used or not.
+                MadeAs::Param { function, of } => {
+                    let called = self.info.calls.values().any(|c| *c == Callee::User(*function));
+                    if called && !self.passed_around.contains(function) {
+                        notes.push(note(
+                            format!("{of} is given {name}, but never uses it."),
+                            made.name.span,
+                            format!("use it, or remove it. To keep it anyway, start its name with _, like _{name}"),
+                        ));
+                    }
+                }
+            }
+        }
+        notes.sort_by_key(|n| n.span.map_or((0, 0), key));
+        self.info.notes = notes;
+    }
+}
+
+fn note(message: String, span: Span, fix: String) -> RoveError {
+    let mut note = error(message, span).with_fix(fix);
+    note.when = rove_reader::error::When::Note;
+    note
 }
 
 /// Where the name at the bottom of `xs[0][1]` is written.
@@ -148,6 +274,12 @@ struct Checker {
     in_test: bool,
     /// Each test's name and the line it's on, so two can't share a name.
     test_names: HashMap<String, usize>,
+    /// Every mistake so far.
+    mistakes: Vec<RoveError>,
+    /// Names made so far, to see at the end which were never used.
+    made: Vec<Made>,
+    /// Functions used as values, not only called.
+    passed_around: HashSet<Key>,
 }
 
 fn collect_reassigned(statements: &[Stmt], names: &mut HashSet<String>) {

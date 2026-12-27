@@ -2431,6 +2431,16 @@ function rv_try_top(v, w) {
     return v instanceof RvResult ? v.value : v;
 }
 
+// A call on a line of its own, whose value nothing looks at: see rove.c.
+function rv_heard(v, w) {
+    if (!rv_is_result(v, false)) return;
+    rv_stop(
+        w,
+        "look at the result with match, or pass the failure on with ?.\nTo ignore it on purpose, write: let _ = ...",
+        "this failed, and nothing looked at the result: " + rv_show(v.value, false)
+    );
+}
+
 // attempt(f): ok(what f gives back), or err(why) if it stopped.
 function rv_attempt(f, w) {
     const saved = rv_save_state();

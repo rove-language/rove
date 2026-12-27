@@ -297,8 +297,14 @@ impl<'a> Gen<'a> {
                 }
             }
             StmtKind::Expr(expr) => {
+                let unseen = self.checked.result_unseen(expr);
+                let w = self.rw(expr.span);
                 let expr = self.expr(expr);
-                out.line(format!("(void)({});", expr.code));
+                if unseen {
+                    out.line(format!("rv_heard({}, {w});", expr.code));
+                } else {
+                    out.line(format!("(void)({});", expr.code));
+                }
             }
         }
     }

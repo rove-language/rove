@@ -1,0 +1,9 @@
+saving
+Stopped: this failed, and nothing looked at the result: the disk is full
+  --> unheard_failure.rv, line 7
+   |
+ 7 | actions["save"]()
+   |        ^
+
+  Fix: look at the result with match, or pass the failure on with ?.
+       To ignore it on purpose, write: let _ = ...

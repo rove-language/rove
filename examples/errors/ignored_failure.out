@@ -1,0 +1,12 @@
+Error: save can fail, but nothing looks at whether it worked.
+  --> ignored_failure.rv, line 9
+   |
+ 9 | save("")
+   | ^^^^
+
+  Fix: say what happens each way:
+           match save(...):
+               ok(value) => ...
+               err(why) => ...
+       or pass a failure on with ?:  save(...)?
+       or ignore it on purpose:  let _ = save(...)

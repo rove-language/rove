@@ -547,8 +547,14 @@ impl<'a> Gen<'a> {
                 }
             }
             StmtKind::Expr(expr) => {
+                let unseen = self.checked().result_unseen(expr);
+                let w = self.rw(expr.span);
                 let expr = self.expr(expr);
-                out.line(format!("{expr};"));
+                if unseen {
+                    out.line(format!("rv_heard({expr}, {w});"));
+                } else {
+                    out.line(format!("{expr};"));
+                }
             }
         }
     }

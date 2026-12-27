@@ -21,7 +21,7 @@
 
 mod features;
 mod index;
-mod json;
+pub mod json;
 mod text;
 
 use std::collections::HashMap;

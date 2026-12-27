@@ -90,7 +90,16 @@ Error: "formel" isn't a style that greet knows.
 ## Install
 
 Rove runs on **Linux** and **macOS** (Windows is planned; use WSL until
-then). You need Rust's `cargo` and a C compiler.
+then). One line installs it, or updates it:
+
+```console
+$ curl -fsSL https://raw.githubusercontent.com/rove-language/rove/main/install.sh | sh
+$ rove new my_app
+```
+
+Programs are compiled with your computer's C compiler, so you need one;
+the installer says how to get it. When there's no ready-made Rove for your
+computer, it builds one, with Rust's `cargo`. To build it yourself:
 
 ```console
 $ git clone https://github.com/rove-language/rove
@@ -107,10 +116,11 @@ Then put `target/release` on your `PATH`. Full steps are in the
 
 | Command | What it does |
 | --- | --- |
+| `rove new my_app` | a folder to start in: a program, a test, and a guide for AI tools |
 | `rove run app.rv` | compile and run |
 | `rove build app.rv` | make an optimised program to share (`--static`, `--target`, `--web`) |
 | `rove web app.rv` | try a program in the browser, reloading when you save |
-| `rove check app.rv` | look for mistakes without running |
+| `rove check app.rv` | look for mistakes without running, all of them at once (`--json` for tools) |
 | `rove test` | run every `test` block and output test, and try to break each function's promises |
 | `rove settings sort` | list every setting `sort` has |
 | `rove time app.rv` | show how long each named section took |
@@ -127,6 +137,12 @@ package, in its own repository, added to a project with `rove add`:
 | [harbor](https://github.com/rove-language/harbor) | web apps and sites: routes, pages, forms, sessions and live pages |
 | [clockwork](https://github.com/rove-language/clockwork) | jobs that run by themselves: on a schedule, when files arrive, or when a service calls |
 | [cellar](https://github.com/rove-language/cellar) | keeping data in a database file, with SQLite |
+| [calendar](https://github.com/rove-language/calendar) | days and dates: due dates, bookings, rotas and ages |
+| [grade](https://github.com/rove-language/grade) | score an AI's work, with graders that prove themselves first |
+| [login](https://github.com/rove-language/login) | accounts for harbor apps: sign up, sign in, roles and members-only pages |
+| [money](https://github.com/rove-language/money) | exact amounts of money: prices, tax, discounts and splitting a bill |
+| [pay](https://github.com/rove-language/pay) | take payments in a harbor app, with Stripe or Razorpay |
+| [secrets](https://github.com/rove-language/secrets) | keep passwords safely, and sign messages |
 | [page](https://github.com/rove-language/page) | web apps that run in the browser, built from plain values |
 | [wire](https://github.com/rove-language/wire) | asking servers for data from the browser, and WebSockets |
 | [kit](https://github.com/rove-language/kit) | tabs, dialogs, toasts and more, for page apps |

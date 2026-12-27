@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use rove_checker::{check_with, Import, Imports};
 use rove_reader::read;
 
-const CHECKER_ERRORS: [&str; 9] = [
+const CHECKER_ERRORS: [&str; 11] = [
+    "ignored_failure.rv",
+    "result_never_read.rv",
     "let_cannot_change.rv",
     "name_typo.rv",
     "needs_too_late.rv",
@@ -22,6 +24,8 @@ const CHECKER_ERRORS: [&str; 9] = [
     "text_plus_number.rv",
     "unknown_setting.rv",
 ];
+/// Its report shows several mistakes; `rove test examples` checks it whole.
+const SEVERAL_MISTAKES: [&str; 1] = ["several_mistakes.rv"];
 const READER_ERRORS: [&str; 1] = ["missing_colon.rv"];
 /// Programs that use libraries written in Rove, which need the whole
 /// loader: `rove test examples` checks them.
@@ -49,7 +53,11 @@ fn examples_check_as_expected() {
     for dir in [examples_dir(), examples_dir().join("errors")] {
         for path in rove_files(&dir) {
             let name = path.file_name().unwrap().to_str().unwrap();
-            if READER_ERRORS.contains(&name) || USE_ROVE_LIBRARIES.contains(&name) || NEED_REAL_USES.contains(&name) {
+            if READER_ERRORS.contains(&name)
+                || USE_ROVE_LIBRARIES.contains(&name)
+                || NEED_REAL_USES.contains(&name)
+                || SEVERAL_MISTAKES.contains(&name)
+            {
                 continue;
             }
             let source = fs::read_to_string(&path).unwrap();

@@ -48,7 +48,9 @@ Walks the whole tree before anything runs, with the same scope rules the
 program will have: every block is a scope, functions can be called above
 where they're written, and a function body sees every name its block makes.
 
-It reports the first mistake it is **sure** about:
+It reports every mistake it is **sure** about, in the order they are in the
+file. After one, it carries on with the next line, treating what it couldn't
+work out as unknown, so one mistake isn't reported as several:
 
 - a name that doesn't exist, with "did you mean" (typos and swapped letters)
 - changing something made with `let`
@@ -56,11 +58,18 @@ It reports the first mistake it is **sure** about:
 - the wrong number of values for a function
 - type mistakes it can prove, like `"Total: " + 42`, or sorting `[1, "a"]`
 - `return`, `break` and `continue` in the wrong place
+- a result that can be `err(...)` and that nobody looks at, and a `test` with
+  no `expect` (`results.rs`)
 
 Types in Rove are optional, so the checker only knows a type when it is
 certain. A `var` that gets a whole new value somewhere, a parameter, or the
 result of your own function is "unknown", and is checked while the program
-runs instead. The checker never rejects a program that would have worked.
+runs instead. Apart from failures nobody looks at, the checker never rejects a program
+that would have worked. A call it can't follow (a function kept in a
+dictionary, say) goes through `rv_heard` in the runtime, which stops the
+program if the result is an `err(...)` being thrown away.
+
+A value nothing uses is a note: worth a look, but the program still runs.
 
 It also records which function every call and `using` line refers to
 (`Checked`), keyed by source position, so later stages don't repeat that.

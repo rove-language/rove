@@ -28,7 +28,7 @@ use embedded
 let ROVE_EXTENSIONS = ["rv", "rove"]
 let STANDARD_LIBRARY = ["process", "cli", "compare", "http"]
 # Rove's packages, each in its own repository.
-let PACKAGES = ["cellar", "chart", "clockwork", "data", "harbor", "kit", "markdown", "motion", "page", "robot", "robot_sim", "shape", "web", "wire"]
+let PACKAGES = ["calendar", "cellar", "chart", "clockwork", "data", "grade", "harbor", "kit", "login", "markdown", "money", "motion", "page", "pay", "robot", "robot_sim", "secrets", "shape", "web", "wire"]
 
 # A file of Rove code: where it is, the name to show in reports, and
 # its text.
@@ -57,6 +57,10 @@ fn stop_with(report):
 # The report for a mistake in `source`, then stop.
 fn fail_in(source, p):
     stop_with(problems.report(p, source.filename, source.text))
+
+# The reports for a file's notes: things worth a look that don't stop it
+# from running.
+fn notes(file) = map(file.checked.notes, fn(n) = problems.report(n, file.source.filename, file.source.text))
 
 # ---- Paths ----
 
@@ -252,14 +256,18 @@ fn load(source, module):
         else:
             unit = library(name, source)
         let lib = done[unit]
-        imports[name.text] = checker.Import("rove", nothing, checker.interface(lib.program, unit, name.text))
+        imports[name.text] = checker.Import("rove", nothing, checker.interface(lib.program, lib.checked, unit, name.text))
         uses[name.text] = unit
 
-    let tried = attempt(fn() = checker.check(program, imports))
+    let tried = attempt(fn() = checker.check(program, imports, module != ""))
     var checked = nothing
     match tried:
         ok(result) => checked = result
-        err(why) => report_problem(source, why)
+        err(why) =>
+            if checker.mistakes.length > 1:
+                let reports = map(checker.mistakes, fn(p) = problems.report(p, source.filename, source.text))
+                stop_with(join(reports) <with: "\n\n"> + "\n\nThat's {reports.length} mistakes.")
+            report_problem(source, why)
     loading.pop()
     done.add(Loaded(source, module, program, checked, uses))
     let unit = done.length - 1

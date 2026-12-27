@@ -1,0 +1,36 @@
+Error: "total" was made with let, so it can't change.
+  --> several_mistakes.rv, line 3
+   |
+ 3 | total = 12
+   | ^^^^^
+
+  Fix: if it needs to change, make it with var instead of let:
+           var total = ...
+
+Error: I don't know anything called "totl".
+  --> several_mistakes.rv, line 4
+   |
+ 4 | print(totl)
+   |       ^^^^ did you mean "total"?
+
+Error: for can only walk through a list, a range, text or a dictionary, not a number.
+  --> several_mistakes.rv, line 5
+   |
+ 5 | for step in 5:
+   |             ^
+
+Error: a value doesn't have anything called ".lenght".
+  --> several_mistakes.rv, line 6
+   |
+ 6 |     print(step.lenght)
+   |                ^^^^^^ did you mean ".length"?
+
+Error: I can't add text and a number.
+  --> several_mistakes.rv, line 7
+   |
+ 7 | print("Total: " + 42)
+   |                 ^
+
+  Fix: put the value inside the text with curly braces, like "Total: {total}"
+
+That's 5 mistakes.

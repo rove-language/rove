@@ -2,7 +2,7 @@
 #
 # The Rove version of the checker/ folder: lib.rs, statements.rs,
 # expressions.rs, calls.rs, records.rs, tags.rs, scope.rs, types.rs and
-# info.rs. It finds the same first mistake, with the same message.
+# info.rs and results.rs. It finds the same mistakes, with the same messages.
 #
 # It catches the mistakes that can be caught without running anything:
 #
@@ -136,6 +136,8 @@ type FnInfo:
     settings: list
     # It has a `needs` line, so a call to it says where it was made.
     needs: bool
+    # It can give back an err(...): see "Failures nobody looks at".
+    can_fail: bool = false
 
 # Everything the checker found out, for the stages after it. The keys
 # are places, as key() makes them.
@@ -154,6 +156,9 @@ type Checked:
     patterns: dict
     c_functions: dict
     c_uses: list
+    # Things worth a look that don't stop the program from running, like a
+    # value a function is given but never uses.
+    notes: list
 
 # A library a file can `use`: one that comes with Rove ("builtin", with
 # its catalog entry in `module`), or one written in Rove ("rove", with
@@ -274,7 +279,7 @@ fn c_fn_info(f):
     return CFnInfo(f.name.text, c_rove_name(f).text, params, returns, f.cpp)
 
 # What a checked library offers to the files that use it.
-fn interface(statements, unit, module):
+fn interface(statements, checked, unit, module):
     var functions = {}
     var values = []
     var types = {}
@@ -284,7 +289,7 @@ fn interface(statements, unit, module):
                 # Not the checks Rove adds, like "mean's promises".
                 if not stmt.name.text.contains("'"):
                     let info = fn_info(stmt)
-                    functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings, info.needs)
+                    functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings, info.needs, checked.functions[key(stmt.name.span)].can_fail)
             "Let" => values.add(stmt.name.text)
             "TypeDecl" =>
                 let info = type_info_of(stmt)
@@ -315,12 +320,21 @@ type Entry:
 fn value_entry(made_with, ty) = Entry(made_with, ty)
 
 var scopes = []
+# A number for each open block, so a name can be told from the same name
+# in another block.
+var block_ids = []
+var opened = 0
+# Every name some code has used, as "BLOCK NAME".
+var used = {}
 
 fn push_scope():
     scopes.add({})
+    opened += 1
+    block_ids.add(opened)
 
 fn pop_scope():
     scopes.pop()
+    block_ids.pop()
 
 fn scope_define(name, entry):
     scopes[-1][name] = entry
@@ -329,7 +343,18 @@ fn depth() = scopes.length
 
 fn defined_here(name) = scopes.length > 0 and scopes[-1].contains(name)
 
+# What a name means here, for code that uses it.
 fn find(name):
+    var i = scopes.length - 1
+    while i >= 0:
+        if scopes[i].contains(name):
+            used["{block_ids[i]} {name}"] = true
+            return scopes[i][name]
+        i -= 1
+    return nothing
+
+# The same, for a look that doesn't count as using it.
+fn peek(name):
     var i = scopes.length - 1
     while i >= 0:
         if scopes[i].contains(name):
@@ -396,6 +421,47 @@ var patterns = {}
 var c_functions = {}
 var c_uses = []
 
+# Every mistake so far.
+var mistakes = []
+# Names made so far, to see at the end which were never used.
+var made = []
+# Functions used as values, not only called.
+var passed_around = {}
+
+# Something made in the file with a name. `what` is "value" (`top`: at the
+# top level; `call`: the call it holds the result of, or nothing) or
+# "param" (`function` and `of`: the key and name of the function).
+type Made:
+    name
+    block: number
+    what: text
+    top: bool = false
+    call = nothing
+    function = nothing
+    of = nothing
+
+# Do one part of the checking. If it finds a mistake, write that down and
+# carry on, with `otherwise` as the answer.
+fn keep(part, otherwise):
+    let before = [scopes.length, in_function, loop_depth, in_section, in_test]
+    let words = reassigned
+    let tried = attempt(part)
+    match tried:
+        ok(answer) => return answer
+        err(why) =>
+            if problems.latest == nothing:
+                stop(why)
+            mistakes.add(problems.latest)
+            problems.forget()
+            while scopes.length > before[0]:
+                pop_scope()
+            in_function = before[1]
+            loop_depth = before[2]
+            in_section = before[3]
+            in_test = before[4]
+            reassigned = words
+            return otherwise
+
 fn error(message, at) = problems.problem(message, at)
 
 fn fail(p):
@@ -413,11 +479,19 @@ fn with_guess(p, guess, before, after):
     return problems.with_pointer(p, "did you mean {before}{guess}{after}?")
 
 # Check a whole program (already lowered), which may `use` the libraries
-# in `given`. Gives back a Checked record, or stops at the first mistake.
-fn check(statements, given):
+# in `given`. Gives back a Checked record, or stops with every mistake in
+# `mistakes`, in the order they are in the file. After a mistake the
+# checker carries on with the next line, treating what it couldn't work
+# out as unknown, so that one mistake isn't reported as several.
+# `library`: other files use this one, so a value it never uses itself
+# may still be used.
+fn check(statements, given, library = false):
     imports = given
     use_lines = {}
     scopes = []
+    block_ids = []
+    opened = 0
+    used = {}
     reassigned = {}
     in_function = false
     loop_depth = 0
@@ -433,10 +507,295 @@ fn check(statements, given):
     patterns = {}
     c_functions = {}
     c_uses = []
+    mistakes = []
+    made = []
+    passed_around = {}
+    problems.forget()
     collect_reassigned(statements, reassigned)
-    uses_come_first(statements)
-    block(statements, [])
-    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses)
+    keep(fn() = uses_come_first(statements), nothing)
+    keep(fn() = block(statements, []), nothing)
+    find_failing(statements)
+    # What was never used is only certain once every line was understood.
+    # A file that only makes things is there for other files to use.
+    let understood = mistakes.length == 0
+    thrown_away(statements)
+    var notes = []
+    if understood:
+        notes = never_used(library or not does_something(statements))
+    if mistakes.length > 0:
+        mistakes = in_order(mistakes)
+        # A name that doesn't exist is one mistake, however often it's written.
+        var unknown = {}
+        var kept = []
+        for m in mistakes:
+            if m.message.starts_with("I don't know anything called"):
+                if unknown.contains(m.message):
+                    continue
+                unknown[m.message] = true
+            kept.add(m)
+        mistakes = kept
+        fail(mistakes[0])
+    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes)
+
+# Problems in the order they are in the file.
+fn in_order(found) = sort(found) <by: place_of>
+
+fn place_of(p) = p.span.line * 1000000 + p.span.col
+
+# Does the file run anything itself, or only make functions and values?
+fn does_something(statements):
+    for stmt in statements:
+        if ["ExprStmt", "If", "For", "While", "Match"].contains(kind(stmt)):
+            return true
+    return false
+
+# Results that can be an err(...), kept in a name nothing looks at, are
+# mistakes. Other values never used are only worth a note.
+fn never_used(library):
+    var notes = []
+    var called_here = {}
+    for callee in calls.values():
+        if callee.kind == "user":
+            called_here[callee.key] = true
+    for m in made:
+        let name = m.name.text
+        if name.starts_with("_") or used.contains("{m.block} {name}"):
+            continue
+        if m.what == "value":
+            if m.top and library:
+                continue
+            if m.call != nothing and can_fail(m.call):
+                let from = called(m.call)
+                mistakes.add(problems.with_fix(error("{name} holds whether {from} worked, but nothing looks at it.", m.name.span), "say what happens each way:\n    match {name}:\n        ok(value) => ...\n        err(why) => ...\nor ignore it on purpose:  let _ = {from}(...)"))
+            else:
+                notes.add(note("{name} is made here, but nothing uses it.", m.name))
+        else if called_here.contains(m.function) and not passed_around.contains(m.function):
+            # A function handed to other code has to take what that code
+            # gives it, used or not.
+            notes.add(note("{m.of} is given {name}, but never uses it.", m.name))
+    return in_order(notes)
+
+fn note(message, name) = problems.Problem(message, name.span, nothing, "use it, or remove it. To keep it anyway, start its name with _, like _{name.text}", "Note")
+
+# ---- Failures nobody looks at ----
+#
+# A function that gives back err(...) is saying "this didn't work". When
+# the line that called it throws that answer away, the program carries on
+# as if it had worked, and can print "saved!" when nothing was saved. So
+# throwing away the result of a call that can fail is a mistake.
+#
+# A function can fail when one of its `return` lines gives back an
+# err(...), or the result of another function that can fail, or when it
+# passes one up with `?`. Values the checker can't follow (a function kept
+# in a list, say) are looked at while the program runs instead: see
+# result_unseen.
+
+# The blocks directly inside a statement.
+fn blocks_of(stmt):
+    match kind(stmt):
+        "If" =>
+            if stmt.else_body == nothing:
+                return [stmt.body]
+            return [stmt.body, stmt.else_body]
+        "For" | "While" | "Section" | "Function" | "Test" => return [stmt.body]
+        "Using" =>
+            if stmt.body == nothing:
+                return []
+            return [stmt.body]
+        "Match" => return map(stmt.arms, fn(a) = a.body)
+        _ => return []
+
+fn all_functions(statements, out):
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            out.add(stmt)
+        for inside in blocks_of(stmt):
+            all_functions(inside, out)
+
+# Mark every function in the program that can give back an err(...). One
+# function can fail because another does, so look until nothing new is found.
+fn find_failing(statements):
+    var all = []
+    all_functions(statements, all)
+    var looking = true
+    while looking:
+        looking = false
+        var found = []
+        for f in all:
+            let k = key(f.name.span)
+            if functions.contains(k) and not functions[k].can_fail and gives_failure(f.body, {}):
+                found.add(k)
+        for k in found:
+            let f = functions[k]
+            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, true)
+            looking = true
+
+# Can running these lines make their function give back an err(...)?
+# `held`: names holding the result of a call that can fail.
+fn gives_failure(statements, held):
+    for stmt in statements:
+        let k = kind(stmt)
+        # A function inside this one has returns of its own.
+        if k == "Function":
+            continue
+        if k == "Let" and can_fail(stmt.value):
+            held[stmt.name.text] = true
+        if k == "Return" and stmt.value != nothing:
+            let value = before_promises(stmt.value)
+            if holds_failure(value, held) or can_fail(value):
+                return true
+        for e in expressions_of(stmt):
+            if passes_up(e, held):
+                return true
+        for inside in blocks_of(stmt):
+            if gives_failure(inside, held):
+                return true
+    return false
+
+# A function with a `promises` line gives its value to the function that
+# checks them, which hands back what it got (see promises.rv). This is the
+# value itself.
+fn before_promises(value):
+    if kind(value) == "Call" and kind(value.func) == "Var" and value.func.name.contains("'") and value.args.length > 0:
+        return value.args[0]
+    return value
+
+fn holds_failure(e, held) = kind(e) == "Var" and held.contains(e.name)
+
+# Is this a call that can give back an err(...)?
+fn can_fail(e):
+    if kind(e) == "Tagged":
+        return can_fail(e.expr)
+    if kind(e) != "Call":
+        return false
+    let callee = calls.get(key(e.span), nothing)
+    if callee == nothing:
+        return false
+    match callee.kind:
+        "builtin" =>
+            let name = callee.builtin.name
+            return name == "attempt" or name == "err"
+        "user" => return functions.contains(callee.key) and functions[callee.key].can_fail
+        "module" => return function_of(callee).can_fail
+        _ => return false
+
+# Is there a `?` in here that can pass an err(...) up to the caller?
+fn passes_up(e, held):
+    if kind(e) == "Try" and (can_fail(e.inner) or holds_failure(e.inner, held)):
+        return true
+    for part in parts_of(e):
+        if passes_up(part, held):
+            return true
+    return false
+
+# The expressions written straight in a statement, not in its blocks.
+fn expressions_of(stmt):
+    match kind(stmt):
+        "Let" => return [stmt.value]
+        "Assign" => return [stmt.target, stmt.value]
+        "If" | "While" | "Expect" => return [stmt.condition]
+        "For" => return [stmt.items]
+        "Return" =>
+            if stmt.value == nothing:
+                return []
+            return [stmt.value]
+        "Match" =>
+            var out = [stmt.subject]
+            for arm in stmt.arms:
+                if arm.guard != nothing:
+                    out.add(arm.guard)
+            return out
+        "ExprStmt" => return [stmt.expr]
+        _ => return []
+
+# The expressions inside an expression. A function with no name keeps its
+# `?` to itself, so what's inside one isn't listed.
+fn parts_of(e):
+    match kind(e):
+        "TextWithSlots" =>
+            var out = []
+            for part in e.parts:
+                if kind(part) == "Slot":
+                    out.add(part.expr)
+            return out
+        "ListValue" => return e.items
+        "DictValue" =>
+            var out = []
+            for pair in e.entries:
+                out.add(pair[0])
+                out.add(pair[1])
+            return out
+        "Unary" => return [e.operand]
+        "Binary" => return [e.left, e.right]
+        "Range" => return [e.start, e.end]
+        "Call" => return [e.func] + e.args
+        "Index" => return [e.target, e.index]
+        "Field" => return [e.target]
+        "Tagged" => return [e.expr] + map(e.settings, fn(s) = s.value)
+        "NamedArg" => return [e.value]
+        "Try" => return [e.inner]
+        _ => return []
+
+# Every line that throws away a result that can be an err(...).
+fn thrown_away(statements):
+    for stmt in statements:
+        if kind(stmt) == "ExprStmt" and can_fail(stmt.expr):
+            mistakes.add(nobody_looks(stmt.expr))
+        for inside in blocks_of(stmt):
+            thrown_away(inside)
+
+fn nobody_looks(given):
+    var e = given
+    if kind(e) == "Tagged":
+        e = e.expr
+    let name = called(e)
+    let at = problems.span(e.span.line, e.span.col, name.length)
+    let callee = calls[key(e.span)]
+    if callee.kind == "builtin" and callee.builtin.name == "err":
+        return problems.with_fix(error("err(...) on its own does nothing: no one gets to see this failure.", at), "to say that the function failed, give it back:\n    return err(...)")
+    if name.starts_with("<"):
+        return problems.with_fix(error("the last line of {name} can fail, but nothing looks at whether it worked.", at), "in that section, use match on it, with a case for err(why).\nTo ignore a failure on purpose, write: let _ = ...")
+    return problems.with_fix(error("{name} can fail, but nothing looks at whether it worked.", at), "say what happens each way:\n    match {name}(...):\n        ok(value) => ...\n        err(why) => ...\nor pass a failure on with ?:  {name}(...)?\nor ignore it on purpose:  let _ = {name}(...)")
+
+# The name a call is written with, like `save` or `files.read`.
+fn called(e):
+    if kind(e) == "Tagged":
+        return called(e.expr)
+    if kind(e) != "Call":
+        return "this"
+    if kind(e.func) == "Var":
+        return e.func.name
+    if kind(e.func) == "Field":
+        if kind(e.func.target) == "Var":
+            return "{e.func.target.name}.{e.func.name.text}"
+        return e.func.name.text
+    return "this"
+
+# A test that never checks anything passes whatever the code does.
+fn expects_something(body):
+    for stmt in body:
+        if kind(stmt) == "Expect":
+            return true
+        for inside in blocks_of(stmt):
+            if expects_something(inside):
+                return true
+    return false
+
+# Could this line, a call on its own, throw away an err(...) that the
+# checker couldn't know about? Then it's looked at while running.
+fn result_unseen(checked, e):
+    if kind(e) == "Tagged":
+        return result_unseen(checked, e.expr)
+    if kind(e) != "Call":
+        return false
+    let callee = checked.calls.get(key(e.span), nothing)
+    if callee != nothing:
+        return callee.kind == "user" or callee.kind == "module"
+    if kind(e.func) == "Field":
+        for m in catalog.LIST_METHODS + catalog.TEXT_METHODS + catalog.DICT_METHODS:
+            if m.name == e.func.name.text:
+                return false
+    return true
 
 fn collect_reassigned(statements, names):
     for stmt in statements:
@@ -885,34 +1244,37 @@ fn block_in_scope(statements):
     for stmt in statements:
         if kind(stmt) == "TypeDecl":
             if in_function or depth() > 1:
-                fail_at("type goes at the top level of the file, not inside a block.", stmt.span)
+                mistakes.add(error("type goes at the top level of the file, not inside a block.", stmt.span))
             let k = key(stmt.name.span)
-            define(stmt.name, Entry("type", "unknown", nothing, nothing, nothing, false, k))
+            keep(fn() = define(stmt.name, Entry("type", "unknown", nothing, nothing, nothing, false, k)), nothing)
             types[k] = type_info_of(stmt)
     for stmt in statements:
         if kind(stmt) == "CFunction":
-            if in_function or depth() > 1:
-                fail_at("c fn goes at the top level of the file, not inside a block.", stmt.span)
-            c_function_name(stmt)
-            if stmt.cpp:
-                cpp_function(stmt, statements)
-            let rove_name = c_rove_name(stmt)
-            let k = key(rove_name.span)
-            define(rove_name, Entry("cfn", "function", k))
-            c_functions[k] = c_fn_info(stmt)
+            keep(fn() = c_function(stmt, statements), nothing)
     var later = []
     for stmt in statements:
         if kind(stmt) == "Function":
             let k = key(stmt.name.span)
             if catalog.builtin(stmt.name.text) != nothing:
-                fail_with_fix("\"{stmt.name.text}\" is one of Rove's built-in functions, so a function can't take its name.", stmt.name.span, "pick a different name, like my_{stmt.name.text}")
-            define(stmt.name, Entry("fn", "function", k))
+                mistakes.add(problems.with_fix(error("\"{stmt.name.text}\" is one of Rove's built-in functions, so a function can't take its name.", stmt.name.span), "pick a different name, like my_{stmt.name.text}"))
+            keep(fn() = define(stmt.name, Entry("fn", "function", k)), nothing)
             functions[k] = fn_info(stmt)
             later.add(stmt)
     for stmt in statements:
-        statement(stmt)
+        keep(fn() = statement(stmt), nothing)
     for f in later:
-        function_body(f)
+        keep(fn() = function_body(f), nothing)
+
+fn c_function(f, statements):
+    if in_function or depth() > 1:
+        fail_at("c fn goes at the top level of the file, not inside a block.", f.span)
+    c_function_name(f)
+    if f.cpp:
+        cpp_function(f, statements)
+    let rove_name = c_rove_name(f)
+    let k = key(rove_name.span)
+    define(rove_name, Entry("cfn", "function", k))
+    c_functions[k] = c_fn_info(f)
 
 # Words kept for parts of Rove that are planned but not built, so that
 # adding them later can't break a program that used one as a name.
@@ -927,7 +1289,18 @@ fn not_saved_for_later(name):
     if saved != nothing:
         fail_with_fix("\"{name.text}\" is saved for a part of Rove that's still to come ({saved}), so it can't be a name.", name.span, "pick a different name, like my_{name.text}")
 
+# Make a name. One that can't be made is still known from here on, so the
+# lines that use it aren't reported too.
 fn define(name, entry):
+    let tried = attempt(fn() = define_if_allowed(name, entry))
+    match tried:
+        ok(_) => return
+        err(why) =>
+            if not defined_here(name.text):
+                scope_define(name.text, value_entry("var", "unknown"))
+            stop(why)
+
+fn define_if_allowed(name, entry):
     not_saved_for_later(name)
     if depth() == 1 and use_lines.contains(name.text):
         let line = use_lines[name.text]
@@ -937,7 +1310,7 @@ fn define(name, entry):
     if defined_here(name.text) and entry.made_with == "module":
         fail_with_fix("this file already has something called \"{name.text}\", so a library can't use that name.", name.span, "rename the one in this file.")
     if defined_here(name.text):
-        let existing = find(name.text)
+        let existing = peek(name.text)
         if existing.type_key != nothing:
             let line = existing.type_key.split(":")[0]
             fail_with_fix("\"{name.text}\" is already a type, on line {line}.", name.span, "pick a different name.")
@@ -947,7 +1320,7 @@ fn define(name, entry):
 fn statement(stmt):
     match kind(stmt):
         "Let" =>
-            var ty = expr(stmt.value)
+            var ty = keep(fn() = expr(stmt.value), "unknown")
             if stmt.can_change and reassigned.contains(stmt.name.text):
                 ty = "unknown"
             if stmt.can_change:
@@ -957,21 +1330,25 @@ fn statement(stmt):
                 if kind(stmt.value) == "Lambda":
                     arity = lambda_arity(stmt.value.params)
                 define(stmt.name, Entry("let", ty, nothing, nothing, arity, is_mixed_list(stmt.value)))
+            var from = nothing
+            if kind(stmt.value) == "Call" or kind(stmt.value) == "Tagged":
+                from = stmt.value
+            made.add(Made(stmt.name, block_ids[-1], "value", depth() == 1, from))
         "Assign" => assign(stmt.target, stmt.op, stmt.value)
         "If" =>
-            expr(stmt.condition)
+            keep(fn() = expr(stmt.condition), "unknown")
             block(stmt.body, [])
             if stmt.else_body != nothing:
                 block(stmt.else_body, [])
         "For" =>
-            let items_ty = expr(stmt.items)
+            let items_ty = keep(fn() = expr(stmt.items), "unknown")
             var item_ty = "unknown"
             if kind(stmt.items) == "Range":
                 item_ty = "number"
             else if items_ty == "text":
                 item_ty = "text"
             else if ["number", "bool", "nothing", "function"].contains(items_ty):
-                fail_at("for can only walk through a list, a range, text or a dictionary, not {shown(items_ty)}.", stmt.items.span)
+                mistakes.add(error("for can only walk through a list, a range, text or a dictionary, not {shown(items_ty)}.", stmt.items.span))
             if reassigned.contains(stmt.name.text):
                 item_ty = "unknown"
             loop_depth += 1
@@ -979,7 +1356,7 @@ fn statement(stmt):
             block(stmt.body, [[stmt.name.text, value_entry("var", item_ty)]])
             loop_depth -= 1
         "While" =>
-            expr(stmt.condition)
+            keep(fn() = expr(stmt.condition), "unknown")
             loop_depth += 1
             block(stmt.body, [])
             loop_depth -= 1
@@ -993,6 +1370,8 @@ fn statement(stmt):
             test_names[stmt.name] = stmt.span.line
             if in_function and not in_section:
                 fail_with_fix("a test goes at the top level of the file or inside a named section, not inside a function.", stmt.span, "move it out of the function, under it.")
+            if not expects_something(stmt.body):
+                mistakes.add(problems.with_fix(error("this test never checks anything, so it passes whatever the code does.", stmt.span), "say what should be true, like:\n    expect add(2, 3) == 5\nIf running without stopping is the whole test, end it with:\n    expect true"))
             let saved = [in_test, loop_depth]
             in_test = true
             loop_depth = 0
@@ -1163,7 +1542,11 @@ fn function_body(f):
     in_test = saved[3]
 
 fn function_in_scope(f):
-    params(f.params)
+    keep(fn() = params(f.params), nothing)
+    # Not for the checks Rove adds, like "mean's promises".
+    if not f.name.text.contains("'"):
+        for p in f.params:
+            made.add(Made(p.name, block_ids[-1], "param", false, nothing, key(f.name.span), f.name.text))
     if f.settings.length > 0:
         scope_define("settings", Entry("settings", "unknown", nothing, key(f.name.span)))
     var mine = {}
@@ -1179,7 +1562,7 @@ fn function_in_scope(f):
     reassigned = saved
 
 fn match_statement(subject, arms):
-    let subject_ty = expr(subject)
+    let subject_ty = keep(fn() = expr(subject), "unknown")
     # The line of a case above that fits everything, and the values cases
     # above already fit, as [text, line].
     var catch_all = nothing
@@ -1188,7 +1571,7 @@ fn match_statement(subject, arms):
         let p = arm.pattern
         if catch_all != nothing:
             fail_with_fix("this case can never be reached: the case on line {catch_all} above fits everything.", p.span, "move this case above it, or remove it.")
-        check_pattern(p, subject_ty)
+        keep(fn() = check_pattern(p, subject_ty), nothing)
         let names = parser.pattern_names(p)
         var i = 0
         while i < names.length:
@@ -1198,7 +1581,7 @@ fn match_statement(subject, arms):
                     fail_with_fix("{names[i].text} is used twice in this case.", names[i].span, "give each part its own name, or use _ for a part you don't need.")
                 j += 1
             i += 1
-        if kind(p) == "PBind" and arm.guard == nothing and find(p.name.text) != nothing:
+        if kind(p) == "PBind" and arm.guard == nothing and peek(p.name.text) != nothing:
             let n = p.name.text
             fail_with_fix("\"{n}\" already means something here, but a name on its own as a case fits everything and makes a new {n}.", p.name.span, "to compare with it, write:  n if n == {n} => ...")
         for value in literal_values(p):
@@ -1392,7 +1775,10 @@ fn name_ty(name, at):
             "settings" => fail_at("settings holds this function's settings. Use one of them, like settings.style.", at)
             "type" => fail_at("{name} is a type. To make one, call it, like {name}(...).", at)
             "cfn" => fail_with_fix("{name} is a C function, so it can only be called, like {name}(...).", at, "to pass it around, wrap it in a Rove function:\n    fn my_{name}(x) = {name}(x)")
-            _ => return entry.ty
+            _ =>
+                if entry.function != nothing:
+                    passed_around[entry.function] = true
+                return entry.ty
     if catalog.builtin(name) != nothing:
         return "function"
     fail(unknown_name(name, at, false))
@@ -1885,7 +2271,7 @@ fn assign(target, op, value):
     match kind(target):
         "Var" =>
             let name = target.name
-            let entry = find(name)
+            let entry = peek(name)
             if entry == nothing:
                 if catalog.builtin(name) != nothing:
                     fail_with_fix("\"{name}\" is a built-in function, so it can't change.", target.span, "pick a different name, like: var my_{name} = ...")

@@ -1,0 +1,10 @@
+# A function that can give back err(...) says when something didn't work.
+# Calling it and looking away is a mistake: this program would print
+# "saved!" whether or not anything was.
+fn save(note):
+    if note == "":
+        return err("there's nothing to save")
+    return ok(note.length)
+
+save("")
+print("saved!")

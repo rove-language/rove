@@ -363,9 +363,9 @@ fn watch(file: &Path, folder: &Path, source_folder: &Path, live: &Mutex<Live>, w
                 live.error.clear();
                 println!("Built again: the page reloads.");
             }
-            Err(Failure::Rove(report)) | Err(Failure::Other(report)) => {
+            Err(report) => {
                 eprintln!("{report}");
-                live.error = report;
+                live.error = report.to_string();
             }
         }
     }

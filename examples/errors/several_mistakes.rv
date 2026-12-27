@@ -1,0 +1,7 @@
+# Every mistake is shown at once, in the order they are in the file.
+let total = 10
+total = 12
+print(totl)
+for step in 5:
+    print(step.lenght)
+print("Total: " + 42)

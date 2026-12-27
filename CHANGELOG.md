@@ -6,7 +6,54 @@ change the language.
 
 ## [Unreleased]
 
+### Breaking
+- **A failure can't be ignored.** Calling a function that can give back
+  `err(...)` and doing nothing with the result is now a mistake that
+  `rove check`, `rove run` and `rove build` refuse. It used to carry on as
+  if it had worked. Keeping the result in a name nothing reads is refused
+  too.
+
+  Before:
+
+  ```rove
+  save(note)
+  print("saved!")       # printed even when save failed
+  ```
+
+  After, one of these:
+
+  ```rove
+  match save(note):
+      ok(_) => print("saved!")
+      err(why) => print("not saved: {why}")
+
+  save(note)?           # inside a function that can fail itself
+
+  let _ = save(note)    # it really doesn't matter
+  ```
+
+  The same goes for `attempt(...)` on a line of its own. When the checker
+  can't know which function is called, the program stops at the line if
+  the result turns out to be an `err(...)`.
+- **A test has to check something.** A `test` block with no `expect` is a
+  mistake: it passed whatever the code did. If running without stopping
+  is the whole test, end it with `expect true`.
+
 ### Added
+- `rove check` shows every mistake in the file at once, instead of the
+  first. So do the editor help and the playground.
+- `rove check --json`: the mistakes as JSON (line, column, message, fix),
+  for programs and AI tools.
+- `rove check` notes values that are made or given to a function and
+  never used. A note doesn't stop the program. A name that starts with
+  `_` isn't noted.
+- `let _ = ...` can be written more than once in a block.
+- `rove new my_app`: a folder to start a project in, with a program, its
+  tests, and `AGENTS.md`, a one-page guide to Rove for AI tools.
+- `install.sh` installs or updates Rove with one line, and a release
+  workflow builds the programs it downloads.
+- `rove add` knows the packages `calendar`, `grade`, `login`, `money`,
+  `pay` and `secrets`.
 - Functions can say what they need and what they promise, in lines at the
   top: `needs marks.length > 0` and `promises result <= price`, where
   `result` is the value the function gives back. Both are checked each

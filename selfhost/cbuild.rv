@@ -122,7 +122,7 @@ fn compile_c(code, output):
     run_compiler([cxx, "-O2", "-w", "-std=c++17", "-c"] + folders + ["-o", cpp_object, cpp_path], code, cpp_path)
     run_compiler([cxx, "-o", output, c_object, cpp_object] + links + ["-lm", "-lpthread"], code, c_path)
     for leftover in [c_object, cpp_object, cpp_path]:
-        attempt(fn() = files.delete(leftover))
+        let _ = attempt(fn() = files.delete(leftover))
 
 test "the C++ part starts only at a mark on its own line":
     let mark = translate.CPP_MARK

@@ -1,0 +1,11 @@
+Error: saved holds whether save worked, but nothing looks at it.
+  --> result_never_read.rv, line 7
+   |
+ 7 | let saved = save("")
+   |     ^^^^^
+
+  Fix: say what happens each way:
+           match saved:
+               ok(value) => ...
+               err(why) => ...
+       or ignore it on purpose:  let _ = save(...)

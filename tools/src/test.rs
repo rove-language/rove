@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::{fs, io};
 
-use crate::compile::{self, Failure};
+use crate::compile;
 
 pub fn run_tests(args: &[String]) -> ExitCode {
     let fix = args.iter().any(|a| a == "--fix");
@@ -220,14 +220,14 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
 fn output_of(file: &Path, testing: Option<&str>) -> (String, bool) {
     let source = match compile::load(file) {
         Ok(source) => source,
-        Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return (text + "\n", false),
+        Err(why) => return (why.to_string() + "\n", false),
     };
     if std::env::var_os("ROVE_JS").is_some() {
         return js_output_of(file, &source, testing);
     }
     let program = match compile::cached_program(&source) {
         Ok(program) => program,
-        Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return (text + "\n", false),
+        Err(why) => return (why.to_string() + "\n", false),
     };
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut command = Command::new(&program.path);
@@ -253,7 +253,7 @@ fn output_of(file: &Path, testing: Option<&str>) -> (String, bool) {
 fn js_output_of(file: &Path, source: &compile::Source, testing: Option<&str>) -> (String, bool) {
     let js = match compile::to_js(source).and_then(|js| compile::node().map(|node| (js, node))) {
         Ok(both) => both,
-        Err(Failure::Rove(text)) | Err(Failure::Other(text)) => return (text + "\n", false),
+        Err(why) => return (why.to_string() + "\n", false),
     };
     let (js, node) = js;
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));

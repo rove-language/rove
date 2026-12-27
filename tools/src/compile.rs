@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
+use rove_reader::RoveError;
 use rove_translator::Tests;
 
 /// How hard the C compiler works. `run` wants a quick start, `build` a
@@ -18,10 +19,56 @@ pub enum Speed {
 
 /// Something went wrong before the program could start.
 pub enum Failure {
-    /// A mistake in the Rove program, already explained.
-    Rove(String),
+    /// Mistakes in the Rove program, already explained.
+    Rove(Report),
     /// Anything else: a missing file, no C compiler, and so on.
     Other(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Rove(report) => report.fmt(f),
+            Failure::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+/// Every mistake found in a program, in the order they are in its file.
+pub struct Report(pub Vec<Mistake>);
+
+/// One mistake (or note), with the file it's in.
+pub struct Mistake {
+    pub filename: String,
+    pub text: String,
+    pub error: RoveError,
+}
+
+impl Mistake {
+    pub fn new(error: RoveError, source: &Source) -> Mistake {
+        Mistake { filename: source.filename.clone(), text: source.text.clone(), error }
+    }
+
+    pub fn shown(&self) -> String {
+        self.error.report(&self.filename, &self.text)
+    }
+}
+
+impl Report {
+    pub fn one(error: RoveError, source: &Source) -> Report {
+        Report(vec![Mistake::new(error, source)])
+    }
+}
+
+impl std::fmt::Display for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown: Vec<String> = self.0.iter().map(Mistake::shown).collect();
+        f.write_str(&shown.join("\n\n"))?;
+        if self.0.len() > 1 {
+            write!(f, "\n\nThat's {} mistakes.", self.0.len())?;
+        }
+        Ok(())
+    }
 }
 
 pub struct Source {
@@ -72,6 +119,16 @@ pub fn load(path: &Path) -> Result<Source, Failure> {
 /// and every library it uses.
 pub fn to_c(source: &Source) -> Result<String, Failure> {
     to_c_with(source, Tests::Keep)
+}
+
+/// Everything `rove check` does, giving back the notes on the program's
+/// own file. (A library's notes are for the people who write it.)
+pub fn notes(source: &Source) -> Result<Vec<Mistake>, Failure> {
+    to_c(source)?;
+    let again = Source { path: source.path.clone(), filename: source.filename.clone(), text: source.text.clone() };
+    let mut loaded = crate::load::load_all(again)?;
+    let main = loaded.pop().expect("the program itself is last");
+    Ok(main.checked.notes.into_iter().map(|n| Mistake::new(n, &main.source)).collect())
 }
 
 /// The C for a web page's WebAssembly. A page never runs `test` blocks, so
@@ -138,7 +195,7 @@ fn to_js_with(source: &Source, file: &str, tests: Tests) -> Result<(String, Stri
     rove_translator::translate_all_js_mapped(&units, file, tests).map_err(|p| {
         let file = &loaded[p.file].source;
         let error = rove_reader::RoveError::new(p.message, p.span).with_fix(p.fix);
-        Failure::Rove(error.report(&file.filename, &file.text))
+        Failure::Rove(Report::one(error, file))
     })
 }
 

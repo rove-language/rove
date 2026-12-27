@@ -55,7 +55,7 @@ and haven't changed shape since they were built. Build on them.
 | Lists and dictionaries | positions from 0, `-1` is the last, a missing position stops; dictionaries keep the order keys were added; `==` compares deeply |
 | Settings | `<name: value>` tags on calls and in slots, `using` blocks and lines, `using ... in <section>`, closest wins; each built-in's settings and defaults as `rove settings` lists them |
 | Types and `match` | `type` records with fields and defaults; `match` patterns (values, ranges, `\|`, names, `if`, lists, records, `ok`/`err`) |
-| Errors | `ok`, `err`, `?`, `attempt`; checks before running; a stop report names the line |
+| Errors | `ok`, `err`, `?`, `attempt`; a failure nobody looks at is a mistake; checks before running; a stop report names the line |
 | Organising | `use`, your own files as modules, named sections, `\|>` |
 | Tests | `test` blocks, `expect`, `.out` files, `rove test` |
 | Built-ins | the names and behaviour in the Rove Book, Appendix C, first table |
@@ -74,6 +74,7 @@ want them different. Use them, but expect to update code that uses them.
 | The `clockwork` package (jobs that run by themselves) | new; its names, and the words `every` and `at` take, may still be adjusted. Not yet tried on a Mac |
 | `net`, `http`, `process`, `cli`, `compare`, `js`, `board` | the newest libraries; their names and results may still be adjusted |
 | Browser builds (`--web`, `--wasm`, `rove web`) and boards (`--board`) | new, and used far less than native programs |
+| Notes about values never used, and `rove check --json` | new; which things are worth a note may change, and the JSON may gain fields |
 | `rove lsp` (editor help) | what it shows and offers is still growing |
 | Error and stop messages | they will keep getting clearer; don't read them from a program |
 | What `rove c` and `rove js` show | the C and JavaScript Rove writes are not a format to build on |

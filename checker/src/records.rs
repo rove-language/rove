@@ -208,7 +208,7 @@ impl Checker {
         let value_ty = self.expr(value)?;
         match &target.kind {
             ExprKind::Name(name) => {
-                let Some(entry) = self.scopes.find(name) else {
+                let Some(entry) = self.scopes.peek(name) else {
                     if builtin(name).is_some() {
                         return Err(error(
                             format!("\"{name}\" is a built-in function, so it can't change."),

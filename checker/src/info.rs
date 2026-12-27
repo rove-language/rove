@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use rove_library::{Builtin, BuiltinModule, SettingKind, SettingSpec};
 use rove_reader::ast::{DeclaredKind, Expr, ExprKind, Function, SettingDecl};
-use rove_reader::Span;
+use rove_reader::{RoveError, Span};
 
 /// A position in the file, `(line, column)`.
 pub type Key = (usize, usize);
@@ -186,6 +186,8 @@ pub struct FnInfo {
     pub params: Vec<String>,
     pub required: usize,
     pub settings: Vec<SettingInfo>,
+    /// It can give back an `err(...)`: see results.rs.
+    pub can_fail: bool,
     /// It has a `needs` line, so a call to it says where it was made.
     pub needs: bool,
 }
@@ -197,6 +199,7 @@ impl FnInfo {
             params: function.params.iter().map(|p| p.name.text.clone()).collect(),
             required: function.params.iter().filter(|p| p.default.is_none()).count(),
             settings: function.settings.iter().map(SettingInfo::from_declared).collect(),
+            can_fail: false,
             needs: function.has_needs(),
         }
     }
@@ -226,6 +229,9 @@ pub struct Checked {
     pub c_functions: HashMap<Key, CFnInfo>,
     /// The `use c` lines, in order.
     pub c_uses: Vec<CUse>,
+    /// Things worth a look that don't stop the program from running, like
+    /// a value a function is given but never uses.
+    pub notes: Vec<RoveError>,
 }
 
 impl Checked {
@@ -291,7 +297,12 @@ pub struct ModuleInterface {
 pub type Imports = HashMap<String, Import>;
 
 /// What a checked library offers to the files that use it.
-pub fn interface(program: &rove_reader::Program, unit: usize, module: &str) -> ModuleInterface {
+pub fn interface(
+    program: &rove_reader::Program,
+    checked: &Checked,
+    unit: usize,
+    module: &str,
+) -> ModuleInterface {
     use rove_reader::ast::StmtKind;
     let mut out = ModuleInterface { unit, ..ModuleInterface::default() };
     for stmt in &program.statements {
@@ -300,6 +311,7 @@ pub fn interface(program: &rove_reader::Program, unit: usize, module: &str) -> M
             StmtKind::Function(function) if !function.name.text.contains('\'') => {
                 let mut info = FnInfo::new(function);
                 info.name = format!("{module}.{}", function.name.text);
+                info.can_fail = checked.functions.get(&key(function.name.span)).is_some_and(|f| f.can_fail);
                 out.functions.insert(function.name.text.clone(), info);
             }
             StmtKind::Let { name, .. } => out.values.push(name.text.clone()),

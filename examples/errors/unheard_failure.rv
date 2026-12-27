@@ -1,0 +1,8 @@
+# The checker can't know which function comes out of the dictionary, so
+# a failure nobody looks at is caught while the program runs.
+fn save() = err("the disk is full")
+
+let actions = {"save": save}
+print("saving")
+actions["save"]()
+print("saved!")

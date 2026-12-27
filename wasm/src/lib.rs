@@ -111,10 +111,11 @@ fn load(done: &mut Vec<Loaded>, filename: &str, text: &str, module: &str) -> Res
             Some(unit) => unit,
             None => load(done, &format!("{}.rv ({kind})", name.text), &source, &name.text)?,
         };
-        imports.insert(name.text.clone(), Import::Rove(interface(&done[unit].program, unit, &name.text)));
+        imports.insert(name.text.clone(), Import::Rove(interface(&done[unit].program, &done[unit].checked, unit, &name.text)));
         uses.insert(name.text.clone(), unit);
     }
-    let checked = rove_checker::check_with(&program, &imports).map_err(report)?;
+    let checked = rove_checker::check_all(&program, &imports, !module.is_empty())
+        .map_err(|mistakes| mistakes.into_iter().map(report).collect::<Vec<_>>().join("\n\n"))?;
     let resolved = rove_settings::resolve(&program, &checked);
     done.push(Loaded {
         filename: filename.to_string(),

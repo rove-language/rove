@@ -677,8 +677,13 @@ fn statement(stmt, out, early):
                 block(stmt.body, out)
                 ccode.close(out, "\}")
         "ExprStmt" =>
+            let unseen = checker.result_unseen(checked, stmt.expr)
+            let w = rw(stmt.expr.span)
             let e = expr(stmt.expr)
-            ccode.line(out, "(void)({e.code});")
+            if unseen:
+                ccode.line(out, "rv_heard({e.code}, {w});")
+            else:
+                ccode.line(out, "(void)({e.code});")
         # A type is described once, at the top of the file; a function is
         # made at the top of its block; libraries start before the file
         # that uses them; C lines go at the top of the C file.

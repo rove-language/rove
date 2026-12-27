@@ -8,6 +8,8 @@ use crate::span::Span;
 pub enum When {
     BeforeRunning,
     WhileRunning,
+    /// Not a mistake, but worth a look: the program still runs.
+    Note,
 }
 
 /// A mistake in a Rove program, explained in plain English.
@@ -59,6 +61,7 @@ impl RoveError {
         let label = match self.when {
             When::BeforeRunning => "Error",
             When::WhileRunning => "Stopped",
+            When::Note => "Note",
         };
         let mut out = vec![format!("{label}: {}", self.message)];
 

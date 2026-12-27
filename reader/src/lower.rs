@@ -164,6 +164,13 @@ fn lower_block(statements: &mut Vec<Stmt>) {
         for block in blocks_mut(&mut statements[i]) {
             lower_block(block);
         }
+        // `let _ = save(x)` throws a value away on purpose. It makes no
+        // name, so there can be several: each gets one nobody can write.
+        if let StmtKind::Let { name, .. } = &mut statements[i].kind {
+            if name.text == "_" {
+                name.text = format!("_:{}", name.span.line);
+            }
+        }
         if let StmtKind::Section { name, body } = &statements[i].kind {
             let (name, mut body, span) = (name.clone(), body.clone(), statements[i].span);
             let takes_it = body.iter().any(stmt_uses_it);
@@ -197,7 +204,7 @@ fn lower_block(statements: &mut Vec<Stmt>) {
 }
 
 /// The blocks directly inside a statement.
-pub(crate) fn blocks(stmt: &Stmt) -> Vec<&Vec<Stmt>> {
+pub fn blocks(stmt: &Stmt) -> Vec<&Vec<Stmt>> {
     match &stmt.kind {
         StmtKind::If { body, else_body, .. } => std::iter::once(body).chain(else_body.as_ref()).collect(),
         StmtKind::For { body, .. }

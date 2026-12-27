@@ -1,6 +1,7 @@
 //! The names a piece of code can see, one map per block.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use crate::info::Key;
 use crate::types::Ty;
@@ -88,15 +89,24 @@ impl Entry {
 #[derive(Debug, Default)]
 pub struct Scopes {
     blocks: Vec<HashMap<String, Entry>>,
+    /// A number for each open block, so a name can be told from the same
+    /// name in another block.
+    ids: Vec<usize>,
+    opened: usize,
+    /// Every name some code has used, with the block it was made in.
+    used: RefCell<HashSet<(usize, String)>>,
 }
 
 impl Scopes {
     pub fn push(&mut self) {
         self.blocks.push(HashMap::new());
+        self.opened += 1;
+        self.ids.push(self.opened);
     }
 
     pub fn pop(&mut self) {
         self.blocks.pop();
+        self.ids.pop();
     }
 
     pub fn define(&mut self, name: &str, entry: Entry) {
@@ -111,8 +121,25 @@ impl Scopes {
         self.blocks.last().is_some_and(|block| block.contains_key(name))
     }
 
+    /// What a name means here, for code that uses it.
     pub fn find(&self, name: &str) -> Option<Entry> {
+        let (block, id) = self.blocks.iter().zip(&self.ids).rev().find(|(block, _)| block.contains_key(name))?;
+        self.used.borrow_mut().insert((*id, name.to_string()));
+        block.get(name).copied()
+    }
+
+    /// The same, for a look that doesn't count as using it.
+    pub fn peek(&self, name: &str) -> Option<Entry> {
         self.blocks.iter().rev().find_map(|block| block.get(name)).copied()
+    }
+
+    /// The innermost open block's number.
+    pub fn block_id(&self) -> usize {
+        self.ids.last().copied().unwrap_or(0)
+    }
+
+    pub fn is_used(&self, block: usize, name: &str) -> bool {
+        self.used.borrow().contains(&(block, name.to_string()))
     }
 
     /// The names of every function in sight.

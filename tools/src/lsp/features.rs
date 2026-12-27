@@ -62,8 +62,8 @@ pub struct Problem {
     pub fix: Option<String>,
 }
 
-/// Check a file exactly as `rove check` does, and give back its mistake.
-pub fn check(doc: &Document) -> Option<Problem> {
+/// Check a file exactly as `rove check` does, and give back its mistakes.
+pub fn check(doc: &Document) -> Vec<Problem> {
     let filename =
         doc.path.file_name().map_or_else(|| "program.rv".into(), |f| f.to_string_lossy().into_owned());
     let text = doc.text.strip_prefix('\u{feff}').unwrap_or(&doc.text).to_string();
@@ -71,9 +71,10 @@ pub fn check(doc: &Document) -> Option<Problem> {
     // A bug in a later stage must not stop the editor's help.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::compile::to_c(&source)));
     match result {
-        Ok(Ok(_)) => None,
-        Ok(Err(Failure::Rove(report))) | Ok(Err(Failure::Other(report))) => Some(read_report(&report)),
-        Err(_) => Some(Problem {
+        Ok(Ok(_)) => Vec::new(),
+        Ok(Err(Failure::Rove(report))) => report.0.iter().map(|m| read_report(&m.shown())).collect(),
+        Ok(Err(Failure::Other(report))) => vec![read_report(&report)],
+        Err(_) => vec![Problem {
             message: "Rove itself ran into a problem checking this file. This is a bug in Rove: please report it, with the program.".into(),
             file: None,
             line: 1,
@@ -81,7 +82,7 @@ pub fn check(doc: &Document) -> Option<Problem> {
             len: 1,
             pointer: None,
             fix: None,
-        }),
+        }],
     }
 }
 
@@ -133,9 +134,10 @@ pub fn read_report(report: &str) -> Problem {
 
 /// The `publishDiagnostics` list for a file: empty when it has no mistakes.
 pub fn diagnostics(doc: &Document) -> Json {
-    let Some(problem) = check(doc) else {
-        return Json::List(Vec::new());
-    };
+    Json::List(check(doc).iter().map(|problem| diagnostic(doc, problem)).collect())
+}
+
+fn diagnostic(doc: &Document, problem: &Problem) -> Json {
     let lines = doc.lines();
     let own_name = doc.path.file_name().map(|f| f.to_string_lossy().into_owned());
     let mut message = problem.message.clone();
@@ -168,13 +170,12 @@ pub fn diagnostics(doc: &Document) -> Json {
     // A mistake at the very end of a line (like a missing `:`) still gets a mark.
     let line_len = lines.get(line.wrapping_sub(1)).map_or(0, |l| l.chars().count());
     let (col, len) = if col > line_len { (line_len.max(1), 1) } else { (col, len) };
-    let diagnostic = obj([
+    obj([
         ("range", text::range(&lines, line, col, len)),
         ("severity", 1.into()),
         ("source", "rove".into()),
         ("message", message.into()),
-    ]);
-    Json::List(vec![diagnostic])
+    ])
 }
 
 /// The library a report's file name belongs to: `robot` for

@@ -3759,6 +3759,16 @@ static RV rv_try_top(RV v, RvWhere w) {
     return rv_try_value(v, w);
 }
 
+/* A call on a line of its own, whose value nothing looks at. An err(...)
+ * thrown away would let the program carry on as if it had worked, so it
+ * stops here instead. (The checker finds most of these before running.) */
+static void rv_heard(RV v, RvWhere w) {
+    if (!rv_is_result(v, false)) return;
+    RV message = rv_show(v.as.res->value, false);
+    rv_stop(w, "look at the result with match, or pass the failure on with ?.\nTo ignore it on purpose, write: let _ = ...",
+            "this failed, and nothing looked at the result: %s", message.as.t->data);
+}
+
 /* attempt(f): run f, and give back ok(what it gives back), or err(why) if
  * it stopped, so any mistake can be handled instead of ending the program.
  * A result f gives back is passed on as it is. */

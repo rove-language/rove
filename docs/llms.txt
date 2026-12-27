@@ -1,0 +1,345 @@
+# Rove
+
+> Rove is a programming language that reads like Python and compiles to C,
+> JavaScript and WebAssembly. Built-ins work with sensible defaults; a
+> settings tag on a call, like `sort(scores) <order: high_first>`, changes
+> one choice right where it's used. Mistakes are found by a checker before
+> the program runs, and every report ends with a `Fix:` line.
+
+This file is for AI tools and people writing Rove. It lists the rules
+that differ from Python and JavaScript, because that is where generated
+Rove goes wrong. After every change, run `rove check FILE.rv`: it lists every
+mistake at once, each with what to change (`rove check FILE.rv --json` is
+the same for tools). `rove settings` lists every built-in; `rove settings NAME`
+shows one, with its settings.
+
+## The rules that trip people up
+
+- Blocks are indented 4 spaces after a line ending in `:`, like Python.
+  Comments start with `#`.
+- `let` names a value that never changes; `var` names one that can.
+  Assigning to a `let` is a checker mistake.
+- `and`, `or`, `not`: never `&&`, `||`, `!`.
+- Text is in double quotes. `{name}` inside text puts a value in:
+  `"Hello, {name}!"`. Write `\{` and `\}` for real braces.
+- `nothing` is the missing value (there is no `null`, `None` or
+  `undefined`).
+- Functions: `fn add(a, b):` with a block and `return`, or one line,
+  `fn add(a, b) = a + b`. A function as a value: `fn(x) = x * 2`.
+- `filter`, `map`, `sort`, `sum`, `min`, `max`, `average`, `join`, `take`,
+  `round`, `text`, `number`, `kind` are built-ins you give the value to:
+  `filter(scores, fn(s) = s > 50)`, `sum(scores)`, `join(words)`.
+  They are NOT actions: `scores.filter(...)` and `scores.sum()` are
+  mistakes.
+- Actions (methods) that do exist:
+  - list: `.add(x)`, `.contains(x)`, `.pop()`, `.remove(x)`, `.find(x)`,
+    `.slice(a, b)`, and `.length` (no parentheses)
+  - text: `.upper()`, `.lower()`, `.trim()`, `.split(sep)`, `.words()`,
+    `.lines()`, `.replace(a, b)`, `.contains(t)`, `.starts_with(t)`,
+    `.ends_with(t)`, `.find(t)`, `.slice(a, b)`, `.repeat(n)`,
+    `.matches(pattern)`, `.find_all(pattern)`, `.code()`, `.length`
+  - dictionary: `.get(key, default)`, `.keys()`, `.values()`, `.items()`,
+    `.contains(key)`, `.remove(key)`
+- Ranges include both ends and only count up: `1...5` is 1, 2, 3, 4, 5.
+  `for i in 0...list.length - 1` walks the positions. `5...1` is a
+  mistake; count down with `sort(1...5) <order: high_first>`.
+- Positions start at 0. Reading past the end stops the program with a
+  report; it never gives `undefined`.
+- A program is the file's lines, top to bottom: there is no `main`.
+- `input()` gives `""` both for an empty line and when the input has
+  run out (Ctrl-D, end of a piped file). After `use system`,
+  `system.input_ended()` is `true` only in the second case. Read every
+  line: `var line = input()`, then `while not system.input_ended():`,
+  use `line`, and `line = input()` at the end of the loop.
+
+## Settings tags
+
+Every built-in works with its defaults. To change one choice, put a tag
+after the call:
+
+```rove
+let scores = [88, 42, 97, 65]
+print(sort(scores) <order: high_first>)
+print(join(["a", "b", "c"]) <with: ", ">)
+let avg = average(scores)
+print("Average: {avg <digits: 1>}")
+```
+
+In a `{slot}`, a tag on a call sends the call the settings it takes and
+uses the rest to format the result: `"{round(avg) <digits: 2, width: 8>}"`
+rounds to 2 places, then pads to 8 characters.
+
+`using` sets a setting for every call below it (or in its block); the
+closest setting wins: a tag on the call, then the nearest `using`, then
+the default. It works on a library's functions too, named the way you
+call them: `using time.date <zone: "UTC">` (after `use time`). Your own
+functions can have settings too:
+
+```rove
+fn greet(name) <loud: yes | no = no>:
+    if settings.loud == "yes":
+        return "HELLO, {name.upper()}!"
+    return "Hello, {name}."
+
+print(greet("Ada"))
+print(greet("Ada") <loud: yes>)
+```
+
+## Types, match and errors
+
+```rove
+type Player:
+    name: text
+    score: number = 0
+
+var zed = Player(name: "Zed")
+zed.score += 25
+print("{zed.name} has {zed.score} points")
+
+fn grade(score):
+    match score:
+        90...100 => return "A"
+        80...89  => return "B"
+        _        => return "keep going"
+
+print(grade(95))
+```
+
+A function that can fail gives back `ok(value)` or `err(why)`. `?` takes
+the value out of an `ok`, or hands the `err` back to the caller.
+`attempt(fn() = ...)` turns a stop into `err(why)`.
+
+A failure can't be ignored. Calling a function that can give back `err` as
+a line of its own (`save(note)`) is a checker mistake, and so is keeping
+its result in a name nothing reads. Use `match`, or `?` inside a function
+that can fail itself, or write `let _ = save(note)` when ignoring it is
+really what you want. `err(...)` as a line of its own is a mistake too:
+write `return err(...)`.
+
+```rove
+fn half(n):
+    if n % 2 != 0:
+        return err("{n} is odd")
+    return ok(n / 2)
+
+fn quarter(n):
+    let h = half(n)?
+    return half(h)
+
+match quarter(12):
+    ok(q) => print("a quarter is {q}")
+    err(why) => print("couldn't: {why}")
+```
+
+Tests sit next to the code, and `rove test FILE.rv` runs them. A test
+without an `expect` is a checker mistake:
+
+```rove
+fn add(a, b) = a + b
+
+test "adding works":
+    expect add(2, 3) == 5
+```
+
+Say what a function needs and promises in its first lines. Both are
+checked on every call, and `rove test` calls the function with made-up
+values to look for ones that break it, so mistakes show up without
+writing a test. `result` is the value given back (for `ok(v)`, the `v`). With decimals, leave
+room for rounding: `result <= top + 0.001`.
+
+```rove
+fn sale_price(price, percent):
+    needs price >= 0 and percent >= 0
+    promises result <= price
+    return price - price * percent / 100
+```
+
+## Apps in the browser: the `page` package
+
+`rove add page` once in the project folder, then `rove web app.rv` serves
+the app and reloads it on save; `rove build app.rv --web` makes a folder
+for any web host (with `app.js.map`, a source map, so browser developer
+tools show the .rv lines; `test` blocks are left out). Nothing else needs installing.
+
+Write `view()` to describe the page from your variables. After every
+click, key or timer, the page asks `view()` again and changes only what
+differs. Never find an element and change it: change the variable.
+
+```rove
+use page
+
+var count = 0
+
+fn add():
+    count += 1
+
+fn view():
+    return page.column([
+        page.heading("Clicks: {count}"),
+        page.button("Add one", add) <look: primary>,
+    ])
+
+page.show(view)
+```
+
+Pieces: `page.heading`, `page.paragraph`, `page.button(label, on_click)`,
+`page.text_box(value, on_change)`, `page.text_area`, `page.checkbox(ticked,
+on_change, label)`, `page.choose(choices, chosen, on_change)`,
+`page.slider`, `page.link(words, to)`, `page.image(src, about)`,
+`page.row`, `page.column`, `page.card`, `page.group`, `page.bullets`,
+`page.table(rows, header)`, `page.when(condition, piece)`. Change a piece
+with `|> page.with_class(name)`, `|> page.with_key(id)` (give items in a
+list that can change a key), `|> page.on_enter(then)`. Keep data between
+visits with `page.save(key, value)` and `page.load(key, default)`. Timers:
+`page.after(seconds, then)`, `page.every(seconds, then)`. Dragging:
+`|> page.on_drag(dragged)`, where `dragged(drag)` reads `drag["state"]`
+(start, move, end) and `drag["dx"]`, `drag["dy"]`.
+Pictures: `page.picture(200, 100, [page.dot(50, 50, 30) <fill: "gold">,
+page.line(0, 90, 200, 90) <stroke: "soft">, page.rect(x, y, w, h)])`;
+`page.picture_url(...)` gives an address for a background.
+
+Looks come from style settings on any piece, never CSS:
+`page.card(kids) <pad: large, round: large, shadow: soft>`,
+`page.column(kids) <gap: large, align: center>`,
+`page.heading("Hi") <size: huge, color: "navy">`. The settings: `size`
+(small, normal, large, huge), `weight` (normal, bold), `color` and
+`background` (a colour, or "accent", "soft", "danger"), `pad` and `gap`
+(none, small, normal, large), `align` (start, center, end), `width`
+(narrow, half, full), `round` (none, small, large), `shadow` (none, soft,
+strong), `glow` (a colour), `glass` (none, soft, strong), `pin` (top,
+bottom, full) and `stick` (top). `background` also takes
+`page.fade(["navy", "black"]) <way: across>` (down, across, corner,
+round, ball). Layout: `page.grid(cards) <columns: 3, narrow: 1>` (narrow
+is the count on a phone) and `page.layers([back, middle, front])`, with
+`<place: bottom_left>` (top_left ... bottom_right, center) on a piece
+inside it. Text: `caps` (yes, no), `spacing` (tight, normal, wide),
+`line` (tight, normal, loose). Motion: `<loop: spin>` (spin, pulse,
+float, twinkle, breathe; `seconds: 20`), `<hover: lift>` (lift, grow,
+glow, brighten), `<smooth: 0.4>` (seconds to ease changes in).
+`page.theme() <mode: dark, accent: "teal">` sets the whole app's
+look once; `<font: "Inter", titles: "Inter Tight">` loads any Google font. A record saved with `page.save` comes back from `page.load` as
+the same type.
+
+A button that needs an argument takes a small function:
+`page.button("Delete", fn() = remove(item))`.
+
+`time.date(seconds) <zone: "Asia/Kolkata">` works in the browser too;
+there `"local"` is the visitor's own time zone. The result's `"zone"` is
+the distance from UTC, like `"UTC+05:30"` (never a short name like "IST").
+`time.now()` (seconds since the program started) and `time.seconds()`
+(the clock time) work there too, so an app needs no `js` call for the
+time. `time.sleep` stops the program and so is refused in a browser: wait
+with `page.after(seconds, then)` or `page.every(seconds, then)` instead.
+
+## JavaScript, when you need it: the `js` library
+
+```rove
+use js
+
+print(js.call("Math.max", [3, 9, 4]))
+js.set("document.title", "Hello from Rove")
+let today = js.new("Date", [])
+print(js.method(today, "toDateString", []))
+
+fn loaded(result):
+    match result:
+        ok(confetti) => js.call(confetti, [])
+        err(why) => print("couldn't load it: {why}")
+
+js.load("canvas-confetti", loaded)
+```
+
+`js.load(name, then)` loads any npm package (from esm.sh). A package that
+is one function is called with `js.call(module, [...])`; others with
+`js.method(module, "name", [...])`.
+
+## Web servers: the `harbor` package
+
+```
+use harbor
+fn home(request) = harbor.page("pages/home.html", {"name": "Mia"})
+fn chat(event):
+    if event.kind == "message":
+        harbor.send_all(event.socket, harbor.escape(event.form.get("words", "")))
+var app = harbor.app()
+harbor.get(app, "/", home)
+harbor.socket(app, "/chat", chat)
+harbor.serve(app)
+```
+
+A route gives back text (sent as plain text, never HTML), a dict/list/
+record (JSON), `harbor.html(...)` or `harbor.page(...)` (templates escape
+every value). Pages need no HTML: `harbor.html(page.document(page.column([...]))
+<title: "Notes">)` sends page pieces (`use page`) as a finished page, and
+`harbor.html(page.to_html(piece))` a part of one, for a live answer. No Rove
+runs in that page, so pieces take no functions: `page.form([page.field("words"),
+page.button("Add", nothing)], "/notes")` posts to a route, and `|> page.with(
+{"live-post": "/like"})` adds live attributes. Call `page.theme()` once, at
+the start. Live pages need no JavaScript: `live-post="/like"
+live-target="#n"` on an element. A socket route (`harbor.socket`) keeps a
+WebSocket open: the handler gets events with `kind` "open", "message" or
+"close"; `<form live-socket="/chat" live-target="#lines"
+live-swap="append">` sends its fields as `event.form`, and what the server
+sends (`harbor.send_to`, `harbor.send_all`) is HTML: escape visitors' words.
+`harbor.close(event.socket)` hangs up on one browser (live-socket then
+doesn't reconnect). A page written in Rove talks to a socket route with the
+`wire` package: `let s = wire.connect("/poll", heard, changed)` (JSON
+messages arrive as dicts; `changed` gets "open"/"closed") and
+`wire.say(s, {"vote": "tea"})` (the route sees `event.form`).
+harbor itself speaks plain HTTP. Online, put a proxy that does HTTPS (Caddy,
+nginx) in front of it and serve with `harbor.serve(app) <mode: production,
+proxy: https>`: cookies are then Secure and `request.ip` is the visitor's.
+
+Animation is the `motion` package (`rove add motion`, then `use motion`
+next to `use page`): `let grow = motion.tween(0, 100, 0.8) <curve: back>`
+read with `motion.now_value(grow)`, `var follow = motion.spring(0)` with
+`motion.toward(follow, x)` and `motion.spring_value(follow)`, and
+`node |> motion.reveal(shown) <from: up>`. Call `motion.keep_drawing()`
+once so tweens and springs move.
+
+## Automation: the `clockwork` package
+
+Scripts that run by themselves (schedules, new files, web hooks), instead
+of cron plus shell. Write each job as a function that takes `run`, return
+`err(why)` when it didn't work, and end the file with `clockwork.start()`:
+
+```
+use clockwork
+fn backup(run):
+    let id = clockwork.step(run, "upload", fn() = upload())
+    clockwork.remember(run, "last", id)
+fn tell(failure):
+    clockwork.phone("{failure.job} failed: {failure.why}")
+clockwork.job("backup", backup) <every: "weekday", at: "02:30", tries: 3>
+clockwork.watch("invoices", "inbox", read_invoice)
+clockwork.hook("paid", "/paid", paid) <token: clockwork.secret("HOOK_TOKEN")>
+clockwork.after("report", "backup", report)
+clockwork.when_fails(tell)
+clockwork.start()
+```
+
+`every`: "10 minutes", "hour", "day", "weekday", "monday, thursday",
+"15th", "last day"; or `<cron: "30 2 * * *">`. A run has `run.files`
+(watch), `run.body` and `run.query` (hook), `run.try_number`. Each run is
+its own process: a `var` changed in one run is NOT kept for the next; use
+`clockwork.remember(run, name, value)` and `clockwork.recall(run, name,
+default)`. Put what must not happen twice when a job is tried again in
+`clockwork.step(run, name, action)`. Messages: `clockwork.phone`, `slack`,
+`discord`, `telegram`, `email(to, subject, words)`; their addresses are
+secrets in a `.env` file. Try a job now: `rove run jobs.rv run backup`.
+
+## Commands
+
+- `rove run app.rv` (or `rove app.rv`): run it
+- `rove new NAME`: a new project folder with a program, a test and this guide
+- `rove check app.rv`: find every mistake without running (`--json` for tools).
+  Lines starting with `Note:` (a value nothing uses) don't stop the program
+- `rove test`: run every test
+- `rove web app.rv`: try a browser app, reloading on save
+- `rove build app.rv --web`: a folder for any web host
+- `rove add NAME`: add a package. Web: page, wire, kit, motion, harbor. Data:
+  cellar, data, shape, markdown, chart. Business: login (accounts), pay
+  (Stripe, Razorpay), money, calendar, secrets. AI: grade.
+  Jobs that run by themselves: clockwork. `rove add` lists all
+- `rove settings [NAME]`: the built-ins and their settings
+- `rove lsp`: editor help (mistakes as you type, hover, completion)

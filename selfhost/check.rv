@@ -16,7 +16,11 @@ fn main():
     let path = args[0]
     let tried = attempt(fn() = load.load_all(load.load_source(path)))
     match tried:
-        ok(loaded) => print("No mistakes found in {loaded[-1].source.filename}.")
+        ok(loaded) =>
+            let source = loaded[-1].source
+            for note in load.notes(loaded[-1]):
+                print("{note}\n")
+            print("No mistakes found in {source.filename}.")
         err(why) =>
             if load.failure == nothing:
                 stop(why)

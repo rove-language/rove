@@ -173,6 +173,9 @@ impl Checker {
                     "to pass it around, wrap it in a Rove function:\n    fn my_{name}(x) = {name}(x)"
                 )));
             }
+            if let Some(k) = entry.function {
+                self.passed_around.insert(k);
+            }
             return Ok(entry.ty);
         }
         if builtin(name).is_some() {

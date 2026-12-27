@@ -32,6 +32,10 @@ type Problem:
 # The last Problem given to fail(), if any.
 var latest = nothing
 
+# Forget the last one, once it has been written down.
+fn forget():
+    latest = nothing
+
 # A place, at least one character long.
 fn span(line, col, len):
     if len < 1:

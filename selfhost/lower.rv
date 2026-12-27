@@ -127,7 +127,13 @@ fn lower_block(statements):
     for stmt_before in statements:
         let stmt = parser.map_blocks(stmt_before, lower_block)
         if kind(stmt) != "Section":
-            out.add(stmt)
+            # `let _ = save(x)` throws a value away on purpose. It makes no
+            # name, so there can be several: each gets one nobody can write.
+            if kind(stmt) == "Let" and stmt.name.text == "_":
+                let name = parser.Label("_:{stmt.name.span.line}", stmt.name.span)
+                out.add(parser.Let(name, stmt.value, stmt.can_change, stmt.span))
+            else:
+                out.add(stmt)
             continue
         let name = stmt.name
         var body = []
