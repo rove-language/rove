@@ -29,6 +29,9 @@ shows one, with its settings.
   `c ? a : b`.
 - `f(x) or else 0` is what's inside `ok`, or 0 if it's an `err` or
   `nothing`. `one + two` joins dictionaries; two's values win.
+- A lookup that finds nothing gives back `nothing`, and `row.name` then stops
+  the program. Compare it first (`if row == nothing:`), or say it has to be
+  there: `let row = find(id) or else stop("there's no {id}")`.
 - `nothing` is the missing value (there is no `null`, `None` or
   `undefined`).
 - Functions: `fn add(a, b):` with a block and `return`, or one line,

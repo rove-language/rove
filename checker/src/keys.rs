@@ -3,7 +3,7 @@
 //!
 //! What keys a dictionary has is only known once the program runs. But a
 //! name that's written after a dot once, nowhere else in the file, and is
-//! one slip away from a name the file uses more, is most likely a typing
+//! one slip away from another name in the file, is most likely a typing
 //! mistake. It could still be right, so `rove check` shows a note.
 
 use super::results::{expressions, parts};
@@ -28,13 +28,19 @@ pub(super) fn mistyped_keys(statements: &[Stmt], checker: &mut Checker) {
         // The type says it's right.
         *names.keys.entry(field.clone()).or_default() += 2;
     }
-    let mut known: Vec<&String> = names.keys.iter().filter(|(_, times)| **times > 1).map(|(name, _)| name).collect();
+    let mut known: Vec<&String> = names.keys.keys().collect();
     known.sort_unstable();
+    let mut told = HashSet::new();
     for name in std::mem::take(&mut checker.keys_read) {
         if names.keys.get(&name.text).is_some_and(|times| *times > 1) || names.words.contains(&name.text) {
             continue;
         }
-        if let Some(near) = known.iter().find(|other| mistyped(&name.text, other)) {
+        let near = known.iter().filter(|other| mistyped(&name.text, other));
+        if let Some(near) = near.max_by_key(|other| names.keys[**other].min(2)) {
+            // When each is there once, either can be the mistake.
+            if names.keys[*near] == 1 && !told.insert(name.text.clone()) | told.contains(*near) {
+                continue;
+            }
             let mut note = error(format!("nothing else here is called \"{}\".", name.text), name.span)
                 .with_pointer(format!("did you mean \".{near}\"?"));
             note.when = rove_reader::error::When::Note;
@@ -98,12 +104,13 @@ impl Names {
 }
 
 /// Is `word` most likely `name` with one slip, like "scoer" or "scpre" for
-/// "score"? A short word, or one that only has a letter more or less at the
-/// end ("names" and "name"), may well be right.
+/// "score"? A short word, or one with another ending ("name", "names" and
+/// "named", "value1" and "value2"), may well be right.
 fn mistyped(word: &str, name: &str) -> bool {
+    let start = |word: &str| word.chars().take(word.chars().count() - 1).collect::<String>();
     word.len() > 4
         && name.len() > 4
-        && !word.starts_with(name)
-        && !name.starts_with(word)
+        && !word.starts_with(&start(name))
+        && !name.starts_with(&start(word))
         && edit_distance(word, name) == 1
 }

@@ -448,9 +448,33 @@ fn keys_read_like_fields() {
     // So is one in a key, when the file has the right one too.
     assert_eq!(notes("fn f(r) = r.price * r.price\nfn g(r) = r.prise"), 1);
     assert_eq!(notes("let r = {\"price\": 1}\nprint(r.prise)"), 1);
+    // Each once: only the first is pointed out.
+    assert_eq!(notes("fn f(r) = r.prise\nfn g(r) = r.price"), 1);
+    assert_eq!(notes("fn f(r) = [r.value1, r.placed]\nfn g(r) = [r.value2, r.places]"), 0);
     // Used twice, or in the SQL that gave it: it's right.
     assert_eq!(notes("fn f(r) = r.price * r.price * r.prise\nfn g(r) = r.prise"), 0);
     assert_eq!(notes("fn f(r) = [r.price, r.price, \"SELECT prise FROM shop\"]\nfn g(r) = r.prise"), 0);
+}
+
+#[test]
+fn names_that_may_be_nothing() {
+    let look = "fn look(id):\n    if id == 0:\n        return nothing\n    return {\"name\": \"Mia\"}\n";
+    let notes = |code: &str| checked(&format!("{look}{code}")).unwrap().notes;
+    let found = notes("fn f(id):\n    let row = look(id)\n    return row.name");
+    assert!(found[0].message.contains("row may be nothing: look can give that back"), "{found:?}");
+    assert_eq!(notes("fn again(id) = look(id)\nfn f(id):\n    let row = again(id)\n    return row[\"name\"]").len(), 1);
+    for checks in [
+        "    if row == nothing:\n        return 0\n",
+        "    print(if row != nothing: 1 else: 2)\n",
+        "    match row:\n        nothing => return 0\n        _ => print(1)\n",
+        "    if row:\n        print(1)\n",
+        "    let more = row or else {}\n    print(more)\n",
+    ] {
+        let found = notes(&format!("fn f(id):\n    let row = look(id)\n{checks}    return row.name"));
+        assert!(found.is_empty(), "{checks}: {found:?}");
+    }
+    assert!(notes("fn f(id):\n    let row = look(id) or else stop(\"no {id}\")\n    return row.name").is_empty());
+    assert!(notes("fn f(id):\n    let row = look(id)\n    return [row]").is_empty());
 }
 
 #[test]

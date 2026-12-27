@@ -142,6 +142,9 @@ type FnInfo:
     needs: bool
     # It can give back an err(...): see "Failures nobody looks at".
     can_fail: bool = false
+    # It can give back nothing in place of something: see "Values that may
+    # be nothing".
+    can_be_nothing: bool = false
     # Which of the values it's given it changes, by place, and whether it
     # always does or only sometimes: see "Changing what let holds".
     changes = nothing
@@ -308,7 +311,7 @@ fn interface(statements, checked, unit, module):
                 if not stmt.name.text.contains("'"):
                     let info = fn_info(stmt)
                     let made = checked.functions[key(stmt.name.span)]
-                    functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings, info.needs, made.can_fail, made.changes)
+                    functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings, info.needs, made.can_fail, made.can_be_nothing, made.changes)
             "Let" => values.add(stmt.name.text)
             "TypeDecl" =>
                 let info = type_info_of(stmt)
@@ -558,11 +561,13 @@ fn check(statements, given, library = false):
     keep(fn() = uses_come_first(statements), nothing)
     keep(fn() = block(statements, []), nothing)
     find_failing(statements)
+    find_missing(statements)
     # What was never used is only certain once every line was understood.
     let understood = mistakes.length == 0
     find_changes(statements)
     let changed = changed_lets()
     mistyped_keys(statements)
+    never_checked(statements)
     thrown_away(statements)
     var notes = []
     if understood:
@@ -678,7 +683,7 @@ fn find_failing(statements):
                 found.add(k)
         for k in found:
             let f = functions[k]
-            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, true, f.changes)
+            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, true, f.can_be_nothing, f.changes)
             looking = true
 
 # Can running these lines make their function give back an err(...)?
@@ -843,7 +848,7 @@ fn find_changes(statements):
                 changes_in(f.body, by_function[i], true, found)
                 let known = functions[k]
                 if found.length > 0 and found != known.changes:
-                    functions[k] = FnInfo(known.name, known.params, known.required, known.settings, known.needs, known.can_fail, found)
+                    functions[k] = FnInfo(known.name, known.params, known.required, known.settings, known.needs, known.can_fail, known.can_be_nothing, found)
                     looking = true
             i += 1
 
@@ -986,7 +991,7 @@ fn changed_lets():
 #
 # What keys a dictionary has is only known once the program runs. But a
 # name that's written after a dot once, nowhere else in the file, and is
-# one slip away from a name the file uses more, is most likely a typing
+# one slip away from another name in the file, is most likely a typing
 # mistake: row.prise, where the rest says row.price. It could still be
 # right, so `rove check` shows a note.
 
@@ -999,21 +1004,28 @@ fn mistyped_keys(statements):
     for field in fields.keys():
         found[field] = 2
     names_used(statements, fn(name, times) = count_name(found, name, times), nothing)
-    let known = sort(filter(found.keys(), fn(name) = found[name] > 1))
+    let known = sort(found.keys())
     var slips = []
     for name in keys_read:
         if found.get(name.text, 0) == 1:
             let near = filter(known, fn(other) = mistyped(name.text, other))
             if near.length > 0:
-                slips.add([name, near[0]])
+                let sure = filter(near, fn(other) = found[other] > 1)
+                slips.add([name, if sure.length > 0: sure[sure.length - 1] else: near[near.length - 1], sure.length > 0])
     # Words in text are looked at only when there's something to look for.
     if slips.length == 0:
         return
     var words = {}
     names_used(statements, nothing, fn(words_here) = add_words(words, words_here))
+    var told = {}
     for slip in slips:
         let name = slip[0]
-        if not words.contains(name.text):
+        if words.contains(name.text):
+            continue
+        # When each is there once, either can be the mistake.
+        let first = slip[2] or not told.contains(slip[1])
+        told[name.text] = true
+        if first:
             found_notes.add(problems.with_pointer(note_at("nothing else here is called \"{name.text}\".", name.span, nothing), "did you mean \".{slip[1]}\"?"))
 
 fn count_name(found, name, times):
@@ -1055,15 +1067,157 @@ fn names_in(e, key_seen, text_seen):
         names_in(part, key_seen, text_seen)
 
 # Is `word` most likely `name` with one slip, like "scoer" or "scpre" for
-# "score"? A short word, or one that only has a letter more or less at the
-# end ("names" and "name"), may well be right.
+# "score"? A short word, or one with another ending ("name", "names" and
+# "named", "value1" and "value2"), may well be right.
 fn mistyped(word, name):
-    if word.length < 5 or name.length < 5 or word.starts_with(name) or name.starts_with(word):
+    if word.length < 5 or name.length < 5:
+        return false
+    if word.starts_with(name.slice(0, -1)) or name.starts_with(word.slice(0, -1)):
         return false
     return problems.edit_distance(word, name) == 1
 
 # `.lenght` can only be a mistyped `.length`: it has the same letters.
 fn is_mixed_up_length(name) = name != "length" and sort(name.find_all(".")) == sort("length".find_all("."))
+
+# ---- Values that may be nothing ----
+#
+# A function that looks something up often gives back nothing when it isn't
+# there. Reading row.name then stops the program, for the one visitor who
+# asked for a page that's gone. So when a name holds what such a function
+# gave back, and no line compares it with nothing, `rove check` shows a
+# note at the first place a part of it is read.
+#
+# Only names nothing ever checks are pointed out. Whether a check comes
+# before every use isn't worked out, so a note is never about a value that
+# was looked at.
+
+# Mark every function that can give back nothing where it could have given
+# back something. One can because another does, so look until nothing new
+# is found.
+fn find_missing(statements):
+    var all = []
+    all_functions(statements, all)
+    var looking = true
+    while looking:
+        looking = false
+        var found = []
+        for f in all:
+            let k = key(f.name.span)
+            if functions.contains(k) and not functions[k].can_be_nothing and gives_nothing(f.body):
+                found.add(k)
+        for k in found:
+            let f = functions[k]
+            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, f.can_fail, true, f.changes)
+            looking = true
+
+fn gives_nothing(statements):
+    for stmt in statements:
+        let k = kind(stmt)
+        if k == "Function":
+            continue
+        if k == "Return" and stmt.value != nothing and can_be_nothing(stmt.value):
+            return true
+        for inside in blocks_of(stmt):
+            if gives_nothing(inside):
+                return true
+    return false
+
+# Is this nothing, or a call that can give it back?
+fn can_be_nothing(e):
+    match kind(e):
+        "NothingValue" => return true
+        "Tagged" => return can_be_nothing(e.expr)
+        "IfValue" => return can_be_nothing(e.yes) or can_be_nothing(e.no)
+        "Binary" => return e.op == "or else" and can_be_nothing(e.right)
+        "Call" =>
+            let callee = calls.get(key(e.span), nothing)
+            if callee == nothing:
+                return false
+            if callee.kind == "user":
+                return functions.contains(callee.key) and functions[callee.key].can_be_nothing
+            return callee.kind == "module" and function_of(callee).can_be_nothing
+        _ => return false
+
+# A note for each name that may be nothing and is never checked.
+fn never_checked(statements):
+    unchecked_in(statements, statements)
+    var all = []
+    all_functions(statements, all)
+    for f in all:
+        unchecked_in(f.body, f.body)
+
+# `whole`: all the lines that can see the names made in `statements`.
+fn unchecked_in(statements, whole):
+    for stmt in statements:
+        let k = kind(stmt)
+        # A function is looked at by itself. A test that stops has failed,
+        # as it should.
+        if k == "Function" or k == "Test":
+            continue
+        if k == "Let" and kind(stmt.value) != "NothingValue" and can_be_nothing(stmt.value):
+            var seen = Seen(stmt.name.text)
+            seen_in(whole, seen)
+            if not seen.checked and seen.read != nothing:
+                found_notes.add(may_be_nothing(stmt.name.text, stmt.value, seen.read))
+        for inside in blocks_of(stmt):
+            unchecked_in(inside, whole)
+
+fn may_be_nothing(name, value, at):
+    let from = called(value)
+    let because = if from == "this": "nothing here checks" else: "{from} can give that back, and nothing here checks"
+    return note_at("{name} may be nothing: {because}.", at, "check first:\n    if {name} == nothing:\n        return ...\nor, when it has to be there:\n    let {name} = ... or else stop(\"why it should be there\")")
+
+# What the lines do with one name: whether something asks if it's there,
+# and the first place a part of it is read.
+type Seen:
+    name: text
+    checked: bool = false
+    read = nothing
+
+fn is_it(e, seen) = kind(e) == "Var" and e.name == seen.name
+
+# A question that's only the name, like `if row:`.
+fn asks(e, seen):
+    if is_it(e, seen):
+        seen.checked = true
+
+fn seen_in(statements, seen):
+    for stmt in statements:
+        match kind(stmt):
+            "If" | "While" => asks(stmt.condition, seen)
+            "Match" => asks(stmt.subject, seen)
+            # A new value later: it isn't followed any further.
+            "Assign" => asks(stmt.target, seen)
+            _ => nothing
+        for e in expressions_of(stmt):
+            seen_by(e, seen)
+        for inside in blocks_of(stmt):
+            seen_in(inside, seen)
+
+fn seen_by(e, seen):
+    match kind(e):
+        "Binary" =>
+            if not ["+", "-", "*", "/", "%"].contains(e.op):
+                asks(e.left, seen)
+                asks(e.right, seen)
+        "Unary" => asks(e.operand, seen)
+        "IfValue" => asks(e.condition, seen)
+        "Try" => asks(e.inner, seen)
+        # kind(row) looks at what it is.
+        "Call" =>
+            if kind(e.func) == "Var" and e.func.name == "kind":
+                for arg in e.args:
+                    asks(arg, seen)
+        "Field" =>
+            if is_it(e.target, seen) and seen.read == nothing:
+                seen.read = e.name.span
+        "Index" =>
+            if is_it(e.target, seen) and seen.read == nothing:
+                seen.read = e.target.span
+        "Lambda" => seen_by(e.body, seen)
+        _ => nothing
+    for part in parts_of(e):
+        seen_by(part, seen)
 
 # Every line that throws away a result that can be an err(...).
 fn thrown_away(statements):

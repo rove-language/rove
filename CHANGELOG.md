@@ -39,6 +39,14 @@ change the language.
 - `take(text, 10)` gives the first ten letters, and `<from: end>` the last.
 - An `if` in a settings tag can ask with `>`:
   `<title: if n > 1: "Notes" else: "Note">`.
+- **`rove check` points out a value that may be nothing.** When a name holds
+  what a lookup gave back, that lookup can give back `nothing`, and no line
+  compares the name with `nothing`, there's a note at the first `row.name`.
+  Check it, or say that it has to be there:
+  `let row = find(id) or else stop("there's no {id}")`.
+- `rove check` points out mistyped keys. A name that's written after a dot
+  once, and is one slip away from another name in the file, gets a note:
+  `row.prise`, where the rest says `row.price`.
 - Two dictionaries can be added with `+`. The result is a new one, and where
   a key is in both, the second one's value is used.
 - `rove check` finds lines that would stop the program, before it runs: a
@@ -69,9 +77,7 @@ change the language.
   second, down from more than two, and the first one after adding packages
   is several times shorter: more is compiled at the same time.
 - A name after a dot that no type in sight has was a mistake. It can be a
-  dictionary's key now, so `rove check` only shows a note, when it's
-  written once and is one slip away from a name the file uses more:
-  `row.prise` where the rest says `row.price`.
+  dictionary's key now, so it isn't one any more.
 - `rove test FILE` runs only that file's own tests. It used to run the
   tests of every file and package it uses as well. Give `rove test` a
   package's own file to run those.

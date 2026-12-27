@@ -23,6 +23,7 @@ mod changes;
 mod expressions;
 mod info;
 mod keys;
+mod missing;
 mod records;
 mod results;
 mod scope;
@@ -130,11 +131,13 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
     let checked = checker.block(&program.statements, None);
     checker.keep(checked, ());
     results::find_failing(&program.statements, &mut checker.info);
+    missing::find_missing(&program.statements, &mut checker.info);
     // What was never used is only certain once every line was understood.
     let understood = checker.mistakes.is_empty();
     changes::find_changes(&program.statements, &mut checker);
     let changed = checker.changed_lets();
     keys::mistyped_keys(&program.statements, &mut checker);
+    missing::never_checked(&program.statements, &checker.info, &mut checker.notes);
     results::thrown_away(&program.statements, &checker.info, &mut checker.mistakes);
     if understood {
         checker.never_used();

@@ -204,6 +204,8 @@ pub struct FnInfo {
     pub settings: Vec<SettingInfo>,
     /// It can give back an `err(...)`: see results.rs.
     pub can_fail: bool,
+    /// It can give back `nothing` in place of something: see missing.rs.
+    pub can_be_nothing: bool,
     /// Which of the values it's given it changes, and whether it always
     /// does (true) or only sometimes: see changes.rs.
     pub changes: HashMap<usize, bool>,
@@ -219,6 +221,7 @@ impl FnInfo {
             required: function.params.iter().filter(|p| p.default.is_none()).count(),
             settings: function.settings.iter().map(SettingInfo::from_declared).collect(),
             can_fail: false,
+            can_be_nothing: false,
             changes: HashMap::new(),
             needs: function.has_needs(),
         }
@@ -353,6 +356,7 @@ pub fn interface(
                 info.name = format!("{module}.{}", function.name.text);
                 if let Some(found) = checked.functions.get(&key(function.name.span)) {
                     info.can_fail = found.can_fail;
+                    info.can_be_nothing = found.can_be_nothing;
                     info.changes = found.changes.clone();
                 }
                 out.functions.insert(function.name.text.clone(), info);
