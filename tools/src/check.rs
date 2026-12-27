@@ -146,13 +146,11 @@ impl Found {
             return;
         }
         eprintln!("{}", problems.join("\n\n"));
-        if !one {
-            let count = if problems.len() == 1 {
-                "1 mistake".to_string()
-            } else {
-                format!("{} mistakes", problems.len())
-            };
-            eprintln!("\n{count} in {checked}.");
+        match problems.len() {
+            1 if one => {}
+            many if one => eprintln!("\nThat's {many} mistakes."),
+            1 => eprintln!("\n1 mistake in {checked}."),
+            many => eprintln!("\n{many} mistakes in {checked}."),
         }
     }
 
