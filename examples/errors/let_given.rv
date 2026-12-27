@@ -1,0 +1,14 @@
+# A let value can't be given to a function that changes it.
+type Order:
+    number
+    notes: list
+
+fn note(order, words):
+    order.notes.add(words)
+
+fn close(order):
+    note(order, "closed")
+
+let order = Order(7, [])
+close(order)
+print(order.notes)

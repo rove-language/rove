@@ -250,7 +250,7 @@ impl<'a> Gen<'a> {
             "character" => format!("rv_character({}, {w})", a[0]),
             "ok" => format!("rv_ok({})", a[0]),
             "err" => format!("rv_err({})", a[0]),
-            "attempt" => format!("rv_attempt({}, {w})", a[0]),
+            "attempt" => format!("rv_attempt({}, {}, {w})", a[0], s[0]),
             "stop" => format!("rv_stop_with({}, {w})", a[0]),
             "input" => {
                 let prompt = a.first().cloned().unwrap_or_else(|| "rv_nothing()".into());

@@ -1,0 +1,8 @@
+Error: "order" was made with let, but close changes it.
+  --> let_given.rv, line 13
+    |
+ 13 | close(order)
+    |       ^^^^^
+
+  Fix: make it with var instead of let:
+           var order = ...

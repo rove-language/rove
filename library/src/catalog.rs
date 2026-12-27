@@ -174,6 +174,10 @@ pub const TEXT_METHODS: &[Method] = &[
     Method { name: "find_all", args: 1, returns: Returns::List },
     // A one-character text's number (its Unicode code point): "A".code() is 65.
     Method { name: "code", args: 0, returns: Returns::Number },
+    // Like slice, with positions that count bytes, for files that aren't text.
+    Method { name: "slice_bytes", args: 2, returns: Returns::Text },
+    // Each byte of the text as a number from 0 to 255.
+    Method { name: "bytes", args: 0, returns: Returns::List },
 ];
 
 const fn setting(
@@ -391,7 +395,12 @@ pub static BUILTINS: &[Builtin] = &[
         name: "attempt",
         params: &["function"],
         about: "run a function, and give back ok(what it gives back), or err(why) if it stopped",
-        settings: &[],
+        settings: &[setting(
+            "place",
+            SettingKind::Choice(&["hidden", "shown"]),
+            "hidden",
+            "shown ends why with the file and line it stopped at, for a log",
+        )],
         returns: Returns::Unknown,
         tip: Some("let got = attempt(fn() = files.read(path))"),
     },

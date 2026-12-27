@@ -336,6 +336,16 @@ pub fn compile_c_for(code: &str, output: &Path, speed: Speed, how: &BuildFor) ->
         extra.push("-static");
     }
     let Some(bridge) = bridge else {
+        // A big program is compiled a file at a time, several at once.
+        let here = how.target.is_none() && !how.single_file && matches!(speed, Speed::Full);
+        let cache = cache_dir();
+        let with =
+            pieces::With { cc: &cc, flags: &pieces::FULL, cache: &cache, folders: &folders, links: &links };
+        if here && fs::create_dir_all(&cache).is_ok() && pieces::compile_big(c_code, output, &with) {
+            return Ok(());
+        }
+        fs::write(&c_path, c_code)
+            .map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", c_path.display())))?;
         let result = Command::new(&cc)
             .args(&words)
             .args([opt, "-w", "-std=gnu11", "-ffp-contract=off"])
@@ -498,12 +508,13 @@ pub fn cached_program(source: &Source) -> Result<Built, Failure> {
         // With C++ there are two compilers, so that's always done whole.
         let cc = c_compiler()?;
         let (folders, links) = c_marks(&c_code);
-        let with_pieces =
-            split_cpp(&c_code).1.is_none() && pieces::compile(&cc, &c_code, &partial, &dir, &folders, &links);
+        let with =
+            pieces::With { cc: &cc, flags: &pieces::QUICK, cache: &dir, folders: &folders, links: &links };
+        let with_pieces = split_cpp(&c_code).1.is_none() && pieces::compile(&c_code, &partial, &with);
         if !with_pieces {
             compile_c(&c_code, &partial, Speed::Quick)?;
             if !calls_c(&c_code) {
-                pieces::give_up(&cc, &dir);
+                pieces::give_up(&with);
             }
         }
         fs::rename(&partial, &program)
@@ -577,10 +588,15 @@ fn clean_cache(dir: &Path) {
             let _ = fs::remove_dir_all(path);
         }
     }
-    for (i, (modified, path)) in files.iter().enumerate() {
-        let old = modified.elapsed().is_ok_and(|age| age > week);
-        if old || i >= 100 {
-            let _ = fs::remove_file(path);
+    // A big program is many compiled files, so more of those are kept.
+    let (compiled, programs): (Vec<_>, Vec<_>) =
+        files.into_iter().partition(|(_, path)| path.extension().is_some_and(|e| e == "o"));
+    for (files, most) in [(compiled, 1000), (programs, 100)] {
+        for (i, (modified, path)) in files.iter().enumerate() {
+            let old = modified.elapsed().is_ok_and(|age| age > week);
+            if old || i >= most {
+                let _ = fs::remove_file(path);
+            }
         }
     }
 }

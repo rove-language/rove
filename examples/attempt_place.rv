@@ -1,0 +1,15 @@
+# attempt(...) <place: shown> says where a stop came from, for a log.
+fn price(items, name):
+    let found = items[name]
+    return found * 2
+
+fn show(got):
+    match got:
+        ok(value) => print("ok: {value}")
+        err(why) => print(why)
+
+let items = {"tea": 3}
+show(attempt(fn() = price(items, "tea")) <place: shown>)
+show(attempt(fn() = price(items, "jam")))
+show(attempt(fn() = price(items, "jam")) <place: shown>)
+show(attempt(fn() = err("no jam left")) <place: shown>)

@@ -400,36 +400,6 @@ fn returns_of(f):
         return "void"
     return f.returns
 
-# The C for some of the files, with `mark` after the headers they use.
-fn add_group(out, parts, tags, mark):
-    for part in parts:
-        out.add(part.c_lines)
-    out.add(mark)
-    for part in parts:
-        out.add(part.declarations)
-    out.add("\n")
-    for part in parts:
-        out.add(part.prototypes)
-    out.add("\n")
-    for part in parts:
-        out.add(part.functions)
-        out.add("\n")
-    var i = 0
-    while i < parts.length:
-        let part = parts[i]
-        let t = tags[i]
-        var start = part.start
-        var long = ""
-        if part.chunks.length > 1:
-            long = "RV_LONG_TOP "
-        var j = 0
-        while j < part.chunks.length:
-            out.add("static {long}void start_{t}part{j}(void) \{\n{part.chunks[j]}\}\n\n")
-            start += "    start_{t}part{j}();\n"
-            j += 1
-        out.add("static void start_{t}(void) \{\n{start}\}\n\n")
-        i += 1
-
 fn assemble(units, all_tags, parts, runtime):
     var out = []
     # Only a program with operators on its types pays for looking for them.
@@ -457,13 +427,34 @@ fn assemble(units, all_tags, parts, runtime):
             calls_c = true
     if calls_c:
         out.add("/* rove-calls-c */\n")
-    # The libraries first and the program's own file after them, so `rove
-    # run` can keep the libraries compiled and build only the program.
-    let libraries = parts.length - 1
-    if libraries > 0:
-        add_group(out, parts.slice(0, libraries), all_tags.slice(0, libraries), "/* rove-libraries */\n")
-        out.add("/* rove-program */\n")
-    add_group(out, parts.slice(libraries, parts.length), all_tags.slice(libraries, parts.length), "")
+    # Everything one file does stays together, and each file has a mark, so
+    # `rove run` can compile the files apart and keep those that don't change.
+    i = 0
+    while i < parts.length:
+        let part = parts[i]
+        let t = all_tags[i]
+        if parts.length > 1:
+            out.add("/* rove-file: {t} */\n")
+        out.add(part.c_lines)
+        if parts.length > 1:
+            out.add("/* rove-code */\n")
+        out.add(part.declarations)
+        out.add("\n")
+        out.add(part.prototypes)
+        out.add("\n")
+        out.add(part.functions)
+        out.add("\n")
+        var start = part.start
+        var long = ""
+        if part.chunks.length > 1:
+            long = "RV_LONG_TOP "
+        var j = 0
+        while j < part.chunks.length:
+            out.add("static {long}void start_{t}part{j}(void) \{\n{part.chunks[j]}\}\n\n")
+            start += "    start_{t}part{j}();\n"
+            j += 1
+        out.add("static void start_{t}(void) \{\n{start}\}\n\n")
+        i += 1
     out.add("static void rove_main(void) \{\n")
     for t in all_tags:
         out.add("    start_{t}();\n")
@@ -518,6 +509,22 @@ fn certainly_new(e):
     match kind(e):
         "Whole" | "Decimal" | "Text" | "TextWithSlots" | "Bool" | "NothingValue" | "Binary" | "Unary" | "Lambda" => return true
         _ => return false
+
+# How a `let` keeps a value of `e`, so that nothing else can change it and
+# nothing else that holds it stops being able to. A value read from a name
+# or given back by a call may be held elsewhere, so it's copied. What `+`
+# makes is new, but its parts may not be; a type's own operator can give
+# back anything.
+fn lock_for(e):
+    match kind(e):
+        "Binary" | "Unary" =>
+            if checked.operators:
+                return "rv_snapshot"
+            return "rv_lock_new"
+        _ =>
+            if certainly_new(e):
+                return "rv_lock"
+            return "rv_snapshot"
 
 # ---- Blocks and statements (blocks.rs) ----
 
@@ -690,6 +697,9 @@ fn statement(stmt, out, early):
         "For" => for_loop(stmt.name, stmt.items, stmt.body, out)
         "Match" => match_statement(stmt.subject, stmt.arms, stmt.span, out)
         "Test" =>
+            # A library's tests are for `rove test` with the library itself.
+            if file_id < tags.length - 1:
+                return nothing
             # Only under `rove test`; a failed expect jumps back here.
             ccode.open(out, "if (rv_testing && rv_test_begin({ccode.string(stmt.name)})) \{")
             ccode.open(out, "if (setjmp(rv_test_jump) == 0) \{")
@@ -700,6 +710,8 @@ fn statement(stmt, out, early):
         "Expect" => expect_statement(stmt.condition, stmt.span, out)
         "Promise" => promise(stmt, out)
         "TryPromises" =>
+            if file_id < tags.length - 1:
+                return nothing
             let name = stmt.function
             let why = tries.why_not_try(program, name.text)
             var reason = "NULL"
@@ -755,13 +767,7 @@ fn let_statement(stmt, out, early):
         # Its parts are already copies where needed.
         value = "rv_lock({value})"
     else if not stmt.can_change:
-        # A list that may be held elsewhere, or holds lists that are, is
-        # copied, so the other holder can still change it; a new value is
-        # locked as it is.
-        if shared:
-            value = "rv_snapshot({value})"
-        else:
-            value = "rv_lock({value})"
+        value = "{lock_for(stmt.value)}({value})"
     else if shared:
         # var of a let list: a copy that can change.
         value = "rv_unlocked({value})"
@@ -1210,9 +1216,10 @@ fn part(item, for_let):
     if k == "ListValue" or k == "DictValue":
         return container(item, true)
     let value = expr(item)
-    if certainly_new(item):
-        return value
-    return complex("rv_snapshot({value.code})")
+    let lock = lock_for(item)
+    if lock == "rv_lock":
+        return value # a number or text: the list's own lock is enough
+    return complex("{lock}({value.code})")
 
 fn expr(e):
     match kind(e):
@@ -1677,7 +1684,7 @@ fn builtin_call(b, args, call_key, at, w):
         "character" => return done(o, "rv_character({a[0]}, {w})")
         "ok" => return done(o, "rv_ok({a[0]})")
         "err" => return done(o, "rv_err({a[0]})")
-        "attempt" => return done(o, "rv_attempt({a[0]}, {w})")
+        "attempt" => return done(o, "rv_attempt({a[0]}, {s[0]}, {w})")
         "stop" => return done(o, "rv_stop_with({a[0]}, {w})")
         "input" =>
             var prompt = "rv_nothing()"

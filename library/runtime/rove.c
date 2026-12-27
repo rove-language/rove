@@ -1214,9 +1214,29 @@ typedef struct RvAttempt {
     struct RvAttempt *outer;
     int depth, library_depth;
     size_t sections;
+    bool show_place;   /* <place: shown> */
     char message[1024];
+    char place[512];   /* like " (shop.rv, line 12)", when it's shown */
 } RvAttempt;
 static RvAttempt *rv_attempts = NULL;
+
+/* The file and line of a stop, for attempt(...) <place: shown>, and which
+ * line called in, when it's inside a library. */
+static void rv_say_place(char *out, size_t size, RvWhere w) {
+    out[0] = 0;
+    w = rv_your_line(w);
+    if (w.line == 0 || w.file >= rv_file_count) return;
+    RvWhere from = RV_NOWHERE;
+    int top = rv_library_depth < RV_MAX_LIBRARY_CALLS ? rv_library_depth : RV_MAX_LIBRARY_CALLS;
+    if (!rv_is_standard(w))
+        for (int i = top - 1; i >= 0 && from.line == 0; i--)
+            if (!rv_is_standard(rv_library_calls[i])) from = rv_library_calls[i];
+    if (from.line > 0 && from.file < rv_file_count)
+        snprintf(out, size, " (%s, line %d, called from %s, line %d)", rv_files[w.file].name, w.line,
+                 rv_files[from.file].name, from.line);
+    else
+        snprintf(out, size, " (%s, line %d)", rv_files[w.file].name, w.line);
+}
 
 static void rv_stop(RvWhere w, const char *fix, const char *fmt, ...) {
     char message[1024];
@@ -1227,6 +1247,7 @@ static void rv_stop(RvWhere w, const char *fix, const char *fmt, ...) {
     rv_stopped_at = w;
     if (rv_attempts) { /* attempt(...) turns the stop into err(message) */
         memcpy(rv_attempts->message, message, sizeof message);
+        if (rv_attempts->show_place) rv_say_place(rv_attempts->place, sizeof rv_attempts->place, w);
         longjmp(rv_attempts->jump, 1);
     }
     if (rv_in_test) {
@@ -1424,6 +1445,9 @@ static int64_t rv_utf8_count(const char *s, int64_t n) {
         later += (int64_t)(eight * UINT64_C(0x0101010101010101) >> 56);
     }
     for (; i < n; i++) later += ((unsigned char)s[i] & 0xC0) == 0x80;
+    /* The first byte always starts one, also in a file that isn't text, so
+     * that cutting up any text never loses a byte. */
+    if (n > 0 && ((unsigned char)s[0] & 0xC0) == 0x80) later--;
     return n - later;
 }
 
@@ -1448,7 +1472,7 @@ static int64_t rv_utf8_offset(const char *s, int64_t n, int64_t index) {
         seen += 8;
     }
     for (; i < n; i++) {
-        if (((unsigned char)s[i] & 0xC0) != 0x80) {
+        if (i == 0 || ((unsigned char)s[i] & 0xC0) != 0x80) {
             if (seen == index) return i;
             seen++;
         }
@@ -2653,6 +2677,18 @@ static RV rv_snapshot(RV v) {
     return rv_copy_with(v, &seen, true);
 }
 
+/* `let sum = xs + ys` locks the new list, which nothing else holds, but its
+ * items may still be held by xs and ys, so those are copied. */
+static RV rv_lock_new_slow(RV v) {
+    if (v.kind != RV_LIST) return rv_snapshot(v);
+    if (v.as.l->locked) return v;
+    v.as.l->locked = true;
+    if (!v.as.l->packed)
+        for (int64_t i = 0; i < v.as.l->len; i++) rv_put(v.as.l, i, rv_snapshot(rv_item(v.as.l, i)));
+    return v;
+}
+static inline RV rv_lock_new(RV v) { return RV_LIKELY(!rv_can_change(v)) ? v : rv_lock_new_slow(v); }
+
 static RV rv_unlocked(RV v);
 
 /* A let list put into a var list or dictionary (by .add, [ ] = or a var
@@ -2996,9 +3032,9 @@ static RV rv_m_find(RV target, RV value, RvWhere w) {
 
 /* A position for slice: negative counts from the end, and anything past
  * either end stops at that end. */
-static int64_t rv_slice_position(RV index, int64_t count, RvWhere w) {
+static int64_t rv_slice_position(RV index, int64_t count, const char *method, RvWhere w) {
     if (index.kind == RV_DECIMAL && index.as.d == (double)(int64_t)index.as.d) index = rv_whole((int64_t)index.as.d);
-    if (index.kind != RV_WHOLE) rv_stop(w, NULL, ".slice() needs whole numbers for positions, but got %s.", rv_brief(index));
+    if (index.kind != RV_WHOLE) rv_stop(w, NULL, ".%s() needs whole numbers for positions, but got %s.", method, rv_brief(index));
     int64_t i = index.as.i < 0 ? count + index.as.i : index.as.i;
     return i < 0 ? 0 : i > count ? count : i;
 }
@@ -3006,16 +3042,35 @@ static int64_t rv_slice_position(RV index, int64_t count, RvWhere w) {
 static RV rv_m_slice(RV target, RV from, RV to, RvWhere w) {
     RV_FIELD_CALL(target, "slice", 2, from, to);
     if (target.kind == RV_LIST) {
-        int64_t n = target.as.l->len, a = rv_slice_position(from, n, w), b = rv_slice_position(to, n, w);
+        int64_t n = target.as.l->len, a = rv_slice_position(from, n, "slice", w), b = rv_slice_position(to, n, "slice", w);
         return rv_list_value(rv_list_part(target.as.l, a, b > a ? b - a : 0));
     }
     if (target.kind != RV_TEXT) rv_no_method(target, "slice", w);
     const char *s = target.as.t->data;
     int64_t len = target.as.t->len, count = rv_utf8_count(s, len);
-    int64_t a = rv_slice_position(from, count, w), b = rv_slice_position(to, count, w);
+    int64_t a = rv_slice_position(from, count, "slice", w), b = rv_slice_position(to, count, "slice", w);
     if (b <= a) return rv_text_n("", 0);
     int64_t start = rv_utf8_offset(s, len, a), end = rv_utf8_offset(s, len, b);
     return rv_text_n(s + start, end - start);
+}
+
+/* Positions count bytes: for what a file holds when it isn't text. */
+static RV rv_m_slice_bytes(RV target, RV from, RV to, RvWhere w) {
+    RV_FIELD_CALL(target, "slice_bytes", 2, from, to);
+    if (target.kind != RV_TEXT) rv_no_method(target, "slice_bytes", w);
+    int64_t n = target.as.t->len;
+    int64_t a = rv_slice_position(from, n, "slice_bytes", w), b = rv_slice_position(to, n, "slice_bytes", w);
+    return b <= a ? rv_text_n("", 0) : rv_text_n(target.as.t->data + a, b - a);
+}
+
+/* Each byte as a number from 0 to 255. */
+static RV rv_m_bytes(RV target, RvWhere w) {
+    RV_FIELD_CALL(target, "bytes", 0, rv_nothing());
+    if (target.kind != RV_TEXT) rv_no_method(target, "bytes", w);
+    int64_t n = target.as.t->len;
+    RvList *l = rv_list_new(n);
+    for (int64_t i = 0; i < n; i++) rv_list_push(l, rv_whole((unsigned char)target.as.t->data[i]));
+    return rv_list_value(l);
 }
 
 static RV rv_m_starts_with(RV target, RV part, RvWhere w) {
@@ -4142,8 +4197,17 @@ RV_WEB_EXPORT("rove_attempt_run") void rove_attempt_run(RvAttemptCall *call) {
 }
 #endif
 
-static RV rv_attempt(RV f, RvWhere w) {
+static RV rv_attempt_failed(RvAttempt *a) {
+    if (a->place[0] == 0) return rv_err(rv_text(a->message));
+    char why[sizeof a->message + sizeof a->place];
+    snprintf(why, sizeof why, "%s%s", a->message, a->place);
+    return rv_err(rv_text(why));
+}
+
+static RV rv_attempt(RV f, int show_place, RvWhere w) {
     RvAttempt *a = rv_alloc(sizeof(RvAttempt));
+    a->show_place = show_place;
+    a->place[0] = 0;
     a->outer = rv_attempts;
     a->depth = rv_depth;
     a->library_depth = rv_library_depth;
@@ -4158,7 +4222,7 @@ static RV rv_attempt(RV f, RvWhere w) {
         rv_depth = a->depth;
         rv_library_depth = a->library_depth;
         rv_section_depth = a->sections;
-        return rv_err(rv_text(a->message));
+        return rv_attempt_failed(a);
     }
     rv_attempts = a->outer;
     return call->got.kind == RV_RESULT ? call->got : rv_ok(call->got);
@@ -4168,7 +4232,7 @@ static RV rv_attempt(RV f, RvWhere w) {
         rv_depth = a->depth;
         rv_library_depth = a->library_depth;
         rv_section_depth = a->sections;
-        return rv_err(rv_text(a->message));
+        return rv_attempt_failed(a);
     }
     RV got = rv_call(f, 0, NULL, w);
     rv_attempts = a->outer;
@@ -4178,7 +4242,7 @@ static RV rv_attempt(RV f, RvWhere w) {
 /* ok, err and attempt handed around as values, like map(xs, ok). */
 static RV rvb_ok(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_ok(argv[0]); }
 static RV rvb_err(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_err(argv[0]); }
-static RV rvb_attempt(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_attempt(argv[0], RV_NOWHERE); }
+static RV rvb_attempt(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_attempt(argv[0], 0, RV_NOWHERE); }
 
 /* ------------------------------------------------------------- math */
 

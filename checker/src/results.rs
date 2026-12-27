@@ -38,7 +38,7 @@ pub(super) fn find_failing(statements: &[Stmt], info: &mut Checked) {
     }
 }
 
-fn all_functions<'a>(statements: &'a [Stmt], out: &mut Vec<&'a Function>) {
+pub(super) fn all_functions<'a>(statements: &'a [Stmt], out: &mut Vec<&'a Function>) {
     for stmt in statements {
         if let StmtKind::Function(function) = &stmt.kind {
             out.push(function);
@@ -116,7 +116,7 @@ fn passes_up(expr: &Expr, info: &Checked, held: &HashSet<String>) -> bool {
 }
 
 /// The expressions written straight in a statement, not in its blocks.
-fn expressions(stmt: &Stmt) -> Vec<&Expr> {
+pub(super) fn expressions(stmt: &Stmt) -> Vec<&Expr> {
     match &stmt.kind {
         StmtKind::Let { value, .. } => vec![value],
         StmtKind::Assign { target, value, .. } => vec![target, value],
@@ -135,7 +135,7 @@ fn expressions(stmt: &Stmt) -> Vec<&Expr> {
 
 /// The expressions inside an expression. A function with no name keeps
 /// its `?` to itself, so what's inside one isn't listed.
-fn parts(expr: &Expr) -> Vec<&Expr> {
+pub(super) fn parts(expr: &Expr) -> Vec<&Expr> {
     match &expr.kind {
         ExprKind::TextWithSlots(parts) => parts
             .iter()

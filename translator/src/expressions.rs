@@ -69,10 +69,9 @@ impl<'a> Gen<'a> {
             return self.container(item, true);
         }
         let value = self.expr(item);
-        if certainly_new(item) {
-            value
-        } else {
-            CExpr::complex(format!("rv_snapshot({})", value.code))
+        match lock_for(item, self.checked.operators) {
+            "rv_lock" => value, // a number or text: the list's own lock is enough
+            lock => CExpr::complex(format!("{lock}({})", value.code)),
         }
     }
 

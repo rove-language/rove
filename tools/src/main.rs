@@ -20,6 +20,7 @@ mod compile;
 mod load;
 mod lsp;
 mod new;
+mod files;
 mod pieces;
 mod settings;
 mod examples;

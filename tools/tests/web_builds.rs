@@ -37,11 +37,16 @@ fn a_web_build_has_no_tests_in_it() {
     assert!(!built.contains("greet's own test"));
     assert!(!built.contains("rv_test_begin(\"the app's own test\")"));
 
-    // `rove js`, which `rove test --js` runs, still has them all.
+    // `rove js`, which `rove test --js` runs, has the app's own tests but not
+    // the library's: those run when `rove test` is given greet.rv.
     let whole = rove(&folder, &["js", "app.rv"]);
-    assert!(whole.contains("fn_greet__only_tests_call_this"));
-    assert!(whole.contains("rv_test_begin(\"greet's own test\")"));
+    assert!(!whole.contains("greet's own test\")"));
     assert!(whole.contains("rv_test_begin(\"the app's own test\")"));
+    assert!(rove(&folder, &["js", "greet.rv"]).contains("rv_test_begin(\"greet's own test\")"));
+    let tested = rove(&folder, &["test", "app.rv"]);
+    assert!(tested.contains("1 passed, 0 failed"), "{tested}");
+    let tested = rove(&folder, &["test", "greet.rv"]);
+    assert!(tested.contains("1 passed, 0 failed"), "{tested}");
 
     let _ = fs::remove_dir_all(&folder);
 }

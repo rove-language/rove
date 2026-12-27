@@ -38,11 +38,7 @@ impl Checker {
 
     /// Does any type this file can see have a field called `name`?
     pub(super) fn any_type_has_field(&self, name: &str) -> bool {
-        self.info.types.values().any(|t| t.field(name).is_some())
-            || self.imports.values().any(|i| match i {
-                Import::Rove(m) => m.types.values().any(|t| t.field(name).is_some()),
-                Import::Builtin(_) => false,
-            })
+        self.info.fields.contains(name)
     }
 
     pub(super) fn no_such_field(&self, info: &TypeInfo, field: &Name) -> RoveError {

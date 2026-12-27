@@ -391,3 +391,42 @@ fn a_library_called_like_a_function() {
     assert!(report("use math\nprint(math(2))").contains("math is a library"));
     assert!(report("fn f() <mode: a | b = a>:\n    settings(1)\nf()").contains("settings holds this function's settings"));
 }
+
+#[test]
+fn let_values_given_to_functions_that_change_them() {
+    let note = "fn note(o, why):\n    o[\"notes\"].add(why)\n";
+    let r = report(&format!("{note}let o = {{\"notes\": []}}\nnote(o, 1)"));
+    assert!(r.contains("\"o\" was made with let, but note changes it."), "{r}");
+    ok(&format!("{note}var o = {{\"notes\": []}}\nnote(o, 1)"));
+    // Through another function, a loop, and a part of the value.
+    let all = "fn all(os):\n    note(os[0], 1)\n";
+    assert!(report(&format!("{note}{all}let os = [{{}}]\nall(os)")).contains("but all changes it"));
+    // Only sometimes, or after a line that can leave: a note, and it runs.
+    for body in ["    if why:\n        o.add(1)", "    for x in o:\n        x.add(1)", "    let n = why?\n    o.add(n)"] {
+        let info = checked(&format!("fn f(o, why):\n{body}\nlet xs = [[1]]\nf(xs, true)")).unwrap();
+        assert!(info.notes.iter().any(|n| n.message.contains("f can change it")), "{body}: {:?}", info.notes);
+    }
+    // A copy, a new value under the same name, and a number.
+    for body in ["    var mine = o\n    mine.add(1)", "    o = []\n    o.add(1)"] {
+        let info = checked(&format!("fn f(o):\n{body}\nlet xs = [1]\nf(xs)")).unwrap();
+        assert!(info.notes.is_empty(), "{body}: {:?}", info.notes);
+    }
+}
+
+#[test]
+fn fields_of_types_from_further_away() {
+    // geo gives back a value of a type from a library this file can't see.
+    let far = rove_reader::read("type Request:\n    query").unwrap();
+    let mut imports = Imports::new();
+    imports.insert("far".into(), Import::Rove(interface(&far, &check(&far).unwrap(), 0, "far")));
+    let near = rove_reader::read("use far\nfn make() = far.Request(1)").unwrap();
+    let near = interface(&near, &check_with(&near, &imports).unwrap(), 1, "near");
+    let imports: Imports = [("near".to_string(), Import::Rove(near))].into();
+    let program = rove_reader::read("use near\nprint(near.make().query)").unwrap();
+    assert!(check_with(&program, &imports).is_ok());
+    let program = rove_reader::read("use near\nprint(near.make().qwery)").unwrap();
+    assert!(check_with(&program, &imports).is_err());
+    // A file for others to use can be handed anything.
+    let info = checked("fn show(x) = x.query").unwrap();
+    assert!(info.notes[0].message.contains("nothing this file can see has a \".query\""));
+}

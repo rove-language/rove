@@ -3,7 +3,8 @@ type Light:
     on: bool = false
 
 let lamp = Light()
-fn switch(l):
-    l.on = true
+fn switch(l, on):
+    if on:
+        l.on = true
 print(lamp)
-switch(lamp)
+switch(lamp, true)

@@ -206,6 +206,7 @@ impl<'a> Gen<'a> {
                 // A list or dictionary written out here is new, but what's
                 // inside it may be held elsewhere.
                 let literal = matches!(value.kind, ExprKind::List(_) | ExprKind::Dict(_));
+                let stmt_value = value;
                 let mut value = if literal { self.container(value, !*can_change) } else { self.expr(value) };
                 if *can_change && literal {
                     // var of [a_let_list]: the let parts become copies that can change.
@@ -214,10 +215,7 @@ impl<'a> Gen<'a> {
                     // Its parts are already copies where needed.
                     value.code = format!("rv_lock({})", value.code);
                 } else if !*can_change {
-                    // A list that may be held elsewhere, or holds lists that
-                    // are, is copied, so the other holder can still change
-                    // it; a new value is locked as it is.
-                    let lock = if shared { "rv_snapshot" } else { "rv_lock" };
+                    let lock = lock_for(stmt_value, self.checked.operators);
                     value.code = format!("{lock}({})", value.code);
                 } else if shared {
                     // var of a let list: a copy that can change.
@@ -268,7 +266,7 @@ impl<'a> Gen<'a> {
             StmtKind::For { name, items, body } => self.for_loop(name, items, body, out),
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, stmt.span, out),
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
-            StmtKind::Test { .. } if self.tests == Tests::LeaveOut => {}
+            StmtKind::Test { .. } | StmtKind::TryPromises { .. } if !self.writes_tests() => {}
             StmtKind::Test { name, body } => {
                 // Only under `rove test`; a failed expect jumps back here.
                 out.open(format!("if (rv_testing && rv_test_begin({})) {{", c::string(name)));
@@ -282,7 +280,6 @@ impl<'a> Gen<'a> {
             StmtKind::Promise { needs, function, condition } => {
                 self.promise(*needs, function, condition, stmt.span, out)
             }
-            StmtKind::TryPromises { .. } if self.tests == Tests::LeaveOut => {}
             StmtKind::TryPromises { function, params, promises } => {
                 let why = rove_checker::why_not_try(self.program, &function.text);
                 let value = self.read_name(&function.text, function.span).code;

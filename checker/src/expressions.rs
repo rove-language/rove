@@ -272,7 +272,14 @@ impl Checker {
                 name.text
             ));
         } else if let Some(guess) = did_you_mean(&name.text, ["length"]) {
-            err = err.with_pointer(format!("did you mean \".{guess}\"?"));
+            return Err(err.with_pointer(format!("did you mean \".{guess}\"?")));
+        }
+        // Another file can hand this one a value of a type it can't see.
+        if ty == Ty::Unknown && self.library {
+            err.message = format!("nothing this file can see has a \".{}\".", name.text);
+            err.when = rove_reader::error::When::Note;
+            self.notes.push(err);
+            return Ok(Ty::Unknown);
         }
         Err(err)
     }

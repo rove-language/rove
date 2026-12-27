@@ -1,0 +1,9 @@
+# let keeps a copy of what other names can still change, also when it's
+# made with + or found inside a list.
+var small = [[1], [2]]
+let all = small + [[3]]
+let pairs = [small + [[4]], [[5]]]
+small[0].add(9)
+print(small)
+print(all)
+print(pairs)

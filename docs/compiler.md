@@ -210,12 +210,14 @@ The split goes by how `rove.c` is laid out: top-level lines start at the
 edge, and a function or struct ends with a `}` there. A test in `pieces.rs`
 fails if that stops being true.
 
-The libraries and packages a program uses are kept too, one
-`libraries-....o` for each set of them. The C puts what they do between
-the marks `/* rove-libraries */` and `/* rove-program */`, with the
-program's own file after both. When the program's own `use c` line names a
-header a library also uses, everything is compiled as one instead, because
-a header can keep something in a variable and there would be two of it.
+Each file and package of a program is kept too, as an object of its own
+(`file-....o`, made by `tools/src/files.rs`), and several are compiled at
+once. In the C, everything one file does comes after a mark,
+`/* rove-file: harbor__ */`. A file is compiled with a header for each file
+it uses, so changing the inside of a function compiles only that file again.
+Two files that use the same C header are compiled as one, because the header
+can keep something in a variable and there would be two of it. `rove build`
+does the same for a big program (`BIG` in `pieces.rs`), with `-O2`.
 
 ## Calling C
 

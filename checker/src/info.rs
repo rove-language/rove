@@ -4,7 +4,7 @@
 //! starts, and a function by where its name is written. The reader gives
 //! every node a position, so this needs no changes to the tree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rove_library::{Builtin, BuiltinModule, SettingKind, SettingSpec};
 use rove_reader::ast::{BinaryOp, DeclaredKind, Expr, ExprKind, Function, SettingDecl};
@@ -204,6 +204,9 @@ pub struct FnInfo {
     pub settings: Vec<SettingInfo>,
     /// It can give back an `err(...)`: see results.rs.
     pub can_fail: bool,
+    /// Which of the values it's given it changes, and whether it always
+    /// does (true) or only sometimes: see changes.rs.
+    pub changes: HashMap<usize, bool>,
     /// It has a `needs` line, so a call to it says where it was made.
     pub needs: bool,
 }
@@ -216,6 +219,7 @@ impl FnInfo {
             required: function.params.iter().filter(|p| p.default.is_none()).count(),
             settings: function.settings.iter().map(SettingInfo::from_declared).collect(),
             can_fail: false,
+            changes: HashMap::new(),
             needs: function.has_needs(),
         }
     }
@@ -247,6 +251,9 @@ pub struct Checked {
     pub c_uses: Vec<CUse>,
     /// A type in this file, or in a library it uses, has its own operators.
     pub operators: bool,
+    /// Every field of every type in this file and in the libraries it uses,
+    /// and the ones they use: a value can come from any of them.
+    pub fields: HashSet<String>,
     /// Things worth a look that don't stop the program from running, like
     /// a value a function is given but never uses.
     pub notes: Vec<RoveError>,
@@ -281,6 +288,12 @@ impl Checked {
         }
     }
 
+    /// Which of the values it's given this function changes: see
+    /// [`FnInfo::changes`].
+    pub fn changes(&self, callee: &Callee) -> &HashMap<usize, bool> {
+        &self.function(callee).changes
+    }
+
     /// The type a call makes, if it makes one.
     pub fn type_info(&self, callee: &Callee) -> Option<&TypeInfo> {
         match callee {
@@ -311,6 +324,8 @@ pub struct ModuleInterface {
     pub types: HashMap<String, TypeInfo>,
     /// See [`Checked::operators`].
     pub operators: bool,
+    /// See [`Checked::fields`].
+    pub fields: HashSet<String>,
 }
 
 /// The libraries a file can use, by name.
@@ -324,14 +339,22 @@ pub fn interface(
     module: &str,
 ) -> ModuleInterface {
     use rove_reader::ast::StmtKind;
-    let mut out = ModuleInterface { unit, operators: checked.operators, ..ModuleInterface::default() };
+    let mut out = ModuleInterface {
+        unit,
+        operators: checked.operators,
+        fields: checked.fields.clone(),
+        ..ModuleInterface::default()
+    };
     for stmt in &program.statements {
         match &stmt.kind {
             // Not the checks Rove adds, like "mean's promises".
             StmtKind::Function(function) if !function.name.text.contains('\'') => {
                 let mut info = FnInfo::new(function);
                 info.name = format!("{module}.{}", function.name.text);
-                info.can_fail = checked.functions.get(&key(function.name.span)).is_some_and(|f| f.can_fail);
+                if let Some(found) = checked.functions.get(&key(function.name.span)) {
+                    info.can_fail = found.can_fail;
+                    info.changes = found.changes.clone();
+                }
                 out.functions.insert(function.name.text.clone(), info);
             }
             StmtKind::Let { name, .. } => out.values.push(name.text.clone()),

@@ -562,6 +562,8 @@ pub fn method_about(name: &str) -> Option<(&'static str, &'static str)> {
         "matches" => ("text", "True if all of the text fits a pattern (a regular expression)."),
         "find_all" => ("text", "Every piece of the text that fits a pattern, as a list."),
         "code" => ("text", "A one-character text's number: \"A\".code() is 65."),
+        "slice_bytes" => ("text", "Like slice, with positions that count bytes, for files that aren't text."),
+        "bytes" => ("text", "Each byte of the text as a number from 0 to 255."),
         "length" => ("lists, dictionaries and text", "How many items, keys or characters there are."),
         _ => return None,
     })

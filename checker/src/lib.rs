@@ -18,6 +18,7 @@
 //! work that out again.
 
 mod calls;
+mod changes;
 mod expressions;
 mod info;
 mod records;
@@ -108,9 +109,18 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
         mistakes: Vec::new(),
         made: Vec::new(),
         passed_around: HashSet::new(),
+        given: Vec::new(),
+        library: library || !does_something(&program.statements),
+        notes: Vec::new(),
     };
     let operators = has_operators(&program.statements, imports);
     checker.info.operators = operators;
+    for import in imports.values() {
+        if let Import::Rove(offers) = import {
+            checker.info.fields.extend(offers.fields.iter().cloned());
+        }
+    }
+    all_fields(&program.statements, &mut checker.info.fields);
     collect_reassigned(&program.statements, operators, &mut checker.reassigned);
     let order = uses_come_first(&program.statements);
     checker.keep(order, ());
@@ -119,11 +129,15 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
     results::find_failing(&program.statements, &mut checker.info);
     // What was never used is only certain once every line was understood.
     let understood = checker.mistakes.is_empty();
+    changes::find_changes(&program.statements, &mut checker);
+    let changed = checker.changed_lets();
     results::thrown_away(&program.statements, &checker.info, &mut checker.mistakes);
     if understood {
-        // A file that only makes things is there for other files to use.
-        checker.never_used(library || !does_something(&program.statements));
+        checker.never_used();
     }
+    let found = std::mem::take(&mut checker.notes);
+    checker.info.notes.extend(found.into_iter().chain(changed));
+    checker.info.notes.sort_by_key(|n| n.span.map_or((0, 0), key));
     if checker.mistakes.is_empty() {
         return Ok(checker.info);
     }
@@ -147,6 +161,15 @@ fn does_something(statements: &[Stmt]) -> bool {
                 | StmtKind::Match { .. }
         )
     })
+}
+
+/// The name of every field of every type made in these lines.
+fn all_fields(statements: &[Stmt], out: &mut HashSet<String>) {
+    for stmt in statements {
+        if let StmtKind::Type(decl) = &stmt.kind {
+            out.extend(decl.fields.iter().map(|f| f.name.text.clone()));
+        }
+    }
 }
 
 /// How the report about a name that doesn't exist starts.
@@ -178,7 +201,7 @@ impl Checker {
 
     /// Results that can be an `err(...)`, kept in a name nothing looks at,
     /// are mistakes. Other values never used are only worth a note.
-    fn never_used(&mut self, library: bool) {
+    fn never_used(&mut self) {
         let mut notes = Vec::new();
         for made in std::mem::take(&mut self.made) {
             let name = &made.name.text;
@@ -186,7 +209,7 @@ impl Checker {
                 continue;
             }
             match &made.what {
-                MadeAs::Value { top: true, .. } if library => {}
+                MadeAs::Value { top: true, .. } if self.library => {}
                 MadeAs::Value { call: Some((call, called)), .. } if results::can_fail(call, &self.info) => {
                     self.mistakes.push(
                         error(
@@ -282,6 +305,13 @@ struct Checker {
     made: Vec<Made>,
     /// Functions used as values, not only called.
     passed_around: HashSet<Key>,
+    /// Values made with `let` that were given to a function.
+    given: Vec<changes::Given>,
+    /// The file only makes things, for other files to use. They can hand it
+    /// values of types it can't see.
+    library: bool,
+    /// Notes found along the way.
+    notes: Vec<RoveError>,
 }
 
 /// Does this file, or a library it uses, have a type with its own

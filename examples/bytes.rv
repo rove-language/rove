@@ -1,0 +1,11 @@
+# Text holds any file's bytes, and cutting it up never loses one. Half a
+# letter stands in here for the start of a picture's file.
+let mark = "é".slice_bytes(1, 2)
+let picture = mark + "PNG\r\n" + mark
+print(picture.length, picture.bytes())
+print(picture.slice(1, 4), picture.slice(0, 1).bytes())
+print(picture.slice(0, 2) + picture.slice(2, picture.length) == picture)
+
+# Positions that count bytes, for a file with numbers and marks in it.
+print(picture.slice_bytes(1, 4), picture.slice_bytes(-3, -1).bytes())
+print("né".bytes(), "né".slice_bytes(0, 1), "né".slice_bytes(-2, 9))

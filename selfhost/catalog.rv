@@ -70,7 +70,7 @@ let BUILTINS = [
     Builtin("number", ["text"], "turn text like \"42\" into a number", [], "number", nothing, nothing),
     Builtin("ok", ["value"], "a result that worked, holding its value: match it with ok(v), or take the value with ?", [], "unknown", nothing, nothing),
     Builtin("err", ["message"], "a result that failed, holding why: match it with err(e); ? passes it up to the caller", [], "unknown", nothing, nothing),
-    Builtin("attempt", ["function"], "run a function, and give back ok(what it gives back), or err(why) if it stopped", [], "unknown", "let got = attempt(fn() = files.read(path))", nothing),
+    Builtin("attempt", ["function"], "run a function, and give back ok(what it gives back), or err(why) if it stopped", [SettingSpec("place", "choice", ["hidden", "shown"], "hidden", nothing, "shown ends why with the file and line it stopped at, for a log")], "unknown", "let got = attempt(fn() = files.read(path))", nothing),
     Builtin("character", ["code"], "the character with this number: character(65) is \"A\" (the other way is \"A\".code())", [], "text", nothing, nothing),
     Builtin("input", ["prompt?"], "ask the person running the program to type something", [], "text", nothing, nothing),
     Builtin("stop", ["message"], "stop the program with this message, the way Rove stops on a mistake", [], "nothing", "a library can use it to say what went wrong: stop(\"the color must be a name or #rrggbb\")", nothing)
@@ -110,7 +110,9 @@ let TEXT_METHODS = [
     Method("repeat", 1, "text"),
     Method("matches", 1, "bool"),
     Method("find_all", 1, "list"),
-    Method("code", 0, "number")
+    Method("code", 0, "number"),
+    Method("slice_bytes", 2, "text"),
+    Method("bytes", 0, "list")
 ]
 
 # Methods that change a list or dictionary, so a let one can't use them.

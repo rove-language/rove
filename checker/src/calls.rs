@@ -94,9 +94,9 @@ impl Checker {
                     None => Err(self.no_such_field(&info, name)),
                 };
             }
-            let is_method =
-                LIST_METHODS.iter().chain(TEXT_METHODS).chain(DICT_METHODS).any(|m| m.name == name.text);
-            if target_ty == Ty::Unknown && !is_method && self.any_type_has_field(&name.text) {
+            // It may be a function in a field, also when lists or text have an
+            // action with the same name.
+            if target_ty == Ty::Unknown && self.any_type_has_field(&name.text) {
                 return Ok(Ty::Unknown);
             }
             return self.method(target_ty, name, args.len());
@@ -231,6 +231,7 @@ impl Checker {
                         name_span,
                     ));
                 }
+                self.given_let(&callee, name, args, arg_types);
                 Ty::Unknown
             }
         };

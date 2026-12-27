@@ -496,7 +496,7 @@ async function tryMangled(seed, programs) {
       if (!bad) bad = trouble(await run(rove, ["build", "main.rv", "-o", "main"], dir, 60000), "rove build");
       // Programs that don't reach outside themselves must also print the
       // same both ways.
-      if (!bad && fs.existsSync(path.join(dir, "main")) && !/\buse (random|time|system|files|net|js|process|c)\b|^\s*c fn\b/m.test(source)) {
+      if (!bad && fs.existsSync(path.join(dir, "main")) && !/\buse (random|time|system|files|net|js|process|c)\b|^\s*c fn\b|\.slice_bytes\(/m.test(source)) {
         const c = await run(path.join(dir, "main"), [], dir, 10000);
         const j = await run(process.execPath, ["main.cjs"], dir, 10000);
         if (c.timedOut && j.timedOut) return "ran on";

@@ -142,6 +142,9 @@ type FnInfo:
     needs: bool
     # It can give back an err(...): see "Failures nobody looks at".
     can_fail: bool = false
+    # Which of the values it's given it changes, by place, and whether it
+    # always does or only sometimes: see "Changing what let holds".
+    changes = nothing
 
 # Everything the checker found out, for the stages after it. The keys
 # are places, as key() makes them.
@@ -165,6 +168,9 @@ type Checked:
     notes: list
     # A type in this file, or in a library it uses, has its own operators.
     operators: bool
+    # Every field of every type in this file and in the libraries it uses,
+    # and the ones they use: a value can come from any of them.
+    fields: dict
 
 # A library a file can `use`: one that comes with Rove ("builtin", with
 # its catalog entry in `module`), or one written in Rove ("rove", with
@@ -181,8 +187,9 @@ type ModuleInterface:
     functions: dict
     values: list
     types: dict
-    # See Checked's operators.
+    # See Checked's operators and fields.
     operators: bool
+    fields: dict
 
 fn setting_from_builtin(spec):
     match spec.kind:
@@ -300,13 +307,14 @@ fn interface(statements, checked, unit, module):
                 # Not the checks Rove adds, like "mean's promises".
                 if not stmt.name.text.contains("'"):
                     let info = fn_info(stmt)
-                    functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings, info.needs, checked.functions[key(stmt.name.span)].can_fail)
+                    let made = checked.functions[key(stmt.name.span)]
+                    functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings, info.needs, made.can_fail, made.changes)
             "Let" => values.add(stmt.name.text)
             "TypeDecl" =>
                 let info = type_info_of(stmt)
                 types[stmt.name.text] = TypeInfo("{module}.{stmt.name.text}", info.fields, info.operators)
             _ => nothing
-    return ModuleInterface(unit, functions, values, types, checked.operators)
+    return ModuleInterface(unit, functions, values, types, checked.operators, checked.fields)
 
 # ---- The names a piece of code can see: one dictionary per block ----
 
@@ -440,6 +448,19 @@ var made = []
 # Functions used as values, not only called.
 var passed_around = {}
 
+# Values made with `let` that were given to a function.
+var given_lets = []
+
+# Every field a value could have: see Checked.
+var fields = {}
+
+# The file only makes things, for other files to use. They can hand it
+# values of types it can't see.
+var for_others = false
+
+# Notes found along the way.
+var found_notes = []
+
 # Something made in the file with a name. `what` is "value" (`top`: at the
 # top level; `call`: the call it holds the result of, or nothing) or
 # "param" (`function` and `of`: the key and name of the function).
@@ -522,6 +543,11 @@ fn check(statements, given, library = false):
     mistakes = []
     made = []
     passed_around = {}
+    given_lets = []
+    found_notes = []
+    # A file that only makes things is there for other files to use.
+    for_others = library or not does_something(statements)
+    fields = all_fields(statements)
     problems.forget()
     operators = has_operators(statements)
     collect_reassigned(statements, reassigned)
@@ -529,12 +555,14 @@ fn check(statements, given, library = false):
     keep(fn() = block(statements, []), nothing)
     find_failing(statements)
     # What was never used is only certain once every line was understood.
-    # A file that only makes things is there for other files to use.
     let understood = mistakes.length == 0
+    find_changes(statements)
+    let changed = changed_lets()
     thrown_away(statements)
     var notes = []
     if understood:
-        notes = never_used(library or not does_something(statements))
+        notes = never_used()
+    notes = in_order(notes + found_notes + changed)
     if mistakes.length > 0:
         mistakes = in_order(mistakes)
         # A name that doesn't exist is one mistake, however often it's written.
@@ -548,7 +576,7 @@ fn check(statements, given, library = false):
             kept.add(m)
         mistakes = kept
         fail(mistakes[0])
-    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes, operators)
+    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes, operators, fields)
 
 # Problems in the order they are in the file.
 fn in_order(found) = sort(found) <by: place_of>
@@ -564,7 +592,7 @@ fn does_something(statements):
 
 # Results that can be an err(...), kept in a name nothing looks at, are
 # mistakes. Other values never used are only worth a note.
-fn never_used(library):
+fn never_used():
     var notes = []
     var called_here = {}
     for callee in calls.values():
@@ -575,7 +603,7 @@ fn never_used(library):
         if name.starts_with("_") or used.contains("{m.block} {name}"):
             continue
         if m.what == "value":
-            if m.top and library:
+            if m.top and for_others:
                 continue
             if m.call != nothing and can_fail(m.call):
                 let from = called(m.call)
@@ -586,9 +614,11 @@ fn never_used(library):
             # A function handed to other code has to take what that code
             # gives it, used or not.
             notes.add(note("{m.of} is given {name}, but never uses it.", m.name))
-    return in_order(notes)
+    return notes
 
-fn note(message, name) = problems.Problem(message, name.span, nothing, "use it, or remove it. To keep it anyway, start its name with _, like _{name.text}", "Note")
+fn note(message, name) = note_at(message, name.span, "use it, or remove it. To keep it anyway, start its name with _, like _{name.text}")
+
+fn note_at(message, at, fix) = problems.Problem(message, at, nothing, fix, "Note")
 
 # ---- Failures nobody looks at ----
 #
@@ -640,7 +670,7 @@ fn find_failing(statements):
                 found.add(k)
         for k in found:
             let f = functions[k]
-            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, true)
+            functions[k] = FnInfo(f.name, f.params, f.required, f.settings, f.needs, true, f.changes)
             looking = true
 
 # Can running these lines make their function give back an err(...)?
@@ -748,6 +778,191 @@ fn parts_of(e):
         "NamedArg" => return [e.value]
         "Try" => return [e.inner]
         _ => return []
+
+# ---- Changing what let holds ----
+#
+# What a `let` name holds never changes, and a function that changes what
+# it was given finds that out while the program runs, on the one line that
+# does it, far from the `let`. For functions the checker can follow, the
+# call is a mistake before anything runs when the function always changes
+# the value, and a note from `rove check` when it only sometimes does.
+#
+# A function changes a value it's given when it stores into it (`p.x = 1`,
+# `p[0] = 1`), uses an action that changes it (`p.items.add(1)`), or hands
+# it to another function that changes it. What it does with a copy (`var
+# mine = p`) or inside a function of its own isn't counted.
+
+# Something made with `let`, given to a function: looked at once every
+# function's changes are known. `index`: which value it is, from 0.
+# `called`: the function as it's written at the call, like pay.charge.
+type Given:
+    callee
+    index: number
+    called: text
+    name: text
+    at
+
+# Work out which of its values every function in the program changes. One
+# function can because another does, so look until nothing new is found.
+fn find_changes(statements):
+    var all = []
+    all_functions(statements, all)
+    # The values that still are what the caller gave, by name.
+    var by_function = []
+    for f in all:
+        var remade = {}
+        names_made(f.body, remade)
+        var names = {}
+        var i = 0
+        for p in f.params:
+            if not remade.contains(p.name.text):
+                names[p.name.text] = i
+            i += 1
+        by_function.add(names)
+    var looking = true
+    while looking:
+        looking = false
+        var i = 0
+        for f in all:
+            let k = key(f.name.span)
+            if functions.contains(k):
+                var found = {}
+                changes_in(f.body, by_function[i], true, found)
+                let known = functions[k]
+                if found.length > 0 and found != known.changes:
+                    functions[k] = FnInfo(known.name, known.params, known.required, known.settings, known.needs, known.can_fail, found)
+                    looking = true
+            i += 1
+
+# Every name these lines make, or give a whole new value.
+fn names_made(statements, out):
+    for stmt in statements:
+        match kind(stmt):
+            "Let" | "For" => out[stmt.name.text] = true
+            "Function" =>
+                out[stmt.name.text] = true
+                continue
+            "Assign" =>
+                if kind(stmt.target) == "Var":
+                    out[stmt.target.name] = true
+            "Match" =>
+                for arm in stmt.arms:
+                    for name in parser.pattern_names(arm.pattern):
+                        out[name.text] = true
+            _ => nothing
+        for inside in blocks_of(stmt):
+            names_made(inside, out)
+
+# Which given value `e` is, or is a part of, like p for p.items[0].
+# `held`: the names that are a given value, or a part of one, and which.
+fn part_of(e, held):
+    match kind(e):
+        "Var" => return held.get(e.name, nothing)
+        "Index" | "Field" => return part_of(e.target, held)
+        _ => return nothing
+
+fn changed(value, always, found):
+    if value != nothing:
+        found[value] = found.get(value, false) or always
+
+# `always`: these lines run every time the function does.
+fn changes_in(statements, held, always, found):
+    var sure = always
+    for stmt in statements:
+        let k = kind(stmt)
+        if k == "Function":
+            continue
+        for e in expressions_of(stmt):
+            changes_by(e, held, sure, found)
+        if k == "Assign" and (kind(stmt.target) == "Index" or kind(stmt.target) == "Field"):
+            changed(part_of(stmt.target.target, held), sure, found)
+        var names = held
+        if k == "For":
+            # Each item of a list that was given is a part of it.
+            let from = part_of(stmt.items, held)
+            if from != nothing:
+                names = {}
+                for name in held.keys():
+                    names[name] = held[name]
+                names[stmt.name.text] = from
+        for inside in blocks_of(stmt):
+            changes_in(inside, names, false, found)
+        # What comes after a line that can leave may never run.
+        sure = sure and not can_leave(stmt)
+
+fn changes_by(e, held, always, found):
+    if kind(e) == "Binary" and (e.op == "and" or e.op == "or"):
+        changes_by(e.left, held, always, found)
+        changes_by(e.right, held, false, found)
+        return
+    for part in parts_of(e):
+        changes_by(part, held, always, found)
+    if kind(e) != "Call":
+        return
+    let callee = calls.get(key(e.span), nothing)
+    if callee == nothing:
+        # A type can have a field called add, holding a function.
+        if kind(e.func) == "Field" and catalog.CHANGING_METHODS.contains(e.func.name.text) and not any_type_has_field(e.func.name.text):
+            changed(part_of(e.func.target, held), always, found)
+    else if callee.kind == "user" or callee.kind == "module":
+        let changes = function_of(callee).changes
+        if changes != nothing:
+            for i in changes.keys():
+                if i < e.args.length:
+                    changed(part_of(e.args[i], held), always and changes[i], found)
+
+# Can this line end its function, or skip the rest of it?
+fn can_leave(stmt):
+    let k = kind(stmt)
+    if k == "Function":
+        return false
+    if k == "Return":
+        return true
+    for e in expressions_of(stmt):
+        if has_try(e):
+            return true
+    for inside in blocks_of(stmt):
+        for line in inside:
+            if can_leave(line):
+                return true
+    return false
+
+fn has_try(e):
+    if kind(e) == "Try":
+        return true
+    for part in parts_of(e):
+        if has_try(part):
+            return true
+    return false
+
+# Remember every value in this call that was made with `let`.
+fn given_let(callee, called, args, arg_types):
+    var i = 0
+    for arg in args:
+        let ty = arg_types[i]
+        # Only these can change at all.
+        if ty == "unknown" or ty == "list" or ty == "dict" or is_record(ty):
+            let name = locked(arg)
+            if name != nothing:
+                given_lets.add(Given(callee, i, called, name, root_span(arg)))
+        i += 1
+
+# The ones given to a function that changes them: mistakes when it always
+# does, and notes, one for each name and function, when it may.
+fn changed_lets():
+    var notes = []
+    var told = {}
+    for g in given_lets:
+        let changes = function_of(g.callee).changes
+        if changes == nothing or not changes.contains(g.index):
+            continue
+        let fix = "make it with var instead of let:\n    var {g.name} = ..."
+        if changes[g.index]:
+            mistakes.add(problems.with_fix(error("\"{g.name}\" was made with let, but {g.called} changes it.", g.at), fix))
+        else if not told.contains("{g.name} {g.called}"):
+            told["{g.name} {g.called}"] = true
+            notes.add(note_at("\"{g.name}\" was made with let, but {g.called} can change it, which would stop the program.", g.at, fix))
+    return notes
 
 # Every line that throws away a result that can be an err(...).
 fn thrown_away(statements):
@@ -1892,11 +2107,22 @@ fn field(target, name):
     if ty == "unknown" and any_type_has_field(name.text):
         return "unknown"
     let p = error("{shown(ty)} doesn't have anything called \".{name.text}\".", name.span)
+    var fix = nothing
     if ["len", "size", "count"].contains(name.text):
-        fail(problems.with_fix(p, "lists, text and dictionaries have .length"))
-    if ty == "dict":
-        fail(problems.with_fix(p, "to get the value stored under a key, use [ ], like: d[\"{name.text}\"]"))
-    fail(with_guess(p, problems.did_you_mean(name.text, ["length"]), "\".", "\""))
+        fix = "lists, text and dictionaries have .length"
+    else if ty == "dict":
+        fix = "to get the value stored under a key, use [ ], like: d[\"{name.text}\"]"
+    else:
+        let guess = problems.did_you_mean(name.text, ["length"])
+        if guess != nothing:
+            fail(with_guess(p, guess, "\".", "\""))
+    # Another file can hand this one a value of a type it can't see.
+    if ty == "unknown" and for_others:
+        found_notes.add(note_at("nothing this file can see has a \".{name.text}\".", name.span, fix))
+        return "unknown"
+    if fix != nothing:
+        fail(problems.with_fix(p, fix))
+    fail(p)
 
 fn index_types(target, index, at):
     if target == "dict":
@@ -2030,11 +2256,9 @@ fn call(c, func, args, tag):
             if field_of(info, name.text) == nothing:
                 fail(no_such_field(info, name))
             return "unknown"
-        var is_method = false
-        for m in catalog.LIST_METHODS + catalog.TEXT_METHODS + catalog.DICT_METHODS:
-            if m.name == name.text:
-                is_method = true
-        if target_ty == "unknown" and not is_method and any_type_has_field(name.text):
+        # It may be a function in a field, also when lists or text have an
+        # action with the same name.
+        if target_ty == "unknown" and any_type_has_field(name.text):
             return "unknown"
         return method(target_ty, name, args.length)
 
@@ -2112,6 +2336,7 @@ fn finish_call(c, callee, name, name_span, args, arg_types, tag):
             if f.required != total:
                 wanted = "{f.required} to {total}"
             fail_at("{name} needs {values(wanted, total)} ({join(f.params) <with: ", ">}), but got {args.length}.", name_span)
+        given_let(callee, name, args, arg_types)
         returns = "unknown"
     if tag != nothing:
         check_tag(name, settings_of(callee), tag[0])
@@ -2206,17 +2431,21 @@ fn type_named(module, name):
     fail(problems.with_fix(p, "make it first, like:\n    type {name.text}:\n        name: text"))
 
 # Does any type this file can see have a field called `name`?
-fn any_type_has_field(name):
-    for k in types.keys():
-        if field_of(types[k], name) != nothing:
-            return true
-    for module in imports.keys():
-        let i = imports[module]
+fn any_type_has_field(name) = fields.contains(name)
+
+# The name of every field of every type made in these lines, and in the
+# libraries this file uses.
+fn all_fields(statements):
+    var out = {}
+    for i in imports.values():
         if i.kind == "rove":
-            for t in i.offers.types.keys():
-                if field_of(i.offers.types[t], name) != nothing:
-                    return true
-    return false
+            for name in i.offers.fields.keys():
+                out[name] = true
+    for stmt in statements:
+        if kind(stmt) == "TypeDecl":
+            for f in type_info_of(stmt).fields:
+                out[f.name] = true
+    return out
 
 fn no_such_field(info, field):
     let names = map(info.fields, fn(f) = f.name)

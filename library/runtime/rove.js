@@ -1610,6 +1610,16 @@ function rv_snapshot(v) {
     return rv_copy_with(v, new Map(), true);
 }
 
+// `let sum = xs + ys` locks the new list, which nothing else holds, but its
+// items may still be held by xs and ys, so those are copied.
+function rv_lock_new(v) {
+    if (!(v instanceof RvList)) return rv_snapshot(v);
+    if (v.locked) return v;
+    v.locked = true;
+    for (let i = 0; i < v.items.length; i++) v.items[i] = rv_snapshot(v.items[i]);
+    return v;
+}
+
 // A let list put into a var list or dictionary goes in as a copy that can change.
 function rv_owned(v) {
     return rv_can_change(v) && v.locked ? rv_unlocked(v) : v;
@@ -1883,9 +1893,9 @@ function rv_m_find(target, value, w) {
     return at < 0 ? null : rv_char_count(target.slice(0, at));
 }
 
-function rv_slice_position(index, count, w) {
+function rv_slice_position(index, count, method, w) {
     const whole = rv_whole_or_undefined(index);
-    if (whole === undefined) rv_stop(w, null, `.slice() needs whole numbers for positions, but got ${rv_brief(index)}.`);
+    if (whole === undefined) rv_stop(w, null, `.${method}() needs whole numbers for positions, but got ${rv_brief(index)}.`);
     if (typeof whole === "bigint") return whole < 0n ? 0 : count;
     const i = whole < 0 ? count + whole : whole;
     return i < 0 ? 0 : i > count ? count : i;
@@ -1895,17 +1905,40 @@ function rv_m_slice(target, from, to, w) {
     if (target instanceof RvRecord) return rv_field_call(target, "slice", [from, to], w);
     if (target instanceof RvList) {
         const n = target.items.length;
-        const a = rv_slice_position(from, n, w),
-            b = rv_slice_position(to, n, w);
+        const a = rv_slice_position(from, n, "slice", w),
+            b = rv_slice_position(to, n, "slice", w);
         return new RvList(b > a ? target.items.slice(a, b) : []);
     }
     if (typeof target !== "string") rv_no_method(target, "slice", w);
     const chars = rv_wide.test(target) ? Array.from(target) : null;
     const count = chars ? chars.length : target.length;
-    const a = rv_slice_position(from, count, w),
-        b = rv_slice_position(to, count, w);
+    const a = rv_slice_position(from, count, "slice", w),
+        b = rv_slice_position(to, count, "slice", w);
     if (b <= a) return "";
     return chars ? chars.slice(a, b).join("") : target.slice(a, b);
+}
+
+// Positions count bytes. JavaScript's text is made of whole characters, so
+// it can't hold a part of one, as C's can.
+function rv_m_slice_bytes(target, from, to, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "slice_bytes", [from, to], w);
+    if (typeof target !== "string") rv_no_method(target, "slice_bytes", w);
+    const bytes = rv_utf8.encode(target);
+    const a = rv_slice_position(from, bytes.length, "slice_bytes", w),
+        b = rv_slice_position(to, bytes.length, "slice_bytes", w);
+    if (b <= a) return "";
+    try {
+        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(a, b));
+    } catch {
+        rv_stop(w, "use .bytes(), which gives the numbers.", ".slice_bytes() would cut a character in half, and text can't hold half a character in JavaScript.");
+    }
+}
+
+// Each byte as a number from 0 to 255.
+function rv_m_bytes(target, w) {
+    if (target instanceof RvRecord) return rv_field_call(target, "bytes", [], w);
+    if (typeof target !== "string") rv_no_method(target, "bytes", w);
+    return new RvList(Array.from(rv_utf8.encode(target)));
 }
 
 function rv_m_starts_with(target, part, w) {
@@ -2501,7 +2534,7 @@ const rvb_stop = (a) => rv_stop_with(a[0], RV_NOWHERE);
 const rvb_input = (a) => rv_input(a.length, a.length ? a[0] : null);
 const rvb_ok = (a) => rv_ok(a[0]);
 const rvb_err = (a) => rv_err(a[0]);
-const rvb_attempt = (a) => rv_attempt(a[0], RV_NOWHERE);
+const rvb_attempt = (a) => rv_attempt(a[0], 0, RV_NOWHERE);
 
 // ------------------------------------------------------------ errors as values
 
@@ -2539,8 +2572,18 @@ function rv_heard(v, w) {
     );
 }
 
+// The file and line of a stop, for attempt(...) <place: shown>, and which
+// line called in, when it's inside a library.
+function rv_say_place(w) {
+    w = rv_your_line(w);
+    if (!w[1] || w[0] >= rv_files.length) return "";
+    const said = (at) => `${rv_files[at[0]].name}, line ${at[1]}`;
+    const from = rv_is_standard(w) ? null : rv_library_calls.findLast((at) => !rv_is_standard(at));
+    return from && from[1] ? ` (${said(w)}, called from ${said(from)})` : ` (${said(w)})`;
+}
+
 // attempt(f): ok(what f gives back), or err(why) if it stopped.
-function rv_attempt(f, w) {
+function rv_attempt(f, show_place, w) {
     const saved = rv_save_state();
     let got;
     try {
@@ -2548,8 +2591,9 @@ function rv_attempt(f, w) {
     } catch (e) {
         const stop = rv_as_stop(e);
         if (!stop) throw e;
+        const place = show_place ? rv_say_place(stop.w) : "";
         rv_restore_state(saved);
-        return rv_err(stop.message);
+        return rv_err(stop.message + place);
     }
     return got instanceof RvResult ? got : rv_ok(got);
 }

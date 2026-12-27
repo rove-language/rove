@@ -59,7 +59,8 @@ pub struct Unit<'a> {
     pub uses: HashMap<String, usize>,
 }
 
-/// What to do with the program's `test` blocks, and its libraries'.
+/// What to do with the program's `test` blocks. Its libraries' are always
+/// left out: `rove test` runs those when it's given the library's own file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tests {
     /// Write them, for `rove test` to run.
@@ -281,6 +282,11 @@ impl CExpr {
 }
 
 impl<'a> Gen<'a> {
+    /// The program's own tests, when they're wanted. Never a library's.
+    fn writes_tests(&self) -> bool {
+        self.tests == Tests::Keep && self.file_id + 1 == self.tags.len()
+    }
+
     /// `RW(file, line, col, len)`: where an error should point.
     fn rw(&self, span: Span) -> String {
         self.rw_len(span, span.len)
@@ -514,11 +520,11 @@ impl<'a> Gen<'a> {
 
 /// Before the runtime, when a type says what `+` or another operator does.
 pub const OPERATORS_MARK: &str = "#define RV_OPERATORS\n";
-/// Before what the libraries come to in C (after the headers they use), and
-/// before what the program's own file does. Neither is there when a program
-/// uses no libraries written in Rove.
-pub const LIBRARIES_MARK: &str = "/* rove-libraries */\n";
-pub const PROGRAM_MARK: &str = "/* rove-program */\n";
+/// Before each file's part of the C, then the file's tag and ` */`. The C
+/// for its `use c` lines comes first, and what it does after CODE_MARK.
+/// Neither mark is there when the program is one file.
+pub const FILE_MARK: &str = "/* rove-file: ";
+pub const CODE_MARK: &str = "/* rove-code */\n";
 
 fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
     let mut out = String::new();
@@ -544,44 +550,29 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
     if parts.iter().any(|p| !p.c_lines.is_empty()) {
         out.push_str("/* rove-calls-c */\n");
     }
-    // The libraries first and the program's own file after them, so `rove
-    // run` can keep the libraries compiled and build only the program.
-    let libraries = parts.len() - 1;
-    for group in [0..libraries, libraries..parts.len()] {
-        if group.is_empty() {
-            continue;
+    // Everything one file does stays together, and each file has a mark, so
+    // `rove run` can compile the files apart and keep those that don't change.
+    for (part, tag) in parts.iter().zip(tags) {
+        if parts.len() > 1 {
+            out.push_str(&format!("{FILE_MARK}{tag} */\n"));
         }
-        let is_program = group.start == libraries;
-        if is_program && libraries > 0 {
-            out.push_str(PROGRAM_MARK);
+        out.push_str(&part.c_lines);
+        if parts.len() > 1 {
+            out.push_str(CODE_MARK);
         }
-        for part in &parts[group.clone()] {
-            out.push_str(&part.c_lines);
-        }
-        if !is_program {
-            out.push_str(LIBRARIES_MARK);
-        }
-        for part in &parts[group.clone()] {
-            out.push_str(&part.declarations);
-        }
+        out.push_str(&part.declarations);
         out.push('\n');
-        for part in &parts[group.clone()] {
-            out.push_str(&part.prototypes);
-        }
+        out.push_str(&part.prototypes);
         out.push('\n');
-        for part in &parts[group.clone()] {
-            out.push_str(&part.functions);
-            out.push('\n');
+        out.push_str(&part.functions);
+        out.push('\n');
+        let mut start = part.start.clone();
+        let long = if part.chunks.len() > 1 { "RV_LONG_TOP " } else { "" };
+        for (i, chunk) in part.chunks.iter().enumerate() {
+            out.push_str(&format!("static {long}void start_{tag}part{i}(void) {{\n{chunk}}}\n\n"));
+            start.push_str(&format!("    start_{tag}part{i}();\n"));
         }
-        for (part, tag) in parts[group.clone()].iter().zip(&tags[group]) {
-            let mut start = part.start.clone();
-            let long = if part.chunks.len() > 1 { "RV_LONG_TOP " } else { "" };
-            for (i, chunk) in part.chunks.iter().enumerate() {
-                out.push_str(&format!("static {long}void start_{tag}part{i}(void) {{\n{chunk}}}\n\n"));
-                start.push_str(&format!("    start_{tag}part{i}();\n"));
-            }
-            out.push_str(&format!("static void start_{tag}(void) {{\n{start}}}\n\n"));
-        }
+        out.push_str(&format!("static void start_{tag}(void) {{\n{start}}}\n\n"));
     }
     out.push_str("static void rove_main(void) {\n");
     for tag in tags {
@@ -657,6 +648,20 @@ fn certainly_new(expr: &Expr) -> bool {
             | ExprKind::Unary { .. }
             | ExprKind::Lambda { .. }
     )
+}
+
+/// How a `let` keeps a value of `expr`, so that nothing else can change it
+/// and nothing else that holds it stops being able to. A value read from a
+/// name or given back by a call may be held elsewhere, so it's copied. What
+/// `+` makes is new, but its parts may not be; a type's own operator can
+/// give back anything.
+fn lock_for(expr: &Expr, operators: bool) -> &'static str {
+    match &expr.kind {
+        ExprKind::Binary { .. } | ExprKind::Unary { .. } if operators => "rv_snapshot",
+        ExprKind::Binary { .. } | ExprKind::Unary { .. } => "rv_lock_new",
+        _ if certainly_new(expr) => "rv_lock",
+        _ => "rv_snapshot",
+    }
 }
 
 fn default_or<'s>(chosen: Option<&'s Chosen>, spec: &'s SettingSpec) -> &'s str {

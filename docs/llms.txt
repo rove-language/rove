@@ -18,7 +18,9 @@ shows one, with its settings.
 - Blocks are indented 4 spaces after a line ending in `:`, like Python.
   Comments start with `#`.
 - `let` names a value that never changes; `var` names one that can.
-  Assigning to a `let` is a checker mistake.
+  Assigning to a `let` is a checker mistake. So is giving it to a
+  function that changes it (a record, list or dictionary included): make
+  anything a library will change with `var`, like `var app = harbor.app()`.
 - `and`, `or`, `not`: never `&&`, `||`, `!`.
 - Text is in double quotes. `{name}` inside text puts a value in:
   `"Hello, {name}!"`. Write `\{` and `\}` for real braces.
@@ -37,6 +39,7 @@ shows one, with its settings.
   - text: `.upper()`, `.lower()`, `.trim()`, `.split(sep)`, `.words()`,
     `.lines()`, `.replace(a, b)`, `.contains(t)`, `.starts_with(t)`,
     `.ends_with(t)`, `.find(t)`, `.slice(a, b)`, `.repeat(n)`,
+    `.slice_bytes(a, b)` and `.bytes()` for files that aren't text,
     `.matches(pattern)`, `.find_all(pattern)`, `.code()`, `.length`
   - dictionary: `.get(key, default)`, `.keys()`, `.values()`, `.items()`,
     `.contains(key)`, `.remove(key)`
@@ -121,7 +124,8 @@ print(Vector(1, 2) + Vector(3, 4))
 
 A function that can fail gives back `ok(value)` or `err(why)`. `?` takes
 the value out of an `ok`, or hands the `err` back to the caller.
-`attempt(fn() = ...)` turns a stop into `err(why)`.
+`attempt(fn() = ...)` turns a stop into `err(why)`; with
+`<place: shown>` after it, why ends with the file and line, for a log.
 
 A failure can't be ignored. Calling a function that can give back `err` as
 a line of its own (`save(note)`) is a checker mistake, and so is keeping

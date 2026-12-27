@@ -25,7 +25,7 @@ use rove_settings::{Chosen, Value};
 
 use crate::c::{ident, Code};
 use crate::captures::{self, settings_decl, Captures, DeclId};
-use crate::{Tests, Unit};
+use crate::{lock_for, Tests, Unit};
 
 /// Something in the program that can't be built as JavaScript.
 #[derive(Debug, Clone)]
@@ -84,6 +84,7 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests, small: 
             tags: tags.clone(),
             file_id,
             tests,
+            is_library: file_id + 1 < units.len(),
             builtin_uses,
             wheres: Vec::new(),
             where_index: HashMap::new(),
@@ -171,6 +172,7 @@ struct Gen<'a> {
     tag: String,
     tags: Vec<String>,
     file_id: usize,
+    is_library: bool,
     tests: Tests,
     builtin_uses: Vec<String>,
     /// Places in the file reports can point at: (line, col, len).
@@ -191,6 +193,11 @@ struct Gen<'a> {
 }
 
 impl<'a> Gen<'a> {
+    /// The program's own tests, when they're wanted. Never a library's.
+    fn writes_tests(&self) -> bool {
+        self.tests == Tests::Keep && !self.is_library
+    }
+
     fn checked(&self) -> &'a Checked {
         self.unit.checked
     }
@@ -457,7 +464,7 @@ impl<'a> Gen<'a> {
                 } else if !*can_change && literal {
                     code = format!("rv_lock({code})");
                 } else if !*can_change {
-                    let lock = if shared { "rv_snapshot" } else { "rv_lock" };
+                    let lock = lock_for(value, self.checked().operators);
                     code = format!("{lock}({code})");
                 } else if shared {
                     code = format!("rv_unlocked({code})");
@@ -508,7 +515,7 @@ impl<'a> Gen<'a> {
             StmtKind::For { name, items, body } => self.for_loop(name, items, body, out),
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, stmt.span, out),
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
-            StmtKind::Test { .. } if self.tests == Tests::LeaveOut => {}
+            StmtKind::Test { .. } | StmtKind::TryPromises { .. } if !self.writes_tests() => {}
             StmtKind::Test { name, body } => {
                 out.open(format!("if (rv_testing && rv_test_begin({})) {{", js_string(name)));
                 out.open("try {");
@@ -524,7 +531,6 @@ impl<'a> Gen<'a> {
             StmtKind::Promise { needs, function, condition } => {
                 self.promise(*needs, function, condition, stmt.span, out)
             }
-            StmtKind::TryPromises { .. } if self.tests == Tests::LeaveOut => {}
             StmtKind::TryPromises { function, params, promises } => {
                 let why = rove_checker::why_not_try(self.unit.program, &function.text);
                 let value = self.read_name(&function.text, function.span);
@@ -994,10 +1000,9 @@ impl<'a> Gen<'a> {
             return self.container(item, true);
         }
         let value = self.expr(item);
-        if certainly_new(item) {
-            value
-        } else {
-            format!("rv_snapshot({value})")
+        match lock_for(item, self.checked().operators) {
+            "rv_lock" => value,
+            lock => format!("{lock}({value})"),
         }
     }
 
@@ -1411,7 +1416,7 @@ impl<'a> Gen<'a> {
             "character" => format!("rv_character({}, {w})", a[0]),
             "ok" => format!("rv_ok({})", a[0]),
             "err" => format!("rv_err({})", a[0]),
-            "attempt" => format!("rv_attempt({}, {w})", a[0]),
+            "attempt" => format!("rv_attempt({}, {}, {w})", a[0], s[0]),
             "stop" => format!("rv_stop_with({}, {w})", a[0]),
             "input" => {
                 let prompt = a.first().cloned().unwrap_or_else(|| "null".into());

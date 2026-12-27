@@ -6,6 +6,45 @@ change the language.
 
 ## [Unreleased]
 
+### Breaking
+- **Giving something made with `let` to a function that always changes it is
+  a mistake before running.** It stopped the program before, on a line far
+  from the `let`. Make it with `var`:
+
+  ```rove
+  let me = Me(request, "Ana")   # before: stopped inside greet
+  var me = Me(request, "Ana")   # now
+  greet(me)                     # greet sets a cookie on me.request
+  ```
+
+  When the function only sometimes changes it, `rove check` shows a note and
+  the program runs as before.
+
+### Added
+- `attempt(f) <place: shown>` ends the reason with the file and line where it
+  stopped, for a log.
+- `text.slice_bytes(from, to)` counts positions in bytes, and `text.bytes()`
+  gives the bytes as numbers, for files that aren't text.
+
+### Changed
+- `rove test FILE` runs only that file's own tests. It used to run the
+  tests of every file and package it uses as well. Give `rove test` a
+  package's own file to run those.
+- Big programs build faster. Each file and package is compiled on its own,
+  several at once, and kept until it changes. An app of 40 files that took
+  33 seconds to build takes 11 the first time and 1 to 4 after an edit.
+
+### Fixed
+- `let all = xs + ys` locked the lists inside `xs` and `ys` too, so
+  `xs[0].add(1)` stopped the program. It keeps copies of them now.
+- `.slice()` and positions lost the first bytes of a file that isn't text,
+  like the first one of every PNG.
+- `me.request.query` was called a mistake when the type of `request` comes
+  from a library this file doesn't `use` itself. In a file made for others to
+  use, a field nothing in sight has is a note now, not a mistake.
+- A function kept in a field called `add`, `find` or another action's name
+  could be refused for the number of values it was given.
+
 ## [0.5.0] - 2026-12-27
 
 ### Breaking
