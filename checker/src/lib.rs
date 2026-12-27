@@ -22,6 +22,7 @@ mod certain;
 mod changes;
 mod expressions;
 mod info;
+mod keys;
 mod records;
 mod results;
 mod scope;
@@ -111,6 +112,7 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
         made: Vec::new(),
         passed_around: HashSet::new(),
         given: Vec::new(),
+        keys_read: Vec::new(),
         library: library || !does_something(&program.statements),
         notes: Vec::new(),
     };
@@ -132,6 +134,7 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
     let understood = checker.mistakes.is_empty();
     changes::find_changes(&program.statements, &mut checker);
     let changed = checker.changed_lets();
+    keys::mistyped_keys(&program.statements, &mut checker);
     results::thrown_away(&program.statements, &checker.info, &mut checker.mistakes);
     if understood {
         checker.never_used();
@@ -312,6 +315,8 @@ struct Checker {
     passed_around: HashSet<Key>,
     /// Values made with `let` that were given to a function.
     given: Vec<changes::Given>,
+    /// Names after a dot that may be keys of a dictionary.
+    keys_read: Vec<Name>,
     /// The file only makes things, for other files to use. They can hand it
     /// values of types it can't see.
     library: bool,

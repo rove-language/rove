@@ -445,6 +445,12 @@ fn keys_read_like_fields() {
     assert_eq!(notes("fn f(p) = p.scpre"), 1);
     assert_eq!(notes("fn f(p) = p.scores"), 0);
     assert_eq!(notes("fn f(p) = p.game"), 0);
+    // So is one in a key, when the file has the right one too.
+    assert_eq!(notes("fn f(r) = r.price * r.price\nfn g(r) = r.prise"), 1);
+    assert_eq!(notes("let r = {\"price\": 1}\nprint(r.prise)"), 1);
+    // Used twice, or in the SQL that gave it: it's right.
+    assert_eq!(notes("fn f(r) = r.price * r.price * r.prise\nfn g(r) = r.prise"), 0);
+    assert_eq!(notes("fn f(r) = [r.price, r.price, \"SELECT prise FROM shop\"]\nfn g(r) = r.prise"), 0);
 }
 
 #[test]

@@ -52,6 +52,7 @@ change the language.
   gives the bytes as numbers, for files that aren't text.
 
 ### Changed
+- Comparing two pieces of text, and looking for one in a list, is faster.
 - Programs that make many small values are faster, servers most of all: a
   [harbor](https://github.com/rove-language/harbor) server answers about
   40,000 requests a second where it answered about 30,000. Small
@@ -68,8 +69,9 @@ change the language.
   second, down from more than two, and the first one after adding packages
   is several times shorter: more is compiled at the same time.
 - A name after a dot that no type in sight has was a mistake. It can be a
-  dictionary's key now, so `rove check` only shows a note, when it is one
-  slip away from a field: "did you mean .score?".
+  dictionary's key now, so `rove check` only shows a note, when it's
+  written once and is one slip away from a name the file uses more:
+  `row.prise` where the rest says `row.price`.
 - `rove test FILE` runs only that file's own tests. It used to run the
   tests of every file and package it uses as well. Give `rove test` a
   package's own file to run those.
@@ -85,7 +87,8 @@ change the language.
 - `.slice()` and positions lost the first bytes of a file that isn't text,
   like the first one of every PNG.
 - `me.request.query` was called a mistake when the type of `request` comes
-  from a library this file doesn't `use` itself.
+  from a library this file doesn't `use` itself. In a file made for others to
+  use, a field nothing in sight has is a note now, not a mistake.
 - A broken promise like `n > 1` with 1 on both sides no longer says the two
   "differ by a rounding too small to show".
 - A function kept in a field called `add`, `find` or another action's name

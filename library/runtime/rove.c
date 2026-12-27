@@ -2471,6 +2471,13 @@ static inline RV rv_neg(RV a, RvWhere w) {
 static bool rv_equal_slow(RV a, RV b);
 static inline bool rv_equal(RV a, RV b) {
     if (a.kind == RV_WHOLE && b.kind == RV_WHOLE) return a.as.i == b.as.i;
+    /* Most text that differs has another length, or another first letter. */
+    if (a.kind == RV_TEXT && b.kind == RV_TEXT) {
+        if (a.as.t == b.as.t) return true;
+        int64_t len = a.as.t->len;
+        return len == b.as.t->len && a.as.t->data[0] == b.as.t->data[0] &&
+               memcmp(a.as.t->data, b.as.t->data, (size_t)len) == 0;
+    }
     return rv_equal_slow(a, b);
 }
 
@@ -2482,7 +2489,6 @@ static bool rv_equal_slow(RV a, RV b) {
     if (a.kind != b.kind) return false;
     switch (a.kind) {
     case RV_BOOL: return a.as.b == b.as.b;
-    case RV_TEXT: return a.as.t->len == b.as.t->len && memcmp(a.as.t->data, b.as.t->data, (size_t)a.as.t->len) == 0;
     case RV_LIST:
         if (a.as.l->len != b.as.l->len) return false;
         for (int64_t i = 0; i < a.as.l->len; i++)

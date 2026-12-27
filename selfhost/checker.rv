@@ -451,6 +451,9 @@ var passed_around = {}
 # Values made with `let` that were given to a function.
 var given_lets = []
 
+# Names after a dot that may be keys of a dictionary.
+var keys_read = []
+
 # Every field a value could have: see Checked.
 var fields = {}
 
@@ -544,6 +547,7 @@ fn check(statements, given, library = false):
     made = []
     passed_around = {}
     given_lets = []
+    keys_read = []
     found_notes = []
     # A file that only makes things is there for other files to use.
     for_others = library or not does_something(statements)
@@ -558,6 +562,7 @@ fn check(statements, given, library = false):
     let understood = mistakes.length == 0
     find_changes(statements)
     let changed = changed_lets()
+    mistyped_keys(statements)
     thrown_away(statements)
     var notes = []
     if understood:
@@ -976,6 +981,89 @@ fn changed_lets():
             told["{g.name} {g.called}"] = true
             notes.add(note_at("\"{g.name}\" was made with let, but {g.called} can change it, which would stop the program.", g.at, fix))
     return notes
+
+# ---- Mistyped keys ----
+#
+# What keys a dictionary has is only known once the program runs. But a
+# name that's written after a dot once, nowhere else in the file, and is
+# one slip away from a name the file uses more, is most likely a typing
+# mistake: row.prise, where the rest says row.price. It could still be
+# right, so `rove check` shows a note.
+
+fn mistyped_keys(statements):
+    if keys_read.length == 0:
+        return
+    # How often each name is there. A type's field, and a key where a
+    # dictionary is made, count twice: they say that it's right.
+    var found = {}
+    for field in fields.keys():
+        found[field] = 2
+    names_used(statements, fn(name, times) = count_name(found, name, times), nothing)
+    let known = sort(filter(found.keys(), fn(name) = found[name] > 1))
+    var slips = []
+    for name in keys_read:
+        if found.get(name.text, 0) == 1:
+            let near = filter(known, fn(other) = mistyped(name.text, other))
+            if near.length > 0:
+                slips.add([name, near[0]])
+    # Words in text are looked at only when there's something to look for.
+    if slips.length == 0:
+        return
+    var words = {}
+    names_used(statements, nothing, fn(words_here) = add_words(words, words_here))
+    for slip in slips:
+        let name = slip[0]
+        if not words.contains(name.text):
+            found_notes.add(problems.with_pointer(note_at("nothing else here is called \"{name.text}\".", name.span, nothing), "did you mean \".{slip[1]}\"?"))
+
+fn count_name(found, name, times):
+    found[name] = found.get(name, 0) + times
+
+fn add_words(words, t):
+    for word in t.find_all("[A-Za-z0-9_]+"):
+        words[word] = true
+
+# Hand every key to `key_seen` and every piece of text to `text_seen`.
+fn names_used(statements, key_seen, text_seen):
+    for stmt in statements:
+        for e in expressions_of(stmt):
+            names_in(e, key_seen, text_seen)
+        for inside in blocks_of(stmt):
+            names_used(inside, key_seen, text_seen)
+
+fn names_in(e, key_seen, text_seen):
+    let k = kind(e)
+    if text_seen != nothing:
+        if k == "Text":
+            text_seen(e.value)
+        else if k == "TextWithSlots":
+            for part in e.parts:
+                if kind(part) != "Slot":
+                    text_seen(part)
+    if key_seen != nothing:
+        if k == "DictValue":
+            for pair in e.entries:
+                if kind(pair[0]) == "Text":
+                    key_seen(pair[0].value, 2)
+        else if k == "Index" and kind(e.index) == "Text":
+            key_seen(e.index.value, 1)
+        else if k == "Field" or k == "NamedArg":
+            key_seen(e.name.text, 1)
+    if k == "Lambda":
+        names_in(e.body, key_seen, text_seen)
+    for part in parts_of(e):
+        names_in(part, key_seen, text_seen)
+
+# Is `word` most likely `name` with one slip, like "scoer" or "scpre" for
+# "score"? A short word, or one that only has a letter more or less at the
+# end ("names" and "name"), may well be right.
+fn mistyped(word, name):
+    if word.length < 5 or name.length < 5 or word.starts_with(name) or name.starts_with(word):
+        return false
+    return problems.edit_distance(word, name) == 1
+
+# `.lenght` can only be a mistyped `.length`: it has the same letters.
+fn is_mixed_up_length(name) = name != "length" and sort(name.find_all(".")) == sort("length".find_all("."))
 
 # Every line that throws away a result that can be an err(...).
 fn thrown_away(statements):
@@ -2122,8 +2210,8 @@ fn field(target, name):
         return "number"
     # `row.total` is row["total"]. Any value the checker can't pin down might
     # be a dictionary, or made from a type with this field.
-    if (ty == "dict" or ty == "unknown") and not same_letters(name.text, "length"):
-        note_near_field(ty, name)
+    if (ty == "dict" or ty == "unknown") and not is_mixed_up_length(name.text):
+        keys_read.add(name)
         return "unknown"
     let p = error("{shown(ty)} doesn't have anything called \".{name.text}\".", name.span)
     var fix = nothing
@@ -2451,32 +2539,6 @@ fn type_named(module, name):
     if guess != nothing:
         fail(problems.with_pointer(p, "did you mean \"{guess}\"?"))
     fail(problems.with_fix(p, "make it first, like:\n    type {name.text}:\n        name: text"))
-
-# A field nothing has, whose name is almost one that something has, is most
-# likely a typing mistake: player.scoer. It could also be a key of a
-# dictionary, so this is only a note.
-fn note_near_field(ty, name):
-    if ty != "unknown" or any_type_has_field(name.text):
-        return
-    for field in sort(fields.keys()):
-        if mistyped(name.text, field):
-            found_notes.add(problems.with_pointer(note_at("nothing this file can see has a \".{name.text}\".", name.span, nothing), "did you mean \".{field}\"?"))
-            return
-
-# Is `word` most likely `field` with one slip, like "scoer" or "scpre" for
-# "score"? A dictionary can hold any key, so a short word, or one that only
-# has a letter more or less at the end ("names" and "name"), may be right.
-fn mistyped(word, field):
-    if same_letters(word, field):
-        return word.length > 3
-    if word.starts_with(field) or field.starts_with(word):
-        return false
-    return word.length > 4 and field.length > 4 and problems.edit_distance(word, field) == 1
-
-# Are these two different words made of the same letters?
-fn same_letters(a, b) = a != b and a.length == b.length and letters_of(a) == letters_of(b)
-
-fn letters_of(word) = sort(word.find_all("."))
 
 # Does any type this file can see have a field called `name`?
 fn any_type_has_field(name) = fields.contains(name)
