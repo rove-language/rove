@@ -111,7 +111,7 @@ Then put `target/release` on your `PATH`. Full steps are in the
 | `rove build app.rv` | make an optimised program to share (`--static`, `--target`, `--web`) |
 | `rove web app.rv` | try a program in the browser, reloading when you save |
 | `rove check app.rv` | look for mistakes without running |
-| `rove test` | run every `test` block and output test |
+| `rove test` | run every `test` block and output test, and try to break each function's promises |
 | `rove settings sort` | list every setting `sort` has |
 | `rove time app.rv` | show how long each named section took |
 | `rove add harbor` | add one of Rove's packages |
@@ -125,6 +125,7 @@ package, in its own repository, added to a project with `rove add`:
 | Package | For |
 | --- | --- |
 | [harbor](https://github.com/rove-language/harbor) | web apps and sites: routes, pages, forms, sessions and live pages |
+| [clockwork](https://github.com/rove-language/clockwork) | jobs that run by themselves: on a schedule, when files arrive, or when a service calls |
 | [cellar](https://github.com/rove-language/cellar) | keeping data in a database file, with SQLite |
 | [page](https://github.com/rove-language/page) | web apps that run in the browser, built from plain values |
 | [wire](https://github.com/rove-language/wire) | asking servers for data from the browser, and WebSockets |

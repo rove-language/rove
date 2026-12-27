@@ -15,6 +15,7 @@ pub mod error;
 pub mod lexer;
 pub mod lower;
 pub mod parser;
+mod promises;
 pub mod show;
 pub mod span;
 pub mod tags;

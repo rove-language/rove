@@ -16,6 +16,15 @@ pub fn show_program(program: &Program) -> String {
     out
 }
 
+/// A condition on a line of its own, without the outer parentheses.
+fn show_condition(condition: &Expr) -> String {
+    let shown = show_expr(condition);
+    match &condition.kind {
+        ExprKind::Binary { .. } => shown[1..shown.len() - 1].to_string(),
+        _ => shown,
+    }
+}
+
 fn show_block(statements: &[Stmt], depth: usize, out: &mut String) {
     for stmt in statements {
         show_stmt(stmt, depth, out);
@@ -76,12 +85,14 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
             show_block(body, depth + 1, out);
         }
         StmtKind::Expect { condition } => {
-            let shown = show_expr(condition);
-            let shown = match &condition.kind {
-                ExprKind::Binary { .. } => shown[1..shown.len() - 1].to_string(),
-                _ => shown,
-            };
-            line(depth, &format!("expect {shown}"), out)
+            line(depth, &format!("expect {}", show_condition(condition)), out)
+        }
+        StmtKind::Promise { needs, condition, .. } => {
+            let word = if *needs { "needs" } else { "promises" };
+            line(depth, &format!("{word} {}", show_condition(condition)), out)
+        }
+        StmtKind::TryPromises { function, .. } => {
+            line(depth, &format!("try {}'s promises", function.text), out)
         }
         StmtKind::Section { name, body } => {
             line(depth, &format!("{}:", name.text), out);

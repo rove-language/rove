@@ -135,6 +135,7 @@ fn locate(what: &str) -> Result<(String, PathBuf, bool), Failure> {
 const PACKAGES: &[(&str, &str)] = &[
     ("cellar", "keep data in a database file, with SQLite"),
     ("chart", "bar, line, pie and spark charts, drawn as SVG"),
+    ("clockwork", "jobs that run by themselves: on a schedule, when files arrive, or when a service calls"),
     ("data", "numbers and tables: statistics, CSV files, grouping, lines of best fit and grids"),
     ("harbor", "web apps and sites: routes, pages, forms, sessions and live pages"),
     ("kit", "tabs, dialogs, toasts and more, for page apps"),

@@ -118,6 +118,26 @@ type Expect:
     condition
     span
 
+# `needs marks.length > 0` or `promises result >= 0`, at the top of a
+# function: what has to be true when it's called, and what is true of the
+# value it gives back. `function` is the name of the function it's about,
+# filled in by promises.rv, which says what the two mean.
+type Promise:
+    needs: bool
+    function: text
+    condition
+    span
+
+# Added by promises.rv at the end of the file, for each function at the
+# top of it that needs or promises something: under `rove test`, call it
+# with made-up values and see whether its promises hold. `promises` is
+# false when it only says what it needs.
+type TryPromises:
+    function
+    params: list
+    promises: bool
+    span
+
 # `use c "pigpio.h" <link: pigpio>`, or `use cpp` for C++.
 type UseC:
     header
@@ -526,8 +546,8 @@ fn statement():
         let word = start.value
         if (word == "c" or word == "cpp") and tokens.is_keyword(peek_ahead(1), "fn"):
             return c_function()
-        # `test` and `expect` are only special at the start of a line, so
-        # they can still be used as names.
+        # `test`, `expect`, `needs` and `promises` are only special at the
+        # start of a line, so they can still be used as names.
         if word == "test" and peek_ahead(1).kind == "text":
             advance()
             let name_token = advance()
@@ -538,6 +558,11 @@ fn statement():
                 fail_with_fix("a test's name is plain text, without \{slots\}.", name_token.span, "rove test finds tests by their names, so each name is written out in full.")
             let body = block("test")
             return Test(name, body, start.span)
+        if (word == "needs" or word == "promises") and starts_expect():
+            advance()
+            let condition = expression()
+            end_of_statement()
+            return Promise(word == "needs", "", condition, start.span)
         if word == "expect" and starts_expect():
             advance()
             let condition = expression()
@@ -1647,3 +1672,42 @@ fn comment_in(code):
             return at
         at += 1
     return nothing
+
+# ---- Walking the tree, for the stages after this one ----
+
+# The blocks directly inside a statement.
+fn blocks(stmt):
+    match kind(stmt):
+        "If" =>
+            if stmt.else_body == nothing:
+                return [stmt.body]
+            return [stmt.body, stmt.else_body]
+        "For" | "While" | "Section" | "Function" | "Test" => return [stmt.body]
+        "Using" =>
+            if stmt.body == nothing:
+                return []
+            return [stmt.body]
+        "Match" => return map(stmt.arms, fn(a) = a.body)
+        _ => return []
+
+# The same statement, with `change` done to each block directly inside it.
+fn map_blocks(stmt, change):
+    match kind(stmt):
+        "If" =>
+            var else_body = nothing
+            if stmt.else_body != nothing:
+                else_body = change(stmt.else_body)
+            return If(stmt.condition, change(stmt.body), else_body, stmt.span)
+        "For" => return For(stmt.name, stmt.items, change(stmt.body), stmt.span)
+        "While" => return While(stmt.condition, change(stmt.body), stmt.span)
+        "Section" => return Section(stmt.name, change(stmt.body), stmt.span)
+        "Test" => return Test(stmt.name, change(stmt.body), stmt.span)
+        "Function" => return Function(stmt.name, stmt.params, stmt.settings, change(stmt.body), stmt.one_line, stmt.span)
+        "Using" =>
+            if stmt.body == nothing:
+                return stmt
+            return Using(stmt.feature, stmt.settings, change(stmt.body), stmt.section, stmt.span)
+        "Match" =>
+            let arms = map(stmt.arms, fn(a) = MatchArm(a.pattern, a.guard, change(a.body)))
+            return Match(stmt.subject, arms, stmt.span)
+        _ => return stmt

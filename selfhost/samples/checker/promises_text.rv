@@ -1,0 +1,3 @@
+fn f(x):
+    promises "a" + "b"
+    return x

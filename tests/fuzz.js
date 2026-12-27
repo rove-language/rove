@@ -356,7 +356,7 @@ function corpus() {
 
 const TOKENS = ["(", ")", "[", "]", "{", "}", ":", ",", ".", "=", "==", "+", "-", "*", "/", "%", "<", ">", "|>", "=>", "?",
   "...", "\"", "'", "#", "\\", "\n", "    ", " ", "fn", "let", "var", "if", "else", "for", "in", "while", "match", "type", "return",
-  "break", "continue", "and", "or", "not", "true", "false", "nothing", "settings", "it", "use", "test", "expect", "c", "0",
+  "break", "continue", "and", "or", "not", "true", "false", "nothing", "settings", "it", "use", "test", "expect", "needs", "promises", "c", "0",
   "1.5", "999999999999999999999", "-", "<order: high_first>", "<digits: 2>", "_", "x", "print", "sort", "ok", "err", "attempt",
   "<setup>", "using", "as", "\t", "\r", "é", "😀", "\u0000"];
 

@@ -157,7 +157,7 @@ fn statement(stmt):
             expr(stmt.condition)
             block(stmt.body)
         "Test" => block(stmt.body)
-        "Expect" => expr(stmt.condition)
+        "Expect" | "Promise" => expr(stmt.condition)
         "TypeDecl" =>
             # A default can use the fields above it.
             scopes.add({})

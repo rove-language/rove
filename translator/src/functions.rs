@@ -3,6 +3,15 @@
 
 use super::*;
 
+/// Which kind of line a condition is on: what to call when it isn't true.
+pub(super) struct Failing {
+    compare: &'static str,
+    check: &'static str,
+    /// Values handed over before the condition's text, and after the rest.
+    lead: String,
+    tail: String,
+}
+
 impl<'a> Gen<'a> {
     /// The C expression that makes a function value: the code, plus the
     /// cells it captures.
@@ -51,6 +60,9 @@ impl<'a> Gen<'a> {
         body.line(format!("rv_enter({}, {});", self.rw(function.name.span), c::string(&function.name.text)));
         if let Some(record) = &section {
             body.line(format!("rv_section_enter(&{record});"));
+        }
+        if function.has_needs() {
+            body.line("RvWhere _from = rv_take_call();");
         }
         self.params(&function.params, &mut body);
 
@@ -109,9 +121,32 @@ impl<'a> Gen<'a> {
 
     /// `expect condition`. For a comparison, a failure shows both sides.
     pub(super) fn expect(&mut self, condition: &Expr, span: Span, out: &mut Code) {
+        let failing = Failing {
+            compare: "rv_expect_compare_failed",
+            check: "rv_expect_check",
+            lead: String::new(),
+            tail: self.rw_len(span, 6),
+        };
+        self.condition(condition, failing, out);
+    }
+
+    /// A `needs` or `promises` line. The report about a `needs` points at
+    /// the call, which `_from` holds.
+    pub(super) fn promise(&mut self, needs: bool, function: &str, condition: &Expr, span: Span, out: &mut Code) {
+        let from = if needs { "_from" } else { "RV_NOWHERE" };
+        let failing = Failing {
+            compare: "rv_promise_compare_failed",
+            check: "rv_promise_check",
+            lead: format!("{needs}, {}, ", c::string(function)),
+            tail: format!("{from}, {}", self.rw_len(span, if needs { 5 } else { 8 })),
+        };
+        self.condition(condition, failing, out);
+    }
+
+    fn condition(&mut self, condition: &Expr, failing: Failing, out: &mut Code) {
+        let Failing { compare: compare_failed, check, lead, tail } = failing;
         let shown = rove_reader::show::show_expr(condition);
         let shown = shown.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(&shown).to_string();
-        let w = self.rw_len(span, 6);
         let comparison = matches!(
             &condition.kind,
             ExprKind::Binary {
@@ -160,7 +195,7 @@ impl<'a> Gen<'a> {
                 }
             };
             out.line(format!(
-                "if (!rv_truthy({compare})) rv_expect_compare_failed({}, {}, _l, {}, _r, {w});",
+                "if (!rv_truthy({compare})) {compare_failed}({lead}{}, {}, _l, {}, _r, {tail});",
                 c::string(&shown),
                 side(left),
                 side(right)
@@ -168,7 +203,7 @@ impl<'a> Gen<'a> {
         } else {
             let value = self.expr(condition);
             out.line(format!("RV _v = {};", value.code));
-            out.line(format!("rv_expect_check({}, _v, {w});", c::string(&shown)));
+            out.line(format!("{check}({lead}{}, _v, {tail});", c::string(&shown)));
         }
         out.close("}");
     }

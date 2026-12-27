@@ -1,0 +1,8 @@
+13
+Stopped: mean needs marks.length > 0, but marks.length is 0.
+  --> needs.rv, line 7
+   |
+ 7 | print(mean(ages))
+   |       ^^^^
+
+  Fix: call mean only when that's true. It says so on line 2.

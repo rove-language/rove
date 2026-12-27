@@ -19,7 +19,8 @@
 use crate::ast::*;
 use crate::error::{did_you_mean, RoveError};
 
-/// Turn every section in `program` into a function.
+/// Turn every section in `program` into a function, and what functions need
+/// and promise into checks.
 pub fn lower(program: &mut Program) -> Result<(), RoveError> {
     let mut sections = Vec::new();
     find_sections(&program.statements, &mut sections)?;
@@ -69,7 +70,7 @@ pub fn lower(program: &mut Program) -> Result<(), RoveError> {
     find_steps(&program.statements, &mut steps);
     check_steps_have_data(&program.statements, &steps)?;
     lower_block(&mut program.statements);
-    Ok(())
+    crate::promises::lower(program)
 }
 
 /// The sections that use `it`: steps for a pipeline.
@@ -196,7 +197,7 @@ fn lower_block(statements: &mut Vec<Stmt>) {
 }
 
 /// The blocks directly inside a statement.
-fn blocks(stmt: &Stmt) -> Vec<&Vec<Stmt>> {
+pub(crate) fn blocks(stmt: &Stmt) -> Vec<&Vec<Stmt>> {
     match &stmt.kind {
         StmtKind::If { body, else_body, .. } => std::iter::once(body).chain(else_body.as_ref()).collect(),
         StmtKind::For { body, .. }
@@ -210,7 +211,7 @@ fn blocks(stmt: &Stmt) -> Vec<&Vec<Stmt>> {
     }
 }
 
-fn blocks_mut(stmt: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
+pub(crate) fn blocks_mut(stmt: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
     match &mut stmt.kind {
         StmtKind::If { body, else_body, .. } => std::iter::once(body).chain(else_body.as_mut()).collect(),
         StmtKind::For { body, .. }
@@ -242,11 +243,13 @@ fn stmt_uses_it(stmt: &Stmt) -> bool {
                 || arms.iter().any(|a| a.guard.as_ref().is_some_and(expr_uses_it))
                 || in_blocks()
         }
-        StmtKind::Expr(expr) | StmtKind::Expect { condition: expr } => expr_uses_it(expr),
+        StmtKind::Expr(expr)
+        | StmtKind::Expect { condition: expr }
+        | StmtKind::Promise { condition: expr, .. } => expr_uses_it(expr),
         StmtKind::Test { .. } => in_blocks(),
         StmtKind::Function(_) | StmtKind::Section { .. } => false,
         StmtKind::Type(_) | StmtKind::Use { .. } | StmtKind::Break | StmtKind::Continue => false,
-        StmtKind::UseC { .. } | StmtKind::CFunction(_) => false,
+        StmtKind::UseC { .. } | StmtKind::CFunction(_) | StmtKind::TryPromises { .. } => false,
     }
 }
 

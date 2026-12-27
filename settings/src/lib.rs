@@ -138,7 +138,8 @@ impl<'a> Resolver<'a> {
             }
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
             StmtKind::Test { body, .. } => self.block(body),
-            StmtKind::Expect { condition } => self.expr(condition),
+            StmtKind::Expect { condition } | StmtKind::Promise { condition, .. } => self.expr(condition),
+            StmtKind::TryPromises { .. } => {}
             StmtKind::Type(decl) => {
                 for field in &decl.fields {
                     if let Some(default) = &field.default {

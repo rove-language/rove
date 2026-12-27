@@ -142,7 +142,7 @@ fn statement(stmt):
             expr(stmt.condition)
             block(stmt.body)
         "Test" => block(stmt.body)
-        "Expect" => expr(stmt.condition)
+        "Expect" | "Promise" => expr(stmt.condition)
         "TypeDecl" =>
             for field in stmt.fields:
                 if field.default != nothing:

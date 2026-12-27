@@ -1,0 +1,202 @@
+# Can `rove test` call a function with made-up values?
+#
+# The Rove version of checker/src/tries.rs.
+#
+# To see whether a function keeps its promises, `rove test` calls it with
+# values nobody chose. That's only safe when all it can do is work things
+# out: a function that deletes the file it's given must never be handed a
+# made-up name. So a function is tried only if it, and every function it
+# can reach, stays away from everything outside the program and from
+# top-level names that can change. When in doubt, the answer is no.
+
+use parser
+use checker
+
+# The libraries that only work things out.
+let SAFE_LIBRARIES = ["math", "json"]
+
+var program = []
+# Top-level names already looked into.
+var seen = {}
+# Every name made inside the function being looked at.
+var bound = {}
+var why = nothing
+
+# Why the function called `name` can't be tried, like "it uses files", or
+# nothing if it can.
+fn why_not_try(statements, name):
+    program = statements
+    seen = {}
+    bound = {}
+    why = nothing
+    reach(name)
+    return why
+
+fn no(reason):
+    if why == nothing:
+        why = reason
+
+# Look into something made at the top of the file.
+fn reach(name):
+    if seen.contains(name):
+        return
+    seen[name] = true
+    for stmt in program:
+        var saved = bound
+        bound = {}
+        match kind(stmt):
+            "Function" =>
+                if stmt.name.text == name:
+                    function(stmt)
+            "Let" =>
+                if stmt.name.text == name:
+                    expr(stmt.value)
+            "TypeDecl" =>
+                if stmt.name.text == name:
+                    for field in stmt.fields:
+                        bound[field.name.text] = true
+                        if field.default != nothing:
+                            expr(field.default)
+            _ => nothing
+        bound = saved
+
+fn function(f):
+    params(f.params)
+    for setting in f.settings:
+        if setting.of == "number":
+            expr(setting.default)
+    bound["settings"] = true
+    block(f.body)
+
+fn params(list):
+    for p in list:
+        bound[p.name.text] = true
+    for p in list:
+        if p.default != nothing:
+            expr(p.default)
+
+fn use_name(name):
+    let mine = bound.contains(name)
+    for stmt in program:
+        match kind(stmt):
+            # Even when the function has something of its own by that
+            # name, it may mean this one somewhere.
+            "Function" | "TypeDecl" =>
+                if stmt.name.text == name:
+                    reach(name)
+                    return
+            "Let" =>
+                if stmt.name.text == name and not stmt.can_change:
+                    reach(name)
+                    return
+                if stmt.name.text == name and not mine:
+                    no("it uses {name}, which can change")
+                    return
+            "CFunction" =>
+                if checker.c_rove_name(stmt).text == name:
+                    no("it uses {name}, a C function")
+                    return
+            _ => nothing
+    if name == "input" and not mine:
+        no("it asks for input")
+
+fn block(statements):
+    # Names are known in the whole block, so gather them first.
+    for stmt in statements:
+        if kind(stmt) == "Let" or kind(stmt) == "Function":
+            bound[stmt.name.text] = true
+    for stmt in statements:
+        statement(stmt)
+
+fn statement(stmt):
+    match kind(stmt):
+        "Let" => expr(stmt.value)
+        "Assign" =>
+            expr(stmt.value)
+            expr(stmt.target)
+        "If" =>
+            expr(stmt.condition)
+            block(stmt.body)
+            if stmt.else_body != nothing:
+                block(stmt.else_body)
+        "For" =>
+            expr(stmt.items)
+            bound[stmt.name.text] = true
+            block(stmt.body)
+        "While" =>
+            expr(stmt.condition)
+            block(stmt.body)
+        "Function" => function(stmt)
+        "Return" =>
+            if stmt.value != nothing:
+                expr(stmt.value)
+        "Using" =>
+            for s in stmt.settings:
+                expr(s.value)
+            if stmt.body != nothing:
+                block(stmt.body)
+        "Expect" | "Promise" => expr(stmt.condition)
+        "Match" =>
+            expr(stmt.subject)
+            for arm in stmt.arms:
+                for name in parser.pattern_names(arm.pattern):
+                    bound[name.text] = true
+                if arm.guard != nothing:
+                    expr(arm.guard)
+                block(arm.body)
+        "ExprStmt" => expr(stmt.expr)
+        _ => nothing
+
+fn expr(e):
+    match kind(e):
+        "Var" => use_name(e.name)
+        "Word" => use_name(e.word)
+        "TextWithSlots" =>
+            for part in e.parts:
+                if kind(part) == "Slot":
+                    expr(part.expr)
+                    for s in part.format:
+                        expr(s.value)
+        "ListValue" =>
+            for item in e.items:
+                expr(item)
+        "DictValue" =>
+            for pair in e.entries:
+                expr(pair[0])
+                expr(pair[1])
+        "Unary" => expr(e.operand)
+        "Binary" =>
+            expr(e.left)
+            expr(e.right)
+        "Range" =>
+            expr(e.start)
+            expr(e.end)
+        "Call" =>
+            expr(e.func)
+            for arg in e.args:
+                expr(arg)
+        "Index" =>
+            expr(e.target)
+            expr(e.index)
+        "Field" =>
+            if kind(e.target) == "Var" and is_library(e.target.name):
+                if not SAFE_LIBRARIES.contains(e.target.name):
+                    no("it uses {e.target.name}")
+                return
+            expr(e.target)
+        "Try" => expr(e.inner)
+        "Tagged" =>
+            expr(e.expr)
+            for s in e.settings:
+                expr(s.value)
+        "NamedArg" => expr(e.value)
+        "Lambda" =>
+            params(e.params)
+            expr(e.body)
+        _ => nothing
+
+fn is_library(name):
+    for stmt in program:
+        if kind(stmt) == "Use" and stmt.module.text == name:
+            return true
+    return false

@@ -146,6 +146,25 @@ records the failure and lets the program go on. The program ends with a
 `#rove-tests passed failed` line that `rove test` reads. `ROVE_TEST_ONLY`
 picks tests by part of their name, or by the `<section>` they're in.
 
+## Needs and promises
+
+`reader/src/promises.rs` runs after sections are lowered. The `needs` lines
+stay at the start of their function. The `promises` lines move to a function
+of their own next to it, called `mean's promises`, and every `return x` in
+`mean` becomes `return mean's promises(x, marks)`. `rove-read --lowered`
+shows the result. A call to a function with a `needs` line first sets
+`rv_called_from`, so the report can point at the call.
+
+For each function at the top of a file with either line, the program ends
+with a call to `rv_try_promises`, which does nothing outside `rove test`.
+There it works out which kinds of value each parameter takes by trying them
+(numbers, lists of numbers, text, lists of text, true or false), calls the
+function up to 200 times, and makes any values that break a promise as small
+as it can. The random numbers start from the same place every time, so a run
+can be repeated. `checker/src/tries.rs` decides which functions may be called
+this way: only those that can't reach a file, the network, input, C, or a
+top-level `var`.
+
 ## Calling C
 
 `use c "h.h" <link: lib>` and `c fn name(p: type) -> type` are read into

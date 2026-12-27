@@ -1,0 +1,184 @@
+# What functions need and promise, turned into checks.
+#
+# The Rove version of reader/src/promises.rs.
+#
+#     fn mean(marks):
+#         needs marks.length > 0          true when it's called, or it stops
+#         promises result != nothing       true of what it gives back
+#         return sum(marks) / marks.length
+#
+# The promises move into a function of their own, next to this one and
+# named `mean's promises` (no ordinary name has a space, so it can't
+# clash). Every value `mean` gives back goes through it:
+#
+#     fn mean(marks):
+#         needs marks.length > 0
+#         return mean's promises((sum(marks) / marks.length), marks)
+#     fn mean's promises(given, marks):
+#         var result = given
+#         match given:
+#             err(_) => return given      an error isn't held to the promises
+#             ok(value) => result = value
+#             _ =>
+#         promises result != nothing
+#         return given
+#
+# That way a promise can only talk about the parameters and `result`, not
+# about names made inside the function. `a and b` is checked as two
+# promises, so a report can say which one was broken.
+
+use problems
+use parser
+
+fn lower(statements):
+    only_in_functions(statements)
+    var tries = []
+    for stmt in statements:
+        if kind(stmt) != "Function":
+            continue
+        let lines = filter(stmt.body, is_promise)
+        if lines.length > 0:
+            let names = map(stmt.params, fn(p) = p.name.text)
+            let makes_any = filter(lines, fn(s) = not s.needs).length > 0
+            tries.add(parser.TryPromises(stmt.name, names, makes_any, lines[0].span))
+    return lower_block(statements) + tries
+
+fn is_promise(stmt) = kind(stmt) == "Promise"
+
+# How many `needs` and `promises` lines a function starts with.
+fn count_at_top(body):
+    var n = 0
+    while n < body.length and is_promise(body[n]):
+        n += 1
+    return n
+
+# `needs` and `promises` come first in a function, and nowhere else.
+fn only_in_functions(statements):
+    for stmt in statements:
+        if is_promise(stmt):
+            var word = "promises"
+            if stmt.needs:
+                word = "needs"
+            problems.fail(problems.with_fix(problems.problem("{word} goes at the top of a function, before its other lines.", stmt.span), "like this:\n    fn mean(marks):\n        needs marks.length > 0\n        return sum(marks) / marks.length"))
+        # A section became a function too, but isn't called like one.
+        let ordinary = kind(stmt) == "Function" and not stmt.name.text.starts_with("<")
+        for block in parser.blocks(stmt):
+            var skip = 0
+            if ordinary:
+                skip = count_at_top(block)
+            only_in_functions(block.slice(skip, block.length))
+
+fn lower_block(statements):
+    var out = []
+    for stmt_before in statements:
+        let stmt = parser.map_blocks(stmt_before, lower_block)
+        if kind(stmt) == "Function":
+            out = out + lower_function(stmt)
+        else:
+            out.add(stmt)
+    return out
+
+# The function with only its `needs` lines left in it and, if it makes
+# any promises, the function that checks them.
+fn lower_function(f):
+    let count = count_at_top(f.body)
+    if count == 0:
+        return [f]
+    var needs_lines = []
+    var promise_lines = []
+    for stmt in f.body.slice(0, count):
+        for condition in each_part(stmt.condition):
+            let line = parser.Promise(stmt.needs, f.name.text, condition, stmt.span)
+            if stmt.needs:
+                needs_lines.add(line)
+            else:
+                promise_lines.add(line)
+    let rest = f.body.slice(count, f.body.length)
+    if promise_lines.length == 0:
+        return [with_body(f, needs_lines + rest)]
+    let at = promise_lines[0].span
+    for p in f.params:
+        if p.name.text == "result":
+            problems.fail(problems.with_fix(problems.problem("in a function with promises, result is the value it gives back, so a parameter can't be called result.", p.name.span), "give the parameter another name."))
+    for p in f.params:
+        keeps_its_value(rest, p.name.text)
+
+    # Names Rove adds need a position of their own: they get the letters of
+    # the first `promises`, where nothing else starts.
+    let checks_name = parser.Label("{f.name.text}'s promises", at)
+    fn place(n) = problems.span(at.line, at.col + n, 1)
+    fn name(word, n) = parser.Label(word, place(n))
+    fn read(word) = parser.Var(word, at)
+
+    var body = needs_lines + through_checks(rest, checks_name.text, f.params)
+    # Reaching the end gives back nothing, which has to keep the promises too.
+    if rest.length == 0 or kind(rest[-1]) != "Return":
+        let call = checks_call(checks_name.text, parser.NothingValue(at), f.params, place(1))
+        body.add(parser.Return(call, place(1)))
+
+    fn result_of(type_name, inner, n) = parser.PRecord(nothing, name(type_name, n), [[name("value", n), inner]], place(n))
+    let give_back = parser.Return(read("given"), at)
+    let arms = [
+        parser.MatchArm(result_of("err", parser.PAnything(place(3)), 3), nothing, [give_back]),
+        parser.MatchArm(result_of("ok", parser.PBind(name("value", 4), place(4)), 4), nothing, [parser.Assign(read("result"), "=", read("value"), at)]),
+        parser.MatchArm(parser.PAnything(place(5)), nothing, []),
+    ]
+    let start = [parser.Let(name("result", 2), read("given"), true, at), parser.Match(read("given"), arms, at)]
+    let params = [parser.Param(name("given", 6), nothing)] + map(f.params, fn(p) = parser.Param(p.name, nothing))
+    let checks = parser.Function(checks_name, params, [], start + promise_lines + [give_back], false, f.span)
+    return [with_body(f, body), checks]
+
+fn with_body(f, body) = parser.Function(f.name, f.params, f.settings, body, f.one_line, f.span)
+
+# `a and b` is two things to check.
+fn each_part(condition):
+    if kind(condition) == "Binary" and condition.op == "and":
+        return each_part(condition.left) + each_part(condition.right)
+    return [condition]
+
+# `return x` becomes `return f's promises(x, a, b)`.
+fn through_checks(statements, checks, params):
+    var out = []
+    for stmt in statements:
+        match kind(stmt):
+            "Function" => out.add(stmt)    # its returns are its own
+            "Return" =>
+                var given = stmt.value
+                if given == nothing:
+                    given = parser.NothingValue(stmt.span)
+                out.add(parser.Return(checks_call(checks, given, params, stmt.span), stmt.span))
+            _ => out.add(parser.map_blocks(stmt, fn(block) = through_checks(block, checks, params)))
+    return out
+
+fn checks_call(checks, given, params, at):
+    let args = [given] + map(params, fn(p) = parser.Var(p.name.text, at))
+    return parser.Call(parser.Var(checks, at), args, at)
+
+# A promise talks about the values the function was given, so its
+# parameters keep them: no `x = ...`, and no other x.
+fn keeps_its_value(statements, param):
+    for stmt in statements:
+        match kind(stmt):
+            "Assign" =>
+                if kind(stmt.target) == "Var" and stmt.target.name == param:
+                    changed(param, stmt.target.span)
+            "Let" | "For" =>
+                if stmt.name.text == param:
+                    changed(param, stmt.name.span)
+            "Match" =>
+                for arm in stmt.arms:
+                    for name in parser.pattern_names(arm.pattern):
+                        if name.text == param:
+                            changed(param, name.span)
+            "Function" =>
+                if stmt.name.text == param:
+                    changed(param, stmt.name.span)
+                # A function inside with a parameter of that name has its own.
+                if map(stmt.params, fn(p) = p.name.text).contains(param):
+                    continue
+            _ => nothing
+        for block in parser.blocks(stmt):
+            keeps_its_value(block, param)
+
+fn changed(param, at):
+    problems.fail(problems.with_fix(problems.problem("this function makes promises about the values it's given, so {param} has to keep its value.", at), "use a new name for the new value, like new_{param}."))

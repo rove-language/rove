@@ -428,6 +428,227 @@ function rv_expect_check(code, value, w) {
     rv_test_fail(`expected ${code}, but it was false`, w);
 }
 
+// -------------------------------------------------- needs and promises
+
+// The call being made to a function with a `needs` line, so a report can
+// point at the call instead of at the function.
+let rv_called_from = null;
+function rv_called(args, w) {
+    rv_called_from = w;
+    return args;
+}
+function rv_take_call() {
+    const from = rv_called_from;
+    rv_called_from = null;
+    return from;
+}
+
+// For rv_try_promises: what the last stop was about ("needs", "promise" or
+// null), and how deep in calls it was.
+let rv_broke = null;
+let rv_broke_depth = 0;
+
+function rv_promise_broken(needs, name, said, from, w) {
+    rv_broke = needs ? "needs" : "promise";
+    rv_broke_depth = rv_depth;
+    let fix = `the mistake is in ${name}, not in the code that called it.`;
+    if (needs) {
+        fix = `call ${name} only when that's true.`;
+        if (from) fix += ` It says so on line ${w[1]}${w[0] !== from[0] ? ` of ${rv_files[w[0]].name}` : ""}.`;
+    }
+    rv_stop(needs && from ? from : w, fix, said);
+}
+
+function rv_promise_compare_failed(needs, name, code, left_text, left, right_text, right, from, w) {
+    const sides = [];
+    if (left_text) sides.push(`${left_text} is ${rv_brief(left)}`);
+    if (right_text) sides.push(`${right_text} is ${rv_brief(right)}`);
+    if (sides.length === 2 && rv_is_number(left) && rv_is_number(right) && rv_brief(left) === rv_brief(right))
+        sides[1] += " (they differ by a rounding too small to show)";
+    const why = sides.length ? sides.join(" and ") : "that's never true";
+    rv_promise_broken(needs, name, `${name} ${needs ? "needs" : "promises"} ${code}, but ${why}.`, from, w);
+}
+
+function rv_promise_check(needs, name, code, value, from, w) {
+    const word = needs ? "needs" : "promises";
+    if (typeof value !== "boolean")
+        rv_stop(
+            w,
+            "compare it with something, like x > 0.",
+            `${word} takes something true or false, but ${code} is ${rv_type_name(value)}.`
+        );
+    if (value) return;
+    rv_promise_broken(needs, name, `${name} ${word} ${code}, but that isn't true.`, from, w);
+}
+
+// ------------------------------------------------- trying out promises
+
+// The same as in rove.c, down to the numbers, so both find the same thing.
+let rv_try_until = 0; // when the call being tried has taken too long
+let rv_try_enters = 0;
+let rv_try_slow = false;
+let rv_try_seed = 1;
+
+// Has the call being tried taken too long? Asked by every function, and by
+// each `while` in a file with promises.
+function rv_still_trying() {
+    if (rv_try_until && (++rv_try_enters & 255) === 0 && Date.now() > rv_try_until) {
+        rv_try_slow = true;
+        rv_stop(RV_NOWHERE, null, "it took too long.");
+    }
+}
+
+function rv_try_random(below) {
+    rv_try_seed = (Math.imul(rv_try_seed, 1103515245) + 12345) & 0x7fffffff;
+    return (rv_try_seed >>> 8) % below;
+}
+
+function rv_try_make(kind, size) {
+    const most = size < 10 ? 3 : size < 50 ? 20 : size < 150 ? 100 : 1000;
+    const length = size === 0 ? 0 : rv_try_random(Math.min(Math.floor(size / 20) + 3, 9));
+    if (kind === "number") return size === 0 ? 0 : rv_try_random(2 * most + 1) - most;
+    if (kind === "bool") return size !== 0 && rv_try_random(2) === 1;
+    const items = [];
+    for (let i = 0; i < length; i++) {
+        if (kind === "text") items.push(["a", "b", "c", " ", "A", "1", "\u00e9"][rv_try_random(7)]);
+        else items.push(rv_try_make(kind === "numbers" ? "number" : "text", size));
+    }
+    return kind === "text" ? items.join("") : new RvList(items);
+}
+
+// Call f with copies of these values: it may change a list. With `small`
+// values a call that takes a whole second is one that never ends.
+function rv_try_once(name, f, values, small) {
+    const saved = rv_save_state();
+    const given = values.map((v) => (v instanceof RvList ? new RvList(v.items.slice()) : v));
+    const call = `${name}(${values.map((v) => rv_show(v, true)).join(", ")})`;
+    rv_broke = null;
+    rv_try_slow = false;
+    rv_try_until = Date.now() + (small ? 1000 : 300);
+    try {
+        rv_call(f, given, RV_NOWHERE);
+        return { outcome: "fine", call };
+    } catch (e) {
+        const stop = rv_as_stop(e);
+        if (!stop) throw e;
+        let outcome = "wrong kind";
+        if (rv_try_slow) outcome = small ? "endless" : "not allowed";
+        else if (rv_broke === "needs" && rv_broke_depth === saved.depth + 1) outcome = "not allowed";
+        else if (rv_broke) outcome = "broken";
+        else if (/divide by zero|no item at position|kept calling itself/.test(stop.message)) outcome = "crashed";
+        return { outcome, call, stop };
+    } finally {
+        rv_try_until = 0;
+        rv_restore_state(saved);
+    }
+}
+
+function rv_try_fails(outcome) {
+    return outcome === "broken" || outcome === "crashed" || outcome === "endless";
+}
+
+// The ways to make a value simpler, simplest first.
+function rv_try_simpler(v) {
+    if (v === 0) return [];
+    if (typeof v === "number") return [0, Math.trunc(v / 2) + 0, v > 0 ? v - 1 : v + 1, Math.abs(v)];
+    if (typeof v === "boolean") return [false];
+    if (typeof v === "string") {
+        const letters = Array.from(v);
+        return letters.map((_, i) => letters.filter((_, j) => j !== i).join(""));
+    }
+    const out = v.items.map((_, i) => new RvList(v.items.filter((_, j) => j !== i)));
+    for (let i = 0; i < v.items.length; i++)
+        for (const item of rv_try_simpler(v.items[i])) out.push(new RvList(v.items.map((x, j) => (j === i ? item : x))));
+    return out;
+}
+
+function rv_try_promises(name, f, n, promises, why_not, w) {
+    if (rv_test_only && (rv_test_only[0] === "<" || !name.includes(rv_test_only))) return;
+    const title = `${name} ${promises ? "keeps its promises" : "works with what it needs"}`;
+    if (n > 4) why_not = "it takes more than 4 values";
+    if (why_not) {
+        rv_test_print(`skipped ${title}: ${why_not}, so it isn't called with made-up values\n`);
+        return;
+    }
+    rv_try_seed = 1;
+    const all = ["number", "numbers", "text", "texts", "bool"];
+    let started = Date.now();
+    let kinds = null;
+    let fits = false;
+    let most = 200; // the biggest values that don't take too long
+    // Nothing says what kind of value each parameter takes, so find the
+    // first kinds that mostly work.
+    for (let way = 0; way < all.length ** n && !kinds && Date.now() - started < 5000; way++) {
+        const these = [];
+        for (let i = n - 1, rest = way; i >= 0; i--, rest = Math.floor(rest / all.length)) these[i] = all[rest % all.length];
+        let good = 0;
+        let bad = 0;
+        for (let t = 0; t < 20; t++) {
+            const size = Math.min(t * 10, most);
+            const values = these.map((kind) => rv_try_make(kind, size));
+            const { outcome } = rv_try_once(name, f, values, size < 10);
+            if (rv_try_slow) most = Math.floor(size / 2);
+            if (outcome === "fine" || rv_try_fails(outcome)) good++;
+            if (outcome === "wrong kind") bad++;
+            if (outcome === "not allowed") fits = true;
+            if (outcome === "endless") break;
+        }
+        if (good > 0 && good >= bad) kinds = these;
+    }
+    if (!kinds) {
+        const why = fits ? "fit what it needs" : "it can work with";
+        rv_test_print(`skipped ${title}: I couldn't make up values that ${why}\n`);
+        return;
+    }
+    let fine = 0;
+    started = Date.now();
+    for (let t = 0; t < 1000 && fine < 200 && Date.now() - started < 3000; t++) {
+        const size = Math.min(t % 200, most);
+        const values = kinds.map((kind) => rv_try_make(kind, size));
+        let tried = rv_try_once(name, f, values, size < 10);
+        if (rv_try_slow) most = Math.floor(size / 2);
+        if (tried.outcome === "fine") fine++;
+        if (n === 0 && tried.outcome === "fine") break;
+        if (!rv_try_fails(tried.outcome)) continue;
+        // Found one. Make the values simpler for as long as it still fails.
+        let simpler = true;
+        const small = tried.outcome === "endless";
+        started = Date.now();
+        for (let runs = 0; simpler && runs < 2000 && Date.now() - started < 5000; ) {
+            simpler = false;
+            for (let i = 0; i < n && !simpler; i++) {
+                const before = values[i];
+                for (const next of rv_try_simpler(before)) {
+                    if (rv_equal(before, next)) continue;
+                    values[i] = next;
+                    runs++;
+                    if (rv_try_fails(rv_try_once(name, f, values, small).outcome)) {
+                        simpler = true;
+                        break;
+                    }
+                    values[i] = before;
+                }
+            }
+        }
+        tried = rv_try_once(name, f, values, small);
+        rv_tests_failed++;
+        const { call, stop } = tried;
+        let out = `FAILED  ${title}\n`;
+        if (tried.outcome === "crashed")
+            out += `        ${call} stopped: ${stop.message}\n        If it should never be called like that, say so with a needs line.\n`;
+        else if (tried.outcome === "endless")
+            out += `        ${call} was still running after a second.\n        If it should never be called like that, say so with a needs line.\n`;
+        else out += `        called as ${call}\n        ${stop.message}\n`;
+        let at = rv_your_line(stop.w);
+        if (!at || !at[1] || tried.outcome === "endless") at = w;
+        if (at[1] > 0 && rv_files[at[0]]) out += `        --> ${rv_files[at[0]].name}, line ${at[1]}\n`;
+        rv_test_print(out);
+        return;
+    }
+    rv_tests_passed++;
+    rv_test_print(`ok      ${title} (tried ${fine} ${fine === 1 ? "call" : "calls"})\n`);
+}
+
 // ------------------------------------------------------------ stopping
 
 function rv_save_state() {
@@ -514,6 +735,7 @@ function rv_read(v, name, w) {
 function rv_enter(w, name) {
     rv_calls.push([w, name]);
     if (++rv_depth > RV_MAX_DEPTH) throw rv_too_deep_stop();
+    if (rv_try_until) rv_still_trying();
 }
 function rv_leave() {
     rv_depth--;

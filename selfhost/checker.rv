@@ -134,6 +134,8 @@ type FnInfo:
     params: list
     required: number
     settings: list
+    # It has a `needs` line, so a call to it says where it was made.
+    needs: bool
 
 # Everything the checker found out, for the stages after it. The keys
 # are places, as key() makes them.
@@ -195,7 +197,14 @@ fn fn_info(f):
     for p in f.params:
         if p.default == nothing:
             required += 1
-    return FnInfo(f.name.text, map(f.params, fn(p) = p.name.text), required, map(f.settings, setting_from_declared))
+    return FnInfo(f.name.text, map(f.params, fn(p) = p.name.text), required, map(f.settings, setting_from_declared), has_needs(f))
+
+# Does the function have a `needs` line?
+fn has_needs(f):
+    for stmt in f.body:
+        if kind(stmt) == "Promise" and stmt.needs:
+            return true
+    return false
 
 fn type_info_of(decl):
     let fields = map(decl.fields, fn(f) = FieldInfo(f.name.text, kind_text(f.kind), f.default != nothing))
@@ -272,8 +281,10 @@ fn interface(statements, unit, module):
     for stmt in statements:
         match kind(stmt):
             "Function" =>
-                let info = fn_info(stmt)
-                functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings)
+                # Not the checks Rove adds, like "mean's promises".
+                if not stmt.name.text.contains("'"):
+                    let info = fn_info(stmt)
+                    functions[stmt.name.text] = FnInfo("{module}.{stmt.name.text}", info.params, info.required, info.settings, info.needs)
             "Let" => values.add(stmt.name.text)
             "TypeDecl" =>
                 let info = type_info_of(stmt)
@@ -994,6 +1005,15 @@ fn statement(stmt):
             let ty = expr(stmt.condition)
             if ty != "unknown" and ty != "bool":
                 fail_with_fix("expect needs true or false, but this is {shown(ty)}.", stmt.condition.span, "compare it with something, like expect x == 5")
+        "Promise" =>
+            let ty = expr(stmt.condition)
+            if ty != "unknown" and ty != "bool":
+                var word = "promises"
+                var example = "promises result >= 0"
+                if stmt.needs:
+                    word = "needs"
+                    example = "needs marks.length > 0"
+                fail_with_fix("{word} takes something true or false, but this is {shown(ty)}.", stmt.condition.span, "compare it with something, like: {example}")
         "TypeDecl" => type_statement(stmt)
         "UseC" => use_c(stmt.span, stmt.header, stmt.settings, stmt.cpp)
         "Return" =>

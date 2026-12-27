@@ -69,10 +69,13 @@ fn show_stmt(stmt, depth, out):
             line(depth, "test \"{escape(stmt.name)}\":", out)
             show_block(stmt.body, depth + 1, out)
         "Expect" =>
-            var shown = show_expr(stmt.condition)
-            if kind(stmt.condition) == "Binary":
-                shown = shown.slice(1, shown.length - 1)
-            line(depth, "expect {shown}", out)
+            line(depth, "expect {show_condition(stmt.condition)}", out)
+        "Promise" =>
+            var word = "promises"
+            if stmt.needs:
+                word = "needs"
+            line(depth, "{word} {show_condition(stmt.condition)}", out)
+        "TryPromises" => line(depth, "try {stmt.function.text}'s promises", out)
         "Section" =>
             line(depth, "{stmt.name.text}:", out)
             show_block(stmt.body, depth + 1, out)
@@ -104,6 +107,13 @@ fn show_stmt(stmt, depth, out):
                 show_block(arm.body, depth + 2, out)
         "Use" => line(depth, "use {stmt.module.text}", out)
         "ExprStmt" => line(depth, show_expr(stmt.expr), out)
+
+# A condition on a line of its own, without the outer parentheses.
+fn show_condition(condition):
+    let shown = show_expr(condition)
+    if kind(condition) == "Binary":
+        return shown.slice(1, shown.length - 1)
+    return shown
 
 fn show_pattern(p):
     match kind(p):

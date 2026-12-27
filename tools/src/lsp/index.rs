@@ -378,7 +378,8 @@ impl Walker {
                 self.index.defs.push(def);
                 self.block(body, true);
             }
-            StmtKind::Expect { condition } => {
+            StmtKind::TryPromises { .. } => {}
+            StmtKind::Expect { condition } | StmtKind::Promise { condition, .. } => {
                 self.expr(condition);
             }
             StmtKind::UseC { settings, .. } => {

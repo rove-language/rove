@@ -129,10 +129,21 @@ impl<'a> Gen<'a> {
                 let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
                 let n = parts.len();
                 let into_library = matches!(callee, Callee::Module { .. });
+                let needs = info.needs;
                 self.in_order(parts, |c| {
                     let argv =
                         if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", c.join(", ")) };
-                    match &direct {
+                    // A function that needs something is told where it was
+                    // called, once its values are worked out.
+                    let (before, argv, after) = if !needs {
+                        (String::new(), argv, "")
+                    } else if n == 0 {
+                        (format!("(rv_called_from = {w}, "), argv, ")")
+                    } else {
+                        let values = c.join(", ");
+                        (format!("({{ RV _a[] = {{{values}}}; rv_called_from = {w}; "), "_a".to_string(), "; })")
+                    };
+                    let call = match &direct {
                         // A call into a library remembers where it was made,
                         // so a report from inside the library can say.
                         Some(code) if into_library => format!(
@@ -140,7 +151,8 @@ impl<'a> Gen<'a> {
                         ),
                         Some(code) => format!("{code}(NULL, {n}, {argv}, {settings})"),
                         None => format!("rv_call_with({target}, {n}, {argv}, {settings}, {w})"),
-                    }
+                    };
+                    format!("{before}{call}{after}")
                 })
             }
             None => {

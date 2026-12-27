@@ -186,6 +186,8 @@ pub struct FnInfo {
     pub params: Vec<String>,
     pub required: usize,
     pub settings: Vec<SettingInfo>,
+    /// It has a `needs` line, so a call to it says where it was made.
+    pub needs: bool,
 }
 
 impl FnInfo {
@@ -195,6 +197,7 @@ impl FnInfo {
             params: function.params.iter().map(|p| p.name.text.clone()).collect(),
             required: function.params.iter().filter(|p| p.default.is_none()).count(),
             settings: function.settings.iter().map(SettingInfo::from_declared).collect(),
+            needs: function.has_needs(),
         }
     }
 }
@@ -293,7 +296,8 @@ pub fn interface(program: &rove_reader::Program, unit: usize, module: &str) -> M
     let mut out = ModuleInterface { unit, ..ModuleInterface::default() };
     for stmt in &program.statements {
         match &stmt.kind {
-            StmtKind::Function(function) => {
+            // Not the checks Rove adds, like "mean's promises".
+            StmtKind::Function(function) if !function.name.text.contains('\'') => {
                 let mut info = FnInfo::new(function);
                 info.name = format!("{module}.{}", function.name.text);
                 out.functions.insert(function.name.text.clone(), info);

@@ -240,6 +240,9 @@ impl<'a> Gen<'a> {
                 out.open("for (;;) {");
                 let condition = self.expr(condition);
                 out.line(format!("if (!rv_truthy({})) break;", condition.code));
+                if self.tests == Tests::Keep && self.program.has_promises() {
+                    out.line("rv_still_trying();");
+                }
                 self.block(body, out, |_, _| {});
                 out.close("}");
             }
@@ -257,6 +260,21 @@ impl<'a> Gen<'a> {
                 out.close("}");
             }
             StmtKind::Expect { condition } => self.expect(condition, stmt.span, out),
+            StmtKind::Promise { needs, function, condition } => {
+                self.promise(*needs, function, condition, stmt.span, out)
+            }
+            StmtKind::TryPromises { .. } if self.tests == Tests::LeaveOut => {}
+            StmtKind::TryPromises { function, params, promises } => {
+                let why = rove_checker::why_not_try(self.program, &function.text);
+                let value = self.read_name(&function.text, function.span).code;
+                out.line(format!(
+                    "if (rv_testing) rv_try_promises({}, {value}, {}, {promises}, {}, {});",
+                    c::string(&function.text),
+                    params.len(),
+                    why.map_or("NULL".into(), |why| c::string(&why)),
+                    self.rw(function.span)
+                ));
+            }
             StmtKind::Type(_) => {}     // described once, at the top of the file
             StmtKind::Function(_) => {} // made at the top of its block
             StmtKind::Return { value } => {

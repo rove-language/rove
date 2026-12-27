@@ -1,0 +1,3 @@
+fn f(result):
+    promises result > 0
+    return result

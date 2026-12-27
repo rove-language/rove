@@ -7,6 +7,16 @@ change the language.
 ## [Unreleased]
 
 ### Added
+- Functions can say what they need and what they promise, in lines at the
+  top: `needs marks.length > 0` and `promises result <= price`, where
+  `result` is the value the function gives back. Both are checked each
+  time it's called. A call that breaks a `needs` stops, and the report
+  points at the call. `rove test` then tries to break every promise: it
+  calls the function with up to 200 sets of made-up values and shows the
+  smallest that go wrong. Functions that reach files, the network or
+  anything else outside the program are never called this way. An `err`
+  isn't held to the promises, and an `ok` is checked by the value inside.
+  Both words are still ordinary names everywhere else.
 - WebSockets, the server's side, in the `net` library:
   `net.websocket(connection, key)` answers a browser's request for one
   (key is its `Sec-WebSocket-Key` header), then `net.send_message` and
@@ -49,6 +59,8 @@ change the language.
   program ran: `"IST"` natively but `"GMT+5:30"` in a browser.
 
 ### Fixed
+- `rove add clockwork` knows the new `clockwork` package: jobs that run
+  by themselves.
 - `rove add motion` knows the `motion` package (animation for `page`
   apps), and `rove add` lists it. It used to say there's no package
   called that. A program that says `use motion` without having it is

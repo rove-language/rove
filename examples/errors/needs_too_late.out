@@ -1,0 +1,10 @@
+Error: needs goes at the top of a function, before its other lines.
+  --> needs_too_late.rv, line 3
+   |
+ 3 |     needs marks.length > 0
+   |     ^^^^^
+
+  Fix: like this:
+           fn mean(marks):
+               needs marks.length > 0
+               return sum(marks) / marks.length

@@ -24,6 +24,7 @@ mod records;
 mod scope;
 mod statements;
 mod tags;
+mod tries;
 mod types;
 
 use std::collections::{HashMap, HashSet};
@@ -40,6 +41,7 @@ pub use info::{
     interface, key, CFnInfo, CUse, Callee, Checked, FieldInfo, FnInfo, Import, Imports, Key, Kind,
     ModuleInterface, SettingInfo, TypeInfo,
 };
+pub use tries::why_not_try;
 use scope::{Entry, MadeWith, Scopes};
 pub use types::described;
 pub use types::Ty;

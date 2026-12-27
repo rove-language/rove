@@ -1,0 +1,8 @@
+fn larger(x, y):
+    promises result >= x and result >= y
+    if x > y:
+        return y
+    return x
+
+print(larger(4, 4))
+print(larger(9, 5))

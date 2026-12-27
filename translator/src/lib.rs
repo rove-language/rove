@@ -131,6 +131,7 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
             })
             .collect();
         let mut gen = Gen {
+            program: unit.program,
             checked: unit.checked,
             resolved: unit.resolved,
             captures: &captures,
@@ -222,6 +223,7 @@ struct Context {
 }
 
 struct Gen<'a> {
+    program: &'a Program,
     checked: &'a Checked,
     resolved: &'a Resolved,
     captures: &'a Captures,

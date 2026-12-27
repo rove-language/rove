@@ -1,0 +1,3 @@
+<double>:
+    needs it > 0
+    it * 2

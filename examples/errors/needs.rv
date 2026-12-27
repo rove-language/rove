@@ -1,0 +1,7 @@
+fn mean(marks):
+    needs marks.length > 0
+    return sum(marks) / marks.length
+
+let ages = []
+print(mean([12, 14]))
+print(mean(ages))

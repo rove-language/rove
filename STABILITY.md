@@ -71,6 +71,7 @@ want them different. Use them, but expect to update code that uses them.
 | Part | Why it may change |
 | --- | --- |
 | Calling C and C++ (`use c`, `c fn`, `use cpp`, `cpp fn`) | `import c`, reading C headers directly, is planned and may replace some of this |
+| The `clockwork` package (jobs that run by themselves) | new; its names, and the words `every` and `at` take, may still be adjusted. Not yet tried on a Mac |
 | `net`, `http`, `process`, `cli`, `compare`, `js`, `board` | the newest libraries; their names and results may still be adjusted |
 | Browser builds (`--web`, `--wasm`, `rove web`) and boards (`--board`) | new, and used far less than native programs |
 | `rove lsp` (editor help) | what it shows and offers is still growing |
@@ -83,6 +84,7 @@ want them different. Use them, but expect to update code that uses them.
 | WebSockets (`net.websocket`, `net.send_message`, `net.receive_message`) | the server's side only, and text messages only; a client side and binary messages may come; `net.close` on a WebSocket sends a close (code 1000) first, and the names may still be adjusted |
 | HTTPS for `harbor` apps (`harbor.serve(app) <proxy: https>`) | harbor speaks plain HTTP and a proxy in front of it does the HTTPS; HTTPS inside Rove itself may come later, and the setting may then gain more choices |
 | Pages a server sends (`page.document`, `page.to_html`, and `page.form` with an address) | `harbor.html(page.document(piece))` keeps the two packages apart; a shorter `harbor.view(piece)` may come later, and buttons that call the server by themselves may too |
+| What a function needs and promises (`needs`, `promises`) | new; which values `rove test` makes up will grow (whole numbers, text, true or false, and lists of numbers or text today), a way to turn the checks off for speed may come, and `rove check` may start proving simple promises |
 | Limits | how deep functions can call themselves (100,000 on a computer, 8,000 in a browser, 200 on a board), and how much memory a program may use |
 | Packages (`harbor`, `cellar`, `page`, `robot`, ...) | each has its own version and its own changelog |
 

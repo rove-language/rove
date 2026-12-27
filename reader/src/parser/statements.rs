@@ -70,7 +70,7 @@ impl Parser {
             {
                 return self.c_function();
             }
-            // `test` and `expect` are only special at the start of a line,
+            // `test`, `expect`, `needs` and `promises` are only special at the start of a line,
             // so they can still be used as names.
             TokenKind::Name(word)
                 if word == "test" && matches!(self.peek_ahead(1).kind, TokenKind::Text(_)) =>
@@ -91,6 +91,16 @@ impl Parser {
                 }
                 let body = self.block("test")?;
                 return Ok(Stmt { kind: StmtKind::Test { name, body }, span: start.span });
+            }
+            TokenKind::Name(word)
+                if (word == "needs" || word == "promises") && self.starts_expect() =>
+            {
+                let needs = word == "needs";
+                self.advance();
+                let condition = self.expression()?;
+                self.end_of_statement()?;
+                let kind = StmtKind::Promise { needs, function: String::new(), condition };
+                return Ok(Stmt { kind, span: start.span });
             }
             TokenKind::Name(word) if word == "expect" && self.starts_expect() => {
                 self.advance();

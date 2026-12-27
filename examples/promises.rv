@@ -1,0 +1,46 @@
+# What a function needs, and what it promises.
+#
+#     rove run promises.rv     checks each line as the program runs
+#     rove test promises.rv    calls each function with values nobody
+#                              chose, looking for ones that break a promise
+
+# `needs` says what has to be true when the function is called. A call
+# that gets it wrong stops there, and the report points at the call.
+#
+# `promises` says what's true of the value it gives back, called `result`.
+fn mean(marks):
+    needs marks.length > 0
+    promises result >= min(marks) - 0.001 and result <= max(marks) + 0.001
+    return sum(marks) / marks.length
+
+fn larger(x, y):
+    promises result >= x and result >= y
+    promises result == x or result == y
+    if x < y:
+        return y
+    return x
+
+# A function can give back an error instead. The promises are about the
+# value when it works.
+fn share(sweets, people):
+    needs sweets >= 0
+    promises result * people <= sweets
+    if people < 1:
+        return err("there's nobody to share with")
+    return ok(round(sweets / people - 0.5))
+
+fn keep_passing(marks, pass_mark):
+    promises result.length <= marks.length
+    promises filter(result, fn(m) = m < pass_mark).length == 0
+    return filter(marks, fn(m) = m >= pass_mark)
+
+print(mean([70, 85, 90]))
+print(larger(3, 8))
+print(share(10, 3))
+print(share(10, 0))
+print(keep_passing([35, 80, 62], 40))
+
+# They're ordinary names everywhere else.
+let needs = ["paper", "pens"]
+let promises = needs.length
+print(needs[0], promises)

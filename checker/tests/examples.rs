@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use rove_checker::{check_with, Import, Imports};
 use rove_reader::read;
 
-const CHECKER_ERRORS: [&str; 8] = [
+const CHECKER_ERRORS: [&str; 9] = [
     "let_cannot_change.rv",
     "name_typo.rv",
+    "needs_too_late.rv",
     "range_down.rv",
     "method_is_builtin.rv",
     "saved_name.rv",
@@ -53,12 +54,12 @@ fn examples_check_as_expected() {
             }
             let source = fs::read_to_string(&path).unwrap();
             let mut program = read(&source).unwrap();
-            rove_reader::lower::lower(&mut program).unwrap();
+            let lowered = rove_reader::lower::lower(&mut program);
             let imports: Imports = rove_library::catalog::MODULES
                 .iter()
                 .map(|m| (m.name.to_string(), Import::Builtin(m)))
                 .collect();
-            let result = check_with(&program, &imports);
+            let result = lowered.and_then(|_| check_with(&program, &imports));
             if CHECKER_ERRORS.contains(&name) {
                 let err = result.expect_err(name);
                 let expected = fs::read_to_string(path.with_extension("out")).unwrap();

@@ -1,11 +1,13 @@
 //! `rove test`: check that programs do what they should.
 //!
-//! Two kinds of test, and a file can have both:
+//! Three kinds of test, and a file can have them all:
 //!
 //! - `name.rv` with a `name.out` next to it: what the program prints (then
 //!   any error report) must match the .out file exactly.
 //! - `test "..."` blocks inside a .rv file, each with `expect` lines. The
 //!   program runs with ROVE_TESTING set; see the runtime for what that does.
+//! - Functions that promise something, with a `promises` line. The program
+//!   calls each with made-up values and looks for one that breaks a promise.
 //!
 //! A Markdown file (.md) named on the command line, or found in a folder
 //! named on it, has each of its Rove examples run and checked: see
@@ -60,7 +62,7 @@ pub fn run_tests(args: &[String]) -> ExitCode {
     }
     pages.sort();
     pages.dedup();
-    files.retain(|f| (only.is_none() && f.with_extension("out").exists()) || has_test_blocks(f));
+    files.retain(|f| (only.is_none() && f.with_extension("out").exists()) || has_test_blocks(f) || has_promises(f));
     files.extend(named.iter().cloned());
     files.sort();
     files.dedup();
@@ -101,8 +103,8 @@ pub fn run_tests(args: &[String]) -> ExitCode {
             }
         }
         let has_out = only.is_none() && file.with_extension("out").exists();
-        if has_test_blocks(file) || (!has_out && named.contains(file)) {
-            let (p, f) = test_blocks(file, only);
+        if has_test_blocks(file) || has_promises(file) || (!has_out && named.contains(file)) {
+            let (p, f) = test_blocks(file, only, has_out);
             passed += p;
             failed += f;
         }
@@ -117,16 +119,26 @@ pub fn run_tests(args: &[String]) -> ExitCode {
 
 /// Does this file have a `test "..."` block?
 fn has_test_blocks(file: &Path) -> bool {
-    fs::read_to_string(file).is_ok_and(|text| {
-        text.lines().any(|l| {
-            l.trim_start().strip_prefix("test").is_some_and(|rest| rest.trim_start().starts_with('"'))
-        })
-    })
+    any_line(file, |l| l.strip_prefix("test").is_some_and(|rest| rest.trim_start().starts_with('"')))
 }
 
-/// Run a file's test blocks: how many passed and failed.
-fn test_blocks(file: &Path, only: Option<&str>) -> (usize, usize) {
-    println!("{}", file.display());
+/// Does it have a function that needs or promises something?
+fn has_promises(file: &Path) -> bool {
+    any_line(file, |l| l.strip_prefix("needs ").or(l.strip_prefix("promises ")).is_some_and(starts_a_value))
+}
+
+fn any_line(file: &Path, check: impl Fn(&str) -> bool) -> bool {
+    fs::read_to_string(file).is_ok_and(|text| text.lines().any(|l| check(l.trim_start())))
+}
+
+/// `needs marks.length > 0`, not `needs = 3`.
+fn starts_a_value(rest: &str) -> bool {
+    rest.trim_start().starts_with(|c: char| c.is_alphanumeric() || "_-({[\"'".contains(c))
+}
+
+/// Run a file's test blocks, and try its promises: how many passed and
+/// failed. `has_out` says its output was checked already.
+fn test_blocks(file: &Path, only: Option<&str>, has_out: bool) -> (usize, usize) {
     let (out, compiled) = output_of(file, Some(only.unwrap_or("")));
     let mut counts = None;
     let mut lines = Vec::new();
@@ -139,12 +151,18 @@ fn test_blocks(file: &Path, only: Option<&str>) -> (usize, usize) {
             None => lines.push(line),
         }
     }
+    // A program that is meant to stop, as its .out file says, never gets to
+    // trying its promises. That's not a failure.
+    if counts.is_none() && has_out && !has_test_blocks(file) {
+        return (0, 0);
+    }
+    println!("{}", file.display());
     for line in &lines {
         println!("  {line}");
     }
     match counts {
         Some((p, f)) => {
-            if p + f == 0 && !has_test_blocks(file) {
+            if p + f == 0 && !has_test_blocks(file) && !has_promises(file) {
                 println!("  (no tests in this file)");
             } else if p + f == 0 {
                 println!("  (no tests matched)");

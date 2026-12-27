@@ -484,6 +484,9 @@ impl<'a> Gen<'a> {
                 out.open("for (;;) {");
                 let condition = self.expr(condition);
                 out.line(format!("if (!rv_truthy({condition})) break;"));
+                if self.tests == Tests::Keep && self.unit.program.has_promises() {
+                    out.line("rv_still_trying();");
+                }
                 self.block(body, out, |_, _| {});
                 out.close("}");
             }
@@ -503,6 +506,21 @@ impl<'a> Gen<'a> {
                 out.close("}");
             }
             StmtKind::Expect { condition } => self.expect(condition, stmt.span, out),
+            StmtKind::Promise { needs, function, condition } => {
+                self.promise(*needs, function, condition, stmt.span, out)
+            }
+            StmtKind::TryPromises { .. } if self.tests == Tests::LeaveOut => {}
+            StmtKind::TryPromises { function, params, promises } => {
+                let why = rove_checker::why_not_try(self.unit.program, &function.text);
+                let value = self.read_name(&function.text, function.span);
+                out.line(format!(
+                    "if (rv_testing) rv_try_promises({}, {value}, {}, {promises}, {}, {});",
+                    js_string(&function.text),
+                    params.len(),
+                    why.map_or("null".into(), |why| js_string(&why)),
+                    self.rw(function.span)
+                ));
+            }
             StmtKind::Type(_) => {}
             StmtKind::Function(_) => {}
             StmtKind::Return { value } => {
@@ -743,6 +761,9 @@ impl<'a> Gen<'a> {
         if let Some(record) = &section {
             body.line(format!("rv_section_enter({record});"));
         }
+        if function.has_needs() {
+            body.line("const _from = rv_take_call();");
+        }
         self.params(&function.params, &mut body);
         if !function.settings.is_empty() {
             let defaults: Vec<String> = function
@@ -807,9 +828,32 @@ impl<'a> Gen<'a> {
     }
 
     fn expect(&mut self, condition: &Expr, span: Span, out: &mut Code) {
+        let w = self.rw_len(span, 6);
+        self.condition(condition, ("rv_expect_compare_failed", "rv_expect_check"), "", &w, out);
+    }
+
+    /// A `needs` or `promises` line. The report about a `needs` points at
+    /// the call, which `_from` holds.
+    fn promise(&mut self, needs: bool, function: &str, condition: &Expr, span: Span, out: &mut Code) {
+        let from = if needs { "_from" } else { "RV_NOWHERE" };
+        let lead = format!("{needs}, {}, ", js_string(function));
+        let tail = format!("{from}, {}", self.rw_len(span, if needs { 5 } else { 8 }));
+        self.condition(condition, ("rv_promise_compare_failed", "rv_promise_check"), &lead, &tail, out);
+    }
+
+    /// Check a condition: when it isn't true, call the first of `failing`
+    /// for a comparison and the second for anything else, with `lead`
+    /// before the condition's text and `tail` after everything.
+    fn condition(
+        &mut self,
+        condition: &Expr,
+        (compare_failed, check): (&str, &str),
+        lead: &str,
+        tail: &str,
+        out: &mut Code,
+    ) {
         let shown = rove_reader::show::show_expr(condition);
         let shown = shown.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(&shown).to_string();
-        let w = self.rw_len(span, 6);
         out.open("{");
         if let ExprKind::Binary {
             op:
@@ -852,7 +896,7 @@ impl<'a> Gen<'a> {
                 }
             };
             out.line(format!(
-                "if (!{compare}) rv_expect_compare_failed({}, {}, _l, {}, _r, {w});",
+                "if (!{compare}) {compare_failed}({lead}{}, {}, _l, {}, _r, {tail});",
                 js_string(&shown),
                 side(left),
                 side(right)
@@ -860,7 +904,7 @@ impl<'a> Gen<'a> {
         } else {
             let value = self.expr(condition);
             out.line(format!("const _v = {value};"));
-            out.line(format!("rv_expect_check({}, _v, {w});", js_string(&shown)));
+            out.line(format!("{check}({lead}{}, _v, {tail});", js_string(&shown)));
         }
         out.close("}");
     }
@@ -1260,7 +1304,10 @@ impl<'a> Gen<'a> {
                     }
                 };
                 let values: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
-                let argv = format!("[{}]", values.join(", "));
+                let mut argv = format!("[{}]", values.join(", "));
+                if info.needs {
+                    argv = format!("rv_called({argv}, {w})");
+                }
                 let into_library = matches!(callee, Callee::Module { .. });
                 match &direct {
                     Some(code) if into_library => format!("rv_in_library({w}, {code}, {argv}, {settings})"),

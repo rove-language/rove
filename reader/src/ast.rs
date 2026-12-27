@@ -13,6 +13,14 @@ pub struct Program {
     pub statements: Vec<Stmt>,
 }
 
+impl Program {
+    /// Is there a function for `rove test` to try? True only once
+    /// `promises.rs` has added its lines, which come last.
+    pub fn has_promises(&self) -> bool {
+        matches!(self.statements.last(), Some(Stmt { kind: StmtKind::TryPromises { .. }, .. }))
+    }
+}
+
 /// A name as written in the source, with where it was written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Name {
@@ -88,6 +96,25 @@ pub enum StmtKind {
     Expect {
         condition: Expr,
     },
+    /// `needs marks.length > 0` or `promises result >= 0`, at the top of a
+    /// function: what has to be true when it's called, and what is true of
+    /// the value it gives back. See `promises.rs` for what they mean.
+    Promise {
+        /// `needs`, not `promises`.
+        needs: bool,
+        /// The function it's about, for reports; filled in by `promises.rs`.
+        function: String,
+        condition: Expr,
+    },
+    /// Added by `promises.rs` at the end of the file, for each function at
+    /// the top of it that needs or promises something: under `rove test`,
+    /// call it with made-up values and see whether its promises hold.
+    TryPromises {
+        function: Name,
+        params: Vec<String>,
+        /// It promises something, and doesn't only say what it needs.
+        promises: bool,
+    },
     /// `use c "pigpio.h" <link: pigpio>`: a C header to include and
     /// libraries to link, so `c fn` lines can call into C.
     UseC {
@@ -122,6 +149,13 @@ pub struct Function {
     pub body: Vec<Stmt>,
     /// Written as `fn double(x) = x * 2`. The body is then a single `return`.
     pub one_line: bool,
+}
+
+impl Function {
+    /// Does it have a `needs` line?
+    pub fn has_needs(&self) -> bool {
+        self.body.iter().any(|s| matches!(s.kind, StmtKind::Promise { needs: true, .. }))
+    }
 }
 
 /// A function parameter, like `height = width` in `fn area(width, height = width)`.

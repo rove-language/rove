@@ -22,9 +22,10 @@
 
 use problems
 use parser
+use promises
 
-# Turn every section in `statements` into a function, and give back the
-# new statements.
+# Turn every section in `statements` into a function, and what functions
+# need and promise into checks, and give back the new statements.
 fn lower(statements):
     var sections = []
     find_sections(statements, sections)
@@ -57,51 +58,14 @@ fn lower(statements):
     var steps = []
     find_steps(program, steps)
     check_steps_have_data(program, steps)
-    return lower_block(program)
-
-# The blocks directly inside a statement.
-fn blocks(stmt):
-    match kind(stmt):
-        "If" =>
-            if stmt.else_body == nothing:
-                return [stmt.body]
-            return [stmt.body, stmt.else_body]
-        "For" | "While" | "Section" | "Function" | "Test" => return [stmt.body]
-        "Using" =>
-            if stmt.body == nothing:
-                return []
-            return [stmt.body]
-        "Match" => return map(stmt.arms, fn(a) = a.body)
-        _ => return []
-
-# The same statement, with `change` done to each block directly inside it.
-fn map_blocks(stmt, change):
-    match kind(stmt):
-        "If" =>
-            var else_body = nothing
-            if stmt.else_body != nothing:
-                else_body = change(stmt.else_body)
-            return parser.If(stmt.condition, change(stmt.body), else_body, stmt.span)
-        "For" => return parser.For(stmt.name, stmt.items, change(stmt.body), stmt.span)
-        "While" => return parser.While(stmt.condition, change(stmt.body), stmt.span)
-        "Section" => return parser.Section(stmt.name, change(stmt.body), stmt.span)
-        "Test" => return parser.Test(stmt.name, change(stmt.body), stmt.span)
-        "Function" => return parser.Function(stmt.name, stmt.params, stmt.settings, change(stmt.body), stmt.one_line, stmt.span)
-        "Using" =>
-            if stmt.body == nothing:
-                return stmt
-            return parser.Using(stmt.feature, stmt.settings, change(stmt.body), stmt.section, stmt.span)
-        "Match" =>
-            let arms = map(stmt.arms, fn(a) = parser.MatchArm(a.pattern, a.guard, change(a.body)))
-            return parser.Match(stmt.subject, arms, stmt.span)
-        _ => return stmt
+    return promises.lower(lower_block(program))
 
 # The sections that use `it`: steps for a pipeline.
 fn find_steps(statements, out):
     for stmt in statements:
         if kind(stmt) == "Section" and any_uses_it(stmt.body):
             out.add(stmt.name.text)
-        for block in blocks(stmt):
+        for block in parser.blocks(stmt):
             find_steps(block, out)
 
 fn any_uses_it(statements):
@@ -118,7 +82,7 @@ fn check_steps_have_data(statements, steps):
             if kind(call.func) == "Var" and call.args.length == 0 and steps.contains(call.func.name):
                 let name = call.func.name
                 problems.fail(problems.with_fix(problems.problem("{name} works on it, the data handed to it, so it's a step for a pipeline.", call.span), "hand it some data, like:  items |> {name}"))
-        for block in blocks(stmt):
+        for block in parser.blocks(stmt):
             check_steps_have_data(block, steps)
 
 # Every section's name and line; the same name twice is a mistake.
@@ -129,7 +93,7 @@ fn find_sections(statements, out):
                 if found[0] == stmt.name.text:
                     problems.fail(problems.with_fix(problems.problem("there's already a section called {stmt.name.text}, on line {found[1]}.", stmt.name.span), "give each section its own name."))
             out.add([stmt.name.text, stmt.name.span.line])
-        for block in blocks(stmt):
+        for block in parser.blocks(stmt):
             find_sections(block, out)
 
 # The statements without any `using ... in <section>` line, anywhere;
@@ -140,7 +104,7 @@ fn take_section_usings(statements, out):
         if kind(stmt) == "Using" and stmt.section != nothing:
             out.add(stmt)
         else:
-            kept.add(map_blocks(stmt, fn(block) = take_section_usings(block, out)))
+            kept.add(parser.map_blocks(stmt, fn(block) = take_section_usings(block, out)))
     return kept
 
 # The statements with `line` put first in the section called `wanted`
@@ -155,13 +119,13 @@ fn add_to_section(statements, wanted, line, state):
             out.add(parser.Section(stmt.name, [line] + stmt.body, stmt.span))
             state[0] = true
         else:
-            out.add(map_blocks(stmt, fn(block) = add_to_section(block, wanted, line, state)))
+            out.add(parser.map_blocks(stmt, fn(block) = add_to_section(block, wanted, line, state)))
     return out
 
 fn lower_block(statements):
     var out = []
     for stmt_before in statements:
-        let stmt = map_blocks(stmt_before, lower_block)
+        let stmt = parser.map_blocks(stmt_before, lower_block)
         if kind(stmt) != "Section":
             out.add(stmt)
             continue
@@ -201,12 +165,12 @@ fn stmt_uses_it(stmt):
                     return true
             return blocks_use_it(stmt)
         "ExprStmt" => return expr_uses_it(stmt.expr)
-        "Expect" => return expr_uses_it(stmt.condition)
+        "Expect" | "Promise" => return expr_uses_it(stmt.condition)
         "Test" => return blocks_use_it(stmt)
         _ => return false
 
 fn blocks_use_it(stmt):
-    for block in blocks(stmt):
+    for block in parser.blocks(stmt):
         if any_uses_it(block):
             return true
     return false

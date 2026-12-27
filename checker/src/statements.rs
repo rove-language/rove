@@ -227,6 +227,19 @@ impl Checker {
                     }
                 }
             }
+            StmtKind::Promise { needs, condition, .. } => match self.expr(condition)? {
+                Ty::Unknown | Ty::Bool => Ok(()),
+                ty => {
+                    let (word, example) = if *needs {
+                        ("needs", "needs marks.length > 0")
+                    } else {
+                        ("promises", "promises result >= 0")
+                    };
+                    Err(error(format!("{word} takes something true or false, but this is {ty}."), condition.span)
+                        .with_fix(format!("compare it with something, like: {example}")))
+                }
+            },
+            StmtKind::TryPromises { .. } => Ok(()),
             StmtKind::Type(decl) => self.type_statement(decl),
             StmtKind::CFunction(_) => Ok(()), // defined at the start of its block
             StmtKind::UseC { header, settings, cpp } => self.use_c(stmt.span, header, settings, *cpp),

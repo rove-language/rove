@@ -1,0 +1,6 @@
+fn mean(marks):
+    let total = sum(marks)
+    needs marks.length > 0
+    return total / marks.length
+
+print(mean([12, 14]))

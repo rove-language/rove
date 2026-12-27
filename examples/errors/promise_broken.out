@@ -1,0 +1,8 @@
+4
+Stopped: larger promises result >= x, but result is 5 and x is 9.
+  --> promise_broken.rv, line 2
+   |
+ 2 |     promises result >= x and result >= y
+   |     ^^^^^^^^
+
+  Fix: the mistake is in larger, not in the code that called it.

@@ -373,6 +373,17 @@ test "adding works":
     expect add(2, 3) == 5
 ```
 
+### Functions say what they need and promise
+
+```
+fn sale_price(price, percent):
+    needs price >= 0 and percent >= 0
+    promises result <= price
+    return price - price * percent / 100
+```
+
+Both lines are checked while the program runs, and `rove test` looks for values that break them. A comment can go out of date; these can't.
+
 ### Small core, rich library
 
 The language itself stays small enough to learn in a weekend. Extra power lives in a well-organized standard library (files, web, JSON, dates, math, testing) and in packages added with `rove add`.

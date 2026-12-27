@@ -28,12 +28,14 @@ agree.
 | `parser.rv` | the shapes of the syntax tree, and the parser that builds it |
 | `show.rv` | prints a tree back out as fully bracketed Rove |
 | `lower.rv` | turns named sections into functions |
+| `promises.rv` | turns what functions need and promise into checks |
 | `catalog.rv` | every built-in, its settings and the methods on values; made from `library/src/catalog.rs` by `library/examples/catalog_rv.rs`, never by hand |
 | `checker.rv` | finds mistakes in a tree before it runs: unknown names, wrong settings, `let` values changed, calls with the wrong arguments, and the rest of what `rove check` reports |
 | `load.rv` | reads a file and every module it uses, in order, and checks each one; finds libraries the way `rove` does |
 | `settings.rv` | works out the settings of every call: from its tag, a `using` line, or the default |
 | `captures.rv` | finds the variables a function written inside another one uses, which then live in heap cells |
 | `ccode.rv` | small helpers for writing C: quoted text, safe names, indented lines |
+| `tries.rv` | says whether `rove test` can safely call a function with made-up values |
 | `translate.rv` | turns checked programs into one C file, runtime included |
 | `read.rv` | the `read` program, the Rove twin of `rove-read` |
 | `check.rv` | the `check` program, the Rove twin of `rove check` |

@@ -30,6 +30,7 @@ use checker
 use catalog
 use settings
 use captures
+use tries
 use ccode
 
 # One .rv file to translate: the program itself, or a library it uses.
@@ -109,6 +110,7 @@ fn key(at) = checker.key(at)
 
 # ---- The file being written ----
 
+var program = []
 var checked = nothing
 var resolved = nothing
 var caps = nothing
@@ -161,6 +163,7 @@ fn translate_all(units, runtime):
     var i = 0
     while i < units.length:
         let unit = units[i]
+        program = unit.program
         checked = unit.checked
         resolved = unit.resolved
         caps = captures.find(unit.program, unit.resolved)
@@ -636,6 +639,8 @@ fn statement(stmt, out, early):
             ccode.open(out, "for (;;) \{")
             let condition = expr(stmt.condition)
             ccode.line(out, "if (!rv_truthy({condition.code})) break;")
+            if has_promises():
+                ccode.line(out, "rv_still_trying();")
             block(stmt.body, out)
             ccode.close(out, "\}")
         "For" => for_loop(stmt.name, stmt.items, stmt.body, out)
@@ -649,6 +654,15 @@ fn statement(stmt, out, early):
             ccode.close(out, "\}")
             ccode.close(out, "\}")
         "Expect" => expect_statement(stmt.condition, stmt.span, out)
+        "Promise" => promise(stmt, out)
+        "TryPromises" =>
+            let name = stmt.function
+            let why = tries.why_not_try(program, name.text)
+            var reason = "NULL"
+            if why != nothing:
+                reason = ccode.string(why)
+            let value = read_name(name.text, name.span).code
+            ccode.line(out, "if (rv_testing) rv_try_promises({ccode.string(name.text)}, {value}, {stmt.params.length}, {stmt.promises}, {reason}, {rw(name.span)});")
         "Return" =>
             var value = "rv_nothing()"
             if stmt.value != nothing:
@@ -934,6 +948,8 @@ fn function(f, code):
     ccode.line(body, "rv_enter({rw(f.name.span)}, {ccode.string(f.name.text)});")
     if section != nothing:
         ccode.line(body, "rv_section_enter(&{section});")
+    if checker.has_needs(f):
+        ccode.line(body, "RvWhere _from = rv_take_call();")
     params(f.params, body)
 
     if f.settings.length > 0:
@@ -995,10 +1011,31 @@ fn side(e):
 
 # `expect condition`. For a comparison, a failure shows both sides.
 fn expect_statement(condition, at, out):
+    condition_line(condition, Failing("rv_expect_compare_failed", "rv_expect_check", "", rw_len(at, 6)), out)
+
+# A `needs` or `promises` line. The report about a `needs` points at the
+# call, which `_from` holds.
+fn promise(stmt, out):
+    var from = "RV_NOWHERE"
+    var len = 8
+    if stmt.needs:
+        from = "_from"
+        len = 5
+    let lead = "{stmt.needs}, {ccode.string(stmt.function)}, "
+    condition_line(stmt.condition, Failing("rv_promise_compare_failed", "rv_promise_check", lead, "{from}, {rw_len(stmt.span, len)}"), out)
+
+# Which kind of line a condition is on: what to call when it isn't true,
+# and the values handed over before the condition's text and after the rest.
+type Failing:
+    compare: text
+    check: text
+    lead: text
+    tail: text
+
+fn condition_line(condition, failing, out):
     var shown = show.show_expr(condition)
     if shown.starts_with("(") and shown.ends_with(")") and shown.length >= 2:
         shown = shown.slice(1, shown.length - 1)
-    let w = rw_len(at, 6)
     let comparison = kind(condition) == "Binary" and is_comparison(condition.op)
     ccode.open(out, "\{")
     if comparison:
@@ -1011,12 +1048,16 @@ fn expect_statement(condition, at, out):
         ccode.line(out, "RV _l = {left_code.code};")
         let right_code = expr(condition.right)
         ccode.line(out, "RV _r = {right_code.code};")
-        ccode.line(out, "if (!rv_truthy({compare})) rv_expect_compare_failed({ccode.string(shown)}, {side(condition.left)}, _l, {side(condition.right)}, _r, {w});")
+        ccode.line(out, "if (!rv_truthy({compare})) {failing.compare}({failing.lead}{ccode.string(shown)}, {side(condition.left)}, _l, {side(condition.right)}, _r, {failing.tail});")
     else:
         let value = expr(condition)
         ccode.line(out, "RV _v = {value.code};")
-        ccode.line(out, "rv_expect_check({ccode.string(shown)}, _v, {w});")
+        ccode.line(out, "{failing.check}({failing.lead}{ccode.string(shown)}, _v, {failing.tail});")
     ccode.close(out, "\}")
+
+# Is there a function for `rove test` to try? promises.rv puts its lines
+# for that at the end of the file.
+fn has_promises() = program.length > 0 and kind(program[-1]) == "TryPromises"
 
 # The C that ends a function: a section also stops its clock.
 fn leave():
@@ -1503,13 +1544,24 @@ fn user_call(c, callee, func, args, shown, w):
     var argv = "NULL"
     if n > 0:
         argv = "(RV[])\{{joined(o[0])}\}"
+    # A function that needs something is told where it was called, once its
+    # values are worked out.
+    var before = ""
+    var after = ""
+    if info.needs and n == 0:
+        before = "(rv_called_from = {w}, "
+        after = ")"
+    else if info.needs:
+        before = "(\{ RV _a[] = \{{joined(o[0])}\}; rv_called_from = {w}; "
+        argv = "_a"
+        after = "; \})"
     if direct != nothing and callee.kind == "module":
         # A call into a library remembers where it was made, so a report
         # from inside the library can say.
-        return done(o, "(\{ rv_library_call({w}); RV _r = {direct}(NULL, {n}, {argv}, {setting_values}); rv_library_return(); _r; \})")
+        return done(o, "{before}(\{ rv_library_call({w}); RV _r = {direct}(NULL, {n}, {argv}, {setting_values}); rv_library_return(); _r; \}){after}")
     if direct != nothing:
-        return done(o, "{direct}(NULL, {n}, {argv}, {setting_values})")
-    return done(o, "rv_call_with({target}, {n}, {argv}, {setting_values}, {w})")
+        return done(o, "{before}{direct}(NULL, {n}, {argv}, {setting_values}){after}")
+    return done(o, "{before}rv_call_with({target}, {n}, {argv}, {setting_values}, {w}){after}")
 
 fn is_known_method(name):
     for m in catalog.LIST_METHODS + catalog.TEXT_METHODS + catalog.DICT_METHODS:
