@@ -208,7 +208,7 @@ fn lower_function(f: &mut Function) -> Result<Option<Function>, RoveError> {
     body.push(give_back());
     let mut params = vec![Param { name: name("given", 6), kind: None, maybe: false, default: None }];
     params.extend(f.params.iter().map(|p| Param { name: p.name.clone(), kind: None, maybe: false, default: None }));
-    Ok(Some(Function { name: checks_name, params, settings: Vec::new(), body, one_line: false }))
+    Ok(Some(Function { name: checks_name, params, settings: Vec::new(), body, one_line: false, server: false }))
 }
 
 /// `a and b` is two things to check.

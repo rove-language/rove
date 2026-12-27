@@ -20,7 +20,7 @@ impl Parser {
             }
             TokenKind::Keyword(word) => match *word {
                 "let" | "var" => return self.let_statement(),
-                "fn" if self.peek_ahead(1).is_name() => return self.function(),
+                "fn" if self.peek_ahead(1).is_name() => return self.function(false),
                 "if" => return self.if_statement(),
                 "for" => return self.for_statement(),
                 "while" => return self.while_statement(),
@@ -72,6 +72,13 @@ impl Parser {
                 if (word == "c" || word == "cpp") && self.peek_ahead(1).is_keyword("fn") =>
             {
                 return self.c_function();
+            }
+            // Like `c`, `server` is only special right before fn.
+            TokenKind::Name(word) if word == "server" && self.peek_ahead(1).is_keyword("fn") => {
+                self.advance();
+                let mut stmt = self.function(true)?;
+                stmt.span = start.span;
+                return Ok(stmt);
             }
             // `test`, `expect`, `needs` and `promises` are only special at the start of a line,
             // so they can still be used as names.
@@ -767,7 +774,8 @@ impl Parser {
     }
 
     /// `fn name(params) <settings>:` with a block, or `fn name(params) = expression`.
-    pub(super) fn function(&mut self) -> ParseResult<Stmt> {
+    /// `server`: the word server is in front of it.
+    pub(super) fn function(&mut self, server: bool) -> ParseResult<Stmt> {
         let keyword = self.advance();
         let name = self.expect_name("after fn")?;
         let params = self.parameters(true)?;
@@ -786,7 +794,7 @@ impl Parser {
             (self.block("fn")?, false)
         };
 
-        let function = Function { name, params, settings, body, one_line };
+        let function = Function { name, params, settings, body, one_line, server };
         Ok(Stmt { kind: StmtKind::Function(function), span: keyword.span })
     }
 

@@ -191,7 +191,7 @@ fn lower_block(statements: &mut Vec<Stmt>) {
                 Vec::new()
             };
             let function =
-                Function { name: name.clone(), params, settings: Vec::new(), body, one_line: false };
+                Function { name: name.clone(), params, settings: Vec::new(), body, one_line: false, server: false };
             statements[i] = Stmt { kind: StmtKind::Function(function), span };
             if !takes_it {
                 let func = Expr { kind: ExprKind::Name(name.text.clone()), span: name.span };

@@ -266,8 +266,9 @@ fn describe_target(doc: &Document, index: &Index, target: &Target) -> Option<Str
 
 fn describe_def(index: &Index, def: &Def) -> String {
     let code = match &def.kind {
-        DefKind::Function { params, settings } => {
-            let mut sig = format!("fn {}({})", def.name, params.join(", "));
+        DefKind::Function { params, settings, server } => {
+            let word = if *server { "server fn" } else { "fn" };
+            let mut sig = format!("{word} {}({})", def.name, params.join(", "));
             if !settings.is_empty() {
                 let shown: Vec<String> = settings.iter().map(setting_decl_shown).collect();
                 sig.push_str(&format!(" <{}>", shown.join(", ")));
@@ -785,8 +786,9 @@ pub fn completion(doc: &Document, line: usize, col: usize) -> Json {
 
 fn def_kind(def: &Def) -> (usize, String) {
     match &def.kind {
-        DefKind::Function { params, .. } => {
-            (kind::FUNCTION, format!("fn {}({})", def.name, params.join(", ")))
+        DefKind::Function { params, server, .. } => {
+            let word = if *server { "server fn" } else { "fn" };
+            (kind::FUNCTION, format!("{word} {}({})", def.name, params.join(", ")))
         }
         DefKind::CFunction { .. } => (kind::FUNCTION, "c fn".into()),
         DefKind::Type { dict: true, .. } => (kind::STRUCT, "dict".into()),
@@ -900,7 +902,7 @@ fn builtin_parts(b: &'static Builtin) -> (String, Vec<String>, String) {
 fn def_parts(index: &Index, def: &Def, shown: &str) -> Option<(String, Vec<String>, String)> {
     let doc = index.doc_comment(def.span.line);
     match &def.kind {
-        DefKind::Function { params, settings } => {
+        DefKind::Function { params, settings, .. } => {
             let mut label = format!("{shown}({})", params.join(", "));
             if !settings.is_empty() {
                 let shown: Vec<String> = settings.iter().map(setting_decl_shown).collect();

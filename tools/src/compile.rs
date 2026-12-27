@@ -73,6 +73,7 @@ impl std::fmt::Display for Report {
     }
 }
 
+#[derive(Clone)]
 pub struct Source {
     pub path: PathBuf,
     pub filename: String,
@@ -127,7 +128,7 @@ pub fn to_c(source: &Source) -> Result<String, Failure> {
 /// own file. (A library's notes are for the people who write it.)
 pub fn notes(source: &Source) -> Result<Vec<Mistake>, Failure> {
     to_c(source)?;
-    let again = Source { path: source.path.clone(), filename: source.filename.clone(), text: source.text.clone() };
+    let again = source.clone();
     let mut loaded = crate::load::load_all(again)?;
     let found = crate::project::notes(&loaded);
     let main = loaded.pop().expect("the program itself is last");
@@ -145,9 +146,11 @@ pub fn to_c_for_page(source: &Source) -> Result<String, Failure> {
 }
 
 fn to_c_with(source: &Source, tests: Tests) -> Result<String, Failure> {
-    let main =
-        Source { path: source.path.clone(), filename: source.filename.clone(), text: source.text.clone() };
-    let loaded = crate::load::load_all(main)?;
+    let main = source.clone();
+    let loaded = match tests {
+        Tests::Keep => crate::load::load_all(main)?,
+        Tests::LeaveOut => crate::page_part::load(main)?,
+    };
     let units: Vec<rove_translator::Unit> = loaded
         .iter()
         .map(|l| rove_translator::Unit {
@@ -185,9 +188,11 @@ pub fn to_js_for_page(source: &Source, file: &str) -> Result<(String, String), F
 }
 
 fn to_js_with(source: &Source, file: &str, tests: Tests, small: bool) -> Result<(String, String), Failure> {
-    let main =
-        Source { path: source.path.clone(), filename: source.filename.clone(), text: source.text.clone() };
-    let loaded = crate::load::load_all(main)?;
+    let main = source.clone();
+    let loaded = match tests {
+        Tests::Keep => crate::load::load_all(main)?,
+        Tests::LeaveOut => crate::page_part::load(main)?,
+    };
     let units: Vec<rove_translator::Unit> = loaded
         .iter()
         .map(|l| rove_translator::Unit {

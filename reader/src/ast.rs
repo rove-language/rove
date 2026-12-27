@@ -153,6 +153,8 @@ pub struct Function {
     pub body: Vec<Stmt>,
     /// Written as `fn double(x) = x * 2`. The body is then a single `return`.
     pub one_line: bool,
+    /// Written as `server fn save(note)`: a page never gets its code.
+    pub server: bool,
 }
 
 impl Function {

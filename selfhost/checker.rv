@@ -2487,6 +2487,8 @@ fn block_in_scope(statements):
                 mistakes.add(problems.with_fix(error("\"{stmt.name.text}\" is one of Rove's built-in functions, so a function can't take its name.", stmt.name.span), "pick a different name, like my_{stmt.name.text}"))
             keep(fn() = define(stmt.name, Entry("fn", "function", k)), nothing)
             functions[k] = fn_info(stmt)
+            if stmt.server and (in_function or depth() > 1):
+                mistakes.add(problems.with_fix(error("server fn goes at the top level of the file, not inside a block.", stmt.span), "move it out, or write fn without server."))
             later.add(stmt)
     for stmt in statements:
         keep(fn() = statement(stmt), nothing)

@@ -128,7 +128,7 @@ fn lower_function(f):
     let checks = parser.Function(checks_name, params, [], start + promise_lines + [give_back], false, f.span)
     return [with_body(f, body), checks]
 
-fn with_body(f, body) = parser.Function(f.name, f.params, f.settings, body, f.one_line, f.span)
+fn with_body(f, body) = parser.Function(f.name, f.params, f.settings, body, f.one_line, f.span, f.server)
 
 # `a and b` is two things to check.
 fn each_part(condition):

@@ -26,6 +26,12 @@ change the language.
   the program runs as before.
 
 ### Added
+- **`server fn`** marks a function that only a server runs:
+  `server fn save(note):`. In a program it's a function like any other. A
+  page built with `--web` or `--wasm` gets nothing of it, nor of what only
+  the server's functions use, like a password or an open database, so the
+  page and the server can `use` the same file. A page whose own code calls
+  one is a mistake before it's built. (Calling one from a page is planned.)
 - **A function can say what kind of value it takes.**
   `fn add(item: text, price: number)`: a call that gives something else is a
   mistake before running when Rove can tell, and otherwise the program stops

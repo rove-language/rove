@@ -161,7 +161,7 @@ fn show_setting_decl(s):
         _ => return "{s.name.text}: text = \"{escape(s.default)}\""
 
 fn show_function(f, depth, out):
-    var head = "fn {f.name.text}({show_params(f.params)})"
+    var head = "{if f.server: "server " else: ""}fn {f.name.text}({show_params(f.params)})"
     if f.settings.length > 0:
         head = "{head} <{join(map(f.settings, show_setting_decl)) <with: ", ">}>"
     if f.one_line and f.body.length == 1 and kind(f.body[0]) == "Return" and f.body[0].value != nothing:

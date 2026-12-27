@@ -1,0 +1,6 @@
+server fn save(note: text, twice = false) <mode: quick | slow = quick>:
+    return note
+server fn one() = 1
+let server = 2
+server fn (x):
+    return x

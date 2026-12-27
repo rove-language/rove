@@ -4,7 +4,7 @@
 //! starts, and a function by where its name is written. The reader gives
 //! every node a position, so this needs no changes to the tree.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::shapes::Shape;
 use rove_library::{Builtin, BuiltinModule, SettingKind, SettingSpec};
@@ -297,6 +297,21 @@ impl FnInfo {
     }
 }
 
+/// Something made at the top of a file, used by other code: see
+/// [`Checked::reaches`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Reach {
+    /// The function or value at the top of this file whose code uses it,
+    /// `IN_A_TEST`, or None for the other lines at the top.
+    pub from: Option<String>,
+    /// The library it's in, or None for this file.
+    pub unit: Option<usize>,
+    pub name: String,
+}
+
+/// Where code in a `test` at the top of a file is: no name can look like it.
+pub(crate) const IN_A_TEST: &str = "a test";
+
 /// Everything the checker found out, handed to the later stages.
 #[derive(Debug, Default, Clone)]
 pub struct Checked {
@@ -339,6 +354,10 @@ pub struct Checked {
     /// Things worth a look that don't stop the program from running, like
     /// a value a function is given but never uses.
     pub notes: Vec<RoveError>,
+    /// Which code uses what: every name made at the top of this file or of
+    /// a library, by the code that uses it. A page's build follows these to
+    /// leave out what only a server needs.
+    pub reaches: BTreeSet<Reach>,
 }
 
 impl Checked {

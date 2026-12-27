@@ -40,7 +40,12 @@ pub struct Loaded {
 /// The program and every library it needs: libraries first, each after the
 /// libraries it uses, and the program itself last.
 pub fn load_all(main: Source) -> Result<Vec<Loaded>, Failure> {
-    let mut loader = Loader { done: Vec::new(), by_path: HashMap::new(), stack: Vec::new() };
+    load_with(main, HashMap::new())
+}
+
+/// The same, reading `texts` in place of the files at those paths.
+pub fn load_with(main: Source, texts: HashMap<PathBuf, String>) -> Result<Vec<Loaded>, Failure> {
+    let mut loader = Loader { done: Vec::new(), by_path: HashMap::new(), stack: Vec::new(), texts };
     loader.load(main, String::new())?;
     Ok(loader.done)
 }
@@ -53,10 +58,15 @@ struct Loader {
     /// Files being loaded right now (name and full path), to notice a
     /// library that uses itself by a roundabout way.
     stack: Vec<(String, PathBuf)>,
+    /// See [`load_with`].
+    texts: HashMap<PathBuf, String>,
 }
 
 impl Loader {
-    fn load(&mut self, source: Source, module: String) -> Result<usize, Failure> {
+    fn load(&mut self, mut source: Source, module: String) -> Result<usize, Failure> {
+        if let Some(text) = self.texts.get(&source.path) {
+            source.text = text.clone();
+        }
         let report = |err: RoveError| Failure::Rove(Report::one(err, &source));
         let mut program = rove_reader::read(&source.text).map_err(report)?;
         rove_reader::lower::lower(&mut program).map_err(report)?;

@@ -137,6 +137,7 @@ function expectedReason(p, kind, got) {
   if (kind !== "c" && (/^\s*use cpp\b/m.test(code) || /^\s*cpp fn\b/m.test(code))) return "C++ code runs only natively";
   if (kind !== "c" && /\buse net\b/.test(code)) return "the network needs rove run";
   if (kind !== "c" && kind !== "wasm" && /\.slice_bytes\(/.test(code)) return "JavaScript's text can't hold part of a letter";
+  if (kind === "wasm" && got && /runs on the server, so a page can't call it/.test(got.text)) return "a page can't call a server fn";
   if (/\buse js\b/.test(code)) return "the js library talks to a web page, and each way has a different one (or none)";
   if (kind === "wasm" && /\buse (files|system|process)\b/.test(code)) return "a browser has no files or other programs";
   if (kind !== "c" && (/\bstopped_while\b/.test(code) || (/\buse process\b/.test(code) && got && /stopped after/.test(got.text))))

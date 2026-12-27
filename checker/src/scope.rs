@@ -1,9 +1,9 @@
 //! The names a piece of code can see, one map per block.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::info::Key;
+use crate::info::{Key, Reach};
 use crate::types::Ty;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +124,11 @@ pub struct Scopes {
     opened: usize,
     /// Every name some code has used, with the block it was made in.
     used: RefCell<HashSet<(usize, String)>>,
+    /// The name made at the top of the file whose code is being checked, or
+    /// None for lines there that make no name.
+    pub within: Option<String>,
+    /// See [`crate::Checked::reaches`].
+    pub reaches: RefCell<BTreeSet<Reach>>,
 }
 
 impl Scopes {
@@ -154,7 +159,24 @@ impl Scopes {
     pub fn find(&self, name: &str) -> Option<Entry> {
         let (block, id) = self.blocks.iter().zip(&self.ids).rev().find(|(block, _)| block.contains_key(name))?;
         self.used.borrow_mut().insert((*id, name.to_string()));
+        if self.ids.first() == Some(id) {
+            self.reach(None, name);
+        }
         block.get(name).copied()
+    }
+
+    /// Note that the code being checked uses something made at the top of
+    /// this file, or of the file `unit`.
+    pub fn reach(&self, unit: Option<usize>, name: &str) {
+        let reach = Reach { from: self.within.clone(), unit, name: name.to_string() };
+        self.reaches.borrow_mut().insert(reach);
+    }
+
+    /// The same, when the name means something made at the top of this file.
+    pub fn reach_if_top(&self, name: &str) {
+        if self.blocks.iter().rposition(|block| block.contains_key(name)) == Some(0) {
+            self.reach(None, name);
+        }
     }
 
     /// The same, for a look that doesn't count as using it.

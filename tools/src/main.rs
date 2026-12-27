@@ -22,6 +22,7 @@ mod database;
 mod load;
 mod lsp;
 mod new;
+mod page_part;
 mod files;
 mod pieces;
 mod project;

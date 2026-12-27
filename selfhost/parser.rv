@@ -85,6 +85,7 @@ type Function:
     body: list
     one_line: bool
     span
+    server: bool = false    # `server fn`: a page never gets its code
 
 type Return:
     value
@@ -584,6 +585,11 @@ fn statement():
         let word = start.value
         if (word == "c" or word == "cpp") and tokens.is_keyword(peek_ahead(1), "fn"):
             return c_function()
+        # Like `c`, `server` is only special right before fn.
+        if word == "server" and tokens.is_keyword(peek_ahead(1), "fn"):
+            advance()
+            let f = fn_statement()
+            return Function(f.name, f.params, f.settings, f.body, f.one_line, start.span, true)
         # `test`, `expect`, `needs` and `promises` are only special at the
         # start of a line, so they can still be used as names.
         if word == "test" and peek_ahead(1).kind == "text":
@@ -1980,7 +1986,7 @@ fn map_blocks(stmt, change):
         "While" => return While(stmt.condition, change(stmt.body), stmt.span)
         "Section" => return Section(stmt.name, change(stmt.body), stmt.span)
         "Test" => return Test(stmt.name, change(stmt.body), stmt.span)
-        "Function" => return Function(stmt.name, stmt.params, stmt.settings, change(stmt.body), stmt.one_line, stmt.span)
+        "Function" => return Function(stmt.name, stmt.params, stmt.settings, change(stmt.body), stmt.one_line, stmt.span, stmt.server)
         "Using" =>
             if stmt.body == nothing:
                 return stmt

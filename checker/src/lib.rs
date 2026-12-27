@@ -45,7 +45,7 @@ use rove_reader::error::{did_you_mean, edit_distance};
 use rove_reader::{RoveError, Span};
 
 pub use info::{
-    interface, key, without_name, CFnInfo, CUse, Callee, Checked, FieldInfo, FnInfo, Import, Imports, Key, Kind,
+    interface, key, Reach, without_name, CFnInfo, CUse, Callee, Checked, FieldInfo, FnInfo, Import, Imports, Key, Kind,
     ModuleInterface, SettingInfo, TypeInfo,
 };
 pub use shapes::Shape;
@@ -137,6 +137,7 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
     checker.keep(order, ());
     let checked = checker.block(&program.statements, None);
     checker.keep(checked, ());
+    checker.info.reaches = checker.scopes.reaches.take();
     results::find_failing(&program.statements, &mut checker.info);
     missing::find_missing(&program.statements, &mut checker.info);
     shapes::find_shapes(&program.statements, &mut checker.info);

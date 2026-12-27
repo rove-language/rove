@@ -204,6 +204,11 @@ What's different from a program on a computer:
 - No files, no other programs, no `net` and no `input()`: the browser
   doesn't allow them. Using one stops with a report that says so.
 - `use c` and `c fn` can't run in a browser; use `js` instead.
+- A `server fn` stays out of the page, with all that only the server's
+  functions use (values at the top of a file, tests, and C too). Their
+  lines are empty in the page's source map and reports. Calling one from
+  the page's own code is a mistake when it's built. The code is
+  `tools/src/page_part.rs`.
 - Recursion goes as deep as the browser allows (usually some thousands
   of calls) rather than 100,000; under node it's the same as C.
 - Whole numbers are the same 64-bit numbers inside Rove, but ones past

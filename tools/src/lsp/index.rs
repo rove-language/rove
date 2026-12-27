@@ -38,6 +38,8 @@ pub enum DefKind {
     Function {
         params: Vec<String>,
         settings: Vec<SettingDecl>,
+        /// Written with `server` in front.
+        server: bool,
     },
     Type {
         /// Made with `dict`: its fields are a dictionary's keys.
@@ -279,6 +281,7 @@ impl Walker {
                     let kind = DefKind::Function {
                         params: f.params.iter().map(|p| p.said()).collect(),
                         settings: f.settings.clone(),
+                        server: f.server,
                     };
                     let end = last_line(&f.body, stmt.span.line);
                     self.define(&f.name, kind, end);

@@ -46,9 +46,15 @@ impl Checker {
         }
         for stmt in statements {
             if let StmtKind::CFunction(CFunction { returns, free: Some(free), name, .. }) = &stmt.kind {
+                let StmtKind::CFunction(f) = &stmt.kind else { continue };
+                self.scopes.within = Some(f.rove_name().text.clone());
                 let result = self.free_function(free, returns.as_ref().is_some_and(|r| r.text == "pointer"), name);
                 self.keep(result, ());
             }
+        }
+        let top = self.scopes.depth() == 1;
+        if top {
+            self.scopes.within = None;
         }
         let mut functions = Vec::new();
         for stmt in statements {
@@ -67,14 +73,30 @@ impl Checker {
                 let defined = self.define(&function.name, Entry::function(k));
                 self.keep(defined, ());
                 self.info.functions.insert(k, FnInfo::new(function));
+                if function.server && (self.in_function || self.scopes.depth() > 1) {
+                    self.mistakes.push(
+                        error("server fn goes at the top level of the file, not inside a block.", stmt.span)
+                            .with_fix("move it out, or write fn without server."),
+                    );
+                }
                 functions.push(function);
             }
         }
         for stmt in statements {
+            if top {
+                self.scopes.within = match &stmt.kind {
+                    StmtKind::Let { name, .. } => Some(name.text.clone()),
+                    StmtKind::Test { .. } => Some(crate::info::IN_A_TEST.to_string()),
+                    _ => None,
+                };
+            }
             let result = self.statement(stmt);
             self.keep(result, ());
         }
         for function in functions {
+            if top {
+                self.scopes.within = Some(function.name.text.clone());
+            }
             let result = self.function_body(function);
             self.keep(result, ());
         }
@@ -473,6 +495,7 @@ impl Checker {
             Import::Rove(i) => match i.functions.get(&name.text) {
                 Some(info) => {
                     let unit = i.unit;
+                    self.scopes.reach(Some(unit), &name.text);
                     self.info.imported.insert((unit, name.text.clone()), info.clone());
                     Ok(Callee::Module { unit, name: name.text.clone() })
                 }
@@ -502,6 +525,7 @@ impl Checker {
                 }
             }
             Import::Rove(i) => {
+                self.scopes.reach(Some(i.unit), &name.text);
                 if i.types.contains_key(&name.text) {
                     Err(error(
                         format!(

@@ -1,0 +1,8 @@
+fn outer():
+    server fn inner(x) = x
+    return inner(1)
+if true:
+    server fn other():
+        return 2
+    print(other())
+print(outer())

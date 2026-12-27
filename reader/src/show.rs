@@ -208,6 +208,9 @@ fn show_function(function: &Function, depth: usize, out: &mut String) {
         head = format!("{head} {TAG_OPEN}{}{TAG_CLOSE}", settings.join(", "));
     }
 
+    if function.server {
+        head = format!("server {head}");
+    }
     match function.body.as_slice() {
         [Stmt { kind: StmtKind::Return { value: Some(value) }, .. }] if function.one_line => {
             line(depth, &format!("{head} = {}", show_expr(value)), out);

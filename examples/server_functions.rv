@@ -1,0 +1,30 @@
+# `server fn` marks what only a server does. Here it is an ordinary
+# function; a page built from this file with --web gets none of its code,
+# nor of what only it uses, like `password`.
+
+let password = "open sesame"
+let longest = 12
+
+# Both sides use this one.
+fn title_problem(title):
+    if title.length > longest:
+        return "Keep it under {longest + 1} letters."
+    return ""
+
+server fn save(title, word):
+    if word != password:
+        return err("wrong password")
+    let problem = title_problem(title)
+    if problem != "":
+        return err(problem)
+    return ok("saved {title}")
+
+server fn shout(title) = title.upper()
+
+# On its own, `server` is a name like any other.
+let server = "home"
+
+print(save("Milk", "open sesame"))
+print(save("Milk", "please"))
+print(save("A very long title", "open sesame"))
+print(shout("milk"), server)

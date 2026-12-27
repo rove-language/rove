@@ -387,6 +387,7 @@ impl Checker {
                     return Err(error(format!("\"{name}\" doesn't exist yet."), target.span)
                         .with_fix(format!("create it first with: var {name} = ...")));
                 };
+                self.scopes.reach_if_top(name);
                 match entry.made_with {
                     MadeWith::Var => {}
                     MadeWith::Let => {
