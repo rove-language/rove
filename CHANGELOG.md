@@ -52,8 +52,8 @@ change the language.
   tests, and `AGENTS.md`, a one-page guide to Rove for AI tools.
 - `install.sh` installs or updates Rove with one line, and a release
   workflow builds the programs it downloads.
-- `rove add` knows the packages `calendar`, `grade`, `login`, `money`,
-  `pay` and `secrets`.
+- `rove add` knows the packages `calendar`, `grade`, `login`, `mail`,
+  `money`, `pay` and `secrets`.
 - Functions can say what they need and what they promise, in lines at the
   top: `needs marks.length > 0` and `promises result <= price`, where
   `result` is the value the function gives back. Both are checked each

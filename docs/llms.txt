@@ -339,7 +339,7 @@ secrets in a `.env` file. Try a job now: `rove run jobs.rv run backup`.
 - `rove build app.rv --web`: a folder for any web host
 - `rove add NAME`: add a package. Web: page, wire, kit, motion, harbor. Data:
   cellar, data, shape, markdown, chart. Business: login (accounts), pay
-  (Stripe, Razorpay), money, calendar, secrets. AI: grade.
+  (Stripe, Razorpay), mail, money, calendar, secrets. AI: grade.
   Jobs that run by themselves: clockwork. `rove add` lists all
 - `rove settings [NAME]`: the built-ins and their settings
 - `rove lsp`: editor help (mistakes as you type, hover, completion)

@@ -142,6 +142,7 @@ const PACKAGES: &[(&str, &str)] = &[
     ("harbor", "web apps and sites: routes, pages, forms, sessions and live pages"),
     ("kit", "tabs, dialogs, toasts and more, for page apps"),
     ("login", "accounts for harbor apps: sign up, sign in, roles and members-only pages"),
+    ("mail", "send email: plain or styled, with files, and a practice box for tests"),
     ("markdown", "turn Markdown into HTML, safely"),
     ("money", "exact amounts of money: prices, tax, discounts and splitting a bill"),
     ("motion", "animation for page apps: tweens, springs, reveals and turning in 3D"),

@@ -140,6 +140,7 @@ package, in its own repository, added to a project with `rove add`:
 | [calendar](https://github.com/rove-language/calendar) | days and dates: due dates, bookings, rotas and ages |
 | [grade](https://github.com/rove-language/grade) | score an AI's work, with graders that prove themselves first |
 | [login](https://github.com/rove-language/login) | accounts for harbor apps: sign up, sign in, roles and members-only pages |
+| [mail](https://github.com/rove-language/mail) | send email: plain or styled, with files, and a practice box for tests |
 | [money](https://github.com/rove-language/money) | exact amounts of money: prices, tax, discounts and splitting a bill |
 | [pay](https://github.com/rove-language/pay) | take payments in a harbor app, with Stripe or Razorpay |
 | [secrets](https://github.com/rove-language/secrets) | keep passwords safely, and sign messages |
