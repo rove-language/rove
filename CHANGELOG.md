@@ -94,6 +94,9 @@ change the language.
   33 seconds to build takes 11 the first time and 1 to 4 after an edit.
 
 ### Fixed
+- A program in a folder of its own name, like `shop/shop.rv`, used a package
+  from a folder next to it (`cellar/`) before the copy in its own
+  `rove_packages`. Its own copy comes first now.
 - `let b = a or []` made the list in `a` unchangeable too, because the two
   were the same list. It is a copy now, as `let b = a` is.
 - `let all = xs + ys` locked the lists inside `xs` and `ys` too, so

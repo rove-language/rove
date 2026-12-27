@@ -4,7 +4,8 @@
 //!
 //! 1. `robot.rv` in the program's own folder,
 //! 2. `rove_packages/robot/robot.rv` in that folder or any folder above it
-//!    (this is where `rove add robot` puts it),
+//!    (this is where `rove add robot` puts it). A package also finds the
+//!    packages next to its own folder, after the ones inside it,
 //! 3. the package itself, for a program inside a package's own folder (so a
 //!    package's examples can use it),
 //! 4. each folder in $ROVE_PATH, as `robot.rv` or `robot/robot.rv`.
@@ -196,6 +197,11 @@ pub fn find(name: &str, user: &Path) -> Option<PathBuf> {
         return Some(next_to);
     }
     let folder = folder.canonicalize().unwrap_or(folder);
+    // A program's own rove_packages comes first, so that a copy of a package
+    // that happens to be next to its folder never takes its place.
+    if let Some(own) = file_in(&folder.join("rove_packages").join(name)) {
+        return Some(own);
+    }
     // A package (a folder named like its .rv file) can use the packages
     // next to it, as robot_sim uses robot.
     let is_package = folder.file_name().is_some_and(|n| *n == *crate::compile::stem(user));
@@ -287,4 +293,28 @@ pub fn packages_folder() -> Option<PathBuf> {
     }
     let exe = env::current_exe().ok()?.canonicalize().ok()?;
     exe.ancestors().skip(1).map(|d| d.join("packages")).find(|p| p.is_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_programs_own_packages_come_before_the_ones_next_to_it() {
+        let dir = env::temp_dir().join(format!("rove-find-{}", std::process::id()));
+        for file in ["shop/shop.rv", "shop/rove_packages/tea/tea.rv", "shop/rove_packages/cup/cup.rv", "tea/tea.rv", "cup/cup.rv", "jug/jug.rv"] {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let found = |name: &str, user: &str| {
+            let path = find(name, &dir.join(user)).unwrap().canonicalize().unwrap();
+            path.strip_prefix(dir.canonicalize().unwrap()).unwrap().to_path_buf()
+        };
+        assert_eq!(found("tea", "shop/shop.rv"), Path::new("shop/rove_packages/tea/tea.rv"));
+        assert_eq!(found("tea", "shop/rove_packages/cup/cup.rv"), Path::new("shop/rove_packages/tea/tea.rv"));
+        // A package still finds the ones next to its own folder.
+        assert_eq!(found("jug", "shop/shop.rv"), Path::new("jug/jug.rv"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -341,6 +341,11 @@ fn find_library(name, user):
     if next_to != nothing and not same_file(next_to, user):
         return next_to
     folder = full_path(folder)
+    # A program's own rove_packages comes first, so that a copy of a package
+    # that happens to be next to its folder never takes its place.
+    let inside = rove_file_in(join_path(join_path(folder, "rove_packages"), name), name)
+    if inside != nothing:
+        return inside
     # A package (a folder named like its .rv file) can use the packages
     # next to it, as robot_sim uses robot.
     if file_name(folder) == stem(user) and folder != "/":
