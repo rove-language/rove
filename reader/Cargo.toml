@@ -1,6 +1,6 @@
 [package]
 name = "rove-reader"
-version = "0.4.0"
+version = "0.5.0"
 description = "Reads Rove source code into a syntax tree"
 edition.workspace = true
 license.workspace = true

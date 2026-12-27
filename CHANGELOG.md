@@ -6,6 +6,8 @@ change the language.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
 ### Breaking
 - **A piece of a page has all its parts.** In a view, a dictionary counts
   as a piece only with "tag", "on" and "kids" in it, as `page.element`
@@ -58,6 +60,10 @@ change the language.
   the page, scripts and all, if the data had a "tag" but no "on". Now it
   is shown as text.
 - A page whose view gives back nothing says so in the browser's console.
+- `rove run` and `rove test` build again when a C or C++ header next to the
+  program changes. They used to run the old program.
+- Collecting unused values skips memory that has nothing in it, so a
+  program that once used a lot and then little no longer pays for it.
 
 ## [0.4.0] - 2026-12-27
 
@@ -170,10 +176,6 @@ change the language.
   program ran: `"IST"` natively but `"GMT+5:30"` in a browser.
 
 ### Fixed
-- `rove run` and `rove test` build again when a C or C++ header next to the
-  program changes. They used to run the old program.
-- Collecting unused values skips memory that has nothing in it, so a
-  program that once used a lot and then little no longer pays for it.
 - `rove add clockwork` knows the new `clockwork` package: jobs that run
   by themselves.
 - `rove add motion` knows the `motion` package (animation for `page`

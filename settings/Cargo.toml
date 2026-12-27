@@ -1,6 +1,6 @@
 [package]
 name = "rove-settings"
-version = "0.4.0"
+version = "0.5.0"
 description = "Works out the settings every call in a Rove program runs with"
 edition.workspace = true
 license.workspace = true
