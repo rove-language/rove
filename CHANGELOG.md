@@ -30,6 +30,9 @@ change the language.
   `harbor.serve({"/": home})`, to make apps about half as long as the same
   ones in TypeScript and React.
 - `net.byte_size(text)`: how many bytes a text takes when it's sent.
+- Looking for text in a long text (`.contains`, `.find`, `.replace`,
+  `.split`) is many times faster, and so is making small values. With the
+  newest `harbor`, a web server answers about twice as many requests.
 
 ## [0.4.0] - 2026-12-27
 
