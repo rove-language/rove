@@ -512,8 +512,15 @@ impl<'a> Gen<'a> {
     }
 }
 
+/// Before the runtime, when a type says what `+` or another operator does.
+pub const OPERATORS_MARK: &str = "#define RV_OPERATORS\n";
+
 fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
     let mut out = String::new();
+    // Only a program with operators on its types pays for looking for them.
+    if parts.iter().any(|p| p.declarations.contains("static const RvCode TO_")) {
+        out.push_str(OPERATORS_MARK);
+    }
     out.push_str(RUNTIME_C);
     out.push_str("\n/* ================================================== the program */\n\n");
 

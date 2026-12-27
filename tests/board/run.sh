@@ -54,7 +54,11 @@ for file in "$ROOT"/examples/*.rv "$ROOT"/examples/*/main.rv; do
         echo "skip    ${file#$ROOT/} (time zones by name: a board has no zone database)"
         continue
     fi
-    got=$(run_one "$file" 2>&1 | grep -Ev '^\[(pin|heap|stopped)')
+    if [[ "$file" == */c_memory/main.rv ]]; then
+        echo "skip    ${file#$ROOT/} (it takes 8 MB at a time: more than a board has)"
+        continue
+    fi
+    got=$(run_one "$file" 2>&1 | grep -Ev '^\[(pin|heap|stopped)' || true)
     if [ "$got" == "$(cat "$out")" ]; then
         echo "ok      ${file#$ROOT/}"
     else

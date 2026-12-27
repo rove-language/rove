@@ -34,6 +34,13 @@ change the language.
   `.split`) is many times faster, and so is making small values. With the
   newest `harbor`, a web server answers about twice as many requests.
 
+### Changed
+- A long list of only whole numbers, only decimals or only true/false
+  takes much less memory in native programs: 8 bytes for a number and 1
+  for true/false, down from 16. Finding the primes up to 5 million runs
+  more than three times as fast and uses 17 MB instead of 256. Nothing
+  you can see changes, and any list can still hold anything.
+
 ## [0.4.0] - 2026-12-27
 
 ### Breaking

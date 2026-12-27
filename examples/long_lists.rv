@@ -1,0 +1,73 @@
+# Long lists of only numbers, or only true/false, are kept in less memory.
+# Nothing you can see changes: any list can still hold anything.
+
+fn count_up(n):
+    var list = []
+    for i in 1...n:
+        list.add(i)
+    return list
+
+var numbers = count_up(100)
+print(numbers.length, sum(numbers), numbers[0], numbers[-1])
+
+# One text among the numbers, put in or added at the end.
+let kept = numbers
+var mixed = kept
+mixed[50] = "fifty"
+print(mixed[49], mixed[50], mixed[51], numbers[50])
+mixed.add(2.5)
+mixed.add(true)
+print(mixed.slice(98, 102))
+
+# A decimal among whole numbers stays a decimal, and a whole number whole.
+numbers.add(0.5)
+numbers.add(7)
+print(numbers.slice(98, 102), sum(numbers))
+
+var halves = []
+for i in 1...80:
+    halves.add(i / 2)
+print(halves.slice(0, 4), halves[79], max(halves), average(halves))
+halves[0] = 3
+print(halves[0], halves[1])
+
+# True and false.
+var prime = []
+for i in 0...200:
+    prime.add(i > 1)
+for i in 2...14:
+    if prime[i]:
+        var k = i * i
+        while k <= 200:
+            prime[k] = false
+            k += i
+var found = []
+for i in 0...200:
+    if prime[i]:
+        found.add(i)
+print(found.length, found)
+
+# Taking out, sorting, looking for things.
+var some = count_up(70)
+some.remove(35)
+print(some.length, some[33], some[34], some.contains(35), some.contains(36.0))
+print(some.pop(), some.length)
+sort(some) <order: high_first>
+print(some.slice(0, 3), take(some, 2) <from: end>)
+print(some |> map(fn(x) = x * 2) |> filter(fn(x) = x > 130))
+
+# A list made with let, and a loop over a list that changes underneath it.
+let fixed = count_up(64)
+print(sort(fixed) <order: high_first> |> take(3), fixed[0])
+var growing = count_up(66)
+var steps = 0
+for x in growing:
+    growing.add("more")
+    steps += 1
+print(steps, growing.length, growing[66])
+
+# Two lists with the same items are equal, however they were made.
+print(count_up(64) == count_up(64), count_up(64) == mixed)
+match count_up(40):
+    [first, second, ...rest] => print(first, second, rest.length, rest[-1])
+    _ => print("too short")

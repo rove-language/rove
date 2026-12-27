@@ -453,7 +453,7 @@ impl<'a> Gen<'a> {
                 let size = if rest.is_some() { format!(">= {n}") } else { format!("== {n}") };
                 let mut tests = vec![format!("{at}.kind == RV_LIST"), format!("{at}.as.l->len {size}")];
                 for (i, item) in items.iter().enumerate() {
-                    tests.push(self.pattern_test(item, &format!("{at}.as.l->items[{i}]"), binds));
+                    tests.push(self.pattern_test(item, &format!("rv_item({at}.as.l, {i})"), binds));
                 }
                 if let Some(Some(name)) = rest {
                     binds.push((name, format!("rv_list_rest({at}, {n})")));
@@ -532,7 +532,7 @@ impl<'a> Gen<'a> {
             let i = self.fresh("_i");
             out.line(format!("RvList *{list} = rv_iterate({}, {});", items_code.code, self.rw(items.span)));
             out.open(format!("for (int64_t {i} = 0; {i} < {list}->len; {i}++) {{"));
-            let item = format!("{list}->items[{i}]");
+            let item = format!("rv_item({list}, {i})");
             self.block(body, out, |gen, out| bind_item(gen, out, &item));
         }
         out.close("}");

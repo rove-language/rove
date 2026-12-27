@@ -401,7 +401,13 @@ fn returns_of(f):
     return f.returns
 
 fn assemble(units, all_tags, parts, runtime):
-    var out = [runtime, "\n/* ================================================== the program */\n\n"]
+    var out = []
+    # Only a program with operators on its types pays for looking for them.
+    for part in parts:
+        if part.declarations.contains("static const RvCode TO_"):
+            out = ["#define RV_OPERATORS\n"]
+    out.add(runtime)
+    out.add("\n/* ================================================== the program */\n\n")
     var files = []
     var i = 0
     while i < units.length:
@@ -874,7 +880,7 @@ fn pattern_test(p, at, binds):
             var tests = ["{at}.kind == RV_LIST", "{at}.as.l->len {size}"]
             var i = 0
             while i < n:
-                tests.add(pattern_test(p.items[i], "{at}.as.l->items[{i}]", binds))
+                tests.add(pattern_test(p.items[i], "rv_item({at}.as.l, {i})", binds))
                 i += 1
             if p.rest != nothing:
                 binds.add([p.rest, "rv_list_rest({at}, {n})"])
@@ -940,7 +946,7 @@ fn for_loop(name, items, body, out):
         ccode.line(out, "RvList *{list} = rv_iterate({items_code.code}, {rw(items.span)});")
         ccode.open(out, "for (int64_t {i} = 0; {i} < {list}->len; {i}++) \{")
         scopes.add({})
-        bind_new(name, "{list}->items[{i}]", out)
+        bind_new(name, "rv_item({list}, {i})", out)
         block_in_scope(body, out)
         scopes.pop()
     ccode.close(out, "\}")

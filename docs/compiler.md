@@ -316,6 +316,13 @@ lines 1 to 49 run.
   back a sorted copy and leaves the original alone; `sort(xs)` on its own
   line, on a let list, is an error, because it would do nothing.
 - `xs[-1]` is the last item, `xs[-2]` the one before, and so on.
+- A list that grows past 32 items (`RV_PACK_FROM`) and holds only whole
+  numbers, only decimals or only true/false is packed: it keeps the bare
+  numbers, and `RvList.packed` says which kind. The first item of another
+  kind turns it back into an ordinary list for good. In the runtime, read
+  an item with `rv_item(list, i)`, change one with `rv_put(list, i, v)`,
+  copy with `rv_list_part`, and use `rv_items(list)` only when the code
+  needs a real array of `RV`s, because it unpacks the list.
 - `sort` is stable unless you say `<stable: no>`. `<method: radix>` works on
   whole numbers, decimals and text.
 - Memory is cleaned up automatically by a conservative garbage collector

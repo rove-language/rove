@@ -24,7 +24,8 @@ use std::fs;
 
 use rove_library::RUNTIME_C;
 
-const FLAGS: [&str; 4] = ["-O1", "-w", "-std=gnu11", "-ffp-contract=off"];
+// The pieces are for every program, so they allow operators on types.
+const FLAGS: [&str; 5] = ["-O1", "-w", "-std=gnu11", "-ffp-contract=off", "-DRV_OPERATORS"];
 /// Every folder of pieces starts with this.
 pub const PREFIX: &str = "runtime-";
 /// In place of the pieces, when this C compiler can't use them.
@@ -35,7 +36,9 @@ const WHOLE: &str = "compile-whole";
 pub fn compile(cc: &str, c_code: &str, output: &Path, cache: &Path, folders: &[String], links: &[String]) -> bool {
     // Marks for `use c` headers can come before the runtime.
     let marks = c_code.lines().take_while(|l| l.starts_with("/* rove-include: ")).map(|l| l.len() + 1).sum();
-    let Some(program) = c_code[marks..].strip_prefix(RUNTIME_C) else { return false };
+    let code = &c_code[marks..];
+    let code = code.strip_prefix(rove_translator::OPERATORS_MARK).unwrap_or(code);
+    let Some(program) = code.strip_prefix(RUNTIME_C) else { return false };
     let Some(pieces) = ready(cc, cache) else { return false };
     let c_path = output.with_extension("c");
     fs::write(&c_path, program).is_ok()
