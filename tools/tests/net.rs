@@ -123,3 +123,86 @@ fn programs_run_beside_the_connections() {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+const ASKING: &str = r#"use http
+use net
+
+fn told(method, path, body):
+    match http.start(method, "http://127.0.0.1:PORT{path}", body, {"X-Key": "k"}):
+        ok(g) =>
+            var going = g
+            var got = ""
+            while not going.ended:
+                got += http.more(going)
+            return "{going.response.status} {got} {going.problem != ""}"
+        err(why) => return why
+
+print(told("GET", "/a", ""))
+print(told("POST", "/b", "two words"))
+print(told("GET", "/cut", ""))
+var one = http.start("GET", "http://127.0.0.1:PORT/wait") or else stop("it didn't start")
+var two = http.start("GET", "http://127.0.0.1:PORT/a") or else stop("it didn't start")
+print(net.ready([one.connection, two.connection], 10) == [two.connection])
+http.stop_waiting(one)
+print(one.problem)
+match http.start("GET", "http://127.0.0.1:PORT/", "", {"A": "b\r\nC: d"}):
+    ok(_) => print("two headers from one")
+    err(_) => print("refused")
+"#;
+
+#[test]
+fn websites_are_heard_beside_the_connections() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut got = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let Ok(n) = stream.read(&mut chunk) else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    got.extend_from_slice(&chunk[..n]);
+                    let said = String::from_utf8_lossy(&got).into_owned();
+                    let Some(end) = said.find("\r\n\r\n") else { continue };
+                    let (head, body) = (&said[..end], &said[end + 4..]);
+                    if head.starts_with("POST") && body.len() < 9 {
+                        continue;
+                    }
+                    if head.contains("/wait") {
+                        std::thread::sleep(std::time::Duration::from_secs(30));
+                    }
+                    let key = head.to_lowercase().contains("x-key: k\r\n");
+                    let method = head.split(' ').next().unwrap();
+                    let words = format!("{method} [{body}] {key}");
+                    let len = words.len() + if head.contains("/cut") { 9 } else { 0 };
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{words}");
+                    return;
+                }
+            });
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("rove-net-ask-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("asking.rv");
+    std::fs::write(&source, ASKING.replace("PORT", &port.to_string())).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_rove"))
+        .arg("run")
+        .arg(&source)
+        .current_dir(&dir)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "200 GET [] true false\n200 POST [two words] true false\n200 GET [] true true\ntrue\nstopped\nrefused\n",
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

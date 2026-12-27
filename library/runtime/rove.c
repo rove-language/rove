@@ -63,6 +63,7 @@ size_t rv_hw_random(unsigned char *bytes, size_t n); /* from the board's hardwar
 #elif !defined(_WIN32)
 #include <fcntl.h>
 #include <poll.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <signal.h>
 #include <sys/ioctl.h>
@@ -7237,6 +7238,10 @@ typedef struct RvUnsent {
     struct RvUnsent *next;
 } RvUnsent;
 
+/* A website being asked: see net.ask. */
+typedef struct RvAsk RvAsk;
+static void rv_ask_let_go(RvAsk *a);
+
 /* What is known about one connection, by its number. */
 typedef struct {
     RvUnsent *first, *last;
@@ -7253,6 +7258,7 @@ typedef struct {
     char peer[INET6_ADDRSTRLEN]; /* who it is, once net.peer was asked */
     pid_t program;        /* from net.run: the program at the other end */
     int errors;           /* the file its errors go to */
+    RvAsk *ask;           /* from net.ask: the website at the other end */
 } RvLine;
 
 static RvLine *rv_net_lines = NULL;
@@ -7323,6 +7329,7 @@ static void rv_net_forget(int fd) {
             if (rv_net_sending[i] == fd) { rv_net_sending[i] = rv_net_sending[--rv_net_sending_len]; break; }
     free(l->in);
     free(l->message);
+    if (l->ask) rv_ask_let_go(l->ask);
     if (l->program) { /* hung up on: nobody will hear what it says, so end it */
         close(l->errors);
         kill(-l->program, SIGKILL);
@@ -7790,12 +7797,387 @@ static RV rv_net_run(RV command, RV options, RvWhere w) {
     return rv_whole(ends[0]);
 }
 
+/* ---- Asking websites, with libcurl ----
+ *
+ * https needs encryption, which this file leaves to curl. Starting the
+ * curl program for each request takes several milliseconds of processor
+ * time, so where libcurl (which the program is made from) is on the
+ * computer, it's loaded the first time it's needed, and one thread runs
+ * all the requests. What a server says goes through a socket pair, so to
+ * the rest of Rove an answer is a connection like any other. Without
+ * libcurl, net.ask gives back nothing, and http starts the program.
+ *
+ * libcurl's names and numbers are written out here, so that building a
+ * program doesn't need its header files. They never change. */
+
+#ifdef __linux__
+/* In a library of its own before glibc 2.34: then this is NULL. */
+extern void *dlopen(const char *, int) __attribute__((weak));
+extern void *dlsym(void *, const char *) __attribute__((weak));
+#define RV_HAS_DLOPEN (dlopen != NULL && dlsym != NULL)
+#else
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
+#define RV_HAS_DLOPEN true
+#endif
+
+struct RvAsk {
+    void *easy;
+    void *lines; /* its headers, a curl_slist */
+    char *body;
+    int out;     /* our end of the socket pair */
+    char *held;  /* what the program hasn't had room for yet */
+    size_t held_len, held_at;
+    bool paused, over; /* over: curl has finished */
+    bool dropped; /* the program hung up (under the lock) */
+    bool unwanted; /* and the thread knows */
+    int code;
+    char why[256];
+    int users;   /* the thread and the program: the last one frees it */
+    struct RvAsk *next;
+};
+
+typedef struct { int fd; short events, revents; } RvCurlWatch;
+typedef struct { int msg; void *easy; union { void *whatever; int result; } data; } RvCurlSaid;
+
+static struct {
+    bool tried, works, quit;
+    pthread_t thread;
+    pthread_mutex_t lock;
+    int wake[2];
+    RvAsk *fresh; /* waiting for the thread to take them */
+    void *multi;
+    int (*global_init)(long);
+    void *(*easy_init)(void);
+    int (*easy_setopt)(void *, int, ...);
+    int (*easy_getinfo)(void *, int, ...);
+    int (*easy_pause)(void *, int);
+    void (*easy_cleanup)(void *);
+    const char *(*easy_strerror)(int);
+    void *(*slist_append)(void *, const char *);
+    void (*slist_free_all)(void *);
+    void *(*multi_init)(void);
+    int (*multi_add)(void *, void *);
+    int (*multi_remove)(void *, void *);
+    int (*multi_perform)(void *, int *);
+    int (*multi_wait)(void *, RvCurlWatch *, unsigned, int, int *);
+    RvCurlSaid *(*multi_info_read)(void *, int *);
+} rv_curl = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static void rv_curl_wake(void) {
+    while (write(rv_curl.wake[1], "", 1) < 0 && errno == EINTR) {}
+}
+
+/* The thread is done with one (it), or the program is. */
+static void rv_ask_done_with(RvAsk *a, bool program) {
+    pthread_mutex_lock(&rv_curl.lock);
+    int left = --a->users;
+    if (program) a->dropped = true;
+    pthread_mutex_unlock(&rv_curl.lock);
+    if (left && program) rv_curl_wake();
+    if (left) return;
+    free(a->body);
+    free(a->held);
+    free(a);
+}
+
+static void rv_ask_let_go(RvAsk *a) { rv_ask_done_with(a, true); }
+
+/* Give the program what was held back. False once it has hung up. */
+static bool rv_ask_hand_over(RvAsk *a) {
+    while (a->held_at < a->held_len) {
+        ssize_t n = send(a->out, a->held + a->held_at, a->held_len - a->held_at, RV_NET_FLAGS);
+        if (n > 0) a->held_at += (size_t)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+    }
+    a->held_at = a->held_len = 0;
+    return true;
+}
+
+/* curl calls this with each piece of an answer. */
+static size_t rv_ask_heard(char *data, size_t size, size_t count, void *whose) {
+    RvAsk *a = whose;
+    size_t len = size * count;
+    if (a->held_len) { a->paused = true; return 0x10000001; /* CURL_WRITEFUNC_PAUSE */ }
+    size_t at = 0;
+    while (at < len) {
+        ssize_t n = send(a->out, data + at, len - at, RV_NET_FLAGS);
+        if (n > 0) { at += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        return 0; /* the program hung up: stop */
+    }
+    if (at < len) {
+        char *held = realloc(a->held, len - at);
+        if (!held) return 0;
+        memcpy(held, data + at, len - at);
+        a->held = held;
+        a->held_len = len - at;
+        a->held_at = 0;
+    }
+    return len;
+}
+
+/* curl has no more to say about this one, or nobody wants to hear it. */
+static void rv_ask_stop(RvAsk *a) {
+    if (!a->easy) return;
+    rv_curl.multi_remove(rv_curl.multi, a->easy);
+    rv_curl.easy_cleanup(a->easy);
+    rv_curl.slist_free_all(a->lines);
+    a->easy = a->lines = NULL;
+    a->over = true;
+}
+
+static void *rv_ask_thread(void *unused) {
+    (void)unused;
+    RvAsk *all = NULL;
+    RvCurlWatch *watch = NULL;
+    int room = 0;
+    double last = 0;
+    bool busy = false;
+    while (true) {
+        /* With many answers coming at once, what arrives within the same
+         * two milliseconds is handled together. */
+        double since = rv_net_now() - last;
+        if (busy && since < 0.002) usleep((useconds_t)((0.002 - since) * 1e6));
+        last = rv_net_now();
+        pthread_mutex_lock(&rv_curl.lock);
+        for (RvAsk *a = all; a; a = a->next)
+            if (a->dropped) a->unwanted = true;
+        bool quit = rv_curl.quit;
+        RvAsk *fresh = rv_curl.fresh;
+        rv_curl.fresh = NULL;
+        pthread_mutex_unlock(&rv_curl.lock);
+        if (quit) break;
+        while (fresh) {
+            RvAsk *a = fresh;
+            fresh = a->next;
+            a->next = all;
+            all = a;
+            rv_curl.multi_add(rv_curl.multi, a->easy);
+        }
+        int running = 0, left = 0;
+        rv_curl.multi_perform(rv_curl.multi, &running);
+        RvCurlSaid *said;
+        while ((said = rv_curl.multi_info_read(rv_curl.multi, &left))) {
+            if (said->msg != 1 /* CURLMSG_DONE */) continue;
+            int result = said->data.result; /* said is gone once it's removed */
+            RvAsk *a = all;
+            while (a && a->easy != said->easy) a = a->next;
+            if (!a) continue;
+            if (result && !a->why[0]) snprintf(a->why, sizeof a->why, "%s", rv_curl.easy_strerror(result));
+            a->code = result;
+            rv_ask_stop(a);
+        }
+        int n = 0;
+        for (RvAsk **p = &all; *p;) {
+            RvAsk *a = *p;
+            bool there = !a->unwanted && rv_ask_hand_over(a);
+            if (!there) rv_ask_stop(a);
+            if (there && a->paused && !a->held_len) {
+                a->paused = false;
+                if (a->easy) rv_curl.easy_pause(a->easy, 0);
+            }
+            if (a->over && (!there || !a->held_len)) {
+                *p = a->next;
+                close(a->out); /* the program now gets "", and asks how it went */
+                rv_ask_done_with(a, false);
+                continue;
+            }
+            p = &a->next;
+            n++;
+        }
+        if (n + 1 > room) {
+            RvCurlWatch *more = realloc(watch, (size_t)(n + 1) * 2 * sizeof *watch);
+            if (!more) rv_out_of_memory();
+            watch = more;
+            room = (n + 1) * 2;
+        }
+        watch[0] = (RvCurlWatch){rv_curl.wake[0], 1 /* CURL_WAIT_POLLIN */, 0};
+        n = 1;
+        busy = running >= 8;
+        for (RvAsk *a = all; a; a = a->next)
+            if (a->held_len) watch[n++] = (RvCurlWatch){a->out, 4 /* CURL_WAIT_POLLOUT */, 0};
+        int ready;
+        rv_curl.multi_wait(rv_curl.multi, watch, (unsigned)n, all ? 1000 : 60000, &ready);
+        char bits[64];
+        if (watch[0].revents)
+            while (read(rv_curl.wake[0], bits, sizeof bits) > 0) {}
+    }
+    free(watch);
+    return NULL;
+}
+
+/* The thread has to be done before the libraries it uses clean up. */
+static void rv_curl_end(void) {
+    pthread_mutex_lock(&rv_curl.lock);
+    rv_curl.quit = true;
+    pthread_mutex_unlock(&rv_curl.lock);
+    rv_curl_wake();
+    pthread_join(rv_curl.thread, NULL);
+}
+
+static bool rv_curl_load(void) {
+    if (!RV_HAS_DLOPEN) return false;
+    static const char *names[] = {
+#ifdef __APPLE__
+        "/usr/lib/libcurl.4.dylib", "libcurl.4.dylib",
+#else
+        "libcurl.so.4", "libcurl-gnutls.so.4", "libcurl.so",
+#endif
+    };
+    void *library = NULL;
+    for (size_t i = 0; !library && i < sizeof names / sizeof *names; i++) library = dlopen(names[i], 2 /* RTLD_NOW */);
+    if (!library) return false;
+    struct { void *where; const char *name; } wanted[] = {
+        {&rv_curl.global_init, "curl_global_init"}, {&rv_curl.easy_init, "curl_easy_init"},
+        {&rv_curl.easy_setopt, "curl_easy_setopt"}, {&rv_curl.easy_getinfo, "curl_easy_getinfo"},
+        {&rv_curl.easy_pause, "curl_easy_pause"}, {&rv_curl.easy_cleanup, "curl_easy_cleanup"},
+        {&rv_curl.easy_strerror, "curl_easy_strerror"}, {&rv_curl.slist_append, "curl_slist_append"},
+        {&rv_curl.slist_free_all, "curl_slist_free_all"}, {&rv_curl.multi_init, "curl_multi_init"},
+        {&rv_curl.multi_add, "curl_multi_add_handle"}, {&rv_curl.multi_remove, "curl_multi_remove_handle"},
+        {&rv_curl.multi_perform, "curl_multi_perform"}, {&rv_curl.multi_wait, "curl_multi_wait"},
+        {&rv_curl.multi_info_read, "curl_multi_info_read"},
+    };
+    for (size_t i = 0; i < sizeof wanted / sizeof *wanted; i++) {
+        void *found = dlsym(library, wanted[i].name);
+        if (!found) return false;
+        memcpy(wanted[i].where, &found, sizeof found);
+    }
+    if (rv_curl.global_init(3 /* CURL_GLOBAL_ALL */) != 0) return false;
+    if (!(rv_curl.multi = rv_curl.multi_init()) || pipe(rv_curl.wake) != 0) return false;
+    for (int i = 0; i < 2; i++) {
+        fcntl(rv_curl.wake[i], F_SETFD, FD_CLOEXEC);
+        fcntl(rv_curl.wake[i], F_SETFL, O_NONBLOCK);
+    }
+    sigset_t every, before; /* signals are for the program's own thread */
+    sigfillset(&every);
+    pthread_sigmask(SIG_SETMASK, &every, &before);
+    int failed = pthread_create(&rv_curl.thread, NULL, rv_ask_thread, NULL);
+    pthread_sigmask(SIG_SETMASK, &before, NULL);
+    if (failed) return false;
+    atexit(rv_curl_end);
+    return true;
+}
+
+/* Ask a website for something, and give back a connection its answer
+ * comes over, from its status line on: or nothing, where that needs the
+ * curl program. net.outcome says how it went. */
+static RV rv_net_ask(RV options, RvWhere w) {
+    if (options.kind != RV_DICT) rv_stop(w, NULL, "net.ask needs a dictionary, but got %s.", rv_brief(options));
+    RvDict *d = rv_tidy(options.as.dict);
+    RV url = rv_option(d, "url"), method = rv_option(d, "method"), body = rv_option(d, "body");
+    RV headers = rv_option(d, "headers"), seconds = rv_option(d, "seconds");
+    if (url.kind != RV_TEXT || method.kind != RV_TEXT || body.kind != RV_TEXT || headers.kind != RV_LIST || !rv_is_number(seconds))
+        rv_stop(w, NULL, "net.ask needs a \"url\", \"method\" and \"body\" (text), \"headers\" (a list) and \"seconds\".");
+    pthread_mutex_lock(&rv_curl.lock);
+    if (!rv_curl.tried) {
+        rv_curl.tried = true;
+        rv_curl.works = rv_curl_load();
+    }
+    bool works = rv_curl.works;
+    pthread_mutex_unlock(&rv_curl.lock);
+    if (!works) return rv_nothing();
+
+    int ends[2];
+    RvAsk *a = calloc(1, sizeof *a);
+    if (!a) rv_out_of_memory();
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, ends) != 0) {
+        free(a);
+        rv_stop(w, NULL, "net.ask couldn't start: %s.", strerror(errno));
+    }
+    for (int i = 0; i < 2; i++) {
+        fcntl(ends[i], F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+        int yes = 1;
+        setsockopt(ends[i], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes);
+#endif
+    }
+    fcntl(ends[1], F_SETFL, O_NONBLOCK);
+    a->out = ends[1];
+    a->users = 2;
+    size_t len = (size_t)body.as.t->len;
+    a->body = malloc(len + 1); /* its own copy: the thread reads it later */
+    void *easy = a->easy = rv_curl.easy_init();
+    if (!a->body || !easy) rv_out_of_memory();
+    memcpy(a->body, body.as.t->data, len);
+    a->body[len] = 0;
+    for (int64_t i = 0; i < headers.as.l->len; i++) {
+        RV line = rv_item(headers.as.l, i);
+        if (line.kind == RV_TEXT) a->lines = rv_curl.slist_append(a->lines, line.as.t->data);
+    }
+    const char *verb = method.as.t->data;
+    bool get = strcmp(verb, "GET") == 0, head = strcmp(verb, "HEAD") == 0;
+    bool typed = get || head || len;
+    for (int64_t i = 0; i < headers.as.l->len && !typed; i++) {
+        RV line = rv_item(headers.as.l, i);
+        typed = line.kind == RV_TEXT && strncasecmp(line.as.t->data, "content-type:", 13) == 0;
+    }
+    if (!typed) a->lines = rv_curl.slist_append(a->lines, "Content-Type:"); /* there's nothing to have a type */
+    int (*set)(void *, int, ...) = rv_curl.easy_setopt;
+    set(easy, 10002 /* URL */, url.as.t->data);
+    set(easy, 181 /* PROTOCOLS */, 3L /* http and https */);
+    set(easy, 10023 /* HTTPHEADER */, a->lines);
+    if (len || !(get || head)) {
+        set(easy, 47 /* POST */, 1L);
+        set(easy, 10015 /* POSTFIELDS */, a->body);
+        set(easy, 30120 /* POSTFIELDSIZE_LARGE */, (int64_t)len);
+    }
+    if (head) set(easy, 44 /* NOBODY */, 1L);
+    else if (len || !get) set(easy, 10036 /* CUSTOMREQUEST */, verb);
+    /* A connection used before can turn out to be dead, and curl then asks
+     * again on a new one. Asking twice is harmless only for these two. */
+    if (!get && !head) set(easy, 74 /* FRESH_CONNECT */, 1L);
+    set(easy, 42 /* HEADER */, 1L);
+    set(easy, 99 /* NOSIGNAL */, 1L);
+    double ms = rv_as_double(seconds) * 1000;
+    set(easy, 155 /* TIMEOUT_MS */, ms > 2e9 ? 2000000000L : ms < 1 ? 1L : (long)ms);
+    set(easy, 10010 /* ERRORBUFFER */, a->why);
+    set(easy, 20011 /* WRITEFUNCTION */, rv_ask_heard);
+    set(easy, 10001 /* WRITEDATA */, a);
+    /* The curl program looks at these; the library leaves it to us. */
+    const char *file = getenv("CURL_CA_BUNDLE"), *folder = getenv("SSL_CERT_DIR");
+    if (!file || !*file) file = getenv("SSL_CERT_FILE");
+    if (file && *file) set(easy, 10065 /* CAINFO */, file);
+    if (folder && *folder) set(easy, 10097 /* CAPATH */, folder);
+
+    RvLine *l = rv_net_line(ends[0]);
+    l->peer[0] = 0;
+    l->ask = a;
+    pthread_mutex_lock(&rv_curl.lock);
+    a->next = rv_curl.fresh;
+    rv_curl.fresh = a;
+    pthread_mutex_unlock(&rv_curl.lock);
+    rv_curl_wake();
+    return rv_whole(ends[0]);
+}
+
+/* How an answer from net.ask ended, in the words the curl program uses. */
+static RV rv_ask_outcome(int fd) {
+    RvAsk *a = rv_net_lines[fd].ask;
+    char errors[320] = "";
+    /* The thread closed its end after it had written this down. */
+    pthread_mutex_lock(&rv_curl.lock);
+    int code = a->code;
+    if (code) snprintf(errors, sizeof errors, "curl: (%d) %s", code, a->why);
+    pthread_mutex_unlock(&rv_curl.lock);
+    rv_net_forget(fd);
+    close(fd);
+    RvDict *d = rv_dict_new(3);
+    rv_dict_put(d, rv_text("code"), rv_whole(code));
+    rv_dict_put(d, rv_text("signal"), rv_nothing());
+    rv_dict_put(d, rv_text("errors"), rv_text(errors));
+    return rv_dict_value(d);
+}
+
 /* How a program from net.run ended: its code, signal and errors. It's
  * asked once net.receive has given "", so the program is about to end;
  * one that goes on for 5 seconds more is stopped. Its connection is
  * closed. */
 static RV rv_net_outcome(RV conn, RvWhere w) {
     int fd = rv_net_handle(conn, "outcome", w);
+    if (!rv_net_closed(fd) && fd < rv_net_lines_size && rv_net_lines[fd].ask) return rv_ask_outcome(fd);
     if (rv_net_closed(fd) || fd >= rv_net_lines_size || !rv_net_lines[fd].program)
         rv_stop(w, NULL, "net.outcome needs a program from net.run, but %d isn't one (or it was closed).", fd);
     RvLine *l = &rv_net_lines[fd];
@@ -8199,6 +8581,7 @@ static RV rv_net_send_file(RV c, RV p, RvWhere w) { (void)c; (void)p; return rv_
 static RV rv_net_close(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_run(RV c, RV o, RvWhere w) { (void)c; (void)o; return rv_net_missing(w); }
 static RV rv_net_outcome(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
+static RV rv_net_ask(RV o, RvWhere w) { (void)o; (void)w; return rv_nothing(); }
 static RV rv_net_port(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_peer(RV c, RvWhere w) { (void)c; return rv_net_missing(w); }
 static RV rv_net_ready(RV h, RV t, RvWhere w) { (void)h; (void)t; return rv_net_missing(w); }

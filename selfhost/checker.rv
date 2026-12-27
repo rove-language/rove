@@ -2111,6 +2111,7 @@ fn module_wants(module, name):
             "send" | "send_file" | "websocket" | "send_message" => wanted = ["number", "text"]
             "byte_size" => wanted = ["text"]
             "run" => wanted = ["unknown", "dict"]
+            "ask" => wanted = ["dict"]
             "ready" => wanted = ["list", "number"]
             _ => wanted = ["number", "number"]
     return wanted

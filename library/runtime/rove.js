@@ -4140,6 +4140,7 @@ const rv_net_send_file = rv_net_missing("send_file");
 const rv_net_ready = rv_net_missing("ready");
 const rv_net_run = rv_net_missing("run");
 const rv_net_outcome = rv_net_missing("outcome");
+const rv_net_ask = () => null; // http then starts the curl program
 const rv_net_close = rv_net_missing("close");
 const rv_net_port = rv_net_missing("port");
 // This one needs no connection.

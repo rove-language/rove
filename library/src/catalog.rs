@@ -825,10 +825,16 @@ pub static NET: &[Builtin] = &[
         "start a program and give back a connection to it, for net.ready and net.receive: what it prints arrives as it's printed. command and options are as for system.run, with \"input\", \"folder\" and \"env\"; without \"input\", net.send types into it. net.close stops it",
     ),
     tool(
+        "ask",
+        &["options"],
+        Returns::Unknown,
+        "ask a website for something, and give back a connection its answer arrives over, or nothing where that needs the curl program. http.start does this for you, and explains more",
+    ),
+    tool(
         "outcome",
         &["connection"],
         Returns::Dict,
-        "how a program from net.run ended, once net.receive gives \"\": a dictionary of its code, signal and errors. This closes the connection",
+        "how a program from net.run, or an answer from net.ask, ended, once net.receive gives \"\": a dictionary of its code, signal and errors. This closes the connection",
     ),
     tool("close", &["handle"], Returns::Nothing, "hang up a connection, or stop a server"),
     tool("port", &["server"], Returns::Number, "the port a server is listening on"),

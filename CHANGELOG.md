@@ -51,6 +51,11 @@ change the language.
   without waiting, and `http.more` gives the answer piece by piece as it's
   written. harbor uses them so that a server waiting for another server keeps
   serving everyone else.
+- **Asking a website no longer starts a program.** `http` uses the library
+  curl is made of where the computer has it, and the curl program otherwise.
+  A server with 30 long answers coming in at once takes less than half the
+  processor time. A header with a new line in it is refused with `err`, and
+  `http.request("HEAD", ...)` works with https addresses.
 - **`rove check` notices a mistyped key from another file.** `row.nmae` gets
   a note when a file this one uses makes `name`. It looked within one file
   before, and only at names of five letters or more.

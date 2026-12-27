@@ -29,8 +29,9 @@
 # This file reads and writes that text, and fetches pages. It has no
 # opinions about how a web app is laid out: the `harbor` package builds a
 # server framework on top of it. It is written in Rove, on the built-in
-# `net` library. "https://" addresses go through the curl program, which
-# comes with macOS, Windows and most Linux systems.
+# `net` library. "https://" addresses go through curl, which comes with
+# macOS, Windows and most Linux systems: the library it's made of where
+# that's there, and the program otherwise.
 
 use files
 use json
@@ -392,24 +393,33 @@ fn json_of(response):
 # seconds.
 fn fetch(method, url, body, headers, seconds):
     let parts = parse_url(url)?
+    let lines = lines_of(headers)?
     if parts["scheme"] == "https":
-        return through_curl(method, url, body, headers, seconds)
-    return attempt(fn() = plain_request(method, parts, body, headers, seconds))
+        return through_curl(method.upper(), url, body, lines, seconds)
+    return attempt(fn() = plain_request(method.upper(), parts, body, lines, seconds))
+
+# Headers as lines, like "Accept: text/html". One with a new line in it
+# would be two, so that's refused: ok(lines) or err(why).
+fn lines_of(headers):
+    var lines = []
+    var has_agent = false
+    for name in headers:
+        lines.add(attempt(fn() = header_line(name, headers[name]))?)
+        if text(name).lower() == "user-agent":
+            has_agent = true
+    if not has_agent:
+        lines.add("User-Agent: rove-http")
+    return ok(lines)
 
 # An http:// request, sent straight over a connection. It asks in
 # HTTP/1.0, so the server sends the whole body and then hangs up: the end
 # of the connection is the end of the body.
 fn plain_request(method, parts, body, headers, seconds):
     let connection = net.connect(parts["host"], parts["port"], seconds)
-    var lines = ["{method.upper()} {parts["target"]} HTTP/1.0", "Host: {parts["host"]}"]
-    var has_agent = false
-    for name in headers:
-        lines.add("{name}: {headers[name]}")
-        if text(name).lower() == "user-agent":
-            has_agent = true
-    if not has_agent:
-        lines.add("User-Agent: rove-http")
-    if body != "" or method.upper() == "POST" or method.upper() == "PUT":
+    var lines = ["{method} {parts["target"]} HTTP/1.0", "Host: {parts["host"]}"]
+    for line in headers:
+        lines.add(line)
+    if body != "" or method == "POST" or method == "PUT":
         lines.add("Content-Length: {byte_size(body)}")
     net.send(connection, join(lines) <with: "\r\n"> + "\r\n\r\n" + body)
     var got = ""
@@ -424,9 +434,11 @@ fn plain_request(method, parts, body, headers, seconds):
     net.close(connection)
     return read_response(got)?
 
-# An https:// request, through the curl program, which handles the
-# encryption.
+# An https:// request, through curl, which handles the encryption.
 fn through_curl(method, url, body, headers, seconds):
+    let connection = net.ask({"method": method, "url": url, "body": body, "headers": headers, "seconds": seconds})
+    if connection != nothing:
+        return whole_answer(connection, url)
     let kept = body_file(body)
     let ran = attempt(fn() = system.run(CURL, {"input": curl_orders(method, url, body, headers, seconds, kept), "seconds": seconds + 5}))
     forget_file(kept)
@@ -436,6 +448,19 @@ fn through_curl(method, url, body, headers, seconds):
             if result["code"] != 0:
                 return err("couldn't fetch {url}: {result["errors"].trim()}")
             return read_response(result["output"])
+
+# Everything a connection from net.ask says.
+fn whole_answer(connection, url):
+    var got = []
+    while true:
+        let more = net.receive(connection, 0)
+        if more == "":
+            break
+        got.add(more)
+    let how = net.outcome(connection)
+    if how["code"] != 0:
+        return err("couldn't fetch {url}: {how["errors"].trim()}")
+    return read_response(join(got) <with: "">)
 
 # curl is told what to do through its input, not in its command, because
 # other people on the computer can see a program's command, and a header
@@ -448,9 +473,9 @@ let ZERO = json.parse("\"\\u0000\"")
 # include puts the response's headers before its body, and no-buffer gives
 # each piece as it comes.
 fn curl_orders(method, url, body, headers, seconds, kept):
-    var orders = ["silent", "show-error", "include", "no-buffer", "request = {quoted(method.upper())}", "max-time = {seconds}", "url = {quoted(url)}"]
-    for name in headers:
-        orders.add("header = {quoted("{name}: {headers[name]}")}")
+    var orders = ["silent", "show-error", "include", "no-buffer", if method == "HEAD": "head" else: "request = {quoted(method)}", "max-time = {seconds}", "url = {quoted(url)}"]
+    for line in headers:
+        orders.add("header = {quoted(line)}")
     if kept != "":
         orders.add("data-binary = {quoted("@{kept}/body")}")
     else if body != "":
@@ -504,12 +529,16 @@ type Going:
 #       print("it broke off: {going.problem}")
 #
 # <seconds: 600> is the most the whole answer may take. stop_waiting hangs
-# up before the end. It needs the curl program, for http:// too.
+# up before the end. It needs curl, for http:// too.
 fn start(method, url, body = "", headers = {}) <seconds: number = 600>:
     let _parts = parse_url(url)?
+    let lines = lines_of(headers)?
+    let connection = net.ask({"method": method.upper(), "url": url, "body": body, "headers": lines, "seconds": settings.seconds})
+    if connection != nothing:
+        return ok(Going(connection, url))
     let kept = body_file(body)
-    match attempt(fn() = net.run(CURL, {"input": curl_orders(method, url, body, headers, settings.seconds, kept)})):
-        ok(connection) => return ok(Going(connection, url, kept: kept))
+    match attempt(fn() = net.run(CURL, {"input": curl_orders(method.upper(), url, body, lines, settings.seconds, kept)})):
+        ok(program) => return ok(Going(program, url, kept: kept))
         err(why) =>
             forget_file(kept)
             return err("fetching needs the curl program, which didn't run: {why}")
@@ -652,7 +681,9 @@ test "a response's start, as it arrives":
     expect is_err(read_head("hello\r\n\r\n"))
 
 test "what curl is told":
-    let orders = curl_orders("post", "http://x/", "a \"b\"\n\\c", {"Key": "k\"1"}, 5, "")
+    let orders = curl_orders("POST", "http://x/", "a \"b\"\n\\c", ["Key: k\"1"], 5, "")
     expect orders.contains("header = \"Key: k\\\"1\"\n")
     expect orders.contains("data-raw = \"a \\\"b\\\"\\n\\\\c\"\n")
     expect ZERO.length == 1
+    expect curl_orders("HEAD", "http://x/", "", [], 5, "").contains("\nhead\n")
+    expect is_err(lines_of({"A": "b\r\nC: d"}))
