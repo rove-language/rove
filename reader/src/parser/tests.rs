@@ -261,6 +261,31 @@ fn keyword_typos() {
 fn words_from_other_languages() {
     assert_eq!(error("elif x:\n    y()").message, "Rove writes elif as two words: else if.");
     assert_eq!(error("def area(w):\n    return w").message, "Rove makes functions with fn.");
+    for (code, fix) in [
+        ("print(2 ** 3)", "math.pow(2, 3)"),
+        ("print(2 ^ 3)", "math.pow(2, 3)"),
+        ("print(7 // 2)", "math.floor(7 / 2)"),
+        ("print(a <> b)", "!="),
+        ("print(1 in xs)", "items.contains(x)"),
+        ("print(x is nothing)", "=="),
+        ("print([x for x in xs])", "map and filter"),
+        ("print(1_000)", "without _"),
+        ("print(0xff)", "255"),
+        ("print(f\"hi\")", "take out the letter"),
+        ("map(xs, lambda x: x)", "fn(x) = x * 2"),
+        ("try:\n    f()", "attempt("),
+        ("class A:\n    x = 1", "type Player:"),
+        ("raise \"no\"", "stop("),
+        ("print \"hi\"", "print needs brackets"),
+        ("let a, b = 1, 2", "a line of its own"),
+        ("a, b = b, a", "a line of its own"),
+        ("for k, v in d:\n    f()", "for key in ages:"),
+        ("print(\"{2 ** 3}\")", "math.pow(2, 3)"),
+        ("f() g()", "each statement goes on its own line."),
+    ] {
+        let found = error(code).fix.unwrap_or_default();
+        assert!(found.contains(fix), "{code}: {found}");
+    }
     assert_eq!(error("function area(w):\n    return w").message, "Rove makes functions with fn.");
     // Using them as plain names is fine.
     assert_eq!(shown("def = 3"), "def = 3\n");

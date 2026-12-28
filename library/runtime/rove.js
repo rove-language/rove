@@ -1017,8 +1017,9 @@ function rv_show_number(v) {
     if (Math.abs(d) >= 1e15) return rv_format_g(d, rv_shortest_precision(d));
     // Round to 10 digits after the point, which hides tiny errors like
     // 0.30000000000000004, then use the shortest digits for that number.
-    const rounded = Number(rv_printf_f(d, 10));
-    if (rounded === 0) return "0";
+    // Below 0.0001 it's the first 10 digits that aren't 0 instead, so a small
+    // number is never shown as 0.
+    const rounded = Number(Math.abs(d) < 0.0001 ? rv_format_g(d, 10) : rv_printf_f(d, 10));
     const precision = rv_shortest_precision(rounded);
     const exponent = Math.floor(Math.log10(Math.abs(rounded)));
     if (exponent >= -4 && exponent < 15) {
@@ -1244,6 +1245,15 @@ function rv_brief(v) {
     return out + "...";
 }
 
+// Text for the system, which takes a \u{0} for the end: "a.txt\u{0}.png" would
+// be a.txt in C. Stop instead. `what` is like "a path".
+function rv_uncut_text(v, what, w) {
+    if (v.includes("\0"))
+        rv_stop(w, 'take it out first, like t.replace("\\u{0}", ""), or refuse the text.',
+            `${what} can't have the character \\u{0} in it, but this one is ${rv_brief(v)}.`);
+    return v;
+}
+
 // ------------------------------------------------------------ arithmetic
 
 function rv_truthy(v) {
@@ -1410,11 +1420,33 @@ function rv_neg(a, w) {
     rv_stop(w, null, `I can't make ${rv_type_name(a)} negative.`);
 }
 
+// A list can hold itself, so it could be compared for ever. Pairs of values
+// more than 100 deep are kept, and a pair met before needs no second look:
+// two values are equal when no pair inside them differs.
+class RvPairsSeen {
+    constructor() {
+        this.of = null;
+    }
+    met(a, b, keep) {
+        if (this.of?.get(a)?.has(b)) return true;
+        if (!keep) return false;
+        this.of ??= new Map();
+        if (!this.of.has(a)) this.of.set(a, new Set());
+        this.of.get(a).add(b);
+        return false;
+    }
+}
+
 function rv_equal(a, b) {
+    if (typeof a === "number" && typeof b === "number") return a === b;
+    if (typeof a === "string" || typeof b === "string") return a === b;
+    return rv_equal_inside(a, b, new RvPairsSeen(), 0);
+}
+
+function rv_equal_inside(a, b, seen, depth) {
     if (typeof a === "number" && typeof b === "number") return a === b;
     if (rv_is_number(a) && rv_is_number(b)) {
         if (rv_is_whole(a) && rv_is_whole(b)) return rv_big(a) === rv_big(b);
-        // A decimal is never equal to a whole number it can't stand for exactly.
         return rv_as_double(a) === rv_as_double(b);
     }
     const ta = typeof a,
@@ -1422,23 +1454,24 @@ function rv_equal(a, b) {
     if (ta !== tb) return false;
     if (ta !== "object") return a === b;
     if (a === null || b === null) return a === b;
+    if ((depth > 100 || seen.of) && seen.met(a, b, depth > 100)) return true;
     if (a instanceof RvList) {
         if (!(b instanceof RvList) || a.items.length !== b.items.length) return false;
-        for (let i = 0; i < a.items.length; i++) if (!rv_equal(a.items[i], b.items[i])) return false;
+        for (let i = 0; i < a.items.length; i++) if (!rv_equal_inside(a.items[i], b.items[i], seen, depth + 1)) return false;
         return true;
     }
     if (a instanceof RvDict) {
         if (!(b instanceof RvDict) || a.size !== b.size) return false;
         for (const [key, value] of a.pairs()) {
             const other = b.get(rv_key_tag(key));
-            if (other === undefined || !rv_equal(value, other)) return false;
+            if (other === undefined || !rv_equal_inside(value, other, seen, depth + 1)) return false;
         }
         return true;
     }
-    if (a instanceof RvResult) return b instanceof RvResult && a.ok === b.ok && rv_equal(a.value, b.value);
+    if (a instanceof RvResult) return b instanceof RvResult && a.ok === b.ok && rv_equal_inside(a.value, b.value, seen, depth + 1);
     if (a instanceof RvRecord) {
         if (!(b instanceof RvRecord) || a.type !== b.type) return false;
-        for (let i = 0; i < a.fields.length; i++) if (!rv_equal(a.fields[i], b.fields[i])) return false;
+        for (let i = 0; i < a.fields.length; i++) if (!rv_equal_inside(a.fields[i], b.fields[i], seen, depth + 1)) return false;
         return true;
     }
     if (a instanceof RvHandle) return b instanceof RvHandle && a.object === b.object;
@@ -1447,7 +1480,8 @@ function rv_equal(a, b) {
 
 // Compare two values for ordering: -1, 0 or 1, or undefined if they can't
 // be compared.
-function rv_order(a, b) {
+// Lists more than 1000 deep have no order: one of them holds itself.
+function rv_order(a, b, depth = 0) {
     if (typeof a === "number" && typeof b === "number") return a > b ? 1 : a < b ? -1 : 0;
     if (rv_is_number(a) && rv_is_number(b)) {
         if (rv_is_whole(a) && rv_is_whole(b)) {
@@ -1460,11 +1494,11 @@ function rv_order(a, b) {
         return x > y ? 1 : x < y ? -1 : 0;
     }
     if (typeof a === "string" && typeof b === "string") return rv_text_order(a, b);
-    if (a instanceof RvList && b instanceof RvList) {
+    if (a instanceof RvList && b instanceof RvList && depth < 1000) {
         const n = Math.min(a.items.length, b.items.length);
         for (let i = 0; i < n; i++) {
             if (rv_equal(a.items[i], b.items[i])) continue;
-            return rv_order(a.items[i], b.items[i]);
+            return rv_order(a.items[i], b.items[i], depth + 1);
         }
         return a.items.length > b.items.length ? 1 : a.items.length < b.items.length ? -1 : 0;
     }
@@ -1965,7 +1999,8 @@ function rv_m_case(target, upper, w) {
             out += "SS";
             continue;
         }
-        const changed = upper ? ch.toUpperCase() : ch.toLowerCase();
+        // The capital I with a dot (Turkish) is an i with a loose dot to JavaScript.
+        const changed = upper ? ch.toUpperCase() : ch === "\u0130" ? "i" : ch.toLowerCase();
         out += Array.from(changed).length === 1 ? changed : ch;
     }
     return out;
@@ -2263,6 +2298,7 @@ function rv_pattern_trouble(p) {
 
 function rv_pattern(pattern, whole, method, w) {
     if (typeof pattern !== "string") rv_stop(w, null, `.${method}() needs a pattern as text, but got ${rv_brief(pattern)}.`);
+    rv_uncut_text(pattern, "a pattern", w);
     const key = (whole ? "w" : "p") + pattern;
     let re = rv_patterns.get(key);
     if (re) return re;
@@ -2516,7 +2552,13 @@ function rv_sort(list, high_first, method, stable, by, w) {
     const items = list.items;
     const n = items.length;
     const pairs = new Array(n);
-    for (let i = 0; i < n; i++) pairs[i] = [by instanceof RvFunc ? rv_call(by, [items[i]], w) : items[i], items[i]];
+    for (let i = 0; i < n; i++) {
+        const item = items[i];
+        pairs[i] = [by instanceof RvFunc ? rv_call(by, [item], w) : item, item];
+        if (items.length !== n)
+            rv_stop(w, "let the function only look at the item, and change the list before or after.",
+                "the <by> function changed how long the list is while it was being sorted.");
+    }
     const how = { high_first: high_first !== 0, where: w };
     if (method === 0) method = stable === 1 ? 1 : 2;
     if (method === 1) rv_quick_sort(pairs, 0, n, how, stable === 0);
@@ -2717,7 +2759,7 @@ function rv_add_commas(number, lakhs) {
     return rest === undefined ? cut : `${cut}.${rest}`;
 }
 
-function rv_slot(v, digits, width, align_right, commas, w) {
+function rv_slot(v, digits, width, align, commas, w) {
     if (!commas && digits === null && width === 0) return rv_show(v, false);
     let piece;
     if (digits !== null) {
@@ -2733,8 +2775,9 @@ function rv_slot(v, digits, width, align_right, commas, w) {
     }
     const wanted = rv_places(width, "width", w);
     const have = rv_char_count(piece);
-    const pad = " ".repeat(wanted > have ? wanted - have : 0);
-    return align_right ? pad + piece : piece + pad;
+    const pad = wanted > have ? wanted - have : 0;
+    const before = align === 1 ? pad : align === 2 ? Math.floor(pad / 2) : 0;
+    return " ".repeat(before) + piece + " ".repeat(pad - before);
 }
 
 function rv_character(code, w) {
@@ -2895,6 +2938,37 @@ const rv_math_atan2 = (y, x, w) => rv_dec(Math.atan2(rv_num(y, "atan2", w), rv_n
 const rv_math_hypot = (x, y, w) => rv_dec(Math.hypot(rv_num(x, "hypot", w), rv_num(y, "hypot", w)));
 const rv_math_radians = (x, w) => rv_dec(rv_num(x, "radians", w) * (Math.PI / 180.0));
 const rv_math_degrees = (x, w) => rv_dec(rv_num(x, "degrees", w) * (180.0 / Math.PI));
+function rv_math_result(d, fn, w) {
+    if (!Number.isFinite(d)) rv_stop(w, null, `the answer of math.${fn} is too big for a number (the most is about 1.8e308).`);
+    return rv_dec(d);
+}
+function rv_math_pow(x, n, w) {
+    const a = rv_num(x, "pow", w),
+        b = rv_num(n, "pow", w);
+    if (rv_is_whole(x) && rv_is_whole(n) && n >= 0) {
+        // Whole numbers give a whole number, exactly.
+        let out = 1,
+            by = x;
+        for (let left = rv_big(n); left; left >>= 1n) {
+            if (left & 1n) out = rv_mul(out, by, w);
+            if (left > 1n) by = rv_mul(by, by, w);
+        }
+        return out;
+    }
+    if (a === 0 && b < 0) rv_stop(w, null, "math.pow can't raise 0 to a number below 0: that divides by zero.");
+    if (a < 0 && b !== Math.floor(b))
+        rv_stop(w, null, `math.pow can't raise a negative number (${rv_brief(x)}) to a power that isn't whole (${rv_brief(n)}).`);
+    return rv_math_result(Math.pow(a, b), "pow", w);
+}
+const rv_math_exp = (x, w) => rv_math_result(Math.exp(rv_num(x, "exp", w)), "exp", w);
+function rv_math_log(x, base, w) {
+    const d = rv_num(x, "log", w),
+        by = base === null ? 0 : rv_num(base, "log", w);
+    if (d <= 0) rv_stop(w, null, `math.log needs a number above 0, but got ${rv_brief(x)}.`);
+    if (base === null) return rv_dec(Math.log(d));
+    if (by <= 0 || by === 1) rv_stop(w, null, `the base setting needs a number above 0 that isn't 1, but got ${rv_brief(base)}.`);
+    return rv_dec(by === 10 ? Math.log10(d) : by === 2 ? Math.log2(d) : Math.log(d) / Math.log(by));
+}
 function rv_math_clamp(x, low, high, w) {
     const l = rv_num(low, "clamp", w),
         h = rv_num(high, "clamp", w);
@@ -2916,7 +2990,7 @@ function rv_need_files(fn, w) {
 function rv_path(path, fn, w) {
     if (typeof path !== "string") rv_stop(w, null, `files.${fn} needs a path as text, but got ${rv_type_name(path)}.`);
     rv_need_files(fn, w);
-    return path;
+    return rv_uncut_text(path, "a path", w);
 }
 
 function rv_file_why(e) {
@@ -3188,9 +3262,10 @@ function rv_files_wait_for_change(paths, seconds, w) {
     if (paths instanceof RvList) {
         for (const p of paths.items)
             if (typeof p !== "string") rv_stop(w, null, `files.wait_for_change needs paths as text, but got ${rv_brief(p)}.`);
+            else rv_uncut_text(p, "a path", w);
     } else if (typeof paths !== "string") {
         rv_stop(w, null, `files.wait_for_change needs a path or a list of paths, but got ${rv_brief(paths)}.`);
-    }
+    } else rv_uncut_text(paths, "a path", w);
     if (!rv_is_number(seconds) || rv_as_double(seconds) < 0)
         rv_stop(w, null, `files.wait_for_change needs 0 or more seconds, but got ${rv_brief(seconds)}.`);
     const limit = rv_as_double(seconds),
@@ -3241,6 +3316,11 @@ function rv_zone_text(offset_minutes) {
 function rv_time_date(seconds, zone, w) {
     if (!rv_is_number(seconds)) rv_stop(w, "like time.date(time.seconds())", `time.date needs a number of seconds since 1970, but got ${rv_brief(seconds)}.`);
     if (typeof zone !== "string") rv_stop(w, 'like <zone: "Asia/Kolkata">, "UTC" or "local"', `the zone setting needs text, but got ${rv_brief(zone)}.`);
+    rv_uncut_text(zone, "a time zone", w);
+    // What a browser's dates can hold, about 270,000 years either way.
+    if (!(Math.abs(rv_as_double(seconds)) <= 8.64e12))
+        rv_stop(w, "seconds, not milliseconds: divide those by 1000.",
+            `time.date needs a moment less than 8640000000000 seconds from 1970, but got ${rv_brief(seconds)}.`);
     const ms = Math.floor(rv_as_double(seconds)) * 1000;
     let format;
     try {
@@ -3414,6 +3494,7 @@ const rv_system_args = (w) => new RvList(rv_args.slice());
 
 function rv_system_env(name, w) {
     if (typeof name !== "string") rv_stop(w, null, `system.env needs a name as text, but got ${rv_type_name(name)}.`);
+    rv_uncut_text(name, "an environment variable's name", w);
     if (typeof process === "undefined" || !process.env) return null;
     const value = process.env[name];
     return value === undefined ? null : value;
@@ -3442,11 +3523,13 @@ function rv_simple_command(text) {
 }
 
 function rv_command_words(command, w) {
+    if (typeof command === "string") rv_uncut_text(command, "a command", w);
     if (typeof command === "string") return ["/bin/sh", "-c", rv_simple_command(command) ? "exec " + command : command];
     if (!(command instanceof RvList) || command.items.length === 0)
         rv_stop(w, 'like system.run("ls -l", {}) or system.run(["ls", "-l"], {})', `system.run needs the command as text or a list of text, but got ${rv_brief(command)}.`);
     for (const word of command.items)
         if (typeof word !== "string") rv_stop(w, null, `every part of the command needs to be text, but got ${rv_brief(word)}.`);
+        else rv_uncut_text(word, "a command", w);
     return command.items.slice();
 }
 
@@ -3479,7 +3562,7 @@ function rv_job_setup(command, options, w) {
     }
     if (folder !== undefined) {
         if (typeof folder !== "string") rv_stop(w, null, `the "folder" option needs a path as text, but got ${rv_brief(folder)}.`);
-        job.folder = folder;
+        job.folder = rv_uncut_text(folder, "a path", w);
     }
     if (env !== undefined && env !== null) {
         if (!(env instanceof RvDict)) rv_stop(w, 'like "env": {"LANG": "C"}', `the "env" option needs a dictionary, but got ${rv_brief(env)}.`);
@@ -3487,8 +3570,9 @@ function rv_job_setup(command, options, w) {
         for (const [name, value] of env.pairs()) {
             if (typeof name !== "string" || name.length === 0 || name.includes("="))
                 rv_stop(w, null, `an environment variable's name must be text without "=", but got ${rv_brief(name)}.`);
+            rv_uncut_text(name, "an environment variable's name", w);
             if (value === null) delete job.env[name];
-            else job.env[name] = typeof value === "string" ? value : rv_show(value, false);
+            else job.env[name] = rv_uncut_text(typeof value === "string" ? value : rv_show(value, false), "an environment variable", w);
         }
     }
     return job;
@@ -3515,7 +3599,16 @@ function rv_run_job(job) {
     const d = new RvDict([]);
     const put = (k, v) => rv_dict_put(d, k, v);
     put("output", got.stdout ? got.stdout.toString("utf8") : "");
-    put("errors", got.stderr ? got.stderr.toString("utf8") : "");
+    let errors = got.stderr ? got.stderr.toString("utf8") : "";
+    const failed = got.error && !timed_out && got.status === null && !got.signal ? got.error : null;
+    if (failed) {
+        // Node says ENOENT for a missing folder too.
+        const no_folder = job.folder && !rv_fs.existsSync(job.folder);
+        errors = no_folder
+            ? `I couldn't go into the folder "${job.folder}": there's no folder with that name.\n`
+            : `I couldn't start "${job.words[0]}": ${failed.code === "ENOENT" ? "there's no program with that name" : failed.code === "EACCES" ? "this program isn't allowed to use it" : failed.message}.\n`;
+    }
+    put("errors", errors);
     const signal = !timed_out && got.signal ? got.signal : null;
     let code = null;
     if (!timed_out) {
@@ -3589,6 +3682,7 @@ function rv_system_folder(w) {
 function rv_system_change_folder(path, w) {
     rv_system_needs_node("system.change_folder", w);
     if (typeof path !== "string") rv_stop(w, 'like system.change_folder("photos")', `system.change_folder needs a path as text, but got ${rv_brief(path)}.`);
+    rv_uncut_text(path, "a path", w);
     const failed = rv_ask_main({rove_ask: "chdir", path});
     if (failed) {
         const why = failed === 1 ? "there's no folder with that name" : failed === 2 ? "that's a file, not a folder" : "it can't be opened";
@@ -3601,8 +3695,9 @@ function rv_system_set_env(name, value, w) {
     rv_system_needs_node("system.set_env", w);
     if (typeof name !== "string" || name.length === 0 || name.includes("="))
         rv_stop(w, 'like system.set_env("LANG", "C")', `system.set_env needs a name as text, without "=", but got ${rv_brief(name)}.`);
+    rv_uncut_text(name, "an environment variable's name", w);
     if (value === null) delete process.env[name];
-    else process.env[name] = typeof value === "string" ? value : rv_show(value, false);
+    else process.env[name] = rv_uncut_text(typeof value === "string" ? value : rv_show(value, false), "an environment variable", w);
     return null;
 }
 
@@ -3669,13 +3764,13 @@ function rv_wiring_setup(options, who, allowed, w) {
         const v = rv_option(options, name);
         if (v === undefined) continue;
         if (typeof v !== "string") rv_stop(w, null, `the "${name}" option needs a path as text, but got ${rv_brief(v)}.`);
-        wiring[name] = v;
+        wiring[name] = rv_uncut_text(v, "a path", w);
     }
     const errors_to = rv_option(options, "errors_to");
     if (errors_to !== undefined) {
         if (typeof errors_to !== "string") rv_stop(w, '"output" sends errors where the output goes; anything else is a file\'s path.', `the "errors_to" option needs text, but got ${rv_brief(errors_to)}.`);
         if (errors_to === "output") wiring.errors_with_output = true;
-        else wiring.errors_to = errors_to;
+        else wiring.errors_to = rv_uncut_text(errors_to, "a path", w);
     }
     for (const name of ["append", "capture"]) {
         const v = rv_option(options, name);

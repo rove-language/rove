@@ -186,6 +186,13 @@ change the language.
 - `text.slice_bytes(from, to)` counts positions in bytes, and `text.bytes()`
   gives the bytes as numbers, for files that aren't text.
 
+- **`math.pow(2, 10)`, `math.exp(x)` and `math.log(x)`**, with
+  `<base: 10>` or any other base for the logarithm. Powers of whole numbers
+  are exact.
+- **Numbers can be written with e**, like `1e-4` or `6.02e23`, as Rove shows
+  very small and very big ones. They are always decimals.
+- **`<align: center>`** in a `{slot}` in text.
+
 ### Changed
 - **Sorting a long list of numbers is about five times faster**, and takes
   less than half the memory: a million whole numbers in 0.04 seconds.
@@ -227,6 +234,31 @@ change the language.
   33 seconds to build takes 11 the first time and 1 to 4 after an edit.
 
 ### Fixed
+- **A small number is never shown as 0.** `print(0.00000000001)` said `0`, and
+  `text(...)` and `"{x}"` too, so writing one to a file lost it. Numbers below
+  0.0001 now show their first 10 digits: `1e-11`. A sum that should be 0 and
+  isn't quite, like `0.1 + 0.2 - 0.3`, now shows `5.551115123e-17`.
+- **Comparing lists or records that hold themselves crashed the program**
+  (`==`, `.contains()`, `.find()`, `sort`). They compare like any other now.
+- **The character `\u{0}` no longer ends a text early.** `.matches()` said yes to
+  `"abc\u{0}<script>"` for `"[a-z]+"`, `number("5\u{0} apples")` was 5, and
+  `files.read("secret.txt\u{0}.png")` read secret.txt. Paths, commands,
+  patterns, addresses and environment variables with one in them are refused.
+- `map` and `filter` go through the list as it was when they started, also when
+  the function changes it; a program and a browser gave different answers.
+  `sort` stops when its `<by>` function makes the list longer or shorter.
+- `time.date` stops for a moment too far away, instead of giving the 32,508th
+  of August.
+- `.matches()` takes patterns that repeat a group, like `"([a-z])\\1"`.
+- `rove run app.rv | head` no longer blames a bug in Rove when head has seen
+  enough, nor does ending a program with `kill`.
+- A file that isn't UTF-8 is reported as that, not as missing. `rove new ""`
+  no longer fills the folder you're in, and `rove run .` and unknown options
+  get an answer that makes sense.
+- Mistakes that come from other languages say what Rove writes instead:
+  `**`, `^`, `//`, `<>`, `in`, `is`, `f"..."`, `lambda`, `class`, `try`,
+  `raise`, `pass`, `0xff`, `1_000`, `for k, v in`, `a, b = b, a`, lists made
+  with `for`, and `1 < x < 10`.
 - **What's wrong with a broken pattern is said in Rove's words**, the same
   in programs and in the browser: `"[a" isn't a pattern I can read: a [ is
   never closed with a ].` It was the C library's or JavaScript's own words.

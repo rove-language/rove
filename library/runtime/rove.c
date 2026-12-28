@@ -1679,13 +1679,10 @@ static void rv_show_number(RV v, RvBuf *b) {
     }
     /* Round to 10 digits after the point, which hides tiny errors like
      * 0.30000000000000004, then use the shortest digits that stand for
-     * exactly that number. */
-    snprintf(buf, sizeof buf, "%.10f", d);
+     * exactly that number. Below 0.0001 it's the first 10 digits that
+     * aren't 0 instead, so a small number is never shown as 0. */
+    snprintf(buf, sizeof buf, fabs(d) < 0.0001 ? "%.9e" : "%.10f", d);
     double rounded = strtod(buf, NULL);
-    if (rounded == 0) {
-        rv_buf_cstr(b, "0");
-        return;
-    }
     int precision = 1;
     for (; precision <= 17; precision++) {
         snprintf(buf, sizeof buf, "%.*g", precision, rounded);
@@ -2220,8 +2217,21 @@ static RV rv_show(RV v, bool inside) {
  * list, cut short if it's long. */
 static const char *rv_brief(RV v) {
     RV t = rv_show(v, true);
-    if (t.as.t->len > 60) strcpy(t.as.t->data + 57, "...");
+    if (t.as.t->len > 60) {
+        int64_t cut = 57;
+        while (((unsigned char)t.as.t->data[cut] & 0xC0) == 0x80) cut--; /* not in the middle of a letter */
+        strcpy(t.as.t->data + cut, "...");
+    }
     return t.as.t->data;
+}
+
+/* Text for the system, which takes a \u{0} for the end: "a.txt\u{0}.png"
+ * would quietly be a.txt. Stop instead. `what` is like "a path". */
+static const char *rv_uncut_text(RV v, const char *what, RvWhere w) {
+    if (memchr(v.as.t->data, 0, (size_t)v.as.t->len))
+        rv_stop(w, "take it out first, like t.replace(\"\\u{0}\", \"\"), or refuse the text.",
+                "%s can't have the character \\u{0} in it, but this one is %s.", what, rv_brief(v));
+    return v.as.t->data;
 }
 
 /* ------------------------------------------------------------- calling C */
@@ -2583,42 +2593,103 @@ static inline bool rv_equal(RV a, RV b) {
     return rv_equal_slow(a, b);
 }
 
-static bool rv_equal_slow(RV a, RV b) {
+/* Pairs of values already being compared, far down inside each other. A
+ * list that holds itself would be compared for ever otherwise. Two values
+ * are equal when no pair inside them differs, so a pair met before needs no
+ * second look. */
+typedef struct {
+    const void **seen; /* a, b, a, b, ... with NULL for an empty place */
+    size_t cap, used;
+} RvPairsSeen;
+
+/* From how deep the pairs are kept: ordinary values never get there. */
+#define RV_DEEP_EQUAL 100
+
+static size_t rv_pair_place(const RvPairsSeen *p, const void *a, const void *b) {
+    size_t h = (((size_t)(uintptr_t)a >> 4) * 31 + ((size_t)(uintptr_t)b >> 4)) * (size_t)2654435761u;
+    size_t at = (h ^ (h >> 15)) & (p->cap - 1);
+    while (p->seen[at * 2] && (p->seen[at * 2] != a || p->seen[at * 2 + 1] != b)) at = (at + 1) & (p->cap - 1);
+    return at * 2;
+}
+
+/* True if this pair was met before; otherwise it's kept when `keep`. */
+static bool rv_pair_seen(RvPairsSeen *p, const void *a, const void *b, bool keep) {
+    if (p->cap) {
+        size_t at = rv_pair_place(p, a, b);
+        if (p->seen[at]) return true;
+        if (!keep) return false;
+    } else if (!keep) return false;
+    if (p->used * 2 >= p->cap) {
+        RvPairsSeen bigger = {NULL, p->cap ? p->cap * 2 : 256, p->used};
+        bigger.seen = calloc(bigger.cap * 2, sizeof *bigger.seen);
+        if (!bigger.seen) rv_out_of_memory();
+        for (size_t i = 0; i < p->cap; i++) {
+            if (!p->seen[i * 2]) continue;
+            size_t at = rv_pair_place(&bigger, p->seen[i * 2], p->seen[i * 2 + 1]);
+            bigger.seen[at] = p->seen[i * 2];
+            bigger.seen[at + 1] = p->seen[i * 2 + 1];
+        }
+        free(p->seen);
+        *p = bigger;
+    }
+    size_t at = rv_pair_place(p, a, b);
+    p->seen[at] = a;
+    p->seen[at + 1] = b;
+    p->used++;
+    return false;
+}
+
+static bool rv_equal_inside(RV a, RV b, RvPairsSeen *seen, int depth) {
     if (rv_is_number(a) && rv_is_number(b)) {
         if (a.kind == RV_WHOLE && b.kind == RV_WHOLE) return a.as.i == b.as.i;
         return rv_as_double(a) == rv_as_double(b);
     }
     if (a.kind != b.kind) return false;
+    if (depth > RV_DEEP_EQUAL || seen->cap) {
+        const void *x = a.kind == RV_LIST ? (void *)a.as.l : a.kind == RV_DICT ? (void *)a.as.dict : a.kind == RV_RECORD ? (void *)a.as.r : NULL;
+        const void *y = b.kind == RV_LIST ? (void *)b.as.l : b.kind == RV_DICT ? (void *)b.as.dict : b.kind == RV_RECORD ? (void *)b.as.r : NULL;
+        if (x && rv_pair_seen(seen, x, y, depth > RV_DEEP_EQUAL)) return true;
+    }
     switch (a.kind) {
+    case RV_TEXT: return rv_equal(a, b);
     case RV_BOOL: return a.as.b == b.as.b;
     case RV_LIST:
         if (a.as.l->len != b.as.l->len) return false;
         for (int64_t i = 0; i < a.as.l->len; i++)
-            if (!rv_equal(rv_item(a.as.l, i), rv_item(b.as.l, i))) return false;
+            if (!rv_equal_inside(rv_item(a.as.l, i), rv_item(b.as.l, i), seen, depth + 1)) return false;
         return true;
     case RV_DICT:
         if (rv_tidy(a.as.dict)->len != rv_tidy(b.as.dict)->len) return false;
         for (int64_t i = 0; i < a.as.dict->len; i++) {
             int64_t at = rv_dict_find(b.as.dict, a.as.dict->keys[i]);
-            if (at < 0 || !rv_equal(a.as.dict->values[i], b.as.dict->values[at])) return false;
+            if (at < 0 || !rv_equal_inside(a.as.dict->values[i], b.as.dict->values[at], seen, depth + 1)) return false;
         }
         return true;
-    case RV_RESULT: return a.as.res->ok == b.as.res->ok && rv_equal(a.as.res->value, b.as.res->value);
+    case RV_RESULT: return a.as.res->ok == b.as.res->ok && rv_equal_inside(a.as.res->value, b.as.res->value, seen, depth + 1);
     case RV_FUNC: return a.as.f == b.as.f;
     case RV_POINTER: return a.as.p == b.as.p;
     case RV_OWNED: return a.as.own == b.as.own;
     case RV_RECORD:
         if (a.as.r->type != b.as.r->type) return false;
         for (int i = 0; i < a.as.r->type->nfields; i++)
-            if (!rv_equal(a.as.r->fields[i], b.as.r->fields[i])) return false;
+            if (!rv_equal_inside(a.as.r->fields[i], b.as.r->fields[i], seen, depth + 1)) return false;
         return true;
     default: return true;
     }
 }
 
+static bool rv_equal_slow(RV a, RV b) {
+    RvPairsSeen seen = {NULL, 0, 0};
+    bool same = rv_equal_inside(a, b, &seen, 0);
+    free(seen.seen);
+    return same;
+}
+
 /* Compare two values for ordering. Sets *ok to false if they can't be
- * compared (different kinds, or kinds without an order). */
-static int rv_order(RV a, RV b, bool *ok) {
+ * compared (different kinds, or kinds without an order). Lists more than
+ * RV_DEEP_ORDER deep have none: one of them holds itself. */
+#define RV_DEEP_ORDER 1000
+static int rv_order_inside(RV a, RV b, bool *ok, int depth) {
     *ok = true;
     if (rv_is_number(a) && rv_is_number(b)) {
         if (a.kind == RV_WHOLE && b.kind == RV_WHOLE) return (a.as.i > b.as.i) - (a.as.i < b.as.i);
@@ -2631,17 +2702,19 @@ static int rv_order(RV a, RV b, bool *ok) {
         if (c) return c < 0 ? -1 : 1;
         return (a.as.t->len > b.as.t->len) - (a.as.t->len < b.as.t->len);
     }
-    if (a.kind == RV_LIST && b.kind == RV_LIST) {
+    if (a.kind == RV_LIST && b.kind == RV_LIST && depth < RV_DEEP_ORDER) {
         int64_t n = a.as.l->len < b.as.l->len ? a.as.l->len : b.as.l->len;
         for (int64_t i = 0; i < n; i++) {
             if (rv_equal(rv_item(a.as.l, i), rv_item(b.as.l, i))) continue;
-            return rv_order(rv_item(a.as.l, i), rv_item(b.as.l, i), ok);
+            return rv_order_inside(rv_item(a.as.l, i), rv_item(b.as.l, i), ok, depth + 1);
         }
         return (a.as.l->len > b.as.l->len) - (a.as.l->len < b.as.l->len);
     }
     *ok = false;
     return 0;
 }
+
+static int rv_order(RV a, RV b, bool *ok) { return rv_order_inside(a, b, ok, 0); }
 
 static RV_SLOW int rv_compare(RV a, RV b, const char *op, RvWhere w) {
     bool ok;
@@ -3711,7 +3784,7 @@ static RV rv_m_repeat(RV target, RV times, RvWhere w) {
 /* A pattern, compiled once and kept: a program usually checks the same few
  * patterns again and again. Patterns are POSIX extended regular
  * expressions, like "[0-9]+" or "(yes|no)". */
-typedef struct { char *source; bool whole; regex_t compiled; } RvPattern;
+typedef struct { char *source; regex_t compiled; } RvPattern;
 static RvPattern rv_patterns[16];
 static int rv_patterns_used, rv_patterns_next;
 
@@ -3899,10 +3972,11 @@ static void rv_pattern_text(RvBuf *b, const char *p) {
     }
 }
 
-static regex_t *rv_pattern(RV pattern, bool whole, const char *method, RvWhere w) {
+static regex_t *rv_pattern(RV pattern, const char *method, RvWhere w) {
     if (pattern.kind != RV_TEXT) rv_stop(w, NULL, ".%s() needs a pattern as text, but got %s.", method, rv_brief(pattern));
+    rv_uncut_text(pattern, "a pattern", w);
     for (int i = 0; i < rv_patterns_used; i++)
-        if (rv_patterns[i].whole == whole && strcmp(rv_patterns[i].source, pattern.as.t->data) == 0)
+        if (strcmp(rv_patterns[i].source, pattern.as.t->data) == 0)
             return &rv_patterns[i].compiled;
     static bool utf8 = false;
     if (!utf8) { /* so . and [...] mean characters, not bytes */
@@ -3911,9 +3985,7 @@ static regex_t *rv_pattern(RV pattern, bool whole, const char *method, RvWhere w
     }
     RvBuf b;
     rv_buf_init(&b);
-    if (whole) rv_buf_cstr(&b, "^(");
     rv_pattern_text(&b, pattern.as.t->data);
-    if (whole) rv_buf_cstr(&b, ")$");
     char why[256];
     rv_pattern_trouble(pattern.as.t->data, why, sizeof why);
     regex_t compiled;
@@ -3930,7 +4002,6 @@ static regex_t *rv_pattern(RV pattern, bool whole, const char *method, RvWhere w
         free(rv_patterns[at].source);
     }
     rv_patterns[at].source = strdup(pattern.as.t->data);
-    rv_patterns[at].whole = whole;
     rv_patterns[at].compiled = compiled;
     return &rv_patterns[at].compiled;
 }
@@ -3939,14 +4010,23 @@ static regex_t *rv_pattern(RV pattern, bool whole, const char *method, RvWhere w
 static RV rv_m_matches(RV target, RV pattern, RvWhere w) {
     RV_FIELD_CALL(target, "matches", 1, pattern);
     if (target.kind != RV_TEXT) rv_no_method(target, "matches", w);
-    return rv_bool(regexec(rv_pattern(pattern, true, "matches", w), target.as.t->data, 0, NULL, 0) == 0);
+    regex_t *re = rv_pattern(pattern, "matches", w);
+    /* A match starts as early and is as long as it can be, so if all of
+     * the text fits, that's the one. */
+    regmatch_t m = {.rm_so = 0, .rm_eo = (regoff_t)target.as.t->len};
+#ifdef REG_STARTEND
+    bool found = regexec(re, target.as.t->data, 1, &m, REG_STARTEND) == 0;
+#else
+    bool found = regexec(re, target.as.t->data, 1, &m, 0) == 0;
+#endif
+    return rv_bool(found && m.rm_so == 0 && m.rm_eo == (regoff_t)target.as.t->len);
 }
 
 /* Every piece of the text that fits the pattern, in order. */
 static RV rv_m_find_all(RV target, RV pattern, RvWhere w) {
     RV_FIELD_CALL(target, "find_all", 1, pattern);
     if (target.kind != RV_TEXT) rv_no_method(target, "find_all", w);
-    regex_t *re = rv_pattern(pattern, false, "find_all", w);
+    regex_t *re = rv_pattern(pattern, "find_all", w);
     RvList *out = rv_list_new(4);
     const char *s = target.as.t->data;
     regoff_t n = (regoff_t)target.as.t->len, at = 0;
@@ -3959,7 +4039,11 @@ static RV rv_m_find_all(RV target, RV pattern, RvWhere w) {
 #ifdef REG_STARTEND
         if (regexec(re, s, 1, &m, REG_STARTEND | (at > 0 ? REG_NOTBOL : 0)) != 0) break;
 #else
-        if (regexec(re, s + at, 1, &m, at > 0 ? REG_NOTBOL : 0) != 0) break;
+        if (regexec(re, s + at, 1, &m, at > 0 ? REG_NOTBOL : 0) != 0) {
+            /* It only looked up to the next \u{0}: go on after it. */
+            at += (regoff_t)strlen(s + at) + 1;
+            continue;
+        }
         m.rm_so += at;
         m.rm_eo += at;
 #endif
@@ -4390,6 +4474,9 @@ static RV rv_sort(RV list, int high_first, int method, int stable, RV by, RvWher
     for (int64_t i = 0; i < n; i++) {
         pairs[i].item = rv_item(l, i);
         pairs[i].key = by.kind == RV_FUNC ? rv_call1(by, rv_item(l, i), w) : rv_item(l, i);
+        if (l->len != n)
+            rv_stop(w, "let the function only look at the item, and change the list before or after.",
+                    "the <by> function changed how long the list is while it was being sorted.");
     }
     RvSortHow how = {high_first != 0, w};
     if (method == 0) method = stable == 1 ? 1 : 2;
@@ -4494,7 +4581,7 @@ static RV rv_round(RV x, RV digits, RvWhere w) {
 
 static RV rv_filter(RV list, RV f, RvWhere w) {
     rv_need_list(list, "filter", w);
-    RvList *src = list.as.l;
+    RvList *src = rv_list_part(list.as.l, 0, list.as.l->len); /* f may change the list */
     RvList *out = rv_list_new(src->len);
     for (int64_t i = 0; i < src->len; i++)
         if (rv_truthy(rv_call1(f, rv_item(src, i), w))) rv_list_push(out, rv_item(src, i));
@@ -4503,7 +4590,7 @@ static RV rv_filter(RV list, RV f, RvWhere w) {
 
 static RV rv_map(RV list, RV f, RvWhere w) {
     rv_need_list(list, "map", w);
-    RvList *src = list.as.l;
+    RvList *src = rv_list_part(list.as.l, 0, list.as.l->len); /* f may change the list */
     RvList *out = rv_list_new(src->len);
     for (int64_t i = 0; i < src->len; i++) rv_list_push(out, rv_call1(f, rv_item(src, i), w));
     return rv_list_value(out);
@@ -4552,12 +4639,13 @@ static RV rv_to_number(RV v, RvWhere w) {
             long long whole = strtoll(s, &end, 10);
             const char *rest = end;
             while (isspace((unsigned char)*rest)) rest++;
-            if (*rest == 0 && errno == 0) return rv_whole(whole);
+            const char *text_end = v.as.t->data + v.as.t->len; /* a \u{0} isn't the end */
+            if (rest == text_end && errno == 0) return rv_whole(whole);
             /* Decimal digits only: strtod alone would also read "0x10" as 16. */
             const char *stop = s + strspn(s, "0123456789+-.eE");
             const char *after = stop;
             while (isspace((unsigned char)*after)) after++;
-            if (*after == 0) {
+            if (after == text_end) {
                 double d = strtod(s, &end);
                 if (end == stop) {
                     if (isinf(d)) rv_stop(w, NULL, "%s is too big to be a number (the most is about 1.8e308).", rv_brief(v));
@@ -4793,7 +4881,7 @@ static void rv_add_commas(RvBuf *number, bool lakhs) {
 
 /* A value inside { } in text, with its digits, width, align and commas settings.
  * digits is nothing for "as many as needed". */
-static void rv_buf_slot(RvBuf *b, RV v, RV digits, RV width, int align_right, int commas, RvWhere w) {
+static void rv_buf_slot(RvBuf *b, RV v, RV digits, RV width, int align, int commas, RvWhere w) {
     if (!commas && digits.kind == RV_NOTHING && width.kind == RV_WHOLE && width.as.i == 0) {
         rv_show_into(b, v, false);
         return;
@@ -4814,11 +4902,10 @@ static void rv_buf_slot(RvBuf *b, RV v, RV digits, RV width, int align_right, in
     int64_t wanted = rv_places(width, "width", w);
     int64_t have = rv_utf8_count(piece.data, piece.len);
     int64_t pad = wanted > have ? wanted - have : 0;
-    if (align_right)
-        for (int64_t i = 0; i < pad; i++) rv_buf_add(b, " ", 1);
+    int64_t before = align == 1 ? pad : align == 2 ? pad / 2 : 0;
+    for (int64_t i = 0; i < before; i++) rv_buf_add(b, " ", 1);
     rv_buf_add(b, piece.data, piece.len);
-    if (!align_right)
-        for (int64_t i = 0; i < pad; i++) rv_buf_add(b, " ", 1);
+    for (int64_t i = before; i < pad; i++) rv_buf_add(b, " ", 1);
     rv_buf_free(&piece);
 }
 
@@ -5035,6 +5122,34 @@ static RV rv_math_atan2(RV y, RV x, RvWhere w) { return rv_decimal(atan2(rv_num(
 static RV rv_math_hypot(RV x, RV y, RvWhere w) { return rv_decimal(hypot(rv_num(x, "hypot", w), rv_num(y, "hypot", w))); }
 static RV rv_math_radians(RV x, RvWhere w) { return rv_decimal(rv_num(x, "radians", w) * (3.14159265358979323846 / 180.0)); }
 static RV rv_math_degrees(RV x, RvWhere w) { return rv_decimal(rv_num(x, "degrees", w) * (180.0 / 3.14159265358979323846)); }
+static RV rv_math_result(double d, const char *fn, RvWhere w) {
+    if (isinf(d)) rv_stop(w, NULL, "the answer of math.%s is too big for a number (the most is about 1.8e308).", fn);
+    return rv_decimal(d);
+}
+static RV rv_math_pow(RV x, RV n, RvWhere w) {
+    double a = rv_num(x, "pow", w), b = rv_num(n, "pow", w);
+    if (x.kind == RV_WHOLE && n.kind == RV_WHOLE && n.as.i >= 0) {
+        /* Whole numbers give a whole number, exactly. */
+        int64_t out = 1, by = x.as.i;
+        for (int64_t left = n.as.i; left; left >>= 1) {
+            if ((left & 1) && __builtin_mul_overflow(out, by, &out)) rv_too_big(w);
+            if (left > 1 && __builtin_mul_overflow(by, by, &by)) rv_too_big(w);
+        }
+        return rv_whole(out);
+    }
+    if (a == 0 && b < 0) rv_stop(w, NULL, "math.pow can't raise 0 to a number below 0: that divides by zero.");
+    if (a < 0 && b != floor(b))
+        rv_stop(w, NULL, "math.pow can't raise a negative number (%s) to a power that isn't whole (%s).", rv_brief(x), rv_brief(n));
+    return rv_math_result(pow(a, b), "pow", w);
+}
+static RV rv_math_exp(RV x, RvWhere w) { return rv_math_result(exp(rv_num(x, "exp", w)), "exp", w); }
+static RV rv_math_log(RV x, RV base, RvWhere w) {
+    double d = rv_num(x, "log", w), by = base.kind == RV_NOTHING ? 0 : rv_num(base, "log", w);
+    if (d <= 0) rv_stop(w, NULL, "math.log needs a number above 0, but got %s.", rv_brief(x));
+    if (base.kind == RV_NOTHING) return rv_decimal(log(d));
+    if (by <= 0 || by == 1) rv_stop(w, NULL, "the base setting needs a number above 0 that isn't 1, but got %s.", rv_brief(base));
+    return rv_decimal(by == 10 ? log10(d) : by == 2 ? log2(d) : log(d) / log(by));
+}
 static RV rv_math_clamp(RV x, RV low, RV high, RvWhere w) {
     double l = rv_num(low, "clamp", w), h = rv_num(high, "clamp", w);
     rv_num(x, "clamp", w);
@@ -5047,7 +5162,8 @@ static RV rv_math_clamp(RV x, RV low, RV high, RvWhere w) {
 #define RV_MATH1(name) static RV rvb_math_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_math_##name(argv[0], RV_NOWHERE); }
 #define RV_MATH2(name) static RV rvb_math_##name(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_math_##name(argv[0], argv[1], RV_NOWHERE); }
 RV_MATH1(sqrt) RV_MATH1(abs) RV_MATH1(floor) RV_MATH1(ceil) RV_MATH1(sin) RV_MATH1(cos) RV_MATH1(tan)
-RV_MATH1(radians) RV_MATH1(degrees) RV_MATH2(atan2) RV_MATH2(hypot)
+RV_MATH1(radians) RV_MATH1(degrees) RV_MATH1(exp) RV_MATH2(atan2) RV_MATH2(hypot) RV_MATH2(pow)
+static RV rvb_math_log(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_math_log(argv[0], rv_nothing(), RV_NOWHERE); }
 static RV rvb_math_clamp(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_math_clamp(argv[0], argv[1], argv[2], RV_NOWHERE); }
 
 /* ------------------------------------------------------------- file */
@@ -5056,7 +5172,7 @@ static RV rvb_math_clamp(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNU
 
 static const char *rv_path(RV path, const char *fn, RvWhere w) {
     if (path.kind != RV_TEXT) rv_stop(w, NULL, "files.%s needs a path as text, but got %s.", fn, rv_type_name(path));
-    return path.as.t->data;
+    return rv_uncut_text(path, "a path", w);
 }
 
 /* Why a file couldn't be used, in plain words. */
@@ -5533,8 +5649,11 @@ static RV rv_files_wait_for_change(RV paths, RV seconds, RvWhere w) {
         for (int64_t i = 0; i < paths.as.l->len; i++)
             if (rv_item(paths.as.l, i).kind != RV_TEXT)
                 rv_stop(w, NULL, "files.wait_for_change needs paths as text, but got %s.", rv_brief(rv_item(paths.as.l, i)));
+            else rv_uncut_text(rv_item(paths.as.l, i), "a path", w);
     } else if (paths.kind != RV_TEXT) {
         rv_stop(w, NULL, "files.wait_for_change needs a path or a list of paths, but got %s.", rv_brief(paths));
+    } else {
+        rv_uncut_text(paths, "a path", w);
     }
     if (!rv_is_number(seconds) || rv_as_double(seconds) < 0)
         rv_stop(w, NULL, "files.wait_for_change needs 0 or more seconds, but got %s.", rv_brief(seconds));
@@ -5681,6 +5800,11 @@ static RV rv_time_date(RV seconds, RV zone, RvWhere w) {
         rv_stop(w, "like time.date(time.seconds())", "time.date needs a number of seconds since 1970, but got %s.", rv_brief(seconds));
     if (zone.kind != RV_TEXT)
         rv_stop(w, "like <zone: \"Asia/Kolkata\">, \"UTC\" or \"local\"", "the zone setting needs text, but got %s.", rv_brief(zone));
+    rv_uncut_text(zone, "a time zone", w);
+    /* What a browser's dates can hold, about 270,000 years either way. */
+    if (!(fabs(rv_as_double(seconds)) <= 8.64e12))
+        rv_stop(w, "seconds, not milliseconds: divide those by 1000.",
+                "time.date needs a moment less than 8640000000000 seconds from 1970, but got %s.", rv_brief(seconds));
 #ifdef RV_WEB
     RV got = rv_web_ask("date", "time.date", seconds, zone, rv_nothing(), w);
     if (got.kind != RV_DICT)
@@ -5989,7 +6113,7 @@ static RV rv_system_env(RV name, RvWhere w) {
 #ifdef RV_BOARD
     const char *value = NULL; /* a board has no environment variables */
 #else
-    const char *value = getenv(name.as.t->data);
+    const char *value = getenv(rv_uncut_text(name, "an environment variable's name", w));
 #endif
     return value ? rv_text(value) : rv_nothing();
 }
@@ -6036,7 +6160,7 @@ static char **rv_command_words(RV command, RvWhere w) {
         char **words = rv_alloc(4 * sizeof(char *));
         words[0] = "/bin/sh";
         words[1] = "-c";
-        words[2] = command.as.t->data;
+        words[2] = (char *)rv_uncut_text(command, "a command", w);
         if (rv_simple_command(command.as.t->data)) {
             RvBuf b;
             rv_buf_init(&b);
@@ -6055,7 +6179,7 @@ static char **rv_command_words(RV command, RvWhere w) {
     for (int64_t i = 0; i < n; i++) {
         RV word = rv_item(command.as.l, i);
         if (word.kind != RV_TEXT) rv_stop(w, NULL, "every part of the command needs to be text, but got %s.", rv_brief(word));
-        words[i] = word.as.t->data;
+        words[i] = (char *)rv_uncut_text(word, "a command", w);
     }
     words[n] = NULL;
     return words;
@@ -6147,8 +6271,10 @@ static char **rv_changed_env(RV changes, RvWhere w) {
         RV name = d->keys[k], value = d->values[k];
         if (name.kind != RV_TEXT || name.as.t->len == 0 || memchr(name.as.t->data, '=', (size_t)name.as.t->len))
             rv_stop(w, NULL, "an environment variable's name must be text without \"=\", but got %s.", rv_brief(name));
+        rv_uncut_text(name, "an environment variable's name", w);
         if (value.kind == RV_NOTHING) continue;
         if (value.kind != RV_TEXT) value = rv_show(value, false);
+        rv_uncut_text(value, "an environment variable", w);
         RvBuf b;
         rv_buf_init(&b);
         rv_buf_add(&b, name.as.t->data, name.as.t->len);
@@ -6204,7 +6330,7 @@ static void rv_job_setup(RvJob *job, RV command, RV options, RvWhere w) {
     }
     if (folder.kind != RV_UNSET) {
         if (folder.kind != RV_TEXT) rv_stop(w, NULL, "the \"folder\" option needs text, but got %s.", rv_brief(folder));
-        job->folder = folder.as.t->data;
+        job->folder = rv_uncut_text(folder, "a path", w);
     }
     if (env.kind != RV_UNSET) job->env = rv_changed_env(env, w);
     if (memory.kind != RV_UNSET) {
@@ -6757,7 +6883,7 @@ static RV rv_system_folder(RvWhere w) {
 
 static RV rv_system_change_folder(RV path, RvWhere w) {
     if (path.kind != RV_TEXT) rv_stop(w, "like system.change_folder(\"photos\")", "system.change_folder needs a path as text, but got %s.", rv_brief(path));
-    if (chdir(path.as.t->data) != 0) {
+    if (chdir(rv_uncut_text(path, "a path", w)) != 0) {
         int e = errno;
         rv_stop(w, e == ENOENT ? "files.exists(path) tells you first whether it's there." : NULL,
                 "I couldn't go into the folder \"%s\": %s.", path.as.t->data,
@@ -6769,12 +6895,13 @@ static RV rv_system_change_folder(RV path, RvWhere w) {
 static RV rv_system_set_env(RV name, RV value, RvWhere w) {
     if (name.kind != RV_TEXT || name.as.t->len == 0 || memchr(name.as.t->data, '=', (size_t)name.as.t->len))
         rv_stop(w, "like system.set_env(\"LANG\", \"C\")", "system.set_env needs a name as text, without \"=\", but got %s.", rv_brief(name));
+    rv_uncut_text(name, "an environment variable's name", w);
     if (value.kind == RV_NOTHING) {
         unsetenv(name.as.t->data);
         return rv_nothing();
     }
     if (value.kind != RV_TEXT) value = rv_show(value, false);
-    setenv(name.as.t->data, value.as.t->data, 1);
+    setenv(name.as.t->data, rv_uncut_text(value, "an environment variable", w), 1);
     return rv_nothing();
 }
 
@@ -6855,7 +6982,7 @@ static void rv_wiring_setup(RvWiring *wiring, RV options, const char *who, const
         RV v = rv_option(d, paths[i]);
         if (v.kind == RV_UNSET) continue;
         if (v.kind != RV_TEXT) rv_stop(w, NULL, "the \"%s\" option needs a path as text, but got %s.", paths[i], rv_brief(v));
-        *into[i] = v.as.t->data;
+        *into[i] = rv_uncut_text(v, "a path", w);
     }
     RV errors_to = rv_option(d, "errors_to");
     if (errors_to.kind != RV_UNSET) {
@@ -6863,7 +6990,7 @@ static void rv_wiring_setup(RvWiring *wiring, RV options, const char *who, const
             rv_stop(w, "\"output\" sends errors where the output goes; anything else is a file's path.",
                     "the \"errors_to\" option needs text, but got %s.", rv_brief(errors_to));
         if (strcmp(errors_to.as.t->data, "output") == 0) wiring->errors_with_output = true;
-        else wiring->errors_to = errors_to.as.t->data;
+        else wiring->errors_to = rv_uncut_text(errors_to, "a path", w);
     }
     const char *flags[] = {"append", "capture"};
     bool *flag_into[] = {&wiring->append, &wiring->capture};
@@ -7730,7 +7857,7 @@ static RV rv_net_byte_size(RV text, RvWhere w) {
 
 static const char *rv_net_text(RV v, const char *fn, const char *what, RvWhere w) {
     if (v.kind != RV_TEXT) rv_stop(w, NULL, "net.%s needs %s as text, but got %s.", fn, what, rv_type_name(v));
-    return v.as.t->data;
+    return rv_uncut_text(v, what, w);
 }
 
 static int rv_net_handle(RV v, const char *fn, RvWhere w) {
@@ -8605,6 +8732,10 @@ static RV rv_net_ask(RV options, RvWhere w) {
     RV headers = rv_option(d, "headers"), seconds = rv_option(d, "seconds");
     if (url.kind != RV_TEXT || method.kind != RV_TEXT || body.kind != RV_TEXT || headers.kind != RV_LIST || !rv_is_number(seconds))
         rv_stop(w, NULL, "net.ask needs a \"url\", \"method\" and \"body\" (text), \"headers\" (a list) and \"seconds\".");
+    rv_uncut_text(url, "an address", w);
+    rv_uncut_text(method, "a method", w);
+    for (int64_t i = 0; i < headers.as.l->len; i++)
+        if (rv_item(headers.as.l, i).kind == RV_TEXT) rv_uncut_text(rv_item(headers.as.l, i), "a header", w);
     pthread_mutex_lock(&rv_curl.lock);
     if (!rv_curl.tried) {
         rv_curl.tried = true;

@@ -390,7 +390,16 @@ impl Checker {
                         BinaryOp::Divide => "divide",
                         _ => "find the remainder of",
                     };
-                    return fail(format!("I can only {words} numbers, but got {left} and {right}."));
+                    let mut err = fail(format!("I can only {words} numbers, but got {left} and {right}."));
+                    if left == Ty::Text || right == Ty::Text {
+                        let fix = if op == BinaryOp::Multiply {
+                            "turn text into a number with number(...), or repeat text with .repeat(3)."
+                        } else {
+                            "turn text into a number first, like: number(age)"
+                        };
+                        err = err.map_err(|e| e.with_fix(fix));
+                    }
+                    return err;
                 }
                 let zero = matches!(right_expr.kind, ExprKind::Whole(0))
                     || matches!(right_expr.kind, ExprKind::Decimal(n) if n == 0.0);
@@ -403,7 +412,13 @@ impl Checker {
             BinaryOp::Less | BinaryOp::LessOrEqual | BinaryOp::Greater | BinaryOp::GreaterOrEqual => {
                 let comparable = |ty: Ty| matches!(ty, Ty::Number | Ty::Text | Ty::List | Ty::Unknown);
                 if !comparable(left) || !comparable(right) || (both_known && left != right) {
-                    return fail(format!("I can't compare {left} with {right} using {}.", op.symbol()));
+                    let mut err = fail(format!("I can't compare {left} with {right} using {}.", op.symbol()));
+                    if left == Ty::Bool {
+                        err = err.map_err(|e| e.with_fix("compare two values at a time, like: 0 < x and x < 10"));
+                    } else if matches!((left, right), (Ty::Text, Ty::Number) | (Ty::Number, Ty::Text)) {
+                        err = err.map_err(|e| e.with_fix("turn text into a number first, like: number(age)"));
+                    }
+                    return err;
                 }
                 Ok(Ty::Bool)
             }

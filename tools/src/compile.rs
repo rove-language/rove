@@ -93,9 +93,36 @@ pub fn rove_file_in(folder: &Path, name: &str) -> Option<PathBuf> {
     ROVE_EXTENSIONS.iter().map(|ext| folder.join(format!("{name}.{ext}"))).find(|p| p.is_file())
 }
 
+/// Why a file couldn't be read, in plain words.
+fn cannot_read(path: &Path, why: &std::io::Error) -> String {
+    let path = path.display();
+    match why.kind() {
+        std::io::ErrorKind::NotFound => format!("Error: I can't find a file called \"{path}\"."),
+        std::io::ErrorKind::InvalidData => format!(
+            "Error: \"{path}\" isn't saved as UTF-8 text, so I can't read it.\n\n  \
+             Fix: open it in your editor and save it again with the encoding UTF-8."
+        ),
+        std::io::ErrorKind::PermissionDenied => format!("Error: I'm not allowed to read \"{path}\"."),
+        _ => format!("Error: I couldn't read \"{path}\": {why}."),
+    }
+}
+
 pub fn load(path: &Path) -> Result<Source, Failure> {
     // Every Rove file ends in .rv or .rove, so it's always clear which
     // files are Rove.
+    if path.is_dir() {
+        return Err(Failure::Other(format!(
+            "Error: \"{0}\" is a folder, and this needs a Rove file.\n\n  Fix: give a file in it, like: {1}",
+            path.display(),
+            path.join("main.rv").display()
+        )));
+    }
+    if path.to_string_lossy().starts_with("--") {
+        return Err(Failure::Other(format!(
+            "Error: I don't know the option {}.\n\n  Fix: rove help lists every command and its options.",
+            path.display()
+        )));
+    }
     if !is_rove_file(path) {
         let existing = ROVE_EXTENSIONS.iter().map(|ext| path.with_extension(ext)).find(|p| p.is_file());
         let fix = match existing {
@@ -108,7 +135,7 @@ pub fn load(path: &Path) -> Result<Source, Failure> {
         )));
     }
     let mut text = fs::read_to_string(path)
-        .map_err(|_| Failure::Other(format!("Error: I can't find a file called \"{}\".", path.display())))?;
+        .map_err(|why| Failure::Other(cannot_read(path, &why)))?;
     // Some editors start a file with an invisible byte-order mark.
     if text.starts_with('\u{feff}') {
         text.remove(0);

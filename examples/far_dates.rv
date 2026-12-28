@@ -1,0 +1,10 @@
+# Dates far away, and centred text.
+use time
+
+let last = time.date(253402300799) <zone: "UTC">
+print(last.year, last.month_name, last.day)
+print(attempt(fn() = time.date(1e17) <zone: "UTC">))
+print(attempt(fn() = time.date(-1e17) <zone: "Asia/Tokyo">))
+
+for word in ["a", "ab", "日本", "longer"]:
+    print("[{word <width: 5, align: center>}]")

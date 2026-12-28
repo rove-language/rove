@@ -1,0 +1,4 @@
+true false Person(name: "Mia", friend: Person(name: "Leo", friend: Person(...)))
+true true true
+true false
+err("I can't sort this list, because it mixes kinds of values (like text and numbers).")

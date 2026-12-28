@@ -403,6 +403,8 @@ impl Checker {
                 rove_name.or_else(|| did_you_mean(&name.text, methods.iter().map(|m| m.name)))
             {
                 err = err.with_pointer(format!("did you mean \".{guess}()\"?"));
+            } else if target == Ty::Dict {
+                err = err.with_fix(format!("to call a function kept in a dictionary, write d[\"{}\"](...)", name.text));
             }
             return Err(err);
         };

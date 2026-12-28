@@ -795,6 +795,7 @@ fn word_from_other_languages(name: &str, called: bool) -> Option<String> {
         "None" | "null" | "nil" | "undefined" | "NULL" | "Nil" => {
             "Rove calls the empty value nothing, like: let found = nothing"
         }
+        "pass" => "Rove has no pass. In a function write return, and in a loop continue.",
         "True" | "TRUE" => "Rove writes true in small letters.",
         "False" | "FALSE" => "Rove writes false in small letters.",
         "str" | "String" | "string" | "toString" if called => "text(value) turns any value into text.",

@@ -99,7 +99,64 @@ impl Parser {
     }
 
     fn error_here(&self, message: impl Into<String>) -> RoveError {
-        RoveError::new(message, self.peek().span)
+        let mut err = RoveError::new(message, self.peek().span);
+        err.fix = self.habit_from_elsewhere().map(String::from);
+        err
+    }
+
+    /// What Rove writes instead, when the token that doesn't fit is a habit
+    /// from Python, JavaScript or C, like the second `*` of `2 ** 3`.
+    fn habit_from_elsewhere(&self) -> Option<&'static str> {
+        let (here, before) = (self.peek(), self.pos.checked_sub(1).map(|at| &self.tokens[at])?);
+        let joined = here.span.line == before.span.line && here.span.col == before.span.col + before.span.len;
+        let name_before = if let TokenKind::Name(name) = &before.kind { name.as_str() } else { "" };
+        match &here.kind {
+            TokenKind::Symbol("*") if joined && before.is_symbol("*") => {
+                return Some("to raise to a power, put use math at the top and write math.pow(2, 3).")
+            }
+            TokenKind::Symbol("/") if joined && before.is_symbol("/") => {
+                return Some("to divide and round down, put use math at the top and write math.floor(7 / 2).")
+            }
+            TokenKind::Symbol(">") if joined && before.is_symbol("<") => {
+                return Some("not equal is written !=, like: if a != b:")
+            }
+            TokenKind::Symbol(",") if !name_before.is_empty() => {
+                return Some("to keep two values together, write a list: [a, b]. To make or change two names, give each a line of its own.")
+            }
+            TokenKind::Keyword("in") => return Some("to ask whether something is inside, write items.contains(x)."),
+            TokenKind::Keyword("for") => {
+                return Some("to make a new list, use map and filter, like: map(names, fn(n) = n.upper())")
+            }
+            TokenKind::Name(name) if name == "is" => {
+                return Some("to compare two values, use ==, like: if x == nothing:")
+            }
+            TokenKind::Name(name) if joined && matches!(before.kind, TokenKind::Whole(_)) => {
+                if name.starts_with('_') {
+                    return Some("write the number without _, like 1000000.");
+                }
+                if before.kind == TokenKind::Whole(0) && name.starts_with(['x', 'X', 'b', 'B', 'o', 'O']) {
+                    return Some("write the number the ordinary way, like 255 for 0xff.");
+                }
+            }
+            TokenKind::Text(_) if joined && matches!(name_before, "f" | "r" | "b") => {
+                return Some("take out the letter before the quotes: {name} inside text always puts a value in.")
+            }
+            _ => {}
+        }
+        match name_before {
+            "lambda" => Some("a function as a value is written fn(x) = x * 2."),
+            "try" if here.is_symbol(":") => {
+                Some("to catch a stop, write attempt(fn() = work()). It gives ok(value) or err(why).")
+            }
+            "class" | "struct" | "interface" | "enum" if here.is_name() => {
+                Some("to make a type, write type Player: with a field on each line under it, like name: text")
+            }
+            "raise" | "throw" => {
+                Some("to stop the program, write stop(\"why\"). To let the caller decide, write return err(\"why\").")
+            }
+            "print" => Some("print needs brackets, like: print(\"hi\")"),
+            _ => None,
+        }
     }
 
     fn expect_sym(&mut self, symbol: &str, where_text: &str) -> ParseResult<Token> {

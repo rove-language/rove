@@ -1,0 +1,7 @@
+9999 December 31
+err("time.date needs a moment less than 8640000000000 seconds from 1970, but got 1e+17.")
+err("time.date needs a moment less than 8640000000000 seconds from 1970, but got -1e+17.")
+[  a  ]
+[ ab  ]
+[ 日本  ]
+[longer]

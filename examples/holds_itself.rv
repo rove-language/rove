@@ -1,0 +1,30 @@
+# A list or a record can hold itself. Comparing and showing one still ends.
+type Person:
+    name: text
+    friend: any = nothing
+
+var mia = Person("Mia")
+var leo = Person("Leo", mia)
+mia.friend = leo
+print(mia == mia, mia == leo, mia)
+
+fn ring(size):
+    var ring = [1]
+    for i in 2...size:
+        ring = [ring]
+    var last = ring
+    while last[0] != 1:
+        last = last[0]
+    last[0] = ring
+    return ring
+
+# Every one of these is a list in a list in a list, for ever.
+print(ring(1) == ring(1), ring(2) == ring(3), [ring(5)].contains(ring(1)))
+
+fn tail(end):
+    var xs = [0, end]
+    xs[0] = xs
+    return xs
+
+print(tail(1) == tail(1), tail(1) == tail(2))
+print(attempt(fn() = sort([tail(1), tail(2)])))

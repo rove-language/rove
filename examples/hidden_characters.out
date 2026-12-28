@@ -1,0 +1,10 @@
+10 true false ["photo", "png"]
+err("\"5\\u{0} apples\" is not a number.")
+err("a path can't have the character \\u{0} in it, but this one is \"photo\\u{0}.png\".")
+err("a path can't have the character \\u{0} in it, but this one is \"/etc/hosts\\u{0}.txt\".")
+err("an environment variable's name can't have the character \\u{0} in it, but this one is \"HOME\\u{0}\".")
+err("a command can't have the character \\u{0} in it, but this one is \"photo\\u{0}.png\".")
+err("a command can't have the character \\u{0} in it, but this one is \"echo hi\\u{0}\".")
+err("a pattern can't have the character \\u{0} in it, but this one is \"a\\u{0}b\".")
+i
+true false ["aa", "bb"]

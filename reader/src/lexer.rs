@@ -171,7 +171,7 @@ impl Lexer {
             end = digits(end + 1);
         }
 
-        // 1e20 or 2.5E-3: scientific notation, which Rove doesn't have.
+        // 1e20 or 2.5e-3: always a decimal, as when Rove shows one.
         let exponent = matches!(line.get(end), Some('e' | 'E'))
             && match line.get(end + 1) {
                 Some('+' | '-') => line.get(end + 2).is_some_and(|c| c.is_ascii_digit()),
@@ -179,22 +179,18 @@ impl Lexer {
                 None => false,
             };
         if exponent {
-            let mut stop = end + 2;
-            while line.get(stop).is_some_and(|c| c.is_ascii_digit()) {
-                stop += 1;
-            }
-            let written: String = line[start..stop].iter().collect();
-            return Err(RoveError::new(
-                format!("Rove doesn't write numbers with e, like {written}."),
-                Span::new(line_no, start + 1, stop - start),
-            )
-            .with_fix("write the number out in full, like 1500000.0 for 1.5e6, or 0.001 for 1e-3."));
+            end = digits(end + 2);
         }
 
         let written: String = line[start..end].iter().collect();
         let span = Span::new(line_no, start + 1, end - start);
-        let kind = if is_decimal {
-            TokenKind::Decimal(written.parse().expect("digits with one point always parse"))
+        let kind = if is_decimal || exponent {
+            let n: f64 = written.parse().expect("digits with one point always parse");
+            if n.is_infinite() {
+                return Err(RoveError::new("this number is too big.", span)
+                    .with_fix("the biggest number is about 1.8e308."));
+            }
+            TokenKind::Decimal(n)
         } else {
             match written.parse() {
                 Ok(n) => TokenKind::Whole(n),
@@ -274,6 +270,7 @@ fn unknown_character(c: char, span: Span) -> RoveError {
         '!' => err.with_fix("Rove uses the word not, like: if not done:"),
         '\'' => err.with_fix("text goes in double quotes, like \"hello\"."),
         '{' | '}' => err.with_fix("curly braces only go inside text, like \"Hi {name}\"."),
+        '^' => err.with_fix("to raise to a power, put use math at the top and write math.pow(2, 3)."),
         ';' => err.with_fix("there's no need for ; in Rove. Each statement goes on its own line."),
         _ => err,
     }
@@ -342,6 +339,14 @@ mod tests {
     #[test]
     fn ranges_are_not_decimals() {
         assert_eq!(kinds("1...3"), vec![Whole(1), Symbol("..."), Whole(3), Newline, End]);
+    }
+
+    #[test]
+    fn numbers_with_e_are_decimals() {
+        assert_eq!(kinds("1e-4"), vec![Decimal(0.0001), Newline, End]);
+        assert_eq!(kinds("2.5E+3"), vec![Decimal(2500.0), Newline, End]);
+        assert_eq!(kinds("3 e"), vec![Whole(3), Name("e".into()), Newline, End]);
+        assert_eq!(error("1e999").message, "this number is too big.");
     }
 
     #[test]

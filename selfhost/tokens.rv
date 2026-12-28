@@ -234,7 +234,7 @@ fn read_number(line, start, line_no):
     if is_decimal:
         end = digits_end(line, end + 1)
 
-    # 1e20 or 2.5E-3: scientific notation, which Rove doesn't have.
+    # 1e20 or 2.5e-3: always a decimal, as when Rove shows one.
     let e = char_at(line, end)
     var exponent = false
     if e == "e" or e == "E":
@@ -244,16 +244,14 @@ fn read_number(line, start, line_no):
         else:
             exponent = is_digit(sign)
     if exponent:
-        var stop_at = end + 2
-        while stop_at < line.length and is_digit(line[stop_at]):
-            stop_at += 1
-        let written = joined(line, start, stop_at)
-        problems.fail(problems.with_fix(problems.problem("Rove doesn't write numbers with e, like {written}.", problems.span(line_no, start + 1, stop_at - start)), "write the number out in full, like 1500000.0 for 1.5e6, or 0.001 for 1e-3."))
+        end = digits_end(line, end + 2)
 
     let written = joined(line, start, end)
     let at = problems.span(line_no, start + 1, end - start)
-    if is_decimal:
-        tokens.add(Token("decimal", number(written), at, written))
+    if is_decimal or exponent:
+        match attempt(fn() = number(written)):
+            ok(n) => tokens.add(Token("decimal", n, at, written))
+            err(_) => problems.fail(problems.with_fix(problems.problem("this number is too big.", at), "the biggest number is about 1.8e308."))
     else:
         if too_big(written):
             problems.fail(problems.with_fix(problems.problem("this number is too big for a whole number.", at), "the biggest whole number is 9223372036854775807."))
@@ -328,6 +326,7 @@ fn unknown_character(c, at):
         "!" => return problems.with_fix(p, "Rove uses the word not, like: if not done:")
         "'" => return problems.with_fix(p, "text goes in double quotes, like \"hello\".")
         "\{" | "\}" => return problems.with_fix(p, "curly braces only go inside text, like \"Hi \{name\}\".")
+        "^" => return problems.with_fix(p, "to raise to a power, put use math at the top and write math.pow(2, 3).")
         ";" => return problems.with_fix(p, "there's no need for ; in Rove. Each statement goes on its own line.")
         _ => return p
 
@@ -386,7 +385,8 @@ fn slot_end(chars, from):
 fn decimal_parts(written):
     var digits = ""
     var point = 0
-    for c in written:
+    let halves = written.lower().split("e")
+    for c in halves[0]:
         if c == ".":
             point = digits.length
         else:
@@ -394,6 +394,8 @@ fn decimal_parts(written):
     if point == 0 and not written.contains("."):
         point = digits.length
     var exp10 = point
+    if halves.length > 1:
+        exp10 += number(halves[1])
     var start = 0
     while start < digits.length and digits[start] == "0":
         start += 1

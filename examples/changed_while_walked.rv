@@ -1,0 +1,19 @@
+# map and filter walk the list as it was when they started, whatever the
+# function does to it. sort can't, so it says so.
+var names = ["Mia", "Leo", "Ana"]
+
+fn grow(name):
+    names.add(name)
+    return name.upper()
+
+print(map(names, grow), names.length)
+print(filter(names, fn(n) = grow(n) == "LEO"), names.length)
+
+fn shrink(name):
+    names.pop()
+    return name
+
+names = ["Mia", "Leo", "Ana"]
+print(map(names, shrink), names)
+names = ["Mia", "Leo", "Ana"]
+print(attempt(fn() = sort(names) <by: shrink>))

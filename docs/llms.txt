@@ -4,7 +4,7 @@
 > JavaScript and WebAssembly. Built-ins work with sensible defaults; a
 > settings tag on a call, like `sort(scores) <order: high_first>`, changes
 > one choice right where it's used. Mistakes are found by a checker before
-> the program runs, and every report ends with a `Fix:` line.
+> the program runs, and nearly every report ends with a `Fix:` line.
 
 This file is for AI tools and people writing Rove. It lists the rules
 that differ from Python and JavaScript, because that is where generated
@@ -63,6 +63,11 @@ shows one, with its settings.
   `filter(scores, fn(s) = s > 50)`, `sum(scores)`, `join(words)`.
   They are NOT actions: `scores.filter(...)` and `scores.sum()` are
   mistakes.
+- There is no `**`, `^`, `//`, `in` or `is`. After `use math`: `math.pow(2, 3)`,
+  `math.floor(7 / 2)`, `math.log(x) <base: 10>`, `math.exp(x)`. Ask
+  `items.contains(x)`, and compare with `==`. `1e-4` is a number.
+- A loop has one name: `for key in ages:`, then `ages[key]`. There is no
+  `for k, v in` and no `let a, b =`.
 - Patterns: no `.*?` (refused; use `[^x]*`), and `[)]` for a real `)`.
 - Big files: `for line in files.lines(path)` reads a piece at a time, whatever
   the file's size. `let all = files.lines(path)` holds every line in memory.

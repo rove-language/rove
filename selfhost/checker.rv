@@ -2370,6 +2370,8 @@ fn word_from_other_languages(name, called):
         return "Rove makes a range with three dots, and it includes both ends: for i in 0...2 counts 0, 1 and 2."
     if ["None", "null", "nil", "undefined", "NULL", "Nil"].contains(name):
         return "Rove calls the empty value nothing, like: let found = nothing"
+    if name == "pass":
+        return "Rove has no pass. In a function write return, and in a loop continue."
     if name == "True" or name == "TRUE":
         return "Rove writes true in small letters."
     if name == "False" or name == "FALSE":
@@ -3233,7 +3235,12 @@ fn binary_types(op, left, right, at, right_expr):
                 words = "multiply"
             else if op == "/":
                 words = "divide"
-            fail_at("I can only {words} numbers, but got {shown(left)} and {shown(right)}.", op_span)
+            let message = "I can only {words} numbers, but got {shown(left)} and {shown(right)}."
+            if left == "text" or right == "text":
+                if op == "*":
+                    fail_with_fix(message, op_span, "turn text into a number with number(...), or repeat text with .repeat(3).")
+                fail_with_fix(message, op_span, "turn text into a number first, like: number(age)")
+            fail_at(message, op_span)
         var zero = false
         if kind(right_expr) == "Whole":
             zero = right_expr.value == 0
@@ -3247,7 +3254,12 @@ fn binary_types(op, left, right, at, right_expr):
     if ["<", "<=", ">", ">="].contains(op):
         let comparable = ["number", "text", "list", "unknown"]
         if not comparable.contains(left) or not comparable.contains(right) or (both_known and left != right):
-            fail_at("I can't compare {shown(left)} with {shown(right)} using {op}.", op_span)
+            let message = "I can't compare {shown(left)} with {shown(right)} using {op}."
+            if left == "bool":
+                fail_with_fix(message, op_span, "compare two values at a time, like: 0 < x and x < 10")
+            if (left == "text" and right == "number") or (left == "number" and right == "text"):
+                fail_with_fix(message, op_span, "turn text into a number first, like: number(age)")
+            fail_at(message, op_span)
         return "bool"
     if op == "or else":
         if known(left) and left != "nothing":
@@ -3552,6 +3564,8 @@ fn method(target, name, arg_count):
             guess = nothing
         if guess == nothing:
             guess = problems.did_you_mean(name.text, method_names)
+        if guess == nothing and target == "dict":
+            fail(problems.with_fix(p, "to call a function kept in a dictionary, write d[\"{name.text}\"](...)"))
         fail(with_guess(p, guess, "\".", "()\""))
     let can_stop_early = catalog.TO_THE_END.contains(found.name)
     if arg_count != found.args and not (can_stop_early and arg_count + 1 == found.args):

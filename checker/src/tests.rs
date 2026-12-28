@@ -375,6 +375,12 @@ fn names_from_other_languages() {
     assert!(report("let x = True").contains("Rove writes true in small letters."));
     assert!(report("print(str(3))").contains("text(value) turns any value into text."));
     assert!(report("console.log(1)").contains("Rove shows values with print"));
+    assert!(report("fn f():\n    pass").contains("Rove has no pass."));
+    assert!(report("print(\"5\" * 2)").contains(".repeat(3)"));
+    assert!(report("print(\"5\" - 2)").contains("number(age)"));
+    assert!(report("print(\"5\" > 2)").contains("number(age)"));
+    assert!(report("print(1 < 2 < 3)").contains("0 < x and x < 10"));
+    assert!(report("let d = {\"go\": 1}\nd.go(1)").contains("write d[\"go\"](...)"));
     // A name that's only used, never called, isn't mistaken for a function.
     ok("let len = 3\nprint(len)");
     // An unknown function gets a fix that makes a function.

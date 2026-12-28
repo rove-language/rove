@@ -203,9 +203,11 @@ impl Parser {
                 Ok(())
             }
             TokenKind::Dedent | TokenKind::End => Ok(()),
-            _ => Err(self
-                .error_here(format!("I didn't expect {} here.", self.peek().describe()))
-                .with_fix("each statement goes on its own line.")),
+            _ => {
+                let mut err = self.error_here(format!("I didn't expect {} here.", self.peek().describe()));
+                err.fix.get_or_insert_with(|| "each statement goes on its own line.".into());
+                Err(err)
+            }
         }
     }
 
@@ -271,10 +273,15 @@ impl Parser {
         let keyword = self.advance();
         let name = self.expect_name("after for")?;
         if !self.is_kw("in") {
-            return Err(self.error_here(format!(
-                "I expected \"in\" after the loop name, like: for {} in items:",
-                name.text
-            )));
+            let message = format!("I expected \"in\" after the loop name, like: for {} in items:", name.text);
+            let mut err = self.error_here(message);
+            if self.is_sym(",") {
+                err = err.with_fix(
+                    "a loop has one name. For a dictionary, write for key in ages: and then ages[key].\n\
+                     For positions in a list, write for i in 0...items.length - 1:",
+                );
+            }
+            return Err(err);
         }
         self.advance();
         let items = self.expression()?;

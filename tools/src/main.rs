@@ -232,6 +232,10 @@ pub fn crash_report(status: std::process::ExitStatus, calls_c: bool) -> Option<S
             8 => "it crashed (arithmetic error)".to_string(),
             9 => "it was killed, maybe because it used too much memory".to_string(),
             2 => return Some("\nStopped: you pressed Ctrl+C.".into()),
+            // Nobody is left to print for (`rove run app.rv | head`), or
+            // the terminal closed.
+            1 | 13 => return Some(String::new()),
+            15 => return Some("Stopped: another program, or the system, asked it to end.".into()),
             n => format!("it was stopped by signal {n}"),
         };
         let fix = if signal == 9 {
@@ -256,7 +260,9 @@ pub fn crash_report(status: std::process::ExitStatus, calls_c: bool) -> Option<S
 
 pub fn exit_code(status: std::process::ExitStatus, calls_c: bool) -> ExitCode {
     if let Some(report) = crash_report(status, calls_c) {
-        eprintln!("{report}");
+        if !report.is_empty() {
+            eprintln!("{report}");
+        }
         return ExitCode::FAILURE;
     }
     match status.code() {

@@ -58,6 +58,9 @@ pub fn new(args: &[String]) -> Result<ExitCode, Failure> {
     let Some(name) = args.first() else {
         return Err(Failure::Other("Error: tell me what to call it, like: rove new my_app".into()));
     };
+    if name.trim().is_empty() {
+        return Err(Failure::Other("Error: tell me what to call it, like: rove new my_app".into()));
+    }
     if name.starts_with('-') {
         return Err(Failure::Other(format!("Error: I don't know {name}. Use it like: rove new my_app")));
     }

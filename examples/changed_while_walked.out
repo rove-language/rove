@@ -1,0 +1,4 @@
+["MIA", "LEO", "ANA"] 6
+["Leo", "Leo"] 12
+["Mia", "Leo", "Ana"] []
+err("the <by> function changed how long the list is while it was being sorted.")

@@ -1,0 +1,21 @@
+# "\u{0}" is a character like any other in Rove. The system takes it for the
+# end of a text, so a path or a command with one in it is refused rather
+# than cut short.
+use files
+use system
+
+let sly = "photo\u{0}.png"
+print(sly.length, sly.ends_with(".png"), sly.matches("[a-z]+"), sly.find_all("[a-z]+"))
+print(attempt(fn() = number("5\u{0} apples")))
+print(attempt(fn() = files.exists(sly)))
+print(attempt(fn() = files.read("/etc/hosts\u{0}.txt")))
+print(attempt(fn() = system.env("HOME\u{0}")))
+print(attempt(fn() = system.run(["echo", sly], {})))
+print(attempt(fn() = system.run("echo hi\u{0}", {})))
+print(attempt(fn() = "a".matches("a\u{0}b")))
+
+# Groups in a pattern count from 1, in .matches() as in .find_all().
+# A capital I with a dot, as in Turkish.
+print("İ".lower())
+
+print("aa".matches("([a-z])\\1"), "ab".matches("([a-z])\\1"), "aabb".find_all("([a-z])\\1"))
