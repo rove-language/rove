@@ -257,6 +257,11 @@ A list from `view()` goes one piece under another. The short ways first:
   `wire.show(notes, fn(list) = map(list, note))` ("Loading...", the data,
   or what went wrong). `wire.post("/api/notes", fields, notes)` sends, and
   puts the answer in `notes`. `wire.again(notes)` asks again.
+- One file for the page and the server: both `use` it, and
+  `server fn save(note):` marks what only the server runs. The page's build
+  leaves it out, with all that only server functions use (passwords,
+  `let db = cellar.open(...)`). The page can't call it: give it a route,
+  and ask with `wire.post`.
 - Files: `page.file_box("Add a photo", picked) <kinds: "image/*">`, and
   `wire.post("/photos", wire.form({"photo": files[0]}), done)` sends them.
 
