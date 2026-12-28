@@ -12,11 +12,14 @@
 # as a failed example or a difference. It needs gcc with libasan and
 # libubsan (on Debian or Ubuntu they come with gcc), Node.js, and a
 # release build (cargo build --release).
+#
+# RV_CHECK_COPIES also makes each `let` that is given a remembered copy look
+# through it, and stop the program if it's out of date.
 set -e
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-flags="-g -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+flags="-g -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -DRV_CHECK_COPIES"
 printf '#!/bin/sh\nexec gcc %s "$@"\n' "$flags" > "$work/cc"
 printf '#!/bin/sh\nexec g++ %s "$@"\n' "$flags" > "$work/c++"
 chmod +x "$work/cc" "$work/c++"

@@ -1,0 +1,16 @@
+a field: 4044173 then 4044182
+a list in a list: 4044182 then 4044259
+an item: 4044259 then 4044260
+a key inside: 4044260 then 4044759
+a new key: 4044759 then 4144760
+add: 4144760 then 4145767
+add deep inside: 4145767 then 4145769
+pop: 4145769 then 4144762
+remove from a list: 4144762 then 4144760
+remove a key: 4144760 then 4044755
+sort: 4044755 then 4044755
+shuffle: 4044755 then 4044755
+nothing: 4044755 then 4044755
+true 1922
+[1, 2] [1, 2] [1, 2, 3]
+[1, 2, 3]

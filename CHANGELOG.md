@@ -194,6 +194,12 @@ change the language.
 - **`<align: center>`** in a `{slot}` in text.
 
 ### Changed
+- **`let part = big.part` in a loop is quick.** A `let` promises that what it
+  holds never changes, so it copied everything inside each time. The copy is
+  now remembered, and used again until something in it changes. Reading parts
+  of a list of 1,000 dictionaries 3,000 times went from 0.9 seconds to less
+  than 0.01. Programs mean the same as before, in C, WebAssembly and
+  JavaScript.
 - **Sorting a long list of numbers is about five times faster**, and takes
   less than half the memory: a million whole numbers in 0.04 seconds.
 - **A long list with both whole numbers and decimals takes half the memory**,

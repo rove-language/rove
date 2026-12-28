@@ -145,7 +145,8 @@ are the same, byte for byte, as the Rust compiler's. Building the
 compiler with itself changes nothing, so from here on Rove can be built
 without Rust: keep a stage 1 (or just its C file) and it builds the
 rest.
-- **Keeping a part of something big in a `let` copies all of it.**
-  `let checked = file.checked` makes a copy that nothing else can change,
-  so in a loop it took most of the time of a whole check. `rows.rv` hands
-  such parts on to a function instead, which copies nothing. (Noted.)
+- **Keeping a part of something big in a `let` copied all of it.**
+  `let checked = file.checked` makes sure nothing else can change what it
+  holds, so each time around a loop it copied everything inside, which took
+  most of the time of a whole check. **Fixed**: the copy is remembered, and
+  used again until something in it changes.

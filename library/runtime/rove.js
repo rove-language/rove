@@ -43,6 +43,7 @@ class RvList {
     constructor(items) {
         this.items = items;
         this.locked = false;
+        this.copied = 0; // see rv_may_change
     }
 }
 
@@ -57,6 +58,7 @@ class RvDict {
         this.few = few; // or null once `many` has them
         this.many = null;
         this.locked = false;
+        this.copied = 0; // see rv_may_change
     }
     get size() {
         return this.few !== null ? this.few.length / 2 : this.many.size;
@@ -179,6 +181,7 @@ class RvRecord {
         this.type = type;
         this.fields = fields;
         this.locked = false;
+        this.copied = 0; // see rv_may_change
     }
 }
 
@@ -1082,7 +1085,7 @@ function rv_same_key_twice(pairs) {
 }
 
 function rv_changeable_dict(target, w) {
-    if (target.locked) rv_stop(w, RV_LOCKED_FIX, "this dictionary was made with let, so it can't change.");
+    if (!rv_may_change(target)) rv_stop(w, RV_LOCKED_FIX, "this dictionary was made with let, so it can't change.");
     return target;
 }
 
@@ -1646,13 +1649,48 @@ function rv_copy_with(v, seen, lock) {
         copy.locked = lock;
         for (const f of v.fields) copy.fields.push(rv_copy_with(f, seen, lock));
     }
+    if (lock) v.copied = rv_copies_now;
     return copy;
+}
+
+// `let checked = file.checked` takes a copy, so that nothing can change it. A
+// loop often does that again and again, so the copies are remembered: until
+// something they were made of changes, the next `let` gets the same one. What
+// was copied has `copied` for that, and rv_may_change is asked before anything
+// changes. Most copies are never asked for again, so only so many are kept,
+// and one big value gets the room it needs.
+const RV_MOST_COPIES = 1024;
+let rv_copies = new Map();
+let rv_copies_now = 1;
+let rv_copies_most = 0; // what the biggest value took
+
+function rv_forget_copies() {
+    rv_copies = new Map();
+    rv_copies_now++;
+    rv_copies_most = 0;
+}
+
+// May this change? Not when it's locked. When a let has a copy of it, the next
+// one needs a new copy.
+function rv_may_change(v) {
+    if (v.locked) return false;
+    if (v.copied !== 0) {
+        if (v.copied === rv_copies_now) rv_forget_copies();
+        v.copied = 0;
+    }
+    return true;
 }
 
 // `let snapshot = xs` takes a locked copy, so xs itself can still change.
 function rv_snapshot(v) {
     if (!rv_can_change(v) || v.locked) return v;
-    return rv_copy_with(v, new Map(), true);
+    const known = rv_copies.get(v);
+    if (known) return known;
+    if (rv_copies.size > RV_MOST_COPIES + rv_copies_most * 4) rv_forget_copies();
+    const before = rv_copies.size;
+    const copy = rv_copy_with(v, rv_copies, true);
+    rv_copies_most = Math.max(rv_copies_most, rv_copies.size - before);
+    return copy;
 }
 
 // `let sum = xs + ys` locks the new list, which nothing else holds, but its
@@ -1902,7 +1940,7 @@ function rv_set_field(v, name, value, w) {
     const i = v instanceof RvRecord ? v.type.fields.indexOf(name) : -1;
     if (i < 0) rv_no_field(v, name, w);
     const t = v.type;
-    if (v.locked)
+    if (!rv_may_change(v))
         rv_stop(w, "if it needs to change, make it with var instead of let.", `this ${t.name} was made with let, so its fields can't change.`);
     if (!rv_fits_kind(value, t.kinds[i]))
         rv_stop(w, null, `${t.name}'s ${t.fields[i]} should be ${rv_kind_word(t.kinds[i])}, but it was given ${rv_brief(value)}${rv_why_not(value, t.kinds[i])}.`);
@@ -1940,7 +1978,7 @@ function rv_set_index(items, index, value, w) {
         return;
     }
     if (!(items instanceof RvList)) rv_position(items, index, w, 0);
-    if (items.locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so its items can't change.");
+    if (!rv_may_change(items)) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so its items can't change.");
     items.items[rv_position(items, index, w, items.items.length)] = rv_owned(value);
 }
 
@@ -1966,7 +2004,7 @@ function rv_field_call(target, name, args, w) {
 function rv_m_add(target, value, w) {
     if (target instanceof RvRecord) return rv_field_call(target, "add", [value], w);
     if (!(target instanceof RvList)) rv_stop(w, null, `${rv_type_name(target)} doesn't have an action called ".add()".`);
-    if (target.locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so nothing can be added to it.");
+    if (!rv_may_change(target)) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so nothing can be added to it.");
     target.items.push(rv_owned(value));
     return null;
 }
@@ -2017,7 +2055,7 @@ function rv_m_lower(target, w) {
 
 function rv_changeable_list(target, name, w) {
     if (!(target instanceof RvList)) rv_no_method(target, name, w);
-    if (target.locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so it can't change.");
+    if (!rv_may_change(target)) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so it can't change.");
     return target;
 }
 
@@ -2567,6 +2605,7 @@ function rv_sort(list, high_first, method, stable, by, w) {
         if (method === 4 && n >= 2) rv_radix_check(pairs, how);
         rv_merge_sort(pairs, 0, n, new Array(n), how);
     }
+    rv_may_change(list);
     for (let i = 0; i < n; i++) items[i] = pairs[i][1];
     return list;
 }
@@ -3475,7 +3514,7 @@ function rv_random_pick(items, w) {
 
 function rv_random_shuffle(items, w) {
     if (!(items instanceof RvList)) rv_stop(w, null, `random.shuffle needs a list, but got ${rv_type_name(items)}.`);
-    const out = items.locked ? new RvList(items.items.slice()) : items;
+    const out = rv_may_change(items) ? items : new RvList(items.items.slice());
     const a = out.items;
     for (let i = a.length - 1; i > 0; i--) {
         const j = Number(rv_random_below(BigInt(i + 1)));

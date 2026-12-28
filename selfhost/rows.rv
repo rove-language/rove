@@ -16,9 +16,6 @@ use problems
 use reads
 use settings
 
-# The checker's answers are handed on, and never kept in a `let`: that would
-# copy all of them.
-
 # How far a row is followed from one function into the next.
 let DEEPEST = 4
 
@@ -128,10 +125,11 @@ fn look(what, thing, held):
             let name = looking.text_of(thing.index)
             if name != nothing:
                 read(thing.target, name, thing.index.span, held)
-        "Call" => look_at_call(thing, at, held, loaded[at].checked)
+        "Call" => look_at_call(thing, at, held)
         _ => nothing
 
-fn look_at_call(e, at, held, checked):
+fn look_at_call(e, at, held):
+    let checked = loaded[at].checked
     let callee = looking.callee_of(checked, e)
     if callee == nothing:
         return nothing
@@ -215,11 +213,12 @@ fn lacks(callee, from, place, rows, deep):
     var found = nothing
     fn see(what, e, inner):
         if what == "expr" and found == nothing and not inner.maybe:
-            found = lacking(e, at, inner, deep, loaded[at].checked)
+            found = lacking(e, at, inner, deep)
     lines(function.body, at, held, see)
     return found
 
-fn lacking(e, at, held, deep, checked):
+fn lacking(e, at, held, deep):
+    let checked = loaded[at].checked
     match kind(e):
         "Field" | "Index" =>
             let name = looking.key_read(e)
@@ -249,7 +248,7 @@ fn lacking(e, at, held, deep, checked):
 # Rows go where something says what it holds. true when a `dict` said so.
 fn fits(rows, wants, span):
     let said = if rows.is_list: parser.list_of(wants.kind) else: wants.kind
-    let info = if said == nothing: nothing else: dict_called(said, wants.unit, loaded[-1].checked)
+    let info = if said == nothing: nothing else: dict_called(said, wants.unit)
     if info == nothing:
         return false
     dict_fits(rows, info, false, span)
@@ -273,7 +272,8 @@ fn dict_fits(rows, want, may_lack, span):
             out.add(looking.note("{a} needs {looking.described(needs)} for {field.name}, but in {these(rows)} it's {looking.described(found[1])}.", span))
             return nothing
 
-fn dict_called(said, unit, checked):
+fn dict_called(said, unit):
+    let checked = loaded[-1].checked
     let name = said.split(".")[-1]
     if unit != nothing:
         let info = checked.dicts.get("{unit} {name}", nothing)
@@ -320,7 +320,7 @@ fn rows_of(e, at, held):
                 "or else" => return one_or_other(e.left, e.right, at, held)
                 "+" => return both(e, at, held)
                 _ => return nothing
-        "Call" => return called(e, at, held, loaded[at].checked)
+        "Call" => return called(e, at, held)
         _ => return nothing
 
 fn one_or_other(a, b, at, held):
@@ -347,7 +347,8 @@ fn both(e, at, held):
     let columns = filter(left.columns, fn(c) = not keys.contains(c[0])) + map(keys, fn(k) = [k, nothing])
     return Rows(false, false, left.given, columns)
 
-fn called(e, at, held, checked):
+fn called(e, at, held):
+    let checked = loaded[at].checked
     let callee = looking.callee_of(checked, e)
     if callee == nothing:
         return nothing

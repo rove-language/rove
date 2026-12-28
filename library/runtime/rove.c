@@ -235,6 +235,13 @@ struct RvText {
     char data[];
 };
 
+/* What `locked` says about a list, dictionary or record. It was made with
+ * let, so it can't change: */
+#define RV_LOCKED 1
+/* Or a `let` took a copy of it, which is used again for the next `let` as
+ * long as nothing in it changes. `copied` is when that was. See RvCopies. */
+#define RV_COPIED 2
+
 /* A long list of only whole numbers, only decimals or only true/false keeps
  * just the numbers, in half the memory or less, and the garbage collector
  * needn't look through it. `packed` is then the kind of every item
@@ -249,9 +256,10 @@ struct RvList {
         union { int64_t i; double d; } *number;
         bool *yes;
     } at;
-    bool locked; /* made with let: its items can't change */
+    uint8_t locked; /* RV_LOCKED or RV_COPIED, or 0 */
     uint8_t packed;
     bool mixed; /* it was packed and got another kind of item: leave it */
+    uint32_t copied; /* see RV_COPIED */
 };
 
 /* A dictionary: keys and their values, kept in the order they were added.
@@ -264,7 +272,8 @@ struct RvDict {
     RV *keys, *values;
     int64_t *slots, nslots; /* nslots is a power of two, at least 2 * cap; NULL and 0 up to RV_SMALL_DICT */
     int64_t dead;           /* removed keys still in keys/values, as RV_UNSET (see rv_tidy) */
-    bool locked;            /* made with let: it can't change */
+    uint8_t locked;         /* RV_LOCKED or RV_COPIED, or 0 */
+    uint32_t copied;        /* see RV_COPIED */
 };
 
 /* What a function that can fail gives back: ok(value) when it worked, or
@@ -310,7 +319,8 @@ struct RvType {
 /* A value made from a type, like Player(name: "Zed"). */
 struct RvRecord {
     const RvType *type;
-    bool locked; /* made with let: its fields can't change */
+    uint8_t locked; /* RV_LOCKED or RV_COPIED, or 0 */
+    uint32_t copied; /* see RV_COPIED */
     RV fields[];
 };
 
@@ -895,6 +905,100 @@ static void rv_sweep(void) {
 extern void xthal_window_spill(void);
 #endif
 
+/* ------------------------------------------------- copies made for let */
+
+/* What was copied, and into what. A list inside another is copied once,
+ * even when a list holds itself.
+ *
+ * `let checked = file.checked` takes a copy, so that nothing can change it.
+ * A loop often does that again and again, so the copies are remembered in
+ * rv_let_copies: until something they were made of changes, the next `let`
+ * gets the same one. What was copied is marked with RV_COPIED for that, and
+ * rv_may_change is asked before anything changes. A collection forgets the
+ * copies too, so remembering them keeps nothing in use. */
+typedef struct {
+    void *from, *to;
+    uint32_t when; /* a slot is in use when this is `now` */
+} RvCopy;
+typedef struct {
+    RvCopy *slots;
+    size_t cap, used; /* cap is a power of two */
+    size_t most;      /* what the biggest value copied into it took */
+    uint32_t now;
+} RvCopies;
+
+static RvCopies rv_let_copies = {NULL, 0, 0, 0, 1};
+static RvCopies rv_var_copies = {NULL, 0, 0, 0, 1};
+static RvCopies *rv_copying = NULL; /* being filled right now */
+
+/* Most copies are never asked for again, so only so many are remembered: a
+ * small table is quicker to look in. One big value gets the room it needs. */
+#ifdef RV_BOARD
+#define RV_MOST_COPIES ((size_t)16)
+#else
+#define RV_MOST_COPIES ((size_t)1024)
+#endif
+
+static void rv_copies_forget(RvCopies *copies) {
+    copies->used = copies->most = 0;
+    if (copies->cap > RV_MOST_COPIES * 4 || copies->now == UINT32_MAX) {
+        free(copies->slots);
+        copies->slots = NULL;
+        copies->cap = 0;
+    }
+    copies->now = copies->now == UINT32_MAX ? 1 : copies->now + 1;
+}
+
+/* May this change? Not when it's locked. When a let has a copy of it, the
+ * next one needs a new copy. */
+static inline bool rv_may_change(uint8_t *locked, uint32_t copied) {
+    if (RV_LIKELY(!*locked)) return true;
+    if (*locked == RV_LOCKED) return false;
+    if (copied == rv_let_copies.now) rv_copies_forget(&rv_let_copies);
+    *locked = 0;
+    return true;
+}
+
+/* Where `old` is in the table, or the free slot where it can go. */
+static size_t rv_copies_find(RvCopies *copies, void *old) {
+    if (copies->used * 2 >= copies->cap) {
+        RvCopies bigger = {NULL, copies->cap ? copies->cap * 2 : 32, copies->used, copies->most, copies->now};
+        bigger.slots = rv_malloc_realloc(NULL, bigger.cap * sizeof(RvCopy));
+        memset(bigger.slots, 0, bigger.cap * sizeof(RvCopy));
+        for (size_t i = 0; i < copies->cap; i++) {
+            if (copies->slots[i].when != copies->now) continue;
+            size_t h = ((uintptr_t)copies->slots[i].from >> 4) & (bigger.cap - 1);
+            while (bigger.slots[h].when == bigger.now) h = (h + 1) & (bigger.cap - 1);
+            bigger.slots[h] = copies->slots[i];
+        }
+        free(copies->slots);
+        *copies = bigger;
+    }
+    size_t h = ((uintptr_t)old >> 4) & (copies->cap - 1);
+    while (copies->slots[h].when == copies->now && copies->slots[h].from != old) h = (h + 1) & (copies->cap - 1);
+    return h;
+}
+
+static void rv_copies_add(RvCopies *copies, size_t h, void *from, void *to) {
+    copies->slots[h] = (RvCopy){from, to, copies->now};
+    copies->used++;
+}
+
+/* A collection in the middle of a copy keeps what's been copied so far. */
+static void rv_mark_copies(void) {
+    if (!rv_copying) {
+        rv_copies_forget(&rv_let_copies);
+        rv_copies_forget(&rv_var_copies);
+        return;
+    }
+    if (rv_copying != &rv_let_copies) rv_copies_forget(&rv_let_copies);
+    for (size_t i = 0; i < rv_copying->cap; i++)
+        if (rv_copying->slots[i].when == rv_copying->now) {
+            rv_mark_word((uintptr_t)rv_copying->slots[i].from);
+            rv_mark_word((uintptr_t)rv_copying->slots[i].to);
+        }
+}
+
 static void __attribute__((noinline)) rv_collect_here(void) {
 #ifndef RV_WEB
 #if defined(RV_BOARD) && defined(__XTENSA__)
@@ -912,6 +1016,7 @@ static void __attribute__((noinline)) rv_collect_here(void) {
      * rv_web_idle), and the roots are everything there is. */
     for (size_t i = 0; i < rv_root_count; i++)
         rv_mark_range(rv_roots[i].start, (char *)rv_roots[i].start + rv_roots[i].bytes);
+    rv_mark_copies();
     rv_mark_everything();
     rv_free_owned();
     rv_sweep();
@@ -2031,7 +2136,7 @@ static RV rv_dict_of(int64_t n, const RV *pairs, RvWhere w) {
 }
 
 static RvDict *rv_changeable_dict(RV target, RvWhere w) {
-    if (target.as.dict->locked) rv_stop(w, RV_LOCKED_FIX, "this dictionary was made with let, so it can't change.");
+    if (!rv_may_change(&target.as.dict->locked, target.as.dict->copied)) rv_stop(w, RV_LOCKED_FIX, "this dictionary was made with let, so it can't change.");
     return target.as.dict;
 }
 
@@ -2852,102 +2957,118 @@ static inline RV rv_index(RV items, RV index, RvWhere w) {
 
 /* `let` locks a list, and every list inside it, so its items stay the same. */
 static RV rv_lock(RV v) {
-    if (v.kind == RV_RECORD && !v.as.r->locked) {
-        v.as.r->locked = true;
+    if (v.kind == RV_RECORD && v.as.r->locked != RV_LOCKED) {
+        v.as.r->locked = RV_LOCKED;
         for (int i = 0; i < v.as.r->type->nfields; i++) rv_lock(v.as.r->fields[i]);
         return v;
     }
-    if (v.kind == RV_DICT && !v.as.dict->locked) {
-        v.as.dict->locked = true;
+    if (v.kind == RV_DICT && v.as.dict->locked != RV_LOCKED) {
+        v.as.dict->locked = RV_LOCKED;
         rv_tidy(v.as.dict);
         for (int64_t i = 0; i < v.as.dict->len; i++) rv_lock(v.as.dict->values[i]);
         return v;
     }
-    if (v.kind != RV_LIST || v.as.l->locked) return v;
-    v.as.l->locked = true;
+    if (v.kind != RV_LIST || v.as.l->locked == RV_LOCKED) return v;
+    v.as.l->locked = RV_LOCKED;
     if (v.as.l->packed) return v;
     for (int64_t i = 0; i < v.as.l->len; i++) rv_lock(rv_item(v.as.l, i));
     return v;
 }
 
-/* `let snapshot = xs` takes a locked copy, so xs itself can still change,
- * and `var ys = xs` of a let list takes a copy that can change.
- * Lists inside are copied too, once each, even when a list holds itself. */
-typedef struct { void **from, **to; size_t cap, used; } RvCopies;
-
 /* Lists, dictionaries and records are the values that can change. */
 static inline bool rv_can_change(RV v) { return v.kind == RV_LIST || v.kind == RV_DICT || v.kind == RV_RECORD; }
 
 static inline bool rv_is_locked(RV v) {
-    return v.kind == RV_LIST ? v.as.l->locked : v.kind == RV_DICT ? v.as.dict->locked : v.as.r->locked;
+    return (v.kind == RV_LIST ? v.as.l->locked : v.kind == RV_DICT ? v.as.dict->locked : v.as.r->locked) == RV_LOCKED;
 }
 
 static void *rv_object(RV v) {
     return v.kind == RV_LIST ? (void *)v.as.l : v.kind == RV_DICT ? (void *)v.as.dict : (void *)v.as.r;
 }
 
+#ifdef RV_CHECK_COPIES
+/* For tests: does a copy still hold what it's a copy of? */
+static bool rv_same_inside(RV a, RV b, int deep) {
+    if (a.kind != b.kind) return false;
+    if (!rv_can_change(a) || rv_object(a) == rv_object(b) || deep > 60) return true;
+    if (a.kind == RV_LIST) {
+        if (a.as.l->len != b.as.l->len) return false;
+        for (int64_t i = 0; i < a.as.l->len; i++)
+            if (!rv_same_inside(rv_item(a.as.l, i), rv_item(b.as.l, i), deep + 1)) return false;
+        return true;
+    }
+    if (a.kind == RV_DICT) {
+        RvDict *x = rv_tidy(a.as.dict), *y = b.as.dict;
+        if (x->len != y->len) return false;
+        for (int64_t i = 0; i < x->len; i++)
+            if (memcmp(&x->keys[i].as, &y->keys[i].as, sizeof x->keys[i].as) != 0 || !rv_same_inside(x->values[i], y->values[i], deep + 1))
+                return false;
+        return true;
+    }
+    for (int i = 0; i < a.as.r->type->nfields; i++)
+        if (!rv_same_inside(a.as.r->fields[i], b.as.r->fields[i], deep + 1)) return false;
+    return a.as.r->type == b.as.r->type;
+}
+#endif
+
 static RV rv_copy_with(RV v, RvCopies *seen, bool lock) {
     if (!rv_can_change(v) || rv_is_locked(v) == lock) return v;
     void *old = rv_object(v);
-    if (seen->used * 2 >= seen->cap) {
-        RvCopies bigger = {rv_alloc(sizeof(void *) * seen->cap * 2), rv_alloc(sizeof(void *) * seen->cap * 2),
-                           seen->cap * 2, 0};
-        for (size_t i = 0; i < seen->cap; i++)
-            if (seen->from[i]) {
-                size_t h = ((uintptr_t)seen->from[i] >> 4) & (bigger.cap - 1);
-                while (bigger.from[h]) h = (h + 1) & (bigger.cap - 1);
-                bigger.from[h] = seen->from[i];
-                bigger.to[h] = seen->to[i];
-                bigger.used++;
-            }
-        *seen = bigger;
+    size_t h = rv_copies_find(seen, old);
+    if (seen->slots[h].when == seen->now) {
+        if (v.kind == RV_LIST) v.as.l = seen->slots[h].to;
+        else if (v.kind == RV_DICT) v.as.dict = seen->slots[h].to;
+        else v.as.r = seen->slots[h].to;
+        return v;
     }
-    size_t h = ((uintptr_t)old >> 4) & (seen->cap - 1);
-    while (seen->from[h]) {
-        if (seen->from[h] == old) {
-            if (v.kind == RV_LIST) v.as.l = seen->to[h];
-            else if (v.kind == RV_DICT) v.as.dict = seen->to[h];
-            else v.as.r = seen->to[h];
-            return v;
-        }
-        h = (h + 1) & (seen->cap - 1);
-    }
-    seen->from[h] = old;
-    seen->used++;
     if (v.kind == RV_LIST) {
         RvList *from = old;
         /* Numbers have nothing inside to copy. */
         RvList *copy = from->packed ? rv_list_part(from, 0, from->len) : rv_list_new(from->len);
-        seen->to[h] = copy;
+        rv_copies_add(seen, h, old, copy);
         copy->locked = lock;
         for (int64_t i = copy->len; i < from->len; i++) rv_list_push(copy, rv_copy_with(rv_item(from, i), seen, lock));
         v.as.l = copy;
+        if (lock) from->locked = RV_COPIED, from->copied = seen->now;
     } else if (v.kind == RV_DICT) {
         RvDict *from = rv_tidy(old), *copy = rv_dict_new(from->len);
-        seen->to[h] = copy;
+        rv_copies_add(seen, h, old, copy);
         for (int64_t i = 0; i < from->len; i++) rv_dict_put(copy, from->keys[i], rv_copy_with(from->values[i], seen, lock));
         copy->locked = lock;
         v.as.dict = copy;
+        if (lock) from->locked = RV_COPIED, from->copied = seen->now;
     } else {
         RvRecord *from = old;
         int n = from->type->nfields;
         RvRecord *copy = rv_alloc(sizeof(RvRecord) + sizeof(RV) * (size_t)n);
-        seen->to[h] = copy;
         copy->type = from->type;
         copy->locked = lock;
+        rv_copies_add(seen, h, old, copy);
         for (int i = 0; i < n; i++) copy->fields[i] = rv_copy_with(from->fields[i], seen, lock);
         v.as.r = copy;
+        if (lock) from->locked = RV_COPIED, from->copied = seen->now;
     }
+    return v;
+}
+
+static RV rv_copy_all(RV v, RvCopies *seen, bool lock) {
+    if (seen->used > RV_MOST_COPIES + seen->most * 4 && seen->slots[rv_copies_find(seen, rv_object(v))].when != seen->now)
+        rv_copies_forget(seen);
+    size_t before = seen->used;
+    rv_copying = seen;
+    v = rv_copy_with(v, seen, lock);
+    rv_copying = NULL;
+    if (seen->used - before > seen->most) seen->most = seen->used - before;
     return v;
 }
 
 /* A copy of a list, dictionary or record with nothing in it that can
  * change, like the headers of a request: there's no need to remember what
- * was copied. False when there is something. */
-static bool rv_copy_flat(RV *v, bool lock) {
+ * was copied. False when there is something, or more than `most`. */
+static bool rv_copy_flat(RV *v, bool lock, int64_t most) {
     if (v->kind == RV_LIST) {
         RvList *from = v->as.l;
-        if (from->packed || from->len > 1000) return false;
+        if (from->packed || from->len > most) return false;
         for (int64_t i = 0; i < from->len; i++)
             if (rv_can_change(rv_item(from, i))) return false;
         v->as.l = rv_list_part(from, 0, from->len);
@@ -2956,7 +3077,7 @@ static bool rv_copy_flat(RV *v, bool lock) {
     }
     if (v->kind == RV_DICT) {
         RvDict *from = rv_tidy(v->as.dict);
-        if (from->len > 1000) return false;
+        if (from->len > most) return false;
         for (int64_t i = 0; i < from->len; i++)
             if (rv_can_change(from->values[i])) return false;
         RvDict *copy = rv_dict_new(from->len);
@@ -2971,19 +3092,30 @@ static bool rv_copy_flat(RV *v, bool lock) {
     return false;
 }
 
+/* `let snapshot = xs` takes a locked copy, so xs itself can still change. A
+ * small one is copied sooner than it's found among the others. */
 static RV rv_snapshot(RV v) {
     if (!rv_can_change(v) || rv_is_locked(v)) return v;
-    if (rv_copy_flat(&v, true)) return v;
-    RvCopies seen = {rv_alloc(sizeof(void *) * 16), rv_alloc(sizeof(void *) * 16), 16, 0};
-    return rv_copy_with(v, &seen, true);
+    if (rv_copy_flat(&v, true, 32)) return v;
+#ifdef RV_CHECK_COPIES
+    RV before = v;
+    v = rv_copy_all(v, &rv_let_copies, true);
+    if (!rv_same_inside(before, v, 0)) {
+        fprintf(stderr, "a let got a copy that was out of date\n");
+        abort();
+    }
+    return v;
+#else
+    return rv_copy_all(v, &rv_let_copies, true);
+#endif
 }
 
 /* `let sum = xs + ys` locks the new list, which nothing else holds, but its
  * items may still be held by xs and ys, so those are copied. */
 static RV rv_lock_new_slow(RV v) {
     if (v.kind != RV_LIST) return rv_snapshot(v);
-    if (v.as.l->locked) return v;
-    v.as.l->locked = true;
+    if (v.as.l->locked == RV_LOCKED) return v;
+    v.as.l->locked = RV_LOCKED;
     if (!v.as.l->packed)
         for (int64_t i = 0; i < v.as.l->len; i++) rv_put(v.as.l, i, rv_snapshot(rv_item(v.as.l, i)));
     return v;
@@ -3008,9 +3140,9 @@ static RV rv_unlock_parts(RV v) {
 
 /* `var ys = xs` of a let list takes a copy that can change. */
 static RV_SLOW RV rv_unlocked_slow(RV v) {
-    if (rv_copy_flat(&v, false)) return v;
-    RvCopies seen = {rv_alloc(sizeof(void *) * 16), rv_alloc(sizeof(void *) * 16), 16, 0};
-    return rv_copy_with(v, &seen, false);
+    if (rv_copy_flat(&v, false, 1000)) return v;
+    rv_copies_forget(&rv_var_copies); /* each var gets a copy of its own */
+    return rv_copy_all(v, &rv_var_copies, false);
 }
 
 /* -------------------------------------------------------------- records */
@@ -3292,7 +3424,7 @@ static void rv_set_field(RV v, const char *name, RV value, RvWhere w) {
         return;
     }
     const RvType *t = v.as.r->type;
-    if (v.as.r->locked)
+    if (!rv_may_change(&v.as.r->locked, v.as.r->copied))
         rv_stop(w, "if it needs to change, make it with var instead of let.",
                 "this %s was made with let, so its fields can't change.", t->name);
     if (!rv_fits_kind(value, t->kinds[i]))
@@ -3357,7 +3489,7 @@ static bool rv_in_range(RV v, RV low, RV high) {
 /* The items of a list from position k on, for `[first, ...rest]`. */
 static RV rv_list_rest(RV list, int64_t k) {
     RvList *l = list.as.l, *rest = rv_list_part(l, k, l->len - k);
-    rest->locked = l->locked;
+    rest->locked = l->locked == RV_LOCKED;
     return (RV){.kind = RV_LIST, .as.l = rest};
 }
 
@@ -3375,7 +3507,8 @@ static RV_SLOW void rv_set_index_slow(RV items, RV index, RV value, RvWhere w) {
         return;
     }
     if (items.kind != RV_LIST) rv_position(items, index, w, 0);
-    if (items.as.l->locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so its items can't change.");
+    if (!rv_may_change(&items.as.l->locked, items.as.l->copied))
+        rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so its items can't change.");
     rv_put(items.as.l, rv_position(items, index, w, items.as.l->len), rv_owned(value));
 }
 
@@ -3414,7 +3547,8 @@ static RV_SLOW RV rv_m_add_slow(RV target, RV value, RvWhere w) {
     RV_FIELD_CALL(target, "add", 1, value);
     if (target.kind != RV_LIST)
         rv_stop(w, NULL, "%s doesn't have an action called \".add()\".", rv_type_name(target));
-    if (target.as.l->locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so nothing can be added to it.");
+    if (!rv_may_change(&target.as.l->locked, target.as.l->copied))
+        rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so nothing can be added to it.");
     rv_list_push(target.as.l, rv_owned(value));
     return rv_nothing();
 }
@@ -3521,7 +3655,8 @@ static RV rv_m_lower(RV target, RvWhere w) {
 
 static RvList *rv_changeable_list(RV target, const char *name, RvWhere w) {
     if (target.kind != RV_LIST) rv_no_method(target, name, w);
-    if (target.as.l->locked) rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so it can't change.");
+    if (!rv_may_change(&target.as.l->locked, target.as.l->copied))
+        rv_stop(w, RV_LOCKED_FIX, "this list was made with let, so it can't change.");
     return target.as.l;
 }
 
@@ -4462,7 +4597,7 @@ static RV rv_sort(RV list, int high_first, int method, int stable, RV by, RvWher
     if (by.kind != RV_NOTHING && by.kind != RV_FUNC)
         rv_stop(w, NULL, "the by setting needs a function, like <by: fn(x) = x * 2>.");
     RvList *l = list.as.l;
-    if (l->locked) {
+    if (l->locked == RV_LOCKED) {
         /* A let list stays as it is: sort a copy and give that back. */
         RvList *copy = rv_list_part(l, 0, l->len);
         l = copy;
@@ -4490,6 +4625,7 @@ static RV rv_sort(RV list, int high_first, int method, int stable, RV by, RvWher
         rv_free(scratch);
     }
     }
+    rv_may_change(&l->locked, l->copied);
     for (int64_t i = 0; i < n; i++) rv_put(l, i, pairs[i].item);
     rv_free(pairs);
     return list;
@@ -6084,9 +6220,7 @@ static RV rv_random_shuffle(RV items, RvWhere w) {
     /* Like sort: a var list is shuffled itself, a let list gives a copy. */
     int64_t n = items.as.l->len;
     RvList *out = items.as.l;
-    if (out->locked) {
-        out = rv_list_part(out, 0, n);
-    }
+    if (!rv_may_change(&out->locked, out->copied)) out = rv_list_part(out, 0, n);
     for (int64_t i = n - 1; i > 0; i--) { /* Fisher-Yates */
         int64_t j = (int64_t)rv_random_below((uint64_t)i + 1);
         RV t = rv_item(out, i);

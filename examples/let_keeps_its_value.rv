@@ -1,0 +1,93 @@
+# What let holds never changes, whatever happens later to the value it was
+# taken from. Each line changes something in a different way, then looks at
+# what let took before and after.
+
+use random
+
+type Shelf:
+    label: text
+    books: list
+    seen: dict
+
+var shelf = Shelf("top", [], {})
+for i in 0...39:
+    shelf.books.add({"title": "book {i}", "pages": [i, [i * 2]], "words": ["a", "b", "c", "d", "e", "f", "g"]})
+    shelf.seen["k{i}"] = {"n": i}
+
+# Everything a let took, added up, so that any change shows.
+fn sum_of(part: Shelf):
+    var n = part.label.length + part.books.length * 1000 + part.seen.length * 100000
+    for book in part.books:
+        n += book["pages"][0] * book["pages"].length + book["pages"][1][0] + book["title"].length
+    for value in part.seen.values():
+        n += value["n"]
+    return n
+
+fn check(what, change):
+    let before = shelf
+    let books = shelf.books
+    let first = shelf.books[0]
+    let sum = sum_of(before)
+    let was = "{before} {books} {first}"
+    change()
+    let after = shelf
+    let again = shelf
+    expect_same(what, was == "{before} {books} {first}")
+    expect_same("{what}, seen by the next let", sum_of(after) == sum_of(shelf) and "{again}" == "{shelf}" and "{after}" == "{shelf}")
+    print("{what}: {sum} then {sum_of(after)}")
+
+fn expect_same(what, same):
+    if not same:
+        print("WRONG: {what}")
+
+fn set_field():
+    shelf.label = "bottom shelf"
+
+fn set_deep():
+    shelf.books[0]["pages"][1][0] = 77
+
+fn set_item():
+    shelf.books[3] = {"title": "new", "pages": [5, [6]], "words": []}
+
+fn set_key():
+    shelf.seen["k1"]["n"] = 500
+
+fn new_key():
+    shelf.seen["more"] = {"n": 1}
+
+fn turn_around():
+    let _sorted = sort(shelf.books) <by: fn(b) = -b["pages"][0]>
+
+fn mix():
+    let _mixed = random.shuffle(shelf.books[0]["words"])
+
+check("a field", set_field)
+check("a list in a list", set_deep)
+check("an item", set_item)
+check("a key inside", set_key)
+check("a new key", new_key)
+check("add", fn() = shelf.books.add({"title": "last", "pages": [1, [1]], "words": []}))
+check("add deep inside", fn() = shelf.books[2]["pages"].add(9))
+check("pop", fn() = shelf.books.pop())
+check("remove from a list", fn() = shelf.books[2]["pages"].remove(9))
+check("remove a key", fn() = shelf.seen.remove("k5"))
+check("sort", turn_around)
+check("shuffle", mix)
+check("nothing", fn() = nothing)
+
+# A var made from a let has a copy of its own.
+let kept = shelf
+var mine = kept
+mine.books[0]["pages"][0] = 1000
+print(sum_of(kept) == sum_of(shelf), sum_of(mine) - sum_of(kept))
+
+# A list that's in there twice is one list in the copy too, and one that
+# holds itself is fine.
+var twice = [1, 2]
+var both = {"a": twice, "b": twice, "more": [[1], [2]]}
+both["self"] = both
+let pair = both
+twice.add(3)
+print(pair["a"], pair["self"]["self"]["b"], both["b"])
+let pair_now = both
+print(pair_now["self"]["a"])
