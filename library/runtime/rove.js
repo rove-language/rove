@@ -1010,6 +1010,23 @@ function rv_fixed(x, places) {
     return out;
 }
 
+// The quick way to show nearly every decimal from 0.0001 up to 1e15, with the
+// same digits as the slow way in rv_show_number, or null when it can't be sure
+// of them. rv_show_quick in rove.c says why these are the shortest digits.
+function rv_show_quick(d) {
+    const size = Math.abs(d);
+    if (!(size >= 0.0001 && size < 1e15)) return null;
+    // From 2^19 up, 10 digits after the point say exactly d.
+    if (size >= 524288) return String(d);
+    // Exactly halfway between two numbers: toFixed goes up, and C to the even one.
+    if (Number.isInteger(size * 2048) && !Number.isInteger(size * 1024)) return null;
+    const digits = size.toFixed(10);
+    let end = digits.length;
+    while (digits[end - 1] === "0") end--;
+    if (digits[end - 1] === ".") end--;
+    return (d < 0 ? "-" : "") + digits.slice(0, end);
+}
+
 function rv_show_number(v) {
     if (typeof v === "bigint") return v.toString();
     if (typeof v === "number" && Number.isInteger(v)) return String(v);
@@ -1018,6 +1035,8 @@ function rv_show_number(v) {
     if (!Number.isFinite(d)) return d < 0 ? "-infinity" : "infinity";
     if (d === Math.floor(d) && Math.abs(d) < 1e15) return BigInt(d).toString();
     if (Math.abs(d) >= 1e15) return rv_format_g(d, rv_shortest_precision(d));
+    const quick = rv_show_quick(d);
+    if (quick) return quick;
     // Round to 10 digits after the point, which hides tiny errors like
     // 0.30000000000000004, then use the shortest digits for that number.
     // Below 0.0001 it's the first 10 digits that aren't 0 instead, so a small

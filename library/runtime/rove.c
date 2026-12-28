@@ -425,9 +425,13 @@ typedef struct RvPage {
     int nobj;        /* 0 for a big object */
     uint32_t one_over; /* 2^32 / obj_size, rounded up */
     int cls;
-    uint8_t *used, *mark, *atomic;
+    uint8_t *state; /* for each object, any of the three below */
     struct RvPage *next; /* every page, for sweeping */
 } RvPage;
+
+#define RV_USED 1   /* handed out, and not known to be garbage */
+#define RV_ATOMIC 2 /* holds no pointers, so it isn't looked through */
+#define RV_MARKED 4 /* found by the collection that's going on */
 
 typedef struct RvFree {
     struct RvFree *next;
@@ -445,12 +449,47 @@ static RvPage *rv_last_page[RV_CLASSES];
  * the one it needs. Filled in by the first page. */
 static uint8_t rv_class_for[65];
 
-/* page address -> page, open addressing */
+/* The lowest and highest page ever used. Most words the collector looks at
+ * are small numbers, and one comparison is enough to pass over those. */
+static uintptr_t rv_heap_low = UINTPTR_MAX, rv_heap_high = 0;
+
+static inline void rv_heap_reaches(uintptr_t k) {
+    if (k < rv_heap_low) rv_heap_low = k;
+    if (k > rv_heap_high) rv_heap_high = k;
+}
+
+#if UINTPTR_MAX > 0xFFFFFFFF && !defined(RV_BOARD)
+/* Page address -> page. The collector asks this for every pointer it sees,
+ * so it's two plain steps: the first 16 bits of the address say which part
+ * of the map, and the next 16 which page in it. A part is for 4 GB, and the
+ * system only gives the pieces of it that are used, so nearly every program
+ * needs one or two parts and a few KB of each. */
+#define RV_MAP_PART ((size_t)1 << 16)
+static RvPage **rv_page_map[RV_MAP_PART];
+
+static void rv_map_put(uintptr_t k, RvPage *v) {
+    if (k >> 48) rv_out_of_memory(); /* no system gives such an address without being asked to */
+    rv_heap_reaches(k);
+    RvPage ***part = &rv_page_map[k >> 32];
+    if (!*part) *part = calloc(RV_MAP_PART, sizeof(RvPage *));
+    if (!*part) rv_out_of_memory();
+    (*part)[k >> 16 & (RV_MAP_PART - 1)] = v;
+}
+
+/* Only for an address from rv_heap_low to the end of rv_heap_high's page. */
+static inline RvPage *rv_map_get(uintptr_t k) {
+    RvPage **part = rv_page_map[k >> 32];
+    return part ? part[k >> 16 & (RV_MAP_PART - 1)] : NULL;
+}
+
+static void rv_map_remove(uintptr_t k) { rv_page_map[k >> 32][k >> 16 & (RV_MAP_PART - 1)] = NULL; }
+#else
+/* Page address -> page, open addressing. */
 static uintptr_t *rv_map_keys = NULL;
 static RvPage **rv_map_vals = NULL;
 static size_t rv_map_cap = 0, rv_map_count = 0;
 
-static size_t rv_hash(uintptr_t k) { return (size_t)((k >> 16) * 0x9E3779B97F4A7C15ULL); }
+static size_t rv_hash(uintptr_t k) { return (size_t)((k / RV_PAGE) * 0x9E3779B97F4A7C15ULL); }
 
 static void rv_map_put(uintptr_t k, RvPage *v);
 
@@ -469,13 +508,8 @@ static void rv_map_grow(void) {
     free(vals);
 }
 
-/* The lowest and highest page ever used. Most words the collector looks at
- * are small numbers, and one comparison is enough to pass over those. */
-static uintptr_t rv_heap_low = UINTPTR_MAX, rv_heap_high = 0;
-
 static void rv_map_put(uintptr_t k, RvPage *v) {
-    if (k < rv_heap_low) rv_heap_low = k;
-    if (k > rv_heap_high) rv_heap_high = k;
+    rv_heap_reaches(k);
     if ((rv_map_count + 1) * 2 > rv_map_cap) rv_map_grow();
     size_t i = rv_hash(k) & (rv_map_cap - 1);
     while (rv_map_keys[i] && rv_map_keys[i] != k) i = (i + 1) & (rv_map_cap - 1);
@@ -507,6 +541,7 @@ static void rv_map_remove(uintptr_t k) {
         i = (i + 1) & (rv_map_cap - 1);
     }
 }
+#endif
 
 /* What the collector looks through for pointers, besides the heap. */
 typedef struct {
@@ -602,19 +637,17 @@ static RvPage *rv_new_page(int cls) {
         page = rv_malloc(sizeof(RvPage));
         page->start = rv_page_memory(RV_PAGE);
         page->cls = -1;
-        page->used = NULL;
+        page->state = NULL;
         rv_map_put((uintptr_t)page->start, page);
     }
     if (page->cls != cls) {
-        free(page->used);
+        free(page->state);
         page->obj_size = rv_size_classes[cls];
         page->nobj = (int)(RV_PAGE / page->obj_size);
         page->one_over = (uint32_t)(((UINT64_C(1) << 32) + page->obj_size - 1) / page->obj_size);
         page->cls = cls;
-        page->used = calloc((size_t)page->nobj * 3, 1);
-        if (!page->used) rv_out_of_memory();
-        page->mark = page->used + page->nobj;
-        page->atomic = page->mark + page->nobj;
+        page->state = calloc((size_t)page->nobj, 1);
+        if (!page->state) rv_out_of_memory();
     }
     page->next = rv_pages;
     rv_pages = page;
@@ -627,20 +660,26 @@ static RvPage *rv_new_page(int cls) {
     return page;
 }
 
-/* The object an address points into, or NULL. */
-static char *rv_object_of(uintptr_t p, RvPage **page_out, int *index_out) {
+/* Which object on its page an address is in: the position divided by the
+ * size, as a multiplication, which is much quicker. It's exact for every
+ * position on a page, not only where an object starts, because no size is
+ * near 65,536: see one_over. */
+static inline uint32_t rv_index_of(const RvPage *page, uintptr_t p) {
+    return (uint32_t)(((uint64_t)(p - (uintptr_t)page->start) * page->one_over) >> 32);
+}
+
+/* The object an address points into, or NULL. The address has to be on one
+ * of the heap's pages or between them. */
+static inline char *rv_object_of(uintptr_t p, RvPage **page_out, uint32_t *index_out) {
     RvPage *page = rv_map_get(p & RV_PAGE_MASK);
     if (!page) return NULL;
-    if (page->nobj == 0) {
-        if (p >= (uintptr_t)page->start + page->obj_size) return NULL;
-        *page_out = page;
-        *index_out = 0;
-        return page->used[0] ? page->start : NULL;
-    }
-    size_t index = (p - (uintptr_t)page->start) / page->obj_size;
-    if (index >= (size_t)page->nobj || !page->used[index]) return NULL;
     *page_out = page;
-    *index_out = (int)index;
+    if (page->nobj == 0) {
+        *index_out = 0;
+        return p < (uintptr_t)page->start + page->obj_size ? page->start : NULL;
+    }
+    uint32_t index = *index_out = rv_index_of(page, p);
+    if (index >= (uint32_t)page->nobj || !(page->state[index] & RV_USED)) return NULL;
     return page->start + index * page->obj_size;
 }
 
@@ -658,12 +697,8 @@ static __attribute__((noinline)) void *rv_gc_alloc_slow(size_t size, bool atomic
         page->obj_size = bytes;
         page->nobj = 0;
         page->cls = -1;
-        page->used = calloc(3, 1);
-        if (!page->used) rv_out_of_memory();
-        page->mark = page->used + 1;
-        page->atomic = page->mark + 1;
-        page->used[0] = 1;
-        page->atomic[0] = atomic;
+        page->state = rv_malloc(1);
+        page->state[0] = atomic ? RV_USED | RV_ATOMIC : RV_USED;
         page->next = rv_pages;
         rv_pages = page;
         for (size_t off = 0; off < bytes; off += RV_PAGE) rv_map_put((uintptr_t)page->start + off, page);
@@ -680,11 +715,7 @@ static __attribute__((noinline)) void *rv_gc_alloc_slow(size_t size, bool atomic
     RvPage *page = rv_last_page[cls];
     if (!page || (uintptr_t)page->start != ((uintptr_t)f & RV_PAGE_MASK))
         rv_last_page[cls] = page = rv_map_get((uintptr_t)f & RV_PAGE_MASK);
-    /* The position divided by the size, as a multiplication: much quicker,
-     * and exact because the position is a whole number of objects. */
-    uint32_t index = (uint32_t)(((uint64_t)((char *)f - page->start) * page->one_over) >> 32);
-    page->used[index] = 1;
-    page->atomic[index] = atomic;
+    page->state[rv_index_of(page, (uintptr_t)f)] = atomic ? RV_USED | RV_ATOMIC : RV_USED;
     rv_heap_since += page->obj_size;
     if (zero) memset(f, 0, page->obj_size);
     return f;
@@ -699,9 +730,7 @@ static void *rv_gc_alloc_zero(size_t size, bool atomic, bool zero) {
     RvPage *page = rv_last_page[cls];
     if (!f || !page || (uintptr_t)page->start != ((uintptr_t)f & RV_PAGE_MASK)) return rv_gc_alloc_slow(size, atomic, zero);
     rv_free_lists[cls] = f->next;
-    uint32_t index = (uint32_t)(((uint64_t)((char *)f - page->start) * page->one_over) >> 32);
-    page->used[index] = 1;
-    page->atomic[index] = atomic;
+    page->state[rv_index_of(page, (uintptr_t)f)] = atomic ? RV_USED | RV_ATOMIC : RV_USED;
     rv_heap_since += page->obj_size;
     if (zero) memset(f, 0, page->obj_size);
     return f;
@@ -713,7 +742,7 @@ static void *rv_alloc_atomic(size_t size) { return rv_gc_alloc(size, true); }
 
 static size_t rv_size_of(void *p) {
     RvPage *page;
-    int index;
+    uint32_t index;
     if (!rv_object_of((uintptr_t)p, &page, &index)) return 0;
     return page->obj_size - 1;
 }
@@ -732,10 +761,10 @@ static void *rv_realloc(void *old, size_t size) {
 /* Hand back an object we know nobody else points to. */
 static void rv_free(void *p) {
     RvPage *page;
-    int index;
+    uint32_t index;
     char *obj = p ? rv_object_of((uintptr_t)p, &page, &index) : NULL;
     if (!obj || obj != p || page->nobj == 0) return; /* big objects wait for the collector */
-    page->used[index] = 0;
+    page->state[index] = 0;
     RvFree *f = (RvFree *)obj;
     f->next = rv_free_lists[page->cls];
     rv_free_lists[page->cls] = f;
@@ -749,11 +778,11 @@ static size_t rv_mark_count = 0, rv_mark_cap = 0;
 static inline void rv_mark_word(uintptr_t p) {
     if (p < rv_heap_low || p - rv_heap_low > rv_heap_high - rv_heap_low + (RV_PAGE - 1)) return;
     RvPage *page;
-    int index;
+    uint32_t index;
     char *obj = rv_object_of(p, &page, &index);
-    if (!obj || page->mark[index]) return;
-    page->mark[index] = 1;
-    if (page->atomic[index]) return;
+    if (!obj || page->state[index] & RV_MARKED) return;
+    page->state[index] |= RV_MARKED;
+    if (page->state[index] & RV_ATOMIC) return;
     if (rv_mark_count == rv_mark_cap) {
         rv_mark_cap = rv_mark_cap ? rv_mark_cap * 2 : RV_FIRST_MARKS;
         rv_mark_stack = rv_malloc_realloc(rv_mark_stack, rv_mark_cap * sizeof(uintptr_t));
@@ -787,11 +816,24 @@ static RV_SCANS_ANYWHERE void rv_mark_range(const void *start, const void *end) 
         rv_mark_word(*(const uintptr_t *)p);
 }
 
+/* Most of the time goes into waiting for memory. So a few objects wait in
+ * line, and each is asked for when it joins: by its turn it's there. */
+#define RV_MARK_LINE 8
 static void rv_mark_everything(void) {
-    while (rv_mark_count) {
-        uintptr_t obj = rv_mark_stack[--rv_mark_count];
-        RvPage *page = rv_map_get(obj & RV_PAGE_MASK);
-        rv_mark_range((void *)obj, (char *)obj + page->obj_size);
+    uintptr_t line[RV_MARK_LINE] = {0};
+    size_t waiting = 0;
+    for (size_t turn = 0; rv_mark_count || waiting; turn = (turn + 1) % RV_MARK_LINE) {
+        uintptr_t obj = line[turn];
+        line[turn] = 0;
+        if (rv_mark_count) {
+            line[turn] = rv_mark_stack[--rv_mark_count];
+            __builtin_prefetch((void *)line[turn]);
+            __builtin_prefetch((char *)line[turn] + 64); /* most take 64 bytes or a little more */
+            waiting++;
+        }
+        if (!obj) continue;
+        waiting--;
+        rv_mark_range((void *)obj, (char *)obj + rv_map_get(obj & RV_PAGE_MASK)->obj_size);
     }
 }
 
@@ -841,12 +883,18 @@ static void rv_free_owned(void) {
     for (size_t i = 0; i < rv_owned_count; i++) {
         RvOwned *own = rv_owned_all[i];
         RvPage *page;
-        int index;
+        uint32_t index;
         rv_object_of((uintptr_t)own, &page, &index);
-        if (page->mark[index]) rv_owned_all[kept++] = own;
+        if (page->state[index] & RV_MARKED) rv_owned_all[kept++] = own;
         else if (own->p) own->free_it(own->p);
     }
     rv_owned_count = kept;
+}
+
+static bool rv_any_marked(const RvPage *page) {
+    uint8_t any = 0;
+    for (int i = 0; i < page->nobj; i++) any |= page->state[i];
+    return any & RV_MARKED;
 }
 
 static void rv_sweep(void) {
@@ -856,30 +904,30 @@ static void rv_sweep(void) {
     while (*link) {
         RvPage *page = *link;
         if (page->nobj == 0) {
-            if (!page->mark[0]) {
+            if (!(page->state[0] & RV_MARKED)) {
                 for (size_t off = 0; off < page->obj_size; off += RV_PAGE)
                     rv_map_remove((uintptr_t)page->start + off);
                 *link = page->next;
                 rv_big_memory_done(page->start, page->obj_size);
-                free(page->used);
+                free(page->state);
                 free(page);
                 continue;
             }
-            page->mark[0] = 0;
+            page->state[0] &= ~RV_MARKED;
             live += page->obj_size;
-        } else if (!memchr(page->mark, 1, (size_t)page->nobj)) {
-            memset(page->used, 0, (size_t)page->nobj);
+        } else if (!rv_any_marked(page)) {
+            memset(page->state, 0, (size_t)page->nobj);
             *link = page->next;
             page->next = rv_empty_pages;
             rv_empty_pages = page;
             continue;
         } else {
             for (int i = page->nobj - 1; i >= 0; i--) {
-                if (page->mark[i]) {
-                    page->mark[i] = 0;
+                if (page->state[i] & RV_MARKED) {
+                    page->state[i] &= ~RV_MARKED;
                     live += page->obj_size;
                 } else {
-                    page->used[i] = 0;
+                    page->state[i] = 0;
                     RvFree *f = (RvFree *)(page->start + (size_t)i * page->obj_size);
                     f->next = rv_free_lists[page->cls];
                     rv_free_lists[page->cls] = f;
@@ -1751,16 +1799,91 @@ static void rv_fixed(RV x, int64_t places, RvBuf *out) {
     free(kept);
 }
 
+/* The digits of n, ending just before `end`. Gives back where they start.
+ * Written by hand: snprintf is slow enough to matter here. */
+static char *rv_digits(char *end, uint64_t n) {
+    do {
+        *--end = (char)('0' + n % 10);
+        n /= 10;
+    } while (n);
+    return end;
+}
+
+#ifdef __SIZEOF_INT128__
+/* size x 10^places as the nearest whole number, exactly: half goes to the
+ * even one, as printf has it. For a size below 1e15 and places up to 10. */
+static uint64_t rv_moved(double size, int places) {
+    int power;
+    unsigned __int128 n = (uint64_t)ldexp(frexp(size, &power), 53); /* size is n x 2^(power - 53) */
+    for (; places > 0; places--) n *= 10;
+    int shift = 53 - power; /* at least 3, as size is below 2^50 */
+    unsigned __int128 half = (unsigned __int128)1 << (shift - 1), rest = n & (half * 2 - 1);
+    uint64_t whole = (uint64_t)(n >> shift);
+    return rest > half || (rest == half && whole & 1) ? whole + 1 : whole;
+}
+#endif
+
+/* The quick way to show nearly every decimal from 0.0001 up to 1e15, with
+ * the same digits as the slow way in rv_show_number. Gives back where they
+ * start in buf, or NULL when it can't be sure of them.
+ *
+ * It turns 12.5 into the whole number 125000000000, which has the digits,
+ * and drops the zeros at the end. As long as there are no more than 15
+ * digits, no shorter number is the same decimal. */
+static char *rv_show_quick(double d, char buf[64]) {
+    static const double tens[] = {1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10};
+    double size = fabs(d);
+    if (!(size >= 0.0001 && size < 1e15)) return NULL;
+    int places = 10;
+    while (size * tens[places] >= 1e15) places--;
+    double moved = size * tens[places], whole = floor(moved + 0.5);
+    uint64_t digits = (uint64_t)whole;
+    if (places == 10) {
+        /* Multiplying can be off by a tiny bit, which only matters when
+         * it's about as close to the next whole number as to this one. */
+        if (fabs(fabs(moved - whole) - 0.5) <= moved * 1.2e-16) return NULL;
+    } else if (whole / tens[places] != size) {
+        /* It takes more than 15 digits. Below 2^19 decimals are closer
+         * together than 10 digits after the point can tell, so those are
+         * the shortest. From there on 16 digits may do, and 17 always do. */
+#ifdef __SIZEOF_INT128__
+        if (size < 524288) places = 10;
+        else places++;
+        digits = rv_moved(size, places);
+        if (size >= 524288) {
+            if (digits > (uint64_t)1 << 53) return NULL;
+            if ((double)digits / tens[places] != size) {
+                places++;
+                digits = rv_moved(size, places);
+            }
+        }
+#else
+        return NULL;
+#endif
+    }
+    while (places > 0 && digits % 10 == 0) {
+        digits /= 10;
+        places--;
+    }
+    char *p = buf + 63;
+    *p = 0;
+    if (places > 0) {
+        for (; places > 0; places--) {
+            *--p = (char)('0' + digits % 10);
+            digits /= 10;
+        }
+        *--p = '.';
+    }
+    p = rv_digits(p, digits);
+    if (d < 0) *--p = '-';
+    return p;
+}
+
 static void rv_show_number(RV v, RvBuf *b) {
     char buf[64];
     if (v.kind == RV_WHOLE) {
-        /* Written by hand: snprintf is slow enough to matter here. */
-        uint64_t n = v.as.i < 0 ? (uint64_t)0 - (uint64_t)v.as.i : (uint64_t)v.as.i;
-        char *end = buf + sizeof buf, *p = end;
-        do {
-            *--p = (char)('0' + n % 10);
-            n /= 10;
-        } while (n);
+        char *end = buf + sizeof buf;
+        char *p = rv_digits(end, v.as.i < 0 ? (uint64_t)0 - (uint64_t)v.as.i : (uint64_t)v.as.i);
         if (v.as.i < 0) *--p = '-';
         rv_buf_add(b, p, end - p);
         return;
@@ -1782,13 +1905,20 @@ static void rv_show_number(RV v, RvBuf *b) {
         rv_buf_cstr(b, buf);
         return;
     }
+    const char *quick = rv_show_quick(d, buf);
+    if (quick) {
+        rv_buf_cstr(b, quick);
+        return;
+    }
     /* Round to 10 digits after the point, which hides tiny errors like
      * 0.30000000000000004, then use the shortest digits that stand for
      * exactly that number. Below 0.0001 it's the first 10 digits that
      * aren't 0 instead, so a small number is never shown as 0. */
     snprintf(buf, sizeof buf, fabs(d) < 0.0001 ? "%.9e" : "%.10f", d);
     double rounded = strtod(buf, NULL);
-    int precision = 1;
+    /* From 2^19 up, 10 digits after the point are enough to say exactly d,
+     * and the quick way has tried 15 digits in all. */
+    int precision = fabs(d) >= 524288 ? 16 : 1;
     for (; precision <= 17; precision++) {
         snprintf(buf, sizeof buf, "%.*g", precision, rounded);
         if (strtod(buf, NULL) == rounded) break;

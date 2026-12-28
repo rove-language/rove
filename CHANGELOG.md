@@ -194,6 +194,12 @@ change the language.
 - **`<align: center>`** in a `{slot}` in text.
 
 ### Changed
+- **Showing a decimal, as in `"{total}"`, is about 25 times faster.** Nearly
+  every decimal from 0.0001 up to 1e15 gets its digits in one step instead of
+  by trying one length after another. The digits are the same as before.
+- **Programs that keep a lot in memory are faster.** Finding what's still in
+  use takes about half as long, and a little less memory. The compiler
+  written in Rove checks a whole app in a fifth less time.
 - **`let part = big.part` in a loop is quick.** A `let` promises that what it
   holds never changes, so it copied everything inside each time. The copy is
   now remembered, and used again until something in it changes. Reading parts
