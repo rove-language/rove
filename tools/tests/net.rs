@@ -206,3 +206,49 @@ fn websites_are_heard_beside_the_connections() {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+// A picture made in the program, or what a visitor typed, can have a zero
+// byte in it. That's no end of the text: all of it arrives.
+const ZEROS: &str = r#"use net
+
+let server = net.listen("localhost", 0)
+let client = net.connect("localhost", net.port(server), 5)
+let visitor = net.accept(server, 5)
+
+fn all(size):
+    var got = ""
+    while net.byte_size(got) < size:
+        let more = net.receive(client, 5)
+        if more == nothing or more == "":
+            return got
+        got += more
+    return got
+
+print(net.send(visitor, "a\u{0}b\u{0}"))
+print(all(4) == "a\u{0}b\u{0}")
+
+# The same in a WebSocket's message: two bytes that say how long it is, then it.
+print(net.send_message(visitor, "a\u{0}b"))
+let framed = all(5)
+print("{framed.ends_with("a\u{0}b")} {net.byte_size(framed) > 3}")
+
+# A name is another matter: the system would read only the start of it.
+match attempt(fn() = net.connect("localhost\u{0}.example.com", 80, 1)):
+    ok(_) => print("connected")
+    err(why) => print(why)
+"#;
+
+#[test]
+fn a_zero_byte_is_sent_like_any_other() {
+    let dir = std::env::temp_dir().join(format!("rove-zeros-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("zeros.rv"), ZEROS).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rove")).args(["run", "zeros.rv"]).current_dir(&dir).output().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "true\ntrue\ntrue\ntrue true\nthe host can't have the character \\u{0} in it, but this one is \"localhost\\u{0}.example.com\".\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
