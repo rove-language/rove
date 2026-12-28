@@ -187,6 +187,12 @@ change the language.
   gives the bytes as numbers, for files that aren't text.
 
 ### Changed
+- **Sorting a long list of numbers is about five times faster**, and takes
+  less than half the memory: a million whole numbers in 0.04 seconds.
+- **A long list with both whole numbers and decimals takes half the memory**,
+  as a list of one kind of number already did. Dividing often gives both:
+  `5 / 10` is 0.5 and `10 / 10` is 1. Multiplying two grids of such numbers
+  is about 30% faster.
 - **`for line in files.lines(path)` reads a big file a piece at a time.** A
   file of 2 million lines (276 MB) needs 13 MB of memory instead of 1,166
   MB, in about half the time. The program is written the same way and gets

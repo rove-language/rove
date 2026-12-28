@@ -1,0 +1,10 @@
+whole true true true -992 976
+big true true true -8937000000000000000 8838000000000000000
+decimal true true true -98.8372857143 184.1627142857
+tenths true true true -10 9.9
+big and decimal true true true 1.5 200000000000250
+edges true true true -140737488355328 140737488355327
+[4, 5, 0.5, 140737488355328, 8, 9] 251 250 2.5
+[1.5, 3, "three", true, 5.5, 6.5] 4 true 250
+[0.1, 0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0, 0.1, 0.2, 0.3] 4.2 0 0.9 0
+[0, 0, 0, 0]

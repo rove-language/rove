@@ -420,3 +420,12 @@ lines are those of the file when the loop began: `rv_lines_before_writing`
 takes in the rest before this program writes over the same file. A file of up
 to 1 MB is read at once. The C compiler's `cleanup` closes the file when the
 loop is left, and `attempt(...)` closes the ones a stop jumped out of.
+
+### Lists of numbers
+
+From 32 items on, a list of only whole numbers, only decimals or only
+true/false is packed: 8 bytes or 1 for each item instead of 16. A list with
+both kinds of number is packed as `RV_NUMBERS`: a whole number of up to 48
+bits is put inside a "not a number" decimal (`rv_number_pack`). Only
+`rv_item` and `rv_put` know how items are kept. `sort` without settings
+sorts a packed list of one kind with a radix sort, in `rv_sort_packed`.

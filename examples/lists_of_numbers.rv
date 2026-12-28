@@ -1,0 +1,57 @@
+# Long lists of numbers are kept in less memory. Whatever is in one, and
+# whatever is put in it later, a program can't tell.
+
+# The same numbers, long enough for that and in short pieces that aren't.
+fn check(name, numbers):
+    var pieces = []
+    var shown = []
+    for n in numbers:
+        shown.add("{n}")
+        pieces.add([n])
+    var same = true
+    var i = 0
+    while i < numbers.length:
+        if "{numbers[i]}" != shown[i] or numbers[i] != pieces[i][0]:
+            same = false
+        i += 1
+    let up = sort(numbers.slice(0))
+    let slow = sort(numbers.slice(0)) <method: merge>
+    let down = sort(numbers.slice(0)) <order: high_first>
+    let slow_down = sort(numbers.slice(0)) <order: high_first, method: merge>
+    print(name, same, "{up}" == "{slow}", "{down}" == "{slow_down}", up[0], up[up.length - 1])
+
+var seed = 7
+fn next(below):
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed % below
+
+fn list_of(make):
+    var out = []
+    for i in 1...250:
+        out.add(make(i))
+    return out
+
+check("whole", list_of(fn(i) = next(2000) - 1000))
+check("big", list_of(fn(i) = (next(2000) - 1000) * 9000000000000000))
+check("decimal", list_of(fn(i) = next(2000) / 7 - 100.123))
+check("tenths", list_of(fn(i) = (next(200) - 100) / 10))
+check("big and decimal", list_of(fn(i) = if i % 2 == 0: 200000000000000 + i else: i + 0.5))
+check("edges", list_of(fn(i) = if i % 3 == 0: 140737488355327 - i % 2 else: if i % 3 == 1: 0 - 140737488355328 else: 0.25))
+
+# One of another kind, put in later.
+var wholes = list_of(fn(i) = i)
+wholes[5] = 0.5
+wholes.add(2.5)
+wholes[6] = 140737488355328
+print(wholes.slice(3, 9), wholes.length, wholes[249], wholes[250])
+var decimals = list_of(fn(i) = i + 0.5)
+decimals[1] = 3
+decimals.add(4)
+decimals[2] = "three"
+decimals[3] = true
+print(decimals.slice(0, 6), decimals[250], decimals.contains(3), decimals.find(4))
+var grid = list_of(fn(i) = i % 10 / 10)
+grid.remove(0.3)
+print(grid.slice(0, 12), sum(grid.slice(0, 9)), grid.pop(), max(grid), min(grid))
+let zero = 0.0 * (0 - 1)
+print(sort(list_of(fn(i) = if i % 2 == 0: zero else: 0.0)).slice(0, 4))
