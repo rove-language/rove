@@ -24,6 +24,11 @@ change the language.
 
   When the function only sometimes changes it, `rove check` shows a note and
   the program runs as before.
+- **`nan` isn't less than, more than or equal to anything**, as in other
+  languages. `nan <= 1` and `nan >= 1` were true, a `match` range like
+  `1...5` took it, and a list with it in could stay unsorted. Now those are
+  false, `max` and `min` of such a list give `nan`, and a sort puts it at the
+  end, after infinity.
 
 ### Added
 - **`server fn`** marks a function that only a server runs:

@@ -2929,6 +2929,9 @@ static int rv_order_inside(RV a, RV b, bool *ok, int depth) {
     if (rv_is_number(a) && rv_is_number(b)) {
         if (a.kind == RV_WHOLE && b.kind == RV_WHOLE) return (a.as.i > b.as.i) - (a.as.i < b.as.i);
         double x = rv_as_double(a), y = rv_as_double(b);
+        /* nan has no place among numbers, but a sort has to put it
+         * somewhere: after all of them. */
+        if (x != x || y != y) return (x != x) - (y != y);
         return (x > y) - (x < y);
     }
     if (a.kind == RV_TEXT && b.kind == RV_TEXT) {
@@ -2951,6 +2954,9 @@ static int rv_order_inside(RV a, RV b, bool *ok, int depth) {
 
 static int rv_order(RV a, RV b, bool *ok) { return rv_order_inside(a, b, ok, 0); }
 
+/* nan isn't less than, more than or equal to anything. */
+static inline bool rv_is_nan(RV v) { return v.kind == RV_DECIMAL && v.as.d != v.as.d; }
+
 static RV_SLOW int rv_compare(RV a, RV b, const char *op, RvWhere w) {
     bool ok;
     int c = rv_order(a, b, &ok);
@@ -2961,22 +2967,22 @@ static RV_SLOW int rv_compare(RV a, RV b, const char *op, RvWhere w) {
 static inline RV rv_less(RV a, RV b, RvWhere w) {
     if (a.kind == RV_WHOLE && b.kind == RV_WHOLE) return rv_bool(a.as.i < b.as.i);
     if (a.kind == RV_DECIMAL && b.kind == RV_DECIMAL) return rv_bool(a.as.d < b.as.d);
-    return rv_bool(rv_compare(a, b, "<", w) < 0);
+    return rv_bool(rv_compare(a, b, "<", w) < 0 && !rv_is_nan(b));
 }
 static inline RV rv_less_eq(RV a, RV b, RvWhere w) {
     if (a.kind == RV_WHOLE && b.kind == RV_WHOLE) return rv_bool(a.as.i <= b.as.i);
-    if (a.kind == RV_DECIMAL && b.kind == RV_DECIMAL) return rv_bool(!(a.as.d > b.as.d));
-    return rv_bool(rv_compare(a, b, "<=", w) <= 0);
+    if (a.kind == RV_DECIMAL && b.kind == RV_DECIMAL) return rv_bool(a.as.d <= b.as.d);
+    return rv_bool(rv_compare(a, b, "<=", w) <= 0 && !rv_is_nan(b));
 }
 static inline RV rv_greater(RV a, RV b, RvWhere w) {
     if (a.kind == RV_WHOLE && b.kind == RV_WHOLE) return rv_bool(a.as.i > b.as.i);
     if (a.kind == RV_DECIMAL && b.kind == RV_DECIMAL) return rv_bool(a.as.d > b.as.d);
-    return rv_bool(rv_compare(a, b, ">", w) > 0);
+    return rv_bool(rv_compare(a, b, ">", w) > 0 && !rv_is_nan(a));
 }
 static inline RV rv_greater_eq(RV a, RV b, RvWhere w) {
     if (a.kind == RV_WHOLE && b.kind == RV_WHOLE) return rv_bool(a.as.i >= b.as.i);
-    if (a.kind == RV_DECIMAL && b.kind == RV_DECIMAL) return rv_bool(!(a.as.d < b.as.d));
-    return rv_bool(rv_compare(a, b, ">=", w) >= 0);
+    if (a.kind == RV_DECIMAL && b.kind == RV_DECIMAL) return rv_bool(a.as.d >= b.as.d);
+    return rv_bool(rv_compare(a, b, ">=", w) >= 0 && !rv_is_nan(a));
 }
 static inline RV rv_eq(RV a, RV b) { return rv_bool(rv_equal(a, b)); }
 static inline RV rv_not_eq(RV a, RV b) { return rv_bool(!rv_equal(a, b)); }
@@ -3611,7 +3617,7 @@ static inline bool rv_is_type(RV v, const RvType *t) { return v.kind == RV_RECOR
 /* ---------------------------------------------------------------- match */
 
 static bool rv_in_range(RV v, RV low, RV high) {
-    if (!rv_is_number(v)) return false;
+    if (!rv_is_number(v) || rv_is_nan(v)) return false;
     bool ok;
     return rv_order(low, v, &ok) <= 0 && rv_order(v, high, &ok) <= 0;
 }
@@ -4661,7 +4667,7 @@ static void rv_radix_sort(RvPair *items, int64_t n, const RvSortHow *how) {
         if (d == 0) d = 0; /* -0 and 0 are the same number */
         uint64_t bits;
         memcpy(&bits, &d, sizeof bits);
-        keys[i] = (bits >> 63) ? ~bits : bits ^ (1ULL << 63);
+        keys[i] = d != d ? ~0ULL : (bits >> 63) ? ~bits : bits ^ (1ULL << 63); /* nan comes last */
     }
     rv_radix_u64(items, keys, n, how->high_first);
     rv_free(keys);
@@ -4804,7 +4810,9 @@ static RV rv_extreme(RV list, bool biggest, RvWhere w) {
         int c = rv_order(rv_item(list.as.l, i), best, &ok);
         if (!ok)
             rv_stop(w, NULL, "%s can't compare the items in this list, because they are different kinds of values.", fn);
-        if (biggest ? c > 0 : c < 0) best = rv_item(list.as.l, i);
+        /* With nan in it, a list has no biggest or smallest number. */
+        if (rv_is_nan(best)) continue;
+        if ((biggest ? c > 0 : c < 0) || rv_is_nan(rv_item(list.as.l, i))) best = rv_item(list.as.l, i);
     }
     return best;
 }

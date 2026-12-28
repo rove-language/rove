@@ -11,3 +11,10 @@ err("this number got too big for a whole number (the most is 9223372036854775807
 true bc 30
 0 0 0 0 -1 3 4
 0.0004882812 1501199875790223.2 -0.0004882812 [1501199875790223.2]
+false false false false false
+false false false false
+not in any range
+nan nan nan nan
+[1.5, 2, 3, infinity, nan]
+[1.5, 2, 3, infinity, nan]
+[nan, 3, 2, 1.5]

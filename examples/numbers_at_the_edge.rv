@@ -29,3 +29,19 @@ print(-0.0, 0 * -5, -7 % 7, 0 - 0.0, math.floor(-0.5), math.abs(-3), math.sqrt(1
 
 # A tie when rounding to show a decimal goes to the even digit, as in C.
 print(0.00048828125, 1501199875790223.25, -0.00048828125, [1501199875790223.25])
+
+# nan ("not a number") comes from things like infinity - infinity. It isn't
+# less than, more than or equal to anything, itself included.
+let endless = 1e308 * 10
+let lost = endless - endless
+print(lost < 1, lost <= 1, lost > 1, lost >= 1, lost == lost)
+print(1 < lost, 1 <= lost, 1.5 > lost, 1.5 >= lost)
+match lost:
+    1...5 => print("inside 1 to 5")
+    _ => print("not in any range")
+# So a list with it in has no biggest or smallest number. A sort treats it as
+# past infinity, so it's at an end, and the others are still in order.
+print(max([1, lost, 3]), max([lost, 1]), min([1, lost]), min([lost, 1]))
+print(sort([3, lost, 1.5, endless, 2]))
+print(sort([3, lost, 1.5, endless, 2]) <method: radix>)
+print(sort([3, lost, 1.5, 2]) <order: high_first>)

@@ -1504,7 +1504,7 @@ function rv_equal_inside(a, b, seen, depth) {
 // be compared.
 // Lists more than 1000 deep have no order: one of them holds itself.
 function rv_order(a, b, depth = 0) {
-    if (typeof a === "number" && typeof b === "number") return a > b ? 1 : a < b ? -1 : 0;
+    if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a > b ? 1 : a < b ? -1 : 0;
     if (rv_is_number(a) && rv_is_number(b)) {
         if (rv_is_whole(a) && rv_is_whole(b)) {
             const x = rv_big(a),
@@ -1513,6 +1513,9 @@ function rv_order(a, b, depth = 0) {
         }
         const x = rv_as_double(a),
             y = rv_as_double(b);
+        // nan has no place among numbers, but a sort has to put it
+        // somewhere: after all of them.
+        if (x !== x || y !== y) return (x !== x ? 1 : 0) - (y !== y ? 1 : 0);
         return x > y ? 1 : x < y ? -1 : 0;
     }
     if (typeof a === "string" && typeof b === "string") return rv_text_order(a, b);
@@ -1527,6 +1530,9 @@ function rv_order(a, b, depth = 0) {
     return undefined;
 }
 
+// nan isn't less than, more than or equal to anything.
+const rv_is_nan = (v) => rv_is_number(v) && Number.isNaN(rv_as_double(v));
+
 function rv_compare(a, b, op, w) {
     const c = rv_order(a, b);
     if (c === undefined) rv_stop(w, null, `I can't compare ${rv_type_name(a)} with ${rv_type_name(b)} using ${op}.`);
@@ -1535,19 +1541,19 @@ function rv_compare(a, b, op, w) {
 
 function rv_less(a, b, w) {
     if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a < b;
-    return rv_compare(a, b, "<", w) < 0;
+    return rv_compare(a, b, "<", w) < 0 && !rv_is_nan(b);
 }
 function rv_less_eq(a, b, w) {
     if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a <= b;
-    return rv_compare(a, b, "<=", w) <= 0;
+    return rv_compare(a, b, "<=", w) <= 0 && !rv_is_nan(b);
 }
 function rv_greater(a, b, w) {
     if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a > b;
-    return rv_compare(a, b, ">", w) > 0;
+    return rv_compare(a, b, ">", w) > 0 && !rv_is_nan(a);
 }
 function rv_greater_eq(a, b, w) {
     if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a >= b;
-    return rv_compare(a, b, ">=", w) >= 0;
+    return rv_compare(a, b, ">=", w) >= 0 && !rv_is_nan(a);
 }
 const rv_eq = (a, b) => rv_equal(a, b);
 const rv_not_eq = (a, b) => !rv_equal(a, b);
@@ -1971,7 +1977,7 @@ const rv_is_type = (v, t) => v instanceof RvRecord && v.type === t;
 // ------------------------------------------------------------ match
 
 function rv_in_range(v, low, high) {
-    if (!rv_is_number(v)) return false;
+    if (!rv_is_number(v) || rv_is_nan(v)) return false;
     const a = rv_order(low, v),
         b = rv_order(v, high);
     return (a === undefined || a <= 0) && (b === undefined || b <= 0);
@@ -2683,7 +2689,9 @@ function rv_extreme(list, biggest, w) {
     for (let i = 1; i < list.items.length; i++) {
         const c = rv_order(list.items[i], best);
         if (c === undefined) rv_stop(w, null, `${fn} can't compare the items in this list, because they are different kinds of values.`);
-        if (biggest ? c > 0 : c < 0) best = list.items[i];
+        // With nan in it, a list has no biggest or smallest number.
+        if (rv_is_nan(best)) continue;
+        if ((biggest ? c > 0 : c < 0) || rv_is_nan(list.items[i])) best = list.items[i];
     }
     return best;
 }
