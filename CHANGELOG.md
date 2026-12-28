@@ -240,6 +240,13 @@ change the language.
   33 seconds to build takes 11 the first time and 1 to 4 after an edit.
 
 ### Fixed
+- **An address with broken letters in it says so.** `http.decode` left out
+  bytes that aren't a letter, so `a%ffb` became `ab`. They are now shown as
+  `\u{FFFD}`, and so is a `/` or a `.` written the long way (`%C0%AF`), a
+  trick for getting past a server that looks for them.
+- **A server refuses headers that can be read in two ways**, like
+  `Content-Length : 5` with a space before the `:`. Behind a proxy, the two
+  could see different requests in the same words.
 - **A small number is never shown as 0.** `print(0.00000000001)` said `0`, and
   `text(...)` and `"{x}"` too, so writing one to a file lost it. Numbers below
   0.0001 now show their first 10 digits: `1e-11`. A sum that should be 0 and

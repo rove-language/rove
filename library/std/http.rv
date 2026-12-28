@@ -118,7 +118,7 @@ fn decode(t, plus_is_space = true):
     if not t.contains("%") and not (plus_is_space and t.contains("+")):
         return t        # most text has nothing to decode
     var parts = []
-    var bytes = []      # bytes of one letter, collected from %XX
+    var bytes = []      # bytes one after another, collected from %XX
     var pending = ""    # a % and the hex digits after it, so far
     for letter in t:
         if pending != "":
@@ -127,44 +127,66 @@ fn decode(t, plus_is_space = true):
                 let high = HEX.find(pending[1].upper())
                 let low = HEX.find(pending[2].upper())
                 if high == nothing or low == nothing:
+                    parts.add(from_utf8(bytes))
+                    bytes = []
                     parts.add(pending)      # not really %XX: keep it as it was
                 else:
                     bytes.add(high * 16 + low)
-                    let letter_done = from_utf8(bytes)
-                    if letter_done != nothing:
-                        parts.add(letter_done)
-                        bytes = []
                 pending = ""
         else if letter == "%":
             pending = "%"
         else:
-            bytes = []
+            if bytes.length > 0:
+                parts.add(from_utf8(bytes))
+                bytes = []
             if letter == "+" and plus_is_space:
                 parts.add(" ")
             else:
                 parts.add(letter)
+    parts.add(from_utf8(bytes))
     parts.add(pending)
     return join(parts) <with: "">
 
-# The letter some UTF-8 bytes make, or nothing if more bytes are needed.
+# The letters some UTF-8 bytes make. Bytes that aren't a letter's become the
+# mark for one that can't be read, \u{FFFD}, instead of vanishing: also a
+# letter written longer than it has to be, a way to get a / or a . past
+# somebody who looks for them.
 fn from_utf8(bytes):
-    let first = bytes[0]
-    var wanted = 1
-    var code = first
-    if first >= 240:
-        wanted = 4
-        code = first - 240
-    else if first >= 224:
-        wanted = 3
-        code = first - 224
-    else if first >= 192:
-        wanted = 2
-        code = first - 192
-    if bytes.length < wanted:
-        return nothing
-    for byte in bytes.slice(1, wanted):
-        code = code * 64 + byte % 64
-    return character(code)
+    var letters = []
+    var i = 0
+    while i < bytes.length:
+        let first = bytes[i]
+        var size = 1
+        var code = first
+        var least = 0
+        if first >= 240 and first < 248:
+            size = 4
+            code = first - 240
+            least = 65536
+        else if first >= 224 and first < 240:
+            size = 3
+            code = first - 224
+            least = 2048
+        else if first >= 192 and first < 224:
+            size = 2
+            code = first - 192
+            least = 128
+        else if first >= 128:
+            code = -1
+        var at = i + 1
+        while code >= 0 and at < i + size:
+            if at < bytes.length and bytes[at] >= 128 and bytes[at] < 192:
+                code = code * 64 + bytes[at] - 128
+                at += 1
+            else:
+                code = -1
+        if code < least or code > 1114111 or (code >= 55296 and code < 57344):
+            letters.add("\u{FFFD}")
+            i += 1
+        else:
+            letters.add(character(code))
+            i += size
+    return join(letters) <with: "">
 
 # Read a query like "q=rove&page=2" into {"q": "rove", "page": "2"}.
 # Every value is text. A name with no = gets "".
@@ -232,16 +254,21 @@ fn parse_url(url):
 fn parse_head(head):
     let lines = head.split("\r\n")
     var headers = {}
+    var odd = nothing
     for line in lines.slice(1, lines.length):
         let colon = line.find(":")
-        if colon != nothing:
+        if colon == nothing:
+            odd = line
+        else:
             let name = line.slice(0, colon).trim().lower()
+            if name.length != colon or name == "":
+                odd = line
             let value = line.slice(colon + 1, line.length).trim()
             if headers.contains(name):
                 headers[name] = headers[name] + ", " + value
             else:
                 headers[name] = value
-    return [lines[0], headers]
+    return [lines[0], headers, odd]
 
 # Read one request from a connection. Gives back ok(request), err(why) if
 # what arrived isn't a request this can read, or nothing if the other side
@@ -289,6 +316,10 @@ fn parse_request(got, bytes, limit = 10000000):
     let words = start[0].split(" ")
     if words.length != 3 or not words[2].starts_with("HTTP/"):
         return err("its first line wasn't an HTTP request: {start[0]}")
+    # A space before the : or at the start of a line is read in different ways
+    # by different servers, so a proxy in front might see another request.
+    if start[2] != nothing:
+        return err("one of its headers isn't written like \"Name: value\": {start[2]}")
     var headers = start[1]
 
     # The body: as many bytes as Content-Length says.
@@ -633,6 +664,10 @@ test "encoding addresses":
     expect decode("a%20b+c") == "a b c"
     expect decode("%C3%A9t%C3%A9") == "été"
     expect decode("100%") == "100%"
+    expect decode("%41%zz%C3%A9") == "A%zzé"
+    # What isn't a letter shows as one that can't be read.
+    expect decode("a%ffb%E2%82") == "a\u{FFFD}b\u{FFFD}\u{FFFD}"
+    expect decode("%C0%AF%ED%A0%80%F7%BF%BF%BF").replace("\u{FFFD}", "") == ""
     expect decode(encode("✓ ok?")) == "✓ ok?"
     expect parse_query("q=rove+lang&page=2&x") == {"q": "rove lang", "page": "2", "x": ""}
     expect make_query({"q": "a b", "n": 2}) == "q=a%20b&n=2"
@@ -657,6 +692,16 @@ test "reading requests as they arrive":
             expect r.query == {"x": "1"}
         _ => expect "a request" == ""
     expect parse_request("hello\r\n\r\n", 9) == err("its first line wasn't an HTTP request: hello")
+
+test "headers that could be read in two ways are refused":
+    fn with_header(line):
+        match parse_request("GET / HTTP/1.1\r\nHost: x\r\n{line}\r\n\r\n", 200):
+            err(why) => return why.contains("isn't written like")
+            _ => return false
+    expect with_header("Content-Length : 5")
+    expect with_header(" folded")
+    expect with_header("no colon")
+    expect not with_header("X-Empty:")
 
 test "headers can't hold new lines":
     expect is_err(attempt(fn() = response_head(Response(303, {"Location": "/x\r\nSet-Cookie: evil=1"}), 0)))
