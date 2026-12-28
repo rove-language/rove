@@ -452,10 +452,13 @@ fn rust_plain(written):
 fn shortest_digits(sig, exp10, value):
     var keep = 1
     while keep < sig.length:
-        let rounded = round_digits(sig, keep)
-        let digits = rounded[0]
-        if same_decimal(digits, exp10 + rounded[1], value):
-            return rounded
+        # The nearest one first. The other one can be right too, when the
+        # number as written is a little off from the decimal it stands for.
+        let up = sig[keep] >= "5"
+        for try_up in [up, not up]:
+            let rounded = round_digits(sig, keep, try_up)
+            if same_decimal(rounded[0], exp10 + rounded[1], value):
+                return rounded
         keep += 1
     return [sig, 0]
 
@@ -470,11 +473,11 @@ fn same_decimal(digits, exp10, value):
         text = digits.slice(0, exp10) + "." + digits.slice(exp10, digits.length)
     return number(text) == value
 
-# The first `keep` digits of `sig`, rounded half up, without zeros at
+# The first `keep` digits of `sig`, rounded up or down, without zeros at
 # the end. A carry past the first digit (999 -> 1000) raises the power.
-fn round_digits(sig, keep):
+fn round_digits(sig, keep, up):
     var kept = characters(sig.slice(0, keep))
-    var carry = sig[keep] >= "5"
+    var carry = up
     var i = keep - 1
     while carry and i >= 0:
         if kept[i] == "9":
