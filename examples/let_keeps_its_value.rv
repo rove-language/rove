@@ -10,7 +10,7 @@ type Shelf:
     seen: dict
 
 var shelf = Shelf("top", [], {})
-for i in 0...39:
+for i in 0...11:
     shelf.books.add({"title": "book {i}", "pages": [i, [i * 2]], "words": ["a", "b", "c", "d", "e", "f", "g"]})
     shelf.seen["k{i}"] = {"n": i}
 
@@ -91,3 +91,12 @@ twice.add(3)
 print(pair["a"], pair["self"]["self"]["b"], both["b"])
 let pair_now = both
 print(pair_now["self"]["a"])
+
+# A long list of numbers is sorted in a way of its own.
+var game = {"name": "darts", "scores": []}
+for i in 1...500:
+    game["scores"].add(i * 37 % 501)
+let unsorted = game
+let _best = sort(game["scores"]) <order: high_first>
+let sorted = game
+print(unsorted["scores"][0], sorted["scores"][0], game["scores"][0])

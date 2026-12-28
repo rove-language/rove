@@ -4563,6 +4563,7 @@ let RUNTIME_LINES = [
     "            /* These two do look different from what they are equal to. */",
     "            if (d != d || (d == 0 && signbit(d))) return false;",
     "        \}",
+    "    rv_may_change(&l->locked, l->copied);",
     "    enum \{ BITS = 11, PARTS = 6, SLOTS = 1 << BITS \};",
     "    uint64_t *from = rv_alloc_atomic(sizeof(uint64_t) * (size_t)n), *to = rv_alloc_atomic(sizeof(uint64_t) * (size_t)n);",
     "    int64_t(*count)[SLOTS] = rv_alloc_atomic(sizeof(int64_t) * PARTS * SLOTS);",

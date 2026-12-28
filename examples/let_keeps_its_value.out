@@ -1,16 +1,17 @@
-a field: 4044173 then 4044182
-a list in a list: 4044182 then 4044259
-an item: 4044259 then 4044260
-a key inside: 4044260 then 4044759
-a new key: 4044759 then 4144760
-add: 4144760 then 4145767
-add deep inside: 4145767 then 4145769
-pop: 4145769 then 4144762
-remove from a list: 4144762 then 4144760
-remove a key: 4144760 then 4044755
-sort: 4044755 then 4044755
-shuffle: 4044755 then 4044755
-nothing: 4044755 then 4044755
-true 1922
+a field: 1212407 then 1212416
+a list in a list: 1212416 then 1212493
+an item: 1212493 then 1212494
+a key inside: 1212494 then 1212993
+a new key: 1212993 then 1312994
+add: 1312994 then 1314001
+add deep inside: 1314001 then 1314003
+pop: 1314003 then 1312996
+remove from a list: 1312996 then 1312994
+remove a key: 1312994 then 1212989
+sort: 1212989 then 1212989
+shuffle: 1212989 then 1212989
+nothing: 1212989 then 1212989
+true 1978
 [1, 2] [1, 2] [1, 2, 3]
 [1, 2, 3]
+37 500 500
