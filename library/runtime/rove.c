@@ -6138,9 +6138,15 @@ static bool rv_random_seeded;
 
 static uint64_t rv_random_next(void) {
     if (!rv_random_seeded) {
+#ifdef RV_BOARD
+        /* How long the board has been on, which is nearly the same each time
+         * unless the program waited for something first, like a button. */
+        rv_random_state = (uint64_t)rv_hw_micros();
+#else
         struct timespec t;
         clock_gettime(CLOCK_REALTIME, &t);
         rv_random_state = (uint64_t)t.tv_sec * 1000000007u ^ (uint64_t)t.tv_nsec;
+#endif
         rv_random_seeded = true;
     }
     uint64_t z = (rv_random_state += 0x9E3779B97F4A7C15ull);

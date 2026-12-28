@@ -247,6 +247,8 @@ change the language.
 - **A server refuses headers that can be read in two ways**, like
   `Content-Length : 5` with a space before the `:`. Behind a proxy, the two
   could see different requests in the same words.
+- A program that uses `random` builds for a board. It stopped with an error
+  about `clock_gettime`.
 - **A small number is never shown as 0.** `print(0.00000000001)` said `0`, and
   `text(...)` and `"{x}"` too, so writing one to a file lost it. Numbers below
   0.0001 now show their first 10 digits: `1e-11`. A sum that should be 0 and
