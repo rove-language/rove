@@ -58,6 +58,10 @@ for file in "$ROOT"/examples/*.rv "$ROOT"/examples/*/main.rv; do
         echo "skip    ${file#$ROOT/} (it takes 8 MB at a time: more than a board has)"
         continue
     fi
+    if [[ "$file" == */lists_of_numbers.rv ]]; then
+        echo "skip    ${file#$ROOT/} (its lists are longer than a board has room for)"
+        continue
+    fi
     if grep -qE '\.(matches|find_all)\(' "$file"; then
         echo "skip    ${file#$ROOT/} (patterns, which boards don't have yet)"
         continue

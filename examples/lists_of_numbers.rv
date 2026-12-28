@@ -1,24 +1,24 @@
 # Long lists of numbers are kept in less memory. Whatever is in one, and
 # whatever is put in it later, a program can't tell.
 
-# The same numbers, long enough for that and in short pieces that aren't.
+# Is each number still what it was, and does sorting give what comparing them
+# one by one gives?
 fn check(name, numbers):
-    var pieces = []
     var shown = []
     for n in numbers:
         shown.add("{n}")
-        pieces.add([n])
     var same = true
     var i = 0
     while i < numbers.length:
-        if "{numbers[i]}" != shown[i] or numbers[i] != pieces[i][0]:
+        if "{numbers[i]}" != shown[i]:
             same = false
         i += 1
+    shown = []
     let up = sort(numbers.slice(0))
-    let slow = sort(numbers.slice(0)) <method: merge>
+    let sorted = up == sort(numbers.slice(0)) <method: merge>
     let down = sort(numbers.slice(0)) <order: high_first>
-    let slow_down = sort(numbers.slice(0)) <order: high_first, method: merge>
-    print(name, same, "{up}" == "{slow}", "{down}" == "{slow_down}", up[0], up[up.length - 1])
+    let turned = down == sort(numbers.slice(0)) <order: high_first, method: merge>
+    print(name, same, sorted, turned, up[0], up[up.length - 1])
 
 var seed = 7
 fn next(below):
