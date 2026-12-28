@@ -194,7 +194,7 @@ change the language.
 - **`<align: center>`** in a `{slot}` in text.
 
 ### Changed
-- **Showing a decimal, as in `"{total}"`, is about 25 times faster.** Nearly
+- **Showing a decimal, as in `"{total}"`, is more than 10 times faster.** Nearly
   every decimal from 0.0001 up to 1e15 gets its digits in one step instead of
   by trying one length after another. The digits are the same as before.
 - **Programs that keep a lot in memory are faster.** Finding what's still in
