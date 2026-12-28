@@ -90,6 +90,8 @@ want them different. Use them, but expect to update code that uses them.
 | Pages a server sends (`page.document`, `page.to_html`, and `page.form` with an address) | `harbor.html(page.document(piece))` keeps the two packages apart; `harbor.serve(routes, page.reply)` is the short way since December 2026, and buttons that call the server by themselves may come |
 | `server fn` | new; a page gets nothing of it today, and can't call it. Calling one from a page, which then asks the server by itself, is planned; the word may still change |
 | Kinds for parameters (`fn add(item: text)`) and names (`let price: number`), `or nothing`, lists of words (`state: new | paid`), `list of text`, `dict Message:`, and values given to a function by name | new in December 2026; a way to say what a function gives back may come |
+| `math.pow`, `math.exp`, `math.log`, and numbers written with e (`1e-4`) | new in December 2026. A power of whole numbers is whole and stops when it's too big; the names are the usual ones and will likely stay |
+| How a decimal below 0.0001 is shown | its first 10 digits, like `1.234e-07`, since December 2026; it was rounded to 10 places before, so it could be shown as 0 |
 | What a function needs and promises (`needs`, `promises`) | new; which values `rove test` makes up will grow (whole numbers, text, true or false, and lists of numbers or text today), a way to turn the checks off for speed may come, and `rove check` may start proving simple promises |
 | Limits | how deep functions can call themselves (100,000 on a computer, 8,000 in a browser, 200 on a board), and how much memory a program may use |
 | An `if` that gives a value, `or else`, and adding dictionaries | new; what they do is settled, but their error messages may improve |
