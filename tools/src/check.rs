@@ -17,6 +17,8 @@ use crate::lsp::json::{obj, Json};
 struct Found {
     mistakes: Vec<Mistake>,
     notes: Vec<Mistake>,
+    /// Functions sure to keep their promises for every whole number.
+    proved: Vec<String>,
     /// What went wrong outside the programs, like a file that isn't there.
     others: Vec<String>,
 }
@@ -80,7 +82,22 @@ fn collect(folder: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-type Looked = Result<Vec<Mistake>, Failure>;
+/// The functions whose promises need no trying out, the first few by name.
+fn proved_line(names: &[String]) -> Option<String> {
+    const SHOWN: usize = 6;
+    let (last, rest) = names.split_last()?;
+    if rest.is_empty() {
+        return Some(format!("{last} keeps its promises, whatever whole numbers it's given."));
+    }
+    let list = if names.len() > SHOWN {
+        format!("{} and {} more", names[..SHOWN - 1].join(", "), names.len() - SHOWN + 1)
+    } else {
+        format!("{} and {last}", rest.join(", "))
+    };
+    Some(format!("{list} keep their promises, whatever whole numbers they're given."))
+}
+
+type Looked = Result<compile::Looked, Failure>;
 
 /// Checks the files side by side, and gives back what was found in order.
 fn look_at_all(files: &[PathBuf], one: bool) -> Vec<Looked> {
@@ -118,7 +135,10 @@ fn look_at(path: &Path, one: bool) -> Looked {
 impl Found {
     fn keep(&mut self, looked: Looked) {
         match looked {
-            Ok(notes) => notes.into_iter().for_each(|note| add(&mut self.notes, note)),
+            Ok(found) => {
+                found.notes.into_iter().for_each(|note| add(&mut self.notes, note));
+                self.proved.extend(found.proved);
+            }
             Err(Failure::Rove(report)) => {
                 report.0.into_iter().for_each(|mistake| add(&mut self.mistakes, mistake))
             }
@@ -143,6 +163,9 @@ impl Found {
         };
         if problems.is_empty() {
             println!("No mistakes found in {checked}.");
+            if let Some(line) = proved_line(&self.proved) {
+                println!("{line}");
+            }
             return;
         }
         eprintln!("{}", problems.join("\n\n"));
@@ -154,18 +177,20 @@ impl Found {
         }
     }
 
-    /// {"ok": ..., "mistakes": [...], "notes": [...]}, on one line of its
-    /// own, whatever was found.
+    /// {"ok": ..., "mistakes": [...], "notes": [...], "proved": [...]}, on
+    /// one line of its own, whatever was found.
     fn print_json(&self) {
         let mut mistakes: Vec<Json> = self.mistakes.iter().map(mistake_json).collect();
         mistakes.extend(self.others.iter().map(|message| obj([("message", message.as_str().into())])));
         let notes = self.notes.iter().map(mistake_json).collect();
+        let proved = self.proved.iter().map(|name| name.as_str().into()).collect();
         println!(
             "{}",
             obj([
                 ("ok", Json::Bool(self.is_fine())),
                 ("mistakes", Json::List(mistakes)),
-                ("notes", Json::List(notes))
+                ("notes", Json::List(notes)),
+                ("proved", Json::List(proved))
             ])
             .to_string()
         );

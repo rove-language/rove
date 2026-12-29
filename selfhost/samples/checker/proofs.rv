@@ -1,0 +1,111 @@
+fn gap(a, b):
+    promises result >= 0
+    if a > b:
+        return a - b
+    return b - a
+
+fn larger(x, y):
+    promises result >= x and result >= y
+    promises result == x or result == y
+    if x < y:
+        return y
+    return x
+
+fn larger_wrong(x, y):
+    promises result >= x and result >= y
+    if x < y:
+        return x
+    return x
+
+fn sum_to(n):
+    promises result >= 0
+    var total = 0
+    for i in 1...n:
+        total += i
+    return total
+
+fn count_down(n):
+    needs n >= 0
+    promises result == n
+    var left = n
+    var steps = 0
+    while left > 0:
+        left -= 1
+        steps += 1
+    return steps
+
+fn gcd(a, b):
+    needs a >= 0 and b >= 0
+    promises result >= 0
+    var x = a
+    var y = b
+    while y != 0:
+        let rest = x % y
+        x = y
+        y = rest
+    return x
+
+fn clamp(n, low, high):
+    needs low <= high
+    promises result >= low and result <= high
+    return max([low, min([n, high])])
+
+fn odd_bug(n):
+    promises result > 0
+    if n == 123456:
+        return 0
+    return 1
+
+fn next_even(n):
+    promises result > n and result % 2 == 0
+    return n + 2 - n % 2
+
+fn half(n):
+    promises result * 2 <= n
+    return (n - n % 2) / 2
+
+fn fact(n):
+    needs n >= 0
+    promises result >= 1
+    if n == 0:
+        return 1
+    return n * fact(n - 1)
+
+fn uses(n):
+    needs n > -5
+    promises result >= 0
+    return count_down(n)
+
+fn part(n, size):
+    needs size > 0
+    promises result >= 0 and result < size
+    return n % size
+
+fn grade(marks):
+    needs marks >= 0
+    promises result <= 100
+    match marks:
+        0 => return 0
+        1...100 => return marks
+        _ => return 100
+
+fn digits(n):
+    promises result >= 1
+    var left = abs_of(n)
+    var count = 1
+    while left >= 10:
+        left = (left - left % 10) / 10
+        count += 1
+    return count
+
+fn abs_of(n) = if n < 0: -n else: n
+
+fn share(sweets, people):
+    needs sweets >= 0
+    promises result * people <= sweets
+    if people < 1:
+        return err("nobody")
+    return ok(round(sweets / people - 0.5))
+
+print(uses(3), fact(5), half(9), next_even(4), odd_bug(1), clamp(1, 2, 3), gcd(12, 18), grade(4), digits(400), share(3, 1), part(3, 4))
+print(count_down(-3), gap(1, 2), larger(1, 2), larger_wrong(1, 2), sum_to(3))

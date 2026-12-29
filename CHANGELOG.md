@@ -31,6 +31,19 @@ change the language.
   end, after infinity.
 
 ### Added
+- **`rove check` proves promises.** For functions on whole numbers it follows
+  every way through, and says which ones keep their promises whatever they're
+  given. For the others it shows the exact values that go wrong, even one in
+  millions, before anything runs:
+
+  ```
+  Note: bonus doesn't keep this promise when points is 4096: it gives back -1.
+
+  larger keeps its promises, whatever whole numbers it's given.
+  ```
+
+  It also shows when a call can break what the called function `needs`. It's
+  only ever about whole numbers, and says nothing when it isn't sure.
 - **`server fn`** marks a function that only a server runs:
   `server fn save(note):`. In a program it's a function like any other. A
   page built with `--web` or `--wasm` gets nothing of it, nor of what only

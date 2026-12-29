@@ -203,8 +203,10 @@ test "adding works":
 Say what a function needs and promises in its first lines. Both are
 checked on every call, and `rove test` calls the function with made-up
 values to look for ones that break it, so mistakes show up without
-writing a test. `result` is the value given back (for `ok(v)`, the `v`). With decimals, leave
-room for rounding: `result <= top + 0.001`.
+writing a test. `rove check` goes further for whole numbers: it proves
+promises for every value, or shows values that break one. `result` is the
+value given back (for `ok(v)`, the `v`). With decimals, leave room for
+rounding: `result <= top + 0.001`.
 
 ```rove
 fn sale_price(price, percent):

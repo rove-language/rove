@@ -25,6 +25,7 @@ mod expressions;
 mod info;
 mod keys;
 mod missing;
+mod proofs;
 mod records;
 mod results;
 mod scope;
@@ -50,6 +51,7 @@ pub use info::{
 };
 pub use shapes::Shape;
 pub use results::{expressions, parts};
+pub use proofs::find_proofs;
 pub use tries::why_not_try;
 use dicts::{said_by, said_for_good};
 use scope::{Entry, MadeWith, Said, Scopes};

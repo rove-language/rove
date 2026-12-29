@@ -151,19 +151,28 @@ pub fn to_c(source: &Source) -> Result<String, Failure> {
     to_c_with(source, Tests::Keep)
 }
 
+/// What `rove check` has to say about a file with no mistakes.
+pub struct Looked {
+    pub notes: Vec<Mistake>,
+    /// Functions sure to keep their promises for every whole number.
+    pub proved: Vec<String>,
+}
+
 /// Everything `rove check` does, giving back the notes on the program's
 /// own file. (A library's notes are for the people who write it.)
-pub fn notes(source: &Source) -> Result<Vec<Mistake>, Failure> {
+pub fn notes(source: &Source) -> Result<Looked, Failure> {
     to_c(source)?;
     let again = source.clone();
     let mut loaded = crate::load::load_all(again)?;
     let found = crate::project::notes(&loaded);
     let main = loaded.pop().expect("the program itself is last");
-    let mut all: Vec<RoveError> = main.checked.notes.into_iter().chain(found).collect();
+    let (broken, proved) = rove_checker::find_proofs(&main.program.statements, &main.checked);
+    let mut all: Vec<RoveError> = main.checked.notes.into_iter().chain(broken).chain(found).collect();
     all.sort_by_key(|n| n.span.map_or((0, 0), rove_checker::key));
     // One place, one note: the first is the more certain one.
     all.dedup_by_key(|n| n.span.map(rove_checker::key));
-    Ok(all.into_iter().map(|n| Mistake::new(n, &main.source)).collect())
+    let notes = all.into_iter().map(|n| Mistake::new(n, &main.source)).collect();
+    Ok(Looked { notes, proved })
 }
 
 /// The C for a web page's WebAssembly. A page never runs `test` blocks, so

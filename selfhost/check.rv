@@ -18,6 +18,8 @@ use project
 var mistakes = []
 var notes = []
 var others = []
+# Functions sure to keep their promises for every whole number.
+var proved = []
 
 fn main():
     let paths = system.args()
@@ -31,6 +33,8 @@ fn main():
     let problems = map(mistakes, load.shown) + others
     if problems.length == 0:
         print("No mistakes found in {checked}.")
+        if proved.length > 0:
+            print(proved_line())
         system.exit(0)
     print(join(problems) <with: "\n\n">) <to: errors>
     if not one:
@@ -38,6 +42,17 @@ fn main():
     else if problems.length > 1:
         print("\nThat's {problems.length} mistakes.") <to: errors>
     system.exit(1)
+
+# The functions whose promises need no trying out, the first few by name.
+fn proved_line():
+    let shown = 6
+    let count = proved.length
+    if count == 1:
+        return "{proved[0]} keeps its promises, whatever whole numbers it's given."
+    var names = "{join(proved.slice(0, count - 1)) <with: ", ">} and {proved[-1]}"
+    if count > shown:
+        names = "{join(proved.slice(0, shown - 1)) <with: ", ">} and {count - shown + 1} more"
+    return "{names} keep their promises, whatever whole numbers they're given."
 
 fn counted(n, what) = if n == 1: "1 {what}" else: "{n} {what}s"
 
@@ -79,6 +94,7 @@ fn look_at(path, one):
         ok(loaded) =>
             for note in project.all_notes(loaded):
                 keep(notes, load.Mistake(note, source))
+            proved = proved + project.proved
         err(why) =>
             if load.failure == nothing:
                 stop(why)

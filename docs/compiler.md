@@ -76,6 +76,16 @@ one past the end of its list. What a function's own lines and its other
 calls say about each value it takes (`shapes.rs`) gives a note for a value
 in the wrong place.
 
+`rove check` also asks `proofs.rs` about functions with `needs` and
+`promises`. It follows each way through a function with its parameters left
+open, keeping what it knows as sums that are 0 or more (`a - b - 1 >= 0`),
+and solves those by adding them up until a name drops out (Fourier-Motzkin,
+rounded for whole numbers). A promise that can't be broken on any way is
+proved; when one can, the solution is an example. For a loop it guesses facts
+that stay true each time round and crosses out those that don't. Anything
+else is unknown, which proves nothing and is never shown as an example.
+`node tests/proofs.js` makes up functions and runs what was said about them.
+
 It also records which function every call and `using` line refers to
 (`Checked`), keyed by source position, so later stages don't repeat that.
 

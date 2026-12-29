@@ -37,6 +37,7 @@ agree.
 | `numbers.rv` | finds the functions that only take and give back numbers and bools, which are written with plain C numbers |
 | `ccode.rv` | small helpers for writing C: quoted text, safe names, indented lines |
 | `certain.rv` | finds lines that would stop the program whenever they run, for the notes of `rove check` |
+| `proofs.rv` | proves what functions promise for every whole number, or finds values that break it, for `rove check` |
 | `project.rv` | the notes that need a whole project: its SQL, what its keys hold, and what the next five find |
 | `looking.rv` | what those share: going through every expression, text that's written out |
 | `database.rv`, `sqlite.h` | an empty SQLite database with the project's tables, to ask whether its SQL fits them |

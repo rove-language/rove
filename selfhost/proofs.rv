@@ -1,0 +1,1168 @@
+# Promises that hold whatever whole numbers a function is given, and the
+# values that break the ones that don't. All without running anything.
+#
+# The Rove version of checker/src/proofs.rs, in the same order.
+#
+#     fn gap(a, b):
+#         promises result >= 0
+#         if a > b:
+#             return a - b
+#         return b - a
+#
+# A run of `gap` is followed with `a` and `b` left open. Each `if` splits
+# it in two, and each side knows what the condition says: on one side
+# `a - b - 1 >= 0`, so `a - b`, which it gives back there, can't be less
+# than 0. When every way through the function keeps every promise, they
+# hold for every whole number. When one can break a promise, solving
+# what's known on that way gives values that do, and `rove check` shows
+# them.
+#
+# Everything known is of the form `2a - 3b + 4 >= 0`, and one step does
+# the solving: adding up two of those so that a name drops out, until only
+# plain numbers are left. What can't be said that way, like `a * b`, is
+# unknown. Unknown never proves anything, and never breaks anything
+# either: a way that met something unknown isn't shown as an example.
+#
+# A loop can run any number of times, so what it changes is only known by
+# what stays true each time round. A list of likely facts is written down
+# (`total >= 0`, `i <= n`, what the promises say), and the ones that don't
+# hold at the start, or don't last a round, are crossed out until the rest
+# stand. A call is known by what the function promises, since that's
+# checked while the program runs; one that promises nothing is followed.
+#
+# Whole numbers are what `rove test` tries too. For decimals nothing is
+# said, because they round: `x + 1 > x` isn't true of a large decimal.
+#
+# Lists and records here are made new instead of changed, since many ways
+# through a function hold on to the same ones.
+
+use checker
+use certain
+use parser
+
+# Numbers past this aren't worked with, so nothing here gets too big.
+let BIG = 1000000000
+# How much following one function is worth.
+let STEPS = 4000
+# How many facts solving may make before it gives up.
+let FACTS = 200
+# How deep calls are followed.
+let DEEP = 3
+
+# ---- Sums ----
+
+# A sum like `2a - 3b + 4`: a list of [number met, how many of it] in the
+# order they were met, and what's added.
+type Sum:
+    of: list
+    more: number
+
+fn just(n) = Sum([], n)
+
+fn open_sum(id) = Sum([[id, 1]], 0)
+
+fn size(n) = if n < 0: -n else: n
+
+# `a`, and `times` the other one. Nothing when it gets too big.
+fn added(a, times, b):
+    if a == nothing or b == nothing:
+        return nothing
+    var of = []
+    var i = 0
+    var j = 0
+    let a_length = a.of.length
+    let b_length = b.of.length
+    while i < a_length or j < b_length:
+        var id = 0
+        var n = 0
+        if j >= b_length or i < a_length and a.of[i][0] < b.of[j][0]:
+            id = a.of[i][0]
+            n = a.of[i][1]
+            i += 1
+        else if i >= a_length or b.of[j][0] < a.of[i][0]:
+            id = b.of[j][0]
+            n = times * b.of[j][1]
+            j += 1
+        else:
+            id = a.of[i][0]
+            n = a.of[i][1] + times * b.of[j][1]
+            i += 1
+            j += 1
+        if size(n) > BIG:
+            return nothing
+        if n != 0:
+            of.add([id, n])
+    let more = a.more + times * b.more
+    if size(more) > BIG:
+        return nothing
+    return Sum(of, more)
+
+fn times(a, n) = added(just(0), n, a)
+
+fn plus(a, n) = added(a, 1, just(n))
+
+# How many of this number are in it.
+fn count(a, id):
+    for pair in a.of:
+        if pair[0] == id:
+            return pair[1]
+    return 0
+
+# With some of its numbers replaced; `new` is a list of [number, sum].
+fn with_new(a, new):
+    var out = just(a.more)
+    for pair in a.of:
+        var part = nothing
+        for change in new:
+            if change[0] == pair[0]:
+                part = change[1]
+                break
+        if part == nothing:
+            part = open_sum(pair[0])
+        out = added(out, pair[1], part)
+        if out == nothing:
+            return nothing
+    return out
+
+# What it comes to for these [number, value]s; one that isn't there is 0.
+fn worth(a, numbers):
+    var out = a.more
+    for pair in a.of:
+        for one in numbers:
+            if one[0] == pair[0]:
+                out += pair[1] * one[1]
+                break
+    return out
+
+# Rounded down, also below 0.
+fn over(a, b) = (a - a % b) / b
+
+# `2a - 5 >= 0` says as much as `a - 3 >= 0` for whole numbers.
+fn tightened(a):
+    var by = 0
+    for pair in a.of:
+        by = common(by, size(pair[1]))
+    if by < 2:
+        return a
+    return Sum(map(a.of, fn(pair) = [pair[0], pair[1] / by]), over(a.more, by))
+
+# The largest number that divides both.
+fn common(a, b) = if b == 0: a else: common(b, a % b)
+
+# Can all of these be 0 or more at once? "no", "unsure", or a list of
+# [number, value] for which they are.
+fn solve(facts):
+    var left = []
+    for fact in facts:
+        if not keep(left, tightened(fact)):
+            return "no"
+    # Take the numbers out one at a time, the one that makes the fewest new
+    # facts first, and remember what was said about each.
+    var taken = []
+    var lost = false
+    while true:
+        let id = easiest(left)
+        if id == nothing:
+            break
+        var about = []
+        var rest = []
+        for fact in left:
+            if count(fact, id) != 0:
+                about.add(fact)
+            else:
+                rest.add(fact)
+        for low in about:
+            let n = count(low, id)
+            if n < 0:
+                continue
+            for high in about:
+                let m = count(high, id)
+                if m > 0:
+                    continue
+                let sum = added(times(low, -m), n, high)
+                if sum == nothing:
+                    lost = true
+                else if not keep(rest, tightened(sum)):
+                    return "no"
+        if rest.length > FACTS:
+            return "unsure"
+        taken.add([id, about])
+        left = rest
+    if lost:
+        return "unsure"
+    # Then give each a value, last one first, as near to 0 as it can be.
+    var numbers = []
+    var i = taken.length - 1
+    while i >= 0:
+        let id = taken[i][0]
+        var low = -BIG
+        var high = BIG
+        for fact in taken[i][1]:
+            let n = count(fact, id)
+            let rest = worth(fact, numbers)
+            if n > 0:
+                low = max([low, -over(rest, n)])
+            else:
+                high = min([high, over(rest, -n)])
+        if low > high:
+            return "unsure"
+        numbers.add([id, min([max([0, low]), high])])
+        i -= 1
+    for fact in facts:
+        if worth(fact, numbers) < 0:
+            return "unsure"
+    return numbers
+
+# Adds a fact, unless one like it says as much. False: it can't be.
+fn keep(facts, new):
+    if new.of.length == 0:
+        return new.more >= 0
+    for i in 0...facts.length - 1:
+        if facts[i].of == new.of:
+            if new.more < facts[i].more:
+                facts[i] = new
+            return true
+    facts.add(new)
+    return true
+
+fn easiest(facts):
+    # For each number, how many facts have it from below and from above.
+    var ids = []
+    var lows = {}
+    var highs = {}
+    for fact in facts:
+        for pair in fact.of:
+            let id = pair[0]
+            if not lows.contains(id):
+                ids.add(id)
+                lows[id] = 0
+                highs[id] = 0
+            if pair[1] > 0:
+                lows[id] += 1
+            else:
+                highs[id] += 1
+    var best = nothing
+    var fewest = 0
+    for id in sort(ids):
+        let n = lows[id] * highs[id]
+        if best == nothing or n < fewest:
+            best = id
+            fewest = n
+    return best
+
+fn possible(facts) = solve(facts) != "no"
+
+# Whether these facts make sure that this is 0 or more.
+fn sure(facts, goal):
+    let against = plus(times(goal, -1), -1)
+    return against != nothing and not possible(facts + [against])
+
+# ---- Values and ways ----
+
+# `what` is "whole" (a Sum), "bool", "nothing", "ok" (the value in it),
+# "err" or "unknown".
+type Val:
+    what: text
+    of = nothing
+
+let UNKNOWN = Val("unknown")
+let NOTHING = Val("nothing")
+let YES = Val("bool", true)
+let NO = Val("bool", false)
+
+fn whole(sum) = if sum == nothing: UNKNOWN else: Val("whole", sum)
+
+fn is_whole(v) = v.what == "whole"
+
+fn truth(b) = if b: YES else: NO
+
+# One way through a function, as far as it has been followed.
+#   names  the names it has with their values, the newest last
+#   facts  what's known: each of these is 0 or more
+#   exact  nothing unknown was met, so numbers that fit the facts really
+#          do lead this way
+type Way:
+    names: list
+    facts: list
+    exact: bool
+
+fn vaguely(way) = if way.exact: Way(way.names, way.facts, false) else: way
+
+# Nothing when that can't be.
+fn knowing(way, new):
+    let facts = way.facts + new
+    if possible(facts):
+        return Way(way.names, facts, way.exact)
+    return nothing
+
+fn naming(way, name, value) = Way(way.names + [[name, value]], way.facts, way.exact)
+
+fn with_names(way, names) = Way(names, way.facts, way.exact)
+
+# With a new value for the name at this place.
+fn setting(way, at, value):
+    var names = way.names.slice(0, way.names.length)
+    names[at] = [names[at][0], value]
+    return with_names(way, names)
+
+fn unsure_of(way) = [[vaguely(way), UNKNOWN]]
+
+# Where the ways through some lines end up.
+#   next    past the last line
+#   gives   at a `return`: [way, what's given back]
+#   breaks  at a `break`
+#   again   at a `continue`
+type Ends:
+    next: list
+    gives: list
+    breaks: list
+    again: list
+
+fn no_ends() = Ends([], [], [], [])
+
+fn past(ways) = Ends(ways, [], [], [])
+
+fn joined(a, b) = Ends(a.next + b.next, a.gives + b.gives, a.breaks + b.breaks, a.again + b.again)
+
+# Names made in a block end with it.
+fn forgetting(ends, count):
+    fn short(way) = if way.names.length > count: with_names(way, way.names.slice(0, count)) else: way
+    return Ends(map(ends.next, short), ends.gives, map(ends.breaks, short), map(ends.again, short))
+
+# ---- What is being looked at ----
+
+var calls = {}
+var functions = []
+# Numbers under a `let` at the top of the file.
+var constants = {}
+# Functions sure to give back a whole number when given only those.
+var give_whole = []
+# The numbers met so far, by how many they are.
+var met = 0
+var steps = 0
+# The function being looked at, then the calls being followed.
+var inside = []
+# What it was given: [name, value]s.
+var given = []
+# Whether to say what was found.
+var telling = false
+var notes = []
+
+# [the notes, the functions whose promises hold for every whole number]
+fn find_proofs(statements, checked):
+    calls = checked.calls
+    functions = []
+    constants = {}
+    give_whole = []
+    telling = false
+    notes = []
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            functions.add(stmt)
+        else if kind(stmt) == "Let" and not stmt.can_change:
+            let n = written_out(stmt.value)
+            if n != nothing:
+                constants[stmt.name.text] = Val("whole", just(n))
+    var says = filter(functions, says_something)
+    if says.length == 0:
+        return [[], []]
+    # Which give back whole numbers? Believe they all do, and cross out
+    # those that don't, until the rest stand.
+    give_whole = map(says, fn(f) = f.name.text)
+    while true:
+        let before = give_whole.length
+        for f in says:
+            if give_whole.contains(f.name.text) and not gives_whole(f):
+                give_whole = filter(give_whole, fn(name) = name != f.name.text)
+        if give_whole.length == before:
+            break
+    telling = true
+    var proved = []
+    for f in says:
+        if keeps_promises(f):
+            proved.add(f.name.text)
+    return [notes, proved]
+
+# A whole number written out, like `12` or `-3`.
+fn written_out(e):
+    if kind(e) == "Whole" and e.value <= BIG:
+        return e.value
+    if kind(e) == "Unary" and e.op == "-":
+        let n = written_out(e.operand)
+        if n != nothing:
+            return -n
+    return nothing
+
+# Does it have `needs` or `promises` lines?
+fn says_something(f) = checker.has_needs(f) or makes_promises(f)
+
+# The function that checks its promises, which everything it gives back
+# goes through.
+fn checks_name(f) = "{f.name.text}'s promises"
+
+# The value in `return f's promises(value, a, b)`, or nothing.
+fn through_checks(f, value):
+    if kind(value) == "Call" and kind(value.func) == "Var" and value.func.name == checks_name(f):
+        return value.args[0]
+    return nothing
+
+# The last line of one that makes promises always gives something back.
+fn makes_promises(f):
+    if f.body.length == 0:
+        return false
+    let last = f.body[-1]
+    return kind(last) == "Return" and last.value != nothing and through_checks(f, last.value) != nothing
+
+fn is_promise(stmt) = kind(stmt) == "Promise"
+
+fn promises_of(f):
+    let name = checks_name(f)
+    for g in functions:
+        if g.name.text == name:
+            return filter(g.body, is_promise)
+    return []
+
+fn open_number():
+    met += 1
+    return open_sum(met)
+
+# Every way through a function given whole numbers, as [way, what it gives
+# back], or nothing when there's too much to follow.
+fn ways_of(f):
+    met = 0
+    steps = 0
+    var names = []
+    var exact = true
+    for p in f.params:
+        if p.kind == nothing or p.kind.text == "number" or p.kind.text == "any":
+            names.add([p.name.text, Val("whole", open_number())])
+        else:
+            names.add([p.name.text, UNKNOWN])
+            exact = false
+    given = names
+    inside = [f]
+    var ends = lines(f.body, [Way(names, [], exact)])
+    if steps > STEPS:
+        return nothing
+    return ends.gives
+
+fn gives_whole(f):
+    if not makes_promises(f):
+        return false
+    var ways = ways_of(f)
+    if ways == nothing:
+        return false
+    for one in ways:
+        if not is_whole(one[1]):
+            return false
+    return true
+
+fn keeps_promises(f):
+    var ways = ways_of(f)
+    if ways == nothing:
+        return false
+    var promises = promises_of(f)
+    var kept = promises.length > 0
+    var asked = []
+    for one in ways:
+        var result = one[1]
+        if result.what == "err":
+            # An error isn't held to them.
+            continue
+        if result.what == "ok":
+            result = result.of
+        asked.add([with_names(one[0], given + [["result", result]]), result])
+    for stmt in promises:
+        var said = false
+        # The next promise is only looked at where this one is kept.
+        var next = []
+        for one in asked:
+            for answer in value_of(stmt.condition, one[0]):
+                if answer[1] == YES:
+                    next.add([answer[0], one[1]])
+                    continue
+                kept = false
+                if answer[1] != NO:
+                    next.add([vaguely(answer[0]), one[1]])
+                else if answer[0].exact and not said:
+                    let numbers = solve(answer[0].facts)
+                    if kind(numbers) == "list":
+                        said = true
+                        broken(f, stmt, one[1], numbers)
+        asked = next
+    return kept and steps <= STEPS
+
+# " when a is 0 and b is 1", for what the function was given.
+fn when(numbers):
+    var each = []
+    for pair in given:
+        if is_whole(pair[1]):
+            each.add("{pair[0]} is {worth(pair[1].of, numbers)}")
+    if each.length == 0:
+        return ""
+    if each.length == 1:
+        return " when {each[0]}"
+    return " when {join(each.slice(0, each.length - 1)) <with: ", ">} and {each[-1]}"
+
+fn broken(f, promise, result, numbers):
+    var gives = "nothing"
+    match result.what:
+        "whole" => gives = "{worth(result.of, numbers)}"
+        "bool" => gives = "{result.of}"
+        "nothing" => gives = "nothing"
+        _ => return nothing
+    note(
+        "{f.name.text} doesn't keep this promise{when(numbers)}: it gives back {gives}.",
+        promise.span,
+        "change what it gives back, or add a needs line that rules those values out.",
+    )
+
+fn note(message, at, fix):
+    notes.add(checker.note_at(message, at, fix))
+
+# ---- Following lines ----
+
+fn lines(statements, ways):
+    var ends = past(ways)
+    for stmt in statements:
+        if ends.next.length == 0:
+            break
+        var now = ends.next
+        ends = Ends([], ends.gives, ends.breaks, ends.again)
+        for way in now:
+            steps += 1
+            if steps > STEPS:
+                return no_ends()
+            ends = joined(ends, line(stmt, way))
+    return ends
+
+fn block(statements, way) = forgetting(lines(statements, [way]), way.names.length)
+
+fn line(stmt, way):
+    match kind(stmt):
+        "Let" => return past(map(value_of(stmt.value, way), fn(one) = naming(one[0], stmt.name.text, one[1])))
+        "Assign" => return past(assigned(stmt, way))
+        "If" =>
+            var ends = no_ends()
+            for one in whether(stmt.condition, way):
+                if one[1]:
+                    ends = joined(ends, block(stmt.body, one[0]))
+                else if stmt.else_body != nothing:
+                    ends = joined(ends, block(stmt.else_body, one[0]))
+                else:
+                    ends = joined(ends, past([one[0]]))
+            return ends
+        "While" => return rounds(Round("while", stmt.condition), nothing, stmt.body, way)
+        "For" => return for_each(stmt, way)
+        "Match" => return cases(stmt, way)
+        "Return" =>
+            if stmt.value == nothing:
+                return Ends([], [[way, NOTHING]], [], [])
+            var value = through_checks(inside[-1], stmt.value)
+            if value == nothing:
+                value = stmt.value
+            return Ends([], value_of(value, way), [], [])
+        "Break" => return Ends([], [], [way], [])
+        "Continue" => return Ends([], [], [], [way])
+        # What it needs is checked at the call.
+        "Promise" | "Expect" => return past(where_true(stmt.condition, way))
+        "ExprStmt" => return past(map(value_of(stmt.expr, way), fn(one) = one[0]))
+        # A function inside can change any name, whenever it's called.
+        "Function" =>
+            steps = STEPS + 1
+            return no_ends()
+        _ =>
+            if kind(stmt) == "Using" and stmt.body != nothing:
+                return block(stmt.body, vaguely(way))
+            return past([vaguely(way)])
+
+fn assigned(stmt, way):
+    if kind(stmt.target) != "Var":
+        return [vaguely(way)]
+    var out = []
+    for one in value_of(stmt.value, way):
+        let at = place_of(one[0], stmt.target.name)
+        if at == nothing:
+            # It's outside the function.
+            out.add(one[0])
+        else if stmt.op == "=":
+            out.add(setting(one[0], at, one[1]))
+        else:
+            for new in worked_out(stmt.op.slice(0, 1), one[0].names[at][1], one[1], one[0]):
+                out.add(setting(new[0], at, new[1]))
+    return out
+
+# Where the newest name like this one is.
+fn place_of(way, name):
+    var i = way.names.length - 1
+    while i >= 0:
+        if way.names[i][0] == name:
+            return i
+        i -= 1
+    return nothing
+
+fn for_each(stmt, way):
+    let count = way.names.length
+    if kind(stmt.items) != "Range":
+        return rounds(Round("any"), [stmt.name.text, UNKNOWN], stmt.body, way)
+    var ends = no_ends()
+    for first in value_of(stmt.items.start, way):
+        for last in value_of(stmt.items.end, first[0]):
+            # The counter has a name nothing in the file can have.
+            var start = naming(last[0], "", first[1])
+            var some = nothing
+            if is_whole(first[1]) and is_whole(last[1]):
+                some = rounds(Round("up to", last[1].of, count), [stmt.name.text, NOTHING], stmt.body, start)
+            else:
+                some = rounds(Round("any"), [stmt.name.text, Val("whole", open_number())], stmt.body, start)
+            ends = joined(ends, some)
+    return forgetting(ends, count)
+
+fn cases(stmt, way):
+    var ends = no_ends()
+    for one in value_of(stmt.subject, way):
+        let count = one[0].names.length
+        var left = [one[0]]
+        for arm in stmt.arms:
+            var missed = []
+            for before in left:
+                for fit in fits(arm.pattern, one[1], before):
+                    var ways = [fit]
+                    if arm.guard != nothing and fit[1]:
+                        ways = whether(arm.guard, fit[0])
+                    for last in ways:
+                        if last[1]:
+                            ends = joined(ends, block(arm.body, last[0]))
+                        else:
+                            missed.add(with_names(last[0], last[0].names.slice(0, count)))
+            left = missed
+        # One that fits no case stops the program.
+        ends = forgetting(ends, count)
+    return ends
+
+# The ways on which a condition is true.
+fn where_true(condition, way) = map(filter(whether(condition, way), fn(one) = one[1]), fn(one) = one[0])
+
+# Splits a way by a condition: [way, whether it's true].
+fn whether(condition, way):
+    var out = []
+    for one in value_of(condition, way):
+        if one[1].what == "bool":
+            out.add([one[0], one[1].of])
+        else:
+            out = out + either(one[0])
+    return out
+
+fn either(way) = [[vaguely(way), true], [vaguely(way), false]]
+
+# Splits a way by whether a value fits a case.
+fn fits(pattern, subject, way):
+    match kind(pattern):
+        "PAnything" => return [[way, true]]
+        "PBind" => return [[naming(way, pattern.name.text, subject), true]]
+        "PValue" =>
+            var out = []
+            for one in value_of(pattern.value, way):
+                out = out + compared("==", subject, one[1], one[0])
+            return out
+        "PRange" =>
+            var out = []
+            for start in value_of(pattern.start, way):
+                for end in value_of(pattern.end, start[0]):
+                    for above in compared(">=", subject, start[1], end[0]):
+                        if above[1]:
+                            out = out + compared("<=", subject, end[1], above[0])
+                        else:
+                            out.add([above[0], false])
+            return out
+        "PEither" =>
+            var out = []
+            var left = [way]
+            for option in pattern.options:
+                var missed = []
+                for before in left:
+                    for one in fits(option, subject, before):
+                        if one[1]:
+                            out.add(one)
+                        else:
+                            missed.add(one[0])
+                left = missed
+            return out + map(left, fn(one) = [one, false])
+        _ =>
+            var fit = vaguely(way)
+            for name in parser.pattern_names(pattern):
+                fit = naming(fit, name.text, UNKNOWN)
+            return [[fit, true], [vaguely(way), false]]
+
+# ---- Loops ----
+
+# What makes a loop go round. `what` is "while" (`of` is the condition),
+# "up to" (the counter, the name at `at`, up to and including the sum
+# `of`) or "any" (something else, any number of times).
+type Round:
+    what: text
+    of = nothing
+    at = nothing
+
+# Every way out of a loop that `start` is about to begin. `item`: the name
+# each round has, and what it is when it isn't the counter.
+fn rounds(round, item, body, start):
+    let count = start.names.length
+    var new_values = {}
+    certain.names_assigned(body, new_values)
+    var counts = []
+    var unknown = []
+    for at in 0...count - 1:
+        let name = start.names[at][0]
+        let changes = place_of(start, name) == at and new_values.contains(name)
+        if round.at == at or changes:
+            if is_whole(start.names[at][1]):
+                counts.add(at)
+            else:
+                unknown.add(at)
+    while true:
+        if steps > STEPS:
+            return no_ends()
+        # Any round: what changes could be anything the facts allow.
+        var names = start.names.slice(0, count)
+        for at in unknown:
+            names[at] = [names[at][0], UNKNOWN]
+        var first = []
+        for at in counts:
+            let open = open_number()
+            first.add([met, start.names[at][1].of])
+            names[at] = [names[at][0], Val("whole", open)]
+        var any_round = Way(names, start.facts, false)
+        var stay = []
+        for fact in likely(round, any_round, first):
+            let at_first = with_new(fact, first)
+            if at_first != nothing and sure(start.facts, at_first):
+                stay.add(fact)
+        var odd = nothing
+        while odd == nothing:
+            var known = knowing(any_round, stay)
+            if known == nothing:
+                return no_ends()
+            var out = []
+            var ends = no_ends()
+            for one in goes_on(round, known):
+                if not one[1]:
+                    out.add(one[0])
+                    continue
+                var way = one[0]
+                if item != nothing:
+                    way = naming(way, item[0], if round.what == "up to": way.names[round.at][1] else: item[1])
+                ends = joined(ends, lines(body, [way]))
+            if steps > STEPS:
+                return no_ends()
+            ends = forgetting(ends, count)
+            var lasts = ends.next + ends.again
+            if round.what == "up to":
+                lasts = map(lasts, fn(way) = counted_up(way, round.at))
+            # Something that stops being a whole number is unknown.
+            for at in counts:
+                if odd == nothing:
+                    for way in lasts:
+                        if not is_whole(way.names[at][1]):
+                            odd = at
+                            break
+            if odd == nothing:
+                var last_values = map(lasts, fn(way) = after_round(way, first, counts))
+                let before = stay.length
+                stay = filter(stay, fn(fact) = holds_after(fact, lasts, last_values))
+                if stay.length == before:
+                    return Ends(out + ends.breaks, ends.gives, [], [])
+        counts = filter(counts, fn(at) = at != odd)
+        unknown.add(odd)
+
+fn counted_up(way, at):
+    let counter = way.names[at][1]
+    return if is_whole(counter): setting(way, at, whole(plus(counter.of, 1))) else: way
+
+fn after_round(way, first, counts):
+    var out = []
+    for i in 0...counts.length - 1:
+        out.add([first[i][0], way.names[counts[i]][1].of])
+    return out
+
+fn holds_after(fact, lasts, last_values):
+    for i in 0...lasts.length - 1:
+        let after = with_new(fact, last_values[i])
+        if after == nothing or not sure(lasts[i].facts, after):
+            return false
+    return true
+
+fn goes_on(round, way):
+    match round.what:
+        "while" => return whether(round.of, way)
+        "up to" => return compared("<=", way.names[round.at][1], Val("whole", round.of), way)
+        _ => return [[way, true], [way, false]]
+
+# Facts that may hold each time round.
+fn likely(round, any_round, first):
+    var out = []
+    for pair in first:
+        let now = open_sum(pair[0])
+        out.add(added(now, -1, pair[1]))
+        out.add(added(pair[1], -1, now))
+        out.add(now)
+        out.add(plus(now, -1))
+        for other in any_round.names:
+            if is_whole(other[1]) and other[1].of != now:
+                out.add(added(now, -1, other[1].of))
+                out.add(added(other[1].of, -1, now))
+    # Two that move together, or against each other.
+    for i in 0...first.length - 1:
+        for j in i + 1...first.length - 1:
+            for side in [1, -1]:
+                let now = added(open_sum(first[i][0]), side, open_sum(first[j][0]))
+                let was = added(first[i][1], side, first[j][1])
+                if now != nothing and was != nothing:
+                    out.add(added(now, -1, was))
+                    out.add(added(was, -1, now))
+    # `while i < n` leaves i at most n.
+    if round.what == "up to":
+        for pair in first:
+            out.add(plus(added(round.of, -1, open_sum(pair[0])), 1))
+    if round.what == "while":
+        let before = met
+        for fact in only_way(round.of, Way(any_round.names, [], false)):
+            out.add(plus(fact, 1))
+        met = before
+    # What's promised of the result may be true of it all along.
+    if inside.length == 1:
+        for stmt in promises_of(inside[0]):
+            for pair in first:
+                let before = met
+                let result = Val("whole", open_sum(pair[0]))
+                let facts = only_way(stmt.condition, Way(given + [["result", result]], [], false))
+                if met == before:
+                    out = out + facts
+                met = before
+    return filter(out, fn(fact) = fact != nothing)
+
+# What's known when a condition is true, if there's one way it can be.
+fn only_way(condition, way):
+    let was = telling
+    telling = false
+    let ways = where_true(condition, way)
+    telling = was
+    return if ways.length == 1: ways[0].facts else: []
+
+# ---- Following values ----
+
+# What an expression comes to, as [way, value]s.
+fn value_of(e, way):
+    steps += 1
+    if steps > STEPS:
+        return []
+    match kind(e):
+        "Whole" =>
+            if e.value <= BIG:
+                return [[way, Val("whole", just(e.value))]]
+            return unsure_of(way)
+        "Bool" => return [[way, truth(e.value)]]
+        "NothingValue" => return [[way, NOTHING]]
+        "Text" => return [[way, UNKNOWN]]
+        "Var" =>
+            let at = place_of(way, e.name)
+            if at != nothing:
+                return [[way, way.names[at][1]]]
+            return [[way, constants.get(e.name, UNKNOWN)]]
+        "Unary" =>
+            var out = []
+            for one in value_of(e.operand, way):
+                if e.op == "not" and one[1].what == "bool":
+                    out.add([one[0], truth(not one[1].of)])
+                else if e.op == "-" and is_whole(one[1]):
+                    out.add([one[0], whole(times(one[1].of, -1))])
+                else:
+                    out.add([vaguely(one[0]), UNKNOWN])
+            return out
+        "Binary" =>
+            var out = []
+            for left in value_of(e.left, way):
+                if e.op == "and" or e.op == "or":
+                    if left[1].what != "bool":
+                        out.add([vaguely(left[0]), UNKNOWN])
+                    else if left[1].of == (e.op == "and"):
+                        out = out + value_of(e.right, left[0])
+                    else:
+                        out.add(left)
+                else:
+                    for right in value_of(e.right, left[0]):
+                        out = out + worked_out(e.op, left[1], right[1], right[0])
+            return out
+        "IfValue" =>
+            var out = []
+            for one in whether(e.condition, way):
+                out = out + value_of(if one[1]: e.yes else: e.no, one[0])
+            return out
+        "Try" =>
+            var out = []
+            for one in value_of(e.inner, way):
+                match one[1].what:
+                    # It goes straight back, held to nothing.
+                    "err" => nothing
+                    "ok" => out.add([one[0], one[1].of])
+                    "unknown" => out.add([vaguely(one[0]), UNKNOWN])
+                    _ => out.add(one)
+            return out
+        "Call" => return call(e, way)
+        _ => return unsure_of(way)
+
+fn worked_out(op, left, right, way):
+    if ["==", "!=", "<", "<=", ">", ">="].contains(op):
+        if not comparable(op, left, right):
+            return unsure_of(way)
+        return map(compared(op, left, right, way), fn(one) = [one[0], truth(one[1])])
+    if not is_whole(left) or not is_whole(right):
+        return unsure_of(way)
+    let a = left.of
+    let b = right.of
+    var sum = nothing
+    match op:
+        "+" => sum = added(a, 1, b)
+        "-" => sum = added(a, -1, b)
+        "*" =>
+            if b.of.length == 0:
+                sum = times(a, b.more)
+            else if a.of.length == 0:
+                sum = times(b, a.more)
+            else:
+                return multiplied(a, b, way)
+        "%" => return remainder(a, b, way)
+        "/" =>
+            # 6 / 2 is whole when every part of it divides.
+            if b.of.length == 0 and b.more > 0:
+                let by = b.more
+                if a.more % by == 0 and filter(a.of, fn(pair) = pair[1] % by != 0).length == 0:
+                    sum = Sum(map(a.of, fn(pair) = [pair[0], pair[1] / by]), a.more / by)
+        _ => nothing
+    return if sum == nothing: unsure_of(way) else: [[way, Val("whole", sum)]]
+
+# Whether two values have an order, or can be the same.
+fn comparable(op, left, right):
+    if is_whole(left) and is_whole(right):
+        return true
+    fn known(v) = ["whole", "bool", "nothing"].contains(v.what)
+    return known(left) and known(right) and (op == "==" or op == "!=")
+
+# `a * b` is some whole number. Of `a * a`, and of two that aren't below
+# 0, it's known that it isn't either.
+fn multiplied(a, b, way):
+    let product = open_number()
+    var facts = []
+    if a == b:
+        facts = [product, added(product, -1, a), added(product, 1, a)]
+    else if sure(way.facts, a) and sure(way.facts, b):
+        facts.add(product)
+        let more_a = plus(a, -1)
+        if more_a != nothing and sure(way.facts, more_a):
+            facts.add(added(product, -1, b))
+        let more_b = plus(b, -1)
+        if more_b != nothing and sure(way.facts, more_b):
+            facts.add(added(product, -1, a))
+    let known = filter(facts, fn(fact) = fact != nothing)
+    return [[Way(way.names, way.facts + known, false), Val("whole", product)]]
+
+# `a % b` is `a - b * times`, and between 0 and b.
+fn remainder(a, b, way):
+    if b.of.length == 0 and b.more > 0:
+        let often = open_number()
+        let left = added(a, -b.more, often)
+        let room = if left == nothing: nothing else: plus(times(left, -1), b.more - 1)
+        if room == nothing:
+            return unsure_of(way)
+        var known = knowing(way, [left, room])
+        return if known == nothing: [] else: [[known, Val("whole", left)]]
+    let left = open_number()
+    var out = []
+    for side in [1, -1]:
+        # By more than 0 it's from 0 up, and by less from 0 down.
+        let most = plus(times(b, side), -1)
+        let part = times(left, side)
+        let room = added(most, -1, part)
+        if room == nothing:
+            out.add([vaguely(way), UNKNOWN])
+        else:
+            var known = knowing(way, [most, part, room])
+            if known != nothing:
+                out.add([vaguely(known), Val("whole", left)])
+    return out
+
+# Splits a way by how two values compare: [way, whether it's so].
+fn compared(op, left, right, way):
+    if not is_whole(left) or not is_whole(right):
+        for v in [left, right]:
+            if ["unknown", "ok", "err"].contains(v.what):
+                return either(way)
+        match op:
+            "==" => return [[way, left == right]]
+            "!=" => return [[way, left != right]]
+            _ => return either(way)
+    # a - b, b - a, and the same less 1, for when they can't be equal.
+    let up = added(left.of, -1, right.of)
+    let down = added(right.of, -1, left.of)
+    if up == nothing or down == nothing:
+        return either(way)
+    let above = plus(up, -1)
+    let below = plus(down, -1)
+    if above == nothing or below == nothing:
+        return either(way)
+    var sides = []
+    match op:
+        "==" => sides = [[[up, down], true], [[below], false], [[above], false]]
+        "!=" => sides = [[[below], true], [[above], true], [[up, down], false]]
+        "<" => sides = [[[below], true], [[up], false]]
+        "<=" => sides = [[[down], true], [[above], false]]
+        ">" => sides = [[[above], true], [[down], false]]
+        _ => sides = [[[up], true], [[below], false]]
+    var out = []
+    for side in sides:
+        var known = knowing(way, side[0])
+        if known != nothing:
+            out.add([known, side[1]])
+    return out
+
+# ---- Calls ----
+
+fn call(e, way):
+    for arg in e.args:
+        if kind(arg) == "NamedArg":
+            return unsure_of(way)
+    let callee = calls.get(checker.key(e.span), nothing)
+    if callee == nothing:
+        return unsure_of(way)
+    if callee.kind == "builtin":
+        return built_in(callee.builtin, e.args, way)
+    if callee.kind != "user":
+        return unsure_of(way)
+    for f in functions:
+        if checker.key(f.name.span) == callee.key:
+            if f.settings.length > 0 or f.params.length != e.args.length:
+                return unsure_of(way)
+            var out = []
+            for one in values(e.args, way):
+                out = out + called(e, f, one[1], one[0])
+            return out
+    return unsure_of(way)
+
+fn built_in(b, args, way):
+    let name = if b.module == nothing: b.name else: "{b.module}.{b.name}"
+    match name:
+        "stop" => return []
+        "err" => return [[way, Val("err")]]
+        "print" => return map(values(args, way), fn(pair) = [pair[0], NOTHING])
+        _ => nothing
+    if args.length != 1:
+        return unsure_of(way)
+    match name:
+        "ok" => return map(value_of(args[0], way), fn(pair) = [pair[0], Val("ok", pair[1])])
+        "round" | "math.floor" =>
+            return map(value_of(args[0], way), fn(pair) = if is_whole(pair[1]): pair else: [vaguely(pair[0]), UNKNOWN])
+        "math.abs" =>
+            var out = []
+            for pair in value_of(args[0], way):
+                if not is_whole(pair[1]):
+                    out.add([vaguely(pair[0]), UNKNOWN])
+                    continue
+                let other = whole(times(pair[1].of, -1))
+                for below in compared("<", pair[1], Val("whole", just(0)), pair[0]):
+                    out.add([below[0], if below[1]: other else: pair[1]])
+            return out
+        "min" | "max" =>
+            if kind(args[0]) == "ListValue" and args[0].items.length > 0:
+                return picked(if name == "min": "<" else: ">", args[0].items, way)
+            return unsure_of(way)
+        _ => return unsure_of(way)
+
+# What each of these comes to, as [way, values]s.
+fn values(args, way):
+    var ways = [[way, []]]
+    for arg in args:
+        var longer = []
+        for one in ways:
+            for new in value_of(arg, one[0]):
+                longer.add([new[0], one[1] + [new[1]]])
+        ways = longer
+    return ways
+
+# `min([a, b])` and `max([a, b])`.
+fn picked(op, items, way):
+    var out = []
+    for one in values(items, way):
+        if filter(one[1], is_whole).length < one[1].length:
+            out.add([vaguely(one[0]), UNKNOWN])
+            continue
+        var ways = [[one[0], one[1][0]]]
+        for i in 1...one[1].length - 1:
+            var next = []
+            for best in ways:
+                for better in compared(op, one[1][i], best[1], best[0]):
+                    next.add([better[0], if better[1]: one[1][i] else: best[1]])
+            ways = next
+        out = out + ways
+    return out
+
+# A call of a function in this file.
+fn called(e, f, handed, way):
+    let all_whole = filter(handed, is_whole).length == handed.length
+    var names = []
+    for i in 0...handed.length - 1:
+        names.add([f.params[i].name.text, handed[i]])
+    let kinds = filter(f.params, checker.checks_kind).length > 0
+    let around = filter(inside, fn(g) = g.name.text == f.name.text).length > 0
+    let deep = inside.length > DEEP
+    var ways = [way]
+    for stmt in filter(f.body, is_promise):
+        var able = []
+        for one in ways:
+            inside.add(f)
+            var answers = value_of(stmt.condition, with_names(one, names))
+            inside.pop()
+            for answer in answers:
+                if answer[1] == YES:
+                    able.add(answer[0])
+                else if answer[1] == NO:
+                    not_met(e, f, stmt.condition, answer[0])
+                else:
+                    able.add(vaguely(answer[0]))
+        ways = able
+    var out = []
+    inside.add(f)
+    if makes_promises(f) or around or deep:
+        var result = UNKNOWN
+        if all_whole and give_whole.contains(f.name.text):
+            result = Val("whole", open_number())
+        names = names + [["result", result]]
+        for stmt in promises_of(f):
+            var kept = []
+            for one in ways:
+                kept = kept + where_true(stmt.condition, with_names(one, names))
+            ways = kept
+        out = map(ways, fn(one) = [vaguely(one), result])
+    else:
+        for one in ways:
+            var ends = lines(f.body, [Way(names, one.facts, one.exact and not kinds)])
+            out = out + ends.gives + map(ends.next, fn(end) = [end, NOTHING])
+    inside.pop()
+    return map(out, fn(one) = [with_names(one[0], way.names), one[1]])
+
+# A call that can't go on, because of what the function needs.
+fn not_met(e, f, condition, way):
+    if not telling or not way.exact or inside.length > 1:
+        return nothing
+    for old in notes:
+        if checker.key(old.span) == checker.key(e.span):
+            return nothing
+    let numbers = solve(way.facts)
+    if kind(numbers) != "list":
+        return nothing
+    let values_met = when(numbers)
+    let isnt = if values_met == "": ", which isn't so here" else: ", which isn't so{values_met}"
+    note(
+        "{f.name.text} needs {certain.written(condition)}{isnt}, so this call can stop the program.",
+        e.span,
+        "check for that before the call, or say what {inside[0].name.text} needs too.",
+    )

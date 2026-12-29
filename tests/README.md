@@ -25,6 +25,12 @@ ways. A problem is saved in `tests/fuzz-found/` with the command that
 shows it again (`--seed N`); `node tests/fuzz.js show N` prints the
 program `make` wrote for seed N.
 
+    node tests/proofs.js 100
+
+makes up functions with `needs` and `promises`, asks `rove check` which
+ones hold, and runs what it said: a proved function may never break a
+promise, and every example has to.
+
 ## On a board, without a board
 
     tests/board/run.sh examples/board/blink.rv

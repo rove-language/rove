@@ -81,7 +81,7 @@ pub(super) fn find_certain(statements: &[Stmt], info: &Checked, followed: impl F
 }
 
 /// Names these lines give a new value with `=` or the like.
-fn names_assigned<'a>(statements: &'a [Stmt], out: &mut HashSet<&'a str>) {
+pub(super) fn names_assigned<'a>(statements: &'a [Stmt], out: &mut HashSet<&'a str>) {
     for stmt in statements {
         if let Some(name) = assigns(stmt) {
             out.insert(name);
@@ -268,7 +268,7 @@ fn from_length(list: &str, away: i64) -> String {
 }
 
 /// An expression as it's written, without brackets around all of it.
-fn written(expr: &Expr) -> String {
+pub(super) fn written(expr: &Expr) -> String {
     let text = show_expr(expr);
     match expr.kind {
         ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Range { .. } | ExprKind::IfValue { .. } => {
