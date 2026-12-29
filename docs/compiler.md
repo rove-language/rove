@@ -86,7 +86,8 @@ that stay true each time round and crosses out those that don't. Anything
 else is unknown, which proves nothing and is never shown as an example.
 Of a list only its length is known. A name holds which list it is, since two
 names can hold the same one, and anything that could change a list without
-being followed makes its length unknown again. `node tests/proofs.js` makes up
+being followed makes its length unknown again. A second look, only for examples, goes through
+the first few rounds of each loop one by one. `node tests/proofs.js` makes up
 functions and runs what was said about them.
 
 It also records which function every call and `using` line refers to

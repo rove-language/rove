@@ -31,6 +31,13 @@ change the language.
   end, after infinity.
 
 ### Added
+- **`rove check` shows when `xs[i]` can miss**, in a function that says what
+  it `needs` or `promises`, with the values that do it:
+  `there's no item at xs[i + 1] when xs has 1 item and i is 0`. When the
+  `needs` lines rule that out, it says nothing.
+- **It shows examples from inside loops too**, by going through the first few
+  rounds one by one: `total doesn't keep this promise when n is 4: it gives
+  back 10`.
 - **`rove check` proves promises about how long lists are**, whatever lists a
   function is given: that a page never holds more than was asked for, that
   nothing is lost or added, or that a place is inside the list. It knows that

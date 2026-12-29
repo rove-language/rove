@@ -205,7 +205,9 @@ checked on every call, and `rove test` calls the function with made-up
 values to look for ones that break it, so mistakes show up without
 writing a test. `rove check` goes further for whole numbers and the length
 of lists: it proves promises for every value, or shows values that break one
-(also with `math.floor(a / b)` and `math.ceil(a / b)`, which are exact). `result` is the
+(also with `math.floor(a / b)` and `math.ceil(a / b)`, which are exact). It also
+shows when `xs[i]` can be outside the list, so say what `i` needs:
+`needs i >= 0 and i < xs.length`. `result` is the
 value given back (for `ok(v)`, the `v`). With decimals, leave room for
 rounding: `result <= top + 0.001`.
 

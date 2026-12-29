@@ -1,0 +1,58 @@
+# Text and dictionaries have a length too.
+use math
+fn last(xs):
+    needs xs.length > 0
+    return xs[xs.length]
+
+fn total(n):
+    needs n >= 0
+    promises result < 10
+    var sum = 0
+    for i in 1...n:
+        sum += i
+    return sum
+
+fn first(xs: list):
+    promises xs.length >= 0
+    return xs[0]
+
+fn middle(xs: list):
+    needs xs.length > 0
+    return xs[math.floor(xs.length / 2)]
+
+fn next_to(xs: list, i):
+    needs i >= 0 and i < xs.length
+    return xs[i + 1]
+
+fn swap(xs: list, i, j):
+    needs i >= 0 and i < xs.length
+    needs j >= 0 and j <= xs.length
+    let kept = xs[i]
+    xs[i] = xs[j]
+    xs[j] = kept
+
+fn step(n):
+    promises result >= n
+    return n + 1
+
+fn twice(n):
+    promises result != 6
+    return step(step(n))
+
+fn search(xs: list, x):
+    promises result < xs.length
+    var low = 0
+    var high = xs.length
+    while low < high:
+        let mid = math.floor((low + high) / 2)
+        if xs[mid] < x:
+            low = mid + 1
+        else:
+            high = mid
+    return low
+
+fn ends(xs: list):
+    needs xs.length > 1
+    return xs[-1] == xs[-2] and xs[-3] == 1
+
+print(last, total, first, middle, next_to, swap, twice, search, ends)

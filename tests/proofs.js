@@ -75,11 +75,18 @@ function makeFile(start) {
     return `${f.name}(${f.takes.map(t => handed(t, vars, deep)).join(', ')})`;
   }
 
+  // Where an item may be.
+  const place = (vars, deep) => {
+    const name = listName();
+    return pick([String(between(-2, 2)), pick(vars), `${name}.length - ${between(0, 2)}`, number(vars, deep + 1)]);
+  };
+
   function number(vars, deep = 0) {
     const r = chance();
     if (deep > 2 || r < 0.3) return pick(vars);
     const inner = () => number(vars, deep + 1);
     if (lists.length > 0 && chance() < 0.25) return `${listName()}.length`;
+    if (lists.length > 0 && chance() < 0.15) return `${listName()}[${place(vars, deep)}]`;
     if (r < 0.45) return String(chance() < 0.9 ? between(-4, 6) : between(-60, 60));
     if (r < 0.62) return `(${inner()} + ${inner()})`;
     if (r < 0.75) return `(${inner()} - ${inner()})`;
@@ -170,6 +177,7 @@ function makeFile(start) {
       return [`${pad}${locked ? 'let' : 'var'} ${name} = ${value}`];
     }
     const { name } = pick(open);
+    if (r < 0.4) return [`${pad}${name}[${place(vars, 1)}] ${pick(['=', '=', '+='])} ${number(vars, 1)}`];
     if (r < 0.6) return [`${pad}${name}.add(${number(vars, 1)})`];
     if (r < 0.68) return [`${pad}if ${name}.length > ${between(0, 2)}:`, `${pad}    ${pick(['_ = NAME.pop()', 'NAME.remove(NAME[0])']).replaceAll('NAME', name)}`.replace('_ = ', 'let _ = ')];
     // What was given has to keep its value.
@@ -301,7 +309,7 @@ function makeFile(start) {
 const run = (command, more) => spawnSync(command, more, { encoding: 'utf8', timeout: 120000, maxBuffer: 1 << 28 });
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rove-proofs-'));
 const file = path.join(folder, 'made.rv');
-const count = { files, proved: 0, broken: 0, calls: 0, refused: 0 };
+const count = { files, proved: 0, broken: 0, calls: 0, places: 0, refused: 0 };
 let problems = 0;
 function problem(start, what) {
   problems++;
@@ -353,14 +361,15 @@ for (let i = 0; i < files; i++) {
   for (const note of found.notes) {
     const isPromise = /^(\w+) doesn't keep this promise when (.*): it gives back/.exec(note.message);
     const isCall = /^(\w+) needs .*, which isn't so when (.*), so this call/.exec(note.message);
-    const [, name, when] = isPromise || isCall || [];
+    const isPlace = /^(there's no item) at .* when (.*), so this can stop/.exec(note.message);
+    const [, name, when] = isPromise || isCall || isPlace || [];
     if (!name) continue;
-    count[isPromise ? 'broken' : 'calls']++;
+    count[isPromise ? 'broken' : isCall ? 'calls' : 'places']++;
     const above = source.split('\n').slice(0, note.line).filter(l => /^fn \w/.test(l)).pop();
     const called = isPromise ? name : /^fn (\w+)/.exec(above)[1];
     const values = [...when.matchAll(/is (-?\d+)|has (\d+) item/g)].map(m => m[1] || `some(${m[2]})`);
     tries.push('print("EXAMPLE")', `print(attempt(fn() = ${called}(${values.join(', ')})))`);
-    expected.push(`err("${name} ${isPromise ? 'promises' : 'needs'} `);
+    expected.push(isPlace ? 'err("there\'s no item at position ' : `err("${name} ${isPromise ? 'promises' : 'needs'} `);
   }
   fs.writeFileSync(file, source + tries.join('\n') + '\n');
   const ran = run(rove, ['run', file]);
