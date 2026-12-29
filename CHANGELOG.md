@@ -6,6 +6,8 @@ change the language.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
 ### Breaking
 - **Two kinds of patterns are refused because they meant different things in
   programs and in the browser.** `.*?` asks some languages for as little text
