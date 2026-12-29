@@ -31,6 +31,7 @@ use catalog
 use settings
 use captures
 use numbers
+use likely
 use looks
 use tries
 use ccode
@@ -151,6 +152,10 @@ var counter = 0
 var operators = false
 # What the loops being written look into (see looks.rv).
 var looking = []
+# Where each field most likely is (see likely.rv).
+var places = {}
+# The locals whose type is in a C variable beside them.
+var typed = {}
 
 # Translate a program and its libraries into one C file. `units` are in
 # the order their top-level code runs: every library before the files
@@ -208,6 +213,8 @@ fn translate_all(units, runtime):
         contexts = [Context([], nothing)]
         counter = 0
         looking = []
+        places = likely.find(units, all_tags, i)
+        typed = {}
         let chunks = top_block(unit.program)
         parts.add(finish(chunks))
         i += 1
@@ -851,6 +858,7 @@ fn let_statement(stmt, out, early):
     else:
         let local = fresh("v_{ccode.ident(name.text)}_")
         ccode.line(out, "RV {local} = {value};")
+        note_type(decl, local, out)
         bind(name.text, decl, Storage("local", local))
 
 fn combine(op, current, value, w):
@@ -900,10 +908,8 @@ fn assign(target, op, value_expr, out):
             ccode.line(out, "RV _v = {value.code};")
             let record = expr(target.target)
             ccode.line(out, "RV _rec = {record.code};")
-            let field = ccode.string(target.name.text)
-            let wf = rw(target.name.span)
-            let current = "rv_field_get(_rec, {field}, {wf})"
-            ccode.line(out, "rv_field_set(_rec, {field}, {combine(op, current, "_v", w)}, {wf});")
+            let current = read_field(target.target, "_rec", target.name)
+            ccode.line(out, set_field(target.target, target.name, combine(op, current, "_v", w)))
             ccode.close(out, "\}")
 
 # Each case is tried in turn; the first that fits (and whose `if` holds)
@@ -947,7 +953,52 @@ fn bind_new(name, value, out):
     else:
         let local = fresh("v_{id}_")
         ccode.line(out, "RV {local} = {value};")
+        note_type(decl, local, out)
         bind(name.text, decl, Storage("local", local))
+
+# After a local is made: look up its type, if that's worth it. It is for a
+# name that's used for two fields or more and never given another value:
+# which type a record has never changes, so C keeps it at hand.
+fn note_type(decl, local, out):
+    if caps.replaced.contains(decl):
+        return
+    var known = 0
+    for name in caps.fields.get(decl, []):
+        if places.get(name, nothing) != nothing:
+            known += 1
+    if known >= 2:
+        ccode.line(out, "const RvType *{local}_is = rv_record_type({local});")
+        typed[decl] = true
+
+# The C for the type that `target` really has. `code` is the C name that
+# holds its value.
+fn its_type(target, code):
+    if kind(target) == "Var":
+        let decl = lookup(target.name)
+        if decl != nothing and typed.contains(decl) and bindings[decl].depth == depth():
+            return "{place(decl)}_is"
+    return "rv_record_type({code})"
+
+# `target.name`, where `code` is the C for the target.
+fn read_field(target, code, name):
+    let w = rw(name.span)
+    let named = ccode.string(name.text)
+    let likely_at = places.get(name.text, nothing)
+    if likely_at == nothing:
+        return "rv_field_get({code}, {named}, {w})"
+    let at = "&{likely_at.c_type}, {likely_at.index}, {named}, {w}"
+    if not code.contains("(") and not code.contains("[") and not code.contains("\{"):
+        return "rv_field_likely({code}, {its_type(target, code)}, {at})"
+    return "(\{ RV _of = {code}; rv_field_likely(_of, rv_record_type(_of), {at}); \})"
+
+# The same for `target.name = value`, with the target in `_rec`.
+fn set_field(target, name, value):
+    let w = rw(name.span)
+    let named = ccode.string(name.text)
+    let likely_at = places.get(name.text, nothing)
+    if likely_at == nothing or not likely_at.takes_numbers:
+        return "rv_field_set(_rec, {named}, {value}, {w});"
+    return "rv_field_set_likely(_rec, {its_type(target, "_rec")}, &{likely_at.c_type}, {likely_at.index}, {named}, {value}, {w});"
 
 # The C test for whether pattern `p` fits the value in `at`. The names
 # it holds values in are added to `binds`, each as [name, its C].
@@ -1587,7 +1638,7 @@ fn field(target, name):
     let t = expr(target)
     if name.text == "length":
         return complex("rv_length({t.code}, {rw(name.span)})")
-    return complex("rv_field_get({t.code}, {ccode.string(name.text)}, {rw(name.span)})")
+    return complex(read_field(target, t.code, name))
 
 fn text_with_slots(parts):
     let b = fresh("_b")

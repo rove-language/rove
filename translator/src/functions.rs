@@ -136,6 +136,7 @@ impl<'a> Gen<'a> {
             } else {
                 let local = self.fresh(&format!("v_{id}_"));
                 out.line(format!("RV {local} = {value};"));
+                self.note_type(decl, &local, out);
                 self.bind(&param.name.text, decl, Storage::Local(local));
             }
         }

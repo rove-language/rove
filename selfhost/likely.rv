@@ -1,0 +1,43 @@
+# Which type `p.score` is likely to meet.
+#
+# The Rove version of the first half of translator/src/likely.rs; the C is
+# written in translate.rv.
+#
+# Most names of fields are in one type of a program. When `score` is only
+# in `Player`, `p.score` most likely meets a `Player`, whose second field
+# it is, so the C tests for that type first and reads the field straight
+# from its place. It's only a guess: when it's wrong, the field is found
+# by its name.
+
+use ccode
+
+# Where a field most likely is: the C name of its type, its place in it,
+# and whether it takes any number, so a number can go straight in.
+type Place:
+    c_type
+    index
+    takes_numbers
+
+# Each name that's a field of exactly one type in this file and the
+# libraries it uses.
+fn find(units, tags, file_id):
+    var places = {}
+    var seen = [file_id]
+    for name in units[file_id].uses:
+        let unit = units[file_id].uses[name]
+        if not seen.contains(unit):
+            seen.add(unit)
+    for unit in sort(seen):
+        for stmt in units[unit].program:
+            if kind(stmt) == "TypeDecl" and not stmt.is_dict:
+                note_fields(stmt, "T_{tags[unit]}{ccode.ident(stmt.name.text)}", places)
+    return places
+
+# A name that's in two types keeps its key, holding nothing.
+fn note_fields(decl, c_type, places):
+    var index = 0
+    for field in decl.fields:
+        let name = field.name.text
+        let any_number = field.kind == nothing or ["number", "any"].contains(field.kind.text)
+        places[name] = if places.contains(name): nothing else: Place(c_type, index, any_number)
+        index += 1

@@ -35,6 +35,7 @@ agree.
 | `settings.rv` | works out the settings of every call: from its tag, a `using` line, or the default |
 | `captures.rv` | finds the variables a function written inside another one uses, which then live in heap cells |
 | `numbers.rv` | finds the functions that only take and give back numbers and bools, which are written with plain C numbers |
+| `likely.rv` | guesses which type a field belongs to, to read it from its place |
 | `looks.rv` | finds loops that can't change a list, which look their lists up once |
 | `ccode.rv` | small helpers for writing C: quoted text, safe names, indented lines |
 | `certain.rv` | finds lines that would stop the program whenever they run, for the notes of `rove check` |

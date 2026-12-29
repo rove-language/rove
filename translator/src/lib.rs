@@ -30,6 +30,7 @@ mod functions;
 mod js;
 pub mod js_small;
 mod js_trim;
+mod likely;
 mod looks;
 mod numbers;
 
@@ -169,6 +170,8 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
             counter: 0,
             operators: units.iter().any(|u| u.checked.operators),
             looks: Vec::new(),
+            likely: likely::find(units, &tags, file_id),
+            typed: HashSet::new(),
         };
         let chunks = gen.top_block(&unit.program.statements);
         parts.push(gen.finish(chunks));
@@ -279,6 +282,10 @@ struct Gen<'a> {
     operators: bool,
     /// What the loops being written look into (see looks.rs).
     looks: Vec<looks::Look>,
+    /// Where each field most likely is (see likely.rs).
+    likely: HashMap<String, likely::Place>,
+    /// The locals whose type is in a C variable beside them.
+    typed: HashSet<DeclId>,
 }
 
 /// A C expression, and how careful we must be about when it's worked out.

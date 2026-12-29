@@ -249,16 +249,12 @@ impl<'a> Gen<'a> {
                 }
             }
         }
-        let target = self.expr(target);
+        let record = target;
+        let target = self.expr(record);
         if name.text == "length" {
             return CExpr::complex(format!("rv_length({}, {})", target.code, self.rw(name.span)));
         }
-        CExpr::complex(format!(
-            "rv_field_get({}, {}, {})",
-            target.code,
-            c::string(&name.text),
-            self.rw(name.span)
-        ))
+        CExpr::complex(self.read_field(record, &target.code, name))
     }
 
     pub(super) fn text_with_slots(&mut self, parts: &[TextPart]) -> CExpr {

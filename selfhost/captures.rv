@@ -34,10 +34,14 @@ fn settings_decl(f) = "{f.name.span.line}:0"
 #   appended     variables that something is added to with `name += ...`.
 #                Text in them can grow in place (see rv_add_to in rove.c),
 #                so every other read of them tells the text it's shared.
+#   fields       the fields read from or set in each variable, in order
+#   replaced     variables that are given another value after they're made
 type Captures:
     captured: dict
     by_function: dict
     appended: dict
+    fields: dict
+    replaced: dict
 
 fn of(caps, function) = caps.by_function.get(function, [])
 
@@ -49,6 +53,8 @@ var globals = {}
 var captured = {}
 var by_function = {}
 var appended = {}
+var fields = {}
+var replaced = {}
 
 fn find(statements, given_resolved):
     resolved = given_resolved
@@ -59,10 +65,12 @@ fn find(statements, given_resolved):
     captured = {}
     by_function = {}
     appended = {}
+    fields = {}
+    replaced = {}
     scopes.add({})
     block_in_scope(statements)
     scopes.pop()
-    return Captures(captured, by_function, appended)
+    return Captures(captured, by_function, appended, fields, replaced)
 
 fn declare(name, decl):
     if scopes.length == 1:
@@ -136,10 +144,12 @@ fn statement(stmt):
             expr(stmt.value)
             declare(stmt.name.text, checker.key(stmt.name.span))
         "Assign" =>
-            if stmt.op == "+=" and kind(stmt.target) == "Var":
+            if kind(stmt.target) == "Var":
                 let decl = lookup(stmt.target.name)
                 if decl != nothing:
-                    appended[decl] = true
+                    replaced[decl] = true
+                    if stmt.op == "+=":
+                        appended[decl] = true
             expr(stmt.value)
             expr(stmt.target)
         "If" =>
@@ -229,7 +239,14 @@ fn expr(e):
         "Index" =>
             expr(e.target)
             expr(e.index)
-        "Field" => expr(e.target)
+        "Field" =>
+            if kind(e.target) == "Var":
+                let decl = lookup(e.target.name)
+                if decl != nothing:
+                    if not fields.contains(decl):
+                        fields[decl] = []
+                    fields[decl].add(e.name.text)
+            expr(e.target)
         "Try" => expr(e.inner)
         "NamedArg" => expr(e.value)
         "Lambda" =>

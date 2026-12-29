@@ -44,6 +44,10 @@ pub struct Captures {
     /// them can grow in place (see `rv_add_to` in rove.c), so every other
     /// read of them tells the text it's shared.
     pub appended: HashSet<DeclId>,
+    /// The fields read from or set in each variable, `p.score`, in order.
+    pub fields: HashMap<DeclId, Vec<String>>,
+    /// Variables that are given another value after they're made.
+    pub replaced: HashSet<DeclId>,
 }
 
 impl Captures {
@@ -86,8 +90,12 @@ impl Walker<'_> {
         self.scopes.last_mut().unwrap().insert(name.to_string(), decl);
     }
 
+    fn lookup(&self, name: &str) -> Option<DeclId> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name)).copied()
+    }
+
     fn use_name(&mut self, name: &str) {
-        let Some(decl) = self.scopes.iter().rev().find_map(|scope| scope.get(name)).copied() else {
+        let Some(decl) = self.lookup(name) else {
             return; // a built-in, or a choice word
         };
         let declared_at = self.depth_of[&decl];
@@ -156,9 +164,12 @@ impl Walker<'_> {
                 self.declare(&name.text, key(name.span));
             }
             StmtKind::Assign { target, op, value } => {
-                if let (AssignOp::Add, ExprKind::Name(name)) = (op, &target.kind) {
-                    if let Some(decl) = self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
-                        self.out.appended.insert(*decl);
+                if let ExprKind::Name(name) = &target.kind {
+                    if let Some(decl) = self.lookup(name) {
+                        self.out.replaced.insert(decl);
+                        if *op == AssignOp::Add {
+                            self.out.appended.insert(decl);
+                        }
                     }
                 }
                 self.expr(value);
@@ -281,7 +292,15 @@ impl Walker<'_> {
                 self.expr(target);
                 self.expr(index);
             }
-            ExprKind::Field { target, .. } | ExprKind::Try(target) => self.expr(target),
+            ExprKind::Field { target, name } => {
+                if let ExprKind::Name(record) = &target.kind {
+                    if let Some(decl) = self.lookup(record) {
+                        self.out.fields.entry(decl).or_default().push(name.text.clone());
+                    }
+                }
+                self.expr(target);
+            }
+            ExprKind::Try(target) => self.expr(target),
             ExprKind::Named { value, .. } => self.expr(value),
             ExprKind::Lambda { params, body } => {
                 self.functions.push(key(expr.span));

@@ -240,6 +240,7 @@ impl<'a> Gen<'a> {
                 } else {
                     let local = self.fresh(&format!("v_{}_", c::ident(&name.text)));
                     out.line(format!("RV {local} = {};", value.code));
+                    self.note_type(decl, &local, out);
                     self.bind(&name.text, decl, Storage::Local(local));
                 }
             }
@@ -437,12 +438,11 @@ impl<'a> Gen<'a> {
             ExprKind::Field { target: record, name } => {
                 out.open("{");
                 out.line(format!("RV _v = {};", value.code));
-                let record = self.expr(record);
-                out.line(format!("RV _rec = {};", record.code));
-                let field = c::string(&name.text);
+                let code = self.expr(record).code;
+                out.line(format!("RV _rec = {code};"));
                 let w = self.rw(name.span);
-                let current = format!("rv_field_get(_rec, {field}, {w})");
-                out.line(format!("rv_field_set(_rec, {field}, {}, {w});", combine(&current, "_v")));
+                let current = self.read_field(record, "_rec", name);
+                out.line(self.set_field(record, name, &combine(&current, "_v")));
                 out.close("}");
             }
             _ => unreachable!("the checker only allows names, positions and fields on the left of ="),
@@ -472,6 +472,7 @@ impl<'a> Gen<'a> {
                 } else {
                     let local = self.fresh(&format!("v_{id}_"));
                     out.line(format!("RV {local} = {code};"));
+                    self.note_type(decl, &local, out);
                     self.bind(&name.text, decl, Storage::Local(local));
                 }
             }
@@ -571,6 +572,7 @@ impl<'a> Gen<'a> {
             } else {
                 let local = gen.fresh(&format!("v_{id}_"));
                 out.line(format!("RV {local} = {item};"));
+                gen.note_type(decl, &local, out);
                 gen.bind(&name.text, decl, Storage::Local(local));
             }
         };

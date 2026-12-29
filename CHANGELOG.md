@@ -238,6 +238,9 @@ change the language.
   three times faster.** Each `body.x` remembers where the field is instead of
   looking for its name again. Function calls are about 10% faster, and long
   lists can take less memory.
+- **Reading and changing fields is faster**, up to 30% in a program that does
+  little else, like one that moves planets around. When only one type has a
+  field called `score`, Rove looks for it there first.
 - **Loops that read from lists inside lists are about a third faster**, like
   multiplying two grids. When nothing in a loop can change a list, Rove finds
   the list once instead of every time round.

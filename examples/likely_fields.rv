@@ -1,0 +1,55 @@
+# Rove guesses which type `p.score` meets, to read it faster. Whatever it
+# really meets, the answer is the same.
+
+type Player:
+    name: text
+    score: number = 0
+    note = nothing
+
+type Place:
+    name: text
+    town
+
+fn show(p):
+    print("{p.score} {p.note}")
+
+let mia = Player("Mia", 12, "fast")
+show(mia)
+
+# A dictionary with the same names.
+show({"score": 3, "note": "a dictionary"})
+
+# A name that holds one thing, then another.
+var it = Player("Zed", 1, "first")
+print(it.score + it.score, it.note)
+it = {"score": 40, "note": "then a dictionary"}
+print(it.score + it.score, it.note)
+
+# A field that's given new values, of more than one kind.
+var zed = Player("Zed")
+for i in 1...3:
+    zed.score += i * 0.5
+    zed.note = i
+print(zed.score, zed.note)
+zed.note = ["any", "value"]
+zed.note.add("fits")
+print(zed.note)
+
+# In a dictionary too.
+var tally = {"score": 1, "note": nothing}
+for i in 1...3:
+    tally.score *= 2
+    tally.note = "round {i}"
+print(tally)
+
+# `name` is in two types, so there's nothing to guess.
+for thing in [mia, Place("Library", "Oslo")]:
+    print(thing.name)
+
+# Kept inside a function, and reached through a list.
+fn counter(p):
+    return fn() = p.score + 1
+print(counter(mia)(), [mia, zed][1].score)
+match zed:
+    p if p.score > 2 and p.note.length == 3 => print("matched {p.score}")
+    _ => print("no")

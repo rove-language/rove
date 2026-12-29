@@ -115,6 +115,10 @@ Writes one C file: the runtime, then the program.
   functions with plain C numbers, `static int64_t fw_fib(int64_t a0)`, which
   stay in registers. One used as a value, with settings or with promises is
   written the usual way, since anything may call it.
+- A field whose name is in only one type of the file and the libraries it
+  uses (`likely.rs`) is read with `rv_field_likely`, which tests for that
+  type and reads the field from its place. It's a guess: anything else is
+  found by name, as `rv_field_get` does.
 - In a loop where nothing can change a list (`looks.rs`), the lists it reads
   and rows like `a[i]` are looked up once before it, with `rv_peek` and
   `rv_view`. Those never stop the program: an index that isn't there is
