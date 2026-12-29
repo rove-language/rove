@@ -2592,7 +2592,9 @@ fn statement(stmt):
             var from = nothing
             if kind(stmt.value) == "Call" or kind(stmt.value) == "Tagged":
                 from = stmt.value
-            made.add(Made(stmt.name, block_ids[-1], "value", depth() == 1, from))
+            # Not the one Rove adds, for a promise that may not mention it.
+            if stmt.name.text != "result" or kind(stmt.value) != "Var" or stmt.value.name != "given":
+                made.add(Made(stmt.name, block_ids[-1], "value", depth() == 1, from))
         "Assign" => assign(stmt.target, stmt.op, stmt.value)
         "If" =>
             keep(fn() = expr(stmt.condition), "unknown")

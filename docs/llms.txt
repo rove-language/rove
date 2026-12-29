@@ -203,9 +203,9 @@ test "adding works":
 Say what a function needs and promises in its first lines. Both are
 checked on every call, and `rove test` calls the function with made-up
 values to look for ones that break it, so mistakes show up without
-writing a test. `rove check` goes further for whole numbers: it proves
-promises for every value, or shows values that break one (also with
-`math.floor(a / b)` and `math.ceil(a / b)`, which are exact). `result` is the
+writing a test. `rove check` goes further for whole numbers and the length
+of lists: it proves promises for every value, or shows values that break one
+(also with `math.floor(a / b)` and `math.ceil(a / b)`, which are exact). `result` is the
 value given back (for `ok(v)`, the `v`). With decimals, leave room for
 rounding: `result <= top + 0.001`.
 

@@ -31,6 +31,11 @@ change the language.
   end, after infinity.
 
 ### Added
+- **`rove check` proves promises about how long lists are**, whatever lists a
+  function is given: that a page never holds more than was asked for, that
+  nothing is lost or added, or that a place is inside the list. It knows that
+  two names can hold the same list. When a promise can break, it shows when:
+  `when xs has 0 items`.
 - **`rove check` proves promises about divisions that are rounded**, with
   `math.floor(a / b)` and `math.ceil(a / b)`: how many pages a list needs, the
   middle of two numbers, or a percentage that can't go past 100.
@@ -51,7 +56,8 @@ change the language.
   ```
 
   It also shows when a call can break what the called function `needs`. It's
-  only ever about whole numbers, and says nothing when it isn't sure.
+  only ever about whole numbers and the length of lists, and says nothing when
+  it isn't sure.
 - **`server fn`** marks a function that only a server runs:
   `server fn save(note):`. In a program it's a function like any other. A
   page built with `--web` or `--wasm` gets nothing of it, nor of what only

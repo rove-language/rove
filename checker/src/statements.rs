@@ -239,6 +239,10 @@ impl Checker {
                     }
                 }
                 self.define(name, entry)?;
+                // The one Rove adds, for a promise that may not mention it.
+                if name.text == "result" && matches!(&value.kind, ExprKind::Name(of) if of == "given") {
+                    return Ok(());
+                }
                 let call = matches!(value.kind, ExprKind::Call { .. } | ExprKind::Tagged { .. })
                     .then(|| (value.clone(), results::called(value)));
                 self.made.push(Made {

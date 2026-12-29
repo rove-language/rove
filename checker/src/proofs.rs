@@ -29,6 +29,11 @@
 //! stand. A call is known by what the function promises, since that's
 //! checked while the program runs; one that promises nothing is followed.
 //!
+//! Of a list only its length is known. Two names can hold the same list, so
+//! a name holds which list it is, and a way knows how long each one is. When
+//! something could change a list that isn't followed, any length it isn't
+//! sure of any more is a new number. See `Held` and `quiet`.
+//!
 //! Whole numbers are what `rove test` tries too. For decimals nothing is
 //! said, because they round: `x + 1 > x` isn't true of a large decimal.
 //!
@@ -36,7 +41,10 @@
 
 use super::*;
 use crate::certain::{names_assigned, written};
+use crate::results::{expressions, parts};
+use rove_library::catalog::{CHANGING_METHODS, DICT_METHODS, LIST_METHODS, TEXT_METHODS};
 use rove_reader::error::When;
+use rove_reader::lower::blocks;
 
 /// Numbers past this aren't worked with, so nothing here gets too big.
 const BIG: i64 = 1_000_000_000;
@@ -46,6 +54,12 @@ const STEPS: usize = 4000;
 const FACTS: usize = 200;
 /// How deep calls are followed.
 const DEEP: usize = 3;
+/// The built-ins besides `math` that change no list and call nothing but
+/// what's written in them. `map` and `filter` do call a function.
+const QUIET: [&str; 14] = [
+    "round", "min", "max", "sum", "average", "number", "text", "kind", "ok", "err", "stop", "print", "map",
+    "filter",
+];
 
 /// A sum like `2a - 3b + 4`: how many of each number, in the order they
 /// were met, and what's added.
@@ -180,7 +194,18 @@ fn solve(facts: &[Sum]) -> Solved {
     if lost {
         return Solved::Unsure;
     }
-    // Then give each a value, last one first, as near to 0 as it can be.
+    // Then give each a value, last one first, as near to 0 as it can be. A
+    // division can need another one, as in `2q + 1 = n`.
+    for near in [0, 1, -1, 2, 3] {
+        let numbers = numbers_near(near, &taken);
+        if numbers.as_ref().is_some_and(|numbers| facts.iter().all(|f| f.at(numbers) >= 0)) {
+            return numbers.map_or(Solved::Unsure, Solved::Yes);
+        }
+    }
+    Solved::Unsure
+}
+
+fn numbers_near(near: i64, taken: &[(usize, Vec<Sum>)]) -> Option<Vec<(usize, i64)>> {
     let mut numbers: Vec<(usize, i64)> = Vec::new();
     for (id, about) in taken.iter().rev() {
         let (mut low, mut high) = (-BIG, BIG);
@@ -194,15 +219,11 @@ fn solve(facts: &[Sum]) -> Solved {
             }
         }
         if low > high {
-            return Solved::Unsure;
+            return None;
         }
-        numbers.push((*id, 0.max(low).min(high)));
+        numbers.push((*id, near.max(low).min(high)));
     }
-    if facts.iter().all(|f| f.at(&numbers) >= 0) {
-        Solved::Yes(numbers)
-    } else {
-        Solved::Unsure
-    }
+    Some(numbers)
 }
 
 /// Adds a fact, unless one like it says as much. False: it can't be.
@@ -253,6 +274,8 @@ fn sure(facts: &[Sum], goal: &Sum) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 enum Val {
     Whole(Sum),
+    /// Which of the way's lists it is.
+    List(usize),
     Bool(bool),
     Nothing,
     /// `ok(value)`
@@ -262,11 +285,46 @@ enum Val {
     Unknown,
 }
 
+/// Who else can have a list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Held {
+    /// Made here: only the names that are known to hold it do.
+    Here,
+    /// Made with `let`, so nothing changes it.
+    Locked,
+    /// From outside, or handed over: another list that's `Outside` may be
+    /// the same one, and it may be locked.
+    Outside,
+}
+
+#[derive(Debug, Clone)]
+struct List {
+    length: Sum,
+    held: Held,
+}
+
+/// What a function takes for one of its values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Takes {
+    Whole,
+    List,
+    Other,
+}
+
+/// A function that's sure to keep its promises.
+#[derive(Debug, Clone)]
+pub struct Proof {
+    pub name: String,
+    /// It takes a list, and keeps them however long that is.
+    pub lists: bool,
+}
+
 /// One way through a function, as far as it has been followed.
 #[derive(Debug, Clone)]
 struct Way {
     /// The names it has, the newest last.
     names: Vec<(String, Val)>,
+    lists: Vec<List>,
     /// What's known: each of these is 0 or more.
     facts: Vec<Sum>,
     /// Products that were met: the two that were multiplied, and the number
@@ -281,6 +339,12 @@ impl Way {
     fn vaguely(mut self) -> Way {
         self.exact = false;
         self
+    }
+
+    /// A list this long, that nothing had before.
+    fn list(&mut self, length: Sum, held: Held) -> Val {
+        self.lists.push(List { length, held });
+        Val::List(self.lists.len() - 1)
     }
 
     fn knowing(&self, new: &[Sum]) -> Option<Way> {
@@ -338,6 +402,13 @@ struct Prover<'a> {
     constants: Vec<(String, Val)>,
     /// Functions sure to give back a whole number when given only those.
     give_whole: Vec<String>,
+    /// The same for a list.
+    give_list: Vec<String>,
+    /// Functions that change no list that isn't their own.
+    quiet: Vec<String>,
+    /// Whether lists are followed: not when a type says what `+` does, as
+    /// that can be anything.
+    lists: bool,
     /// The numbers met so far, by how many they are.
     met: usize,
     steps: usize,
@@ -345,6 +416,8 @@ struct Prover<'a> {
     inside: Vec<&'a Function>,
     /// What it was given.
     given: Vec<(String, Val)>,
+    /// How long each list was that it was given.
+    lengths: Vec<Sum>,
     /// Whether to say what was found.
     telling: bool,
     notes: Vec<RoveError>,
@@ -352,16 +425,20 @@ struct Prover<'a> {
 
 /// The notes, and the functions whose promises hold for every whole number.
 /// Only `rove check` asks: a program runs just the same.
-pub fn find_proofs(statements: &[Stmt], info: &Checked) -> (Vec<RoveError>, Vec<String>) {
+pub fn find_proofs(statements: &[Stmt], info: &Checked) -> (Vec<RoveError>, Vec<Proof>) {
     let mut prover = Prover {
         info,
         functions: Vec::new(),
         constants: Vec::new(),
         give_whole: Vec::new(),
+        give_list: Vec::new(),
+        quiet: Vec::new(),
+        lists: !info.operators && !has_own_actions(statements),
         met: 0,
         steps: 0,
         inside: Vec::new(),
         given: Vec::new(),
+        lengths: Vec::new(),
         telling: false,
         notes: Vec::new(),
     };
@@ -380,13 +457,28 @@ pub fn find_proofs(statements: &[Stmt], info: &Checked) -> (Vec<RoveError>, Vec<
     if says.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    // Which give back whole numbers? Believe they all do, and cross out
-    // those that don't, until the rest stand.
+    // Believe that they all leave lists alone, and cross out those that
+    // don't, until the rest stand.
+    prover.quiet = prover.functions.iter().map(|f| f.name.text.clone()).collect();
+    loop {
+        let stay: Vec<String> = prover
+            .functions
+            .iter()
+            .filter(|f| prover.quiet.contains(&f.name.text) && prover.quiet_function(f))
+            .map(|f| f.name.text.clone())
+            .collect();
+        let same = stay.len() == prover.quiet.len();
+        prover.quiet = stay;
+        if same {
+            break;
+        }
+    }
+    // Which give back whole numbers, and which lists? The same way.
     prover.give_whole = says.iter().map(|f| f.name.text.clone()).collect();
     loop {
         let before = prover.give_whole.len();
         for f in &says {
-            if prover.give_whole.contains(&f.name.text) && !prover.gives_whole(f) {
+            if prover.give_whole.contains(&f.name.text) && !prover.gives(f, Takes::Whole) {
                 prover.give_whole.retain(|name| *name != f.name.text);
             }
         }
@@ -394,11 +486,25 @@ pub fn find_proofs(statements: &[Stmt], info: &Checked) -> (Vec<RoveError>, Vec<
             break;
         }
     }
+    let not_whole = |f: &&&Function| !prover.give_whole.contains(&f.name.text);
+    prover.give_list = says.iter().filter(not_whole).map(|f| f.name.text.clone()).collect();
+    loop {
+        let before = prover.give_list.len();
+        for f in &says {
+            if prover.give_list.contains(&f.name.text) && !prover.gives(f, Takes::List) {
+                prover.give_list.retain(|name| *name != f.name.text);
+            }
+        }
+        if prover.give_list.len() == before {
+            break;
+        }
+    }
     prover.telling = true;
     let mut proved = Vec::new();
     for f in &says {
         if prover.keeps_promises(f) {
-            proved.push(f.name.text.clone());
+            let lists = prover.takes(f).contains(&Takes::List);
+            proved.push(Proof { name: f.name.text.clone(), lists });
         }
     }
     (prover.notes, proved)
@@ -411,6 +517,46 @@ fn written_out(expr: &Expr) -> Option<i64> {
         ExprKind::Unary { op: UnaryOp::Negative, operand } => written_out(operand).map(|n| -n),
         _ => None,
     }
+}
+
+/// Whether a type here has a field named like an action, as
+/// `record.contains(x)` calls whatever that field holds.
+fn has_own_actions(statements: &[Stmt]) -> bool {
+    statements.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Type(decl) => decl.fields.iter().any(|field| {
+            [LIST_METHODS, DICT_METHODS, TEXT_METHODS].iter().any(|all| all.iter().any(|m| m.name == field.name.text))
+        }),
+        _ => false,
+    })
+}
+
+/// Whether these lines use a name as a list: they ask how long it is, walk
+/// through it, add to it or take from it.
+fn used_as_list(name: &str, statements: &[Stmt]) -> bool {
+    statements.iter().any(|stmt| {
+        let walked = match &stmt.kind {
+            StmtKind::For { items, .. } => is_name(items, name),
+            StmtKind::Promise { condition, .. } => asks_length(name, condition),
+            _ => false,
+        };
+        walked
+            || expressions(stmt).into_iter().any(|e| asks_length(name, e))
+            || blocks(stmt).into_iter().any(|b| used_as_list(name, b))
+    })
+}
+
+fn asks_length(name: &str, expr: &Expr) -> bool {
+    let here = match &expr.kind {
+        ExprKind::Field { target, name: field } => {
+            is_name(target, name) && ["length", "add", "pop"].contains(&field.text.as_str())
+        }
+        _ => false,
+    };
+    here || parts(expr).into_iter().any(|e| asks_length(name, e))
+}
+
+fn is_name(expr: &Expr, name: &str) -> bool {
+    matches!(&expr.kind, ExprKind::Name(with) if with == name)
 }
 
 /// Does it have `needs` or `promises` lines?
@@ -457,27 +603,225 @@ impl<'a> Prover<'a> {
         Sum::open(self.met)
     }
 
+    /// What's tried for each of a function's values. One without a kind is
+    /// taken for a whole number, unless it's used as a list.
+    fn takes(&self, f: &Function) -> Vec<Takes> {
+        let checks = self.promises_of(f);
+        let one = |param: &Param| {
+            let as_list = |name: &str| {
+                let promised = checks.iter().any(|s| used_as_list(name, std::slice::from_ref(*s)));
+                self.lists && (promised || used_as_list(name, &f.body))
+            };
+            match param.kind.as_ref().map(|k| k.text.as_str()) {
+                Some("number") => Takes::Whole,
+                None | Some("any") => {
+                    if as_list(&param.name.text) {
+                        Takes::List
+                    } else {
+                        Takes::Whole
+                    }
+                }
+                Some(kind) if self.lists && (kind == "list" || list_of(kind).is_some()) => Takes::List,
+                _ => Takes::Other,
+            }
+        };
+        f.params.iter().map(one).collect()
+    }
+
+    // ---- What can change a list ----
+
+    /// Whether these lines leave every list alone. `allowed` is asked about
+    /// an action that changes the list with this name.
+    fn quiet_lines(&self, statements: &[Stmt], allowed: &mut dyn FnMut(&str) -> bool) -> bool {
+        statements.iter().all(|stmt| {
+            let known = match &stmt.kind {
+                StmtKind::Promise { condition, .. } => self.quiet(condition, allowed),
+                StmtKind::Let { .. }
+                | StmtKind::Assign { .. }
+                | StmtKind::If { .. }
+                | StmtKind::For { .. }
+                | StmtKind::While { .. }
+                | StmtKind::Match { .. }
+                | StmtKind::Return { .. }
+                | StmtKind::Break
+                | StmtKind::Continue
+                | StmtKind::Expect { .. }
+                | StmtKind::Expr(_) => true,
+                _ => false,
+            };
+            known
+                && expressions(stmt).into_iter().all(|e| self.quiet(e, allowed))
+                && blocks(stmt).into_iter().all(|b| self.quiet_lines(b, allowed))
+        })
+    }
+
+    fn quiet_function(&self, f: &Function) -> bool {
+        let defaults = f.params.iter().filter_map(|p| p.default.as_ref());
+        f.settings.is_empty()
+            && defaults.into_iter().all(|e| self.quiet(e, &mut |_| false))
+            && self.quiet_lines(&f.body, &mut |_| false)
+    }
+
+    /// Whether working this out leaves every list alone.
+    fn quiet(&self, expr: &Expr, allowed: &mut dyn FnMut(&str) -> bool) -> bool {
+        let here = match &expr.kind {
+            ExprKind::Lambda { body, .. } => self.quiet(body, allowed),
+            // The functions in a tag are called too.
+            ExprKind::Tagged { settings, .. } => {
+                settings.iter().all(|s| !matches!(s.value.kind, ExprKind::Name(_) | ExprKind::Field { .. }))
+            }
+            ExprKind::Call { func, args } => match self.info.calls.get(&key(expr.span)) {
+                Some(Callee::Builtin(b)) => match rove_library::catalog::module_of(b) {
+                    Some(module) => module.name == "math",
+                    None if b.name == "map" || b.name == "filter" => {
+                        matches!(args.get(1), Some(Expr { kind: ExprKind::Lambda { .. }, .. }))
+                    }
+                    None => QUIET.contains(&b.name),
+                },
+                Some(Callee::User(at)) => {
+                    let f = self.functions.iter().find(|f| key(f.name.span) == *at);
+                    f.is_some_and(|f| self.quiet.contains(&f.name.text))
+                }
+                Some(_) => false,
+                None => match &func.kind {
+                    ExprKind::Field { target, name } => {
+                        let action = name.text.as_str();
+                        let known = |all: &[rove_library::catalog::Method]| all.iter().any(|m| m.name == action);
+                        if CHANGING_METHODS.contains(&action) {
+                            matches!(&target.kind, ExprKind::Name(list) if allowed(list))
+                        } else {
+                            known(LIST_METHODS) || known(DICT_METHODS) || known(TEXT_METHODS)
+                        }
+                    }
+                    _ => false,
+                },
+            },
+            _ => true,
+        };
+        here && parts(expr).into_iter().all(|e| self.quiet(e, allowed))
+    }
+
+    /// These lists can be any length now.
+    fn loosen(&mut self, way: &mut Way, which: impl Fn(usize, Held) -> bool) {
+        for at in 0..way.lists.len() {
+            if which(at, way.lists[at].held) {
+                let length = self.open();
+                way.facts.push(length.clone());
+                way.lists[at].length = length;
+                way.exact = false;
+            }
+        }
+    }
+
+    /// Something was worked out that isn't followed.
+    fn unfollowed(&mut self, exprs: &[&Expr], way: Way) -> Way {
+        let mut way = way.vaguely();
+        if !way.lists.is_empty() && !exprs.iter().all(|e| self.quiet(e, &mut |_| false)) {
+            self.loosen(&mut way, |_, held| held != Held::Locked);
+        }
+        way
+    }
+
+    /// A list got longer or shorter.
+    fn resized(&mut self, way: &mut Way, at: usize, by: i64) {
+        match way.lists[at].length.plus(by) {
+            Some(length) => way.lists[at].length = length,
+            None => self.loosen(way, |with, _| with == at),
+        }
+        if way.lists[at].held == Held::Outside {
+            self.loosen(way, |with, held| with != at && held == Held::Outside);
+        }
+    }
+
+    /// A list whose length is only known to be from 0 up, and up to `most`.
+    fn some_list(&mut self, way: Way, most: Option<&Sum>, held: Held) -> (Way, Val) {
+        let mut way = way.vaguely();
+        let length = self.open();
+        way.facts.push(length.clone());
+        way.facts.extend(most.and_then(|most| most.and(-1, &length)));
+        let list = way.list(length, held);
+        (way, list)
+    }
+
+    /// What a new name holds: `let` takes a copy unless it's locked, and
+    /// `var` takes one when it is.
+    fn named(way: &mut Way, value: Val, can_change: bool) -> Val {
+        match value {
+            Val::List(at) => {
+                let List { length, held } = way.lists[at].clone();
+                match (can_change, held) {
+                    (true, Held::Here) | (false, Held::Locked) => Val::List(at),
+                    (true, Held::Locked) => way.list(length, Held::Here),
+                    (true, Held::Outside) => way.list(length, Held::Outside),
+                    (false, _) => way.list(length, Held::Locked),
+                }
+            }
+            Val::Ok(value) if matches!(*value, Val::List(_)) => Val::Ok(Box::new(Val::Unknown)),
+            value => value,
+        }
+    }
+
+    /// The lists that a loop's lines may change.
+    fn changed_lists(&self, body: &[Stmt], start: &Way) -> Vec<usize> {
+        let mut own = HashSet::new();
+        names_assigned(body, &mut own);
+        names_made(body, &mut own);
+        let mut found = Vec::new();
+        let all_known = self.quiet_lines(body, &mut |name| {
+            if own.contains(name) {
+                return false;
+            }
+            match start.names.iter().rev().find(|(with, _)| with == name) {
+                Some((_, Val::List(at))) => {
+                    found.push(*at);
+                    true
+                }
+                _ => false,
+            }
+        });
+        let outside = found.iter().any(|at| start.lists[*at].held == Held::Outside);
+        let changes = |at: &usize| match start.lists[*at].held {
+            Held::Locked => false,
+            _ if !all_known => true,
+            Held::Outside => outside,
+            Held::Here => found.contains(at),
+        };
+        (0..start.lists.len()).filter(changes).collect()
+    }
+
     /// Every way through a function given whole numbers, or None when
     /// there's too much to follow.
     fn ways(&mut self, f: &'a Function) -> Option<Vec<(Way, Val)>> {
         self.met = 0;
         self.steps = 0;
-        let mut way = Way { names: Vec::new(), facts: Vec::new(), products: Vec::new(), exact: true };
-        for param in &f.params {
-            let whole = param.kind.as_ref().is_none_or(|k| k.text == "number" || k.text == "any");
-            let value = if whole { Val::Whole(self.open()) } else { Val::Unknown };
-            way.exact &= whole;
+        let mut way = Way { names: Vec::new(), lists: Vec::new(), facts: Vec::new(), products: Vec::new(), exact: true };
+        for (param, takes) in f.params.iter().zip(self.takes(f)) {
+            let value = match takes {
+                Takes::Whole => Val::Whole(self.open()),
+                Takes::List => {
+                    let length = self.open();
+                    way.facts.push(length.clone());
+                    way.list(length, Held::Outside)
+                }
+                Takes::Other => Val::Unknown,
+            };
+            way.exact &= takes != Takes::Other;
             way.names.push((param.name.text.clone(), value));
         }
+        self.lengths = way.lists.iter().map(|l| l.length.clone()).collect();
         self.given = way.names.clone();
         self.inside = vec![f];
         let ends = self.lines(&f.body, vec![way]);
         (self.steps <= STEPS).then_some(ends.gives)
     }
 
-    fn gives_whole(&mut self, f: &'a Function) -> bool {
-        makes_promises(f)
-            && self.ways(f).is_some_and(|ways| ways.iter().all(|(_, given)| matches!(given, Val::Whole(_))))
+    /// Whether it always gives back a whole number, or a list.
+    fn gives(&mut self, f: &'a Function, what: Takes) -> bool {
+        let right = |value: &Val| match what {
+            Takes::Whole => matches!(value, Val::Whole(_)),
+            _ => matches!(value, Val::List(_)),
+        };
+        makes_promises(f) && self.ways(f).is_some_and(|ways| ways.iter().all(|(_, given)| right(given)))
     }
 
     fn keeps_promises(&mut self, f: &'a Function) -> bool {
@@ -512,7 +856,7 @@ impl<'a> Prover<'a> {
                     } else if way.exact && !told {
                         if let Solved::Yes(numbers) = solve(&way.facts) {
                             told = true;
-                            self.broken(f, stmt, &result, &numbers);
+                            self.broken(f, stmt, &way, &result, &numbers);
                         }
                     }
                 }
@@ -529,6 +873,7 @@ impl<'a> Prover<'a> {
             .iter()
             .filter_map(|(name, value)| match value {
                 Val::Whole(sum) => Some(format!("{name} is {}", sum.at(numbers))),
+                Val::List(at) => Some(format!("{name} has {}", items(self.lengths[*at].at(numbers)))),
                 _ => None,
             })
             .collect();
@@ -539,11 +884,12 @@ impl<'a> Prover<'a> {
         }
     }
 
-    fn broken(&mut self, f: &Function, promise: &Stmt, result: &Val, numbers: &[(usize, i64)]) {
+    fn broken(&mut self, f: &Function, promise: &Stmt, way: &Way, result: &Val, numbers: &[(usize, i64)]) {
         let gives = match result {
             Val::Whole(sum) => sum.at(numbers).to_string(),
             Val::Bool(b) => b.to_string(),
             Val::Nothing => "nothing".to_string(),
+            Val::List(at) => format!("a list with {}", items(way.lists[*at].length.at(numbers))),
             _ => return,
         };
         let when = self.when(numbers);
@@ -584,15 +930,16 @@ impl<'a> Prover<'a> {
     fn line(&mut self, stmt: &'a Stmt, way: Way) -> Ends {
         let mut ends = Ends::default();
         match &stmt.kind {
-            StmtKind::Let { name, value, .. } => {
+            StmtKind::Let { name, value, can_change, .. } => {
                 for (mut way, value) in self.value(value, way) {
+                    let value = Self::named(&mut way, value, *can_change);
                     way.names.push((name.text.clone(), value));
                     ends.next.push(way);
                 }
             }
             StmtKind::Assign { target, op, value } => {
                 let ExprKind::Name(name) = &target.kind else {
-                    ends.next.push(way.vaguely());
+                    ends.next.push(self.unfollowed(&[value, target], way));
                     return ends;
                 };
                 for (way, value) in self.value(value, way) {
@@ -631,7 +978,19 @@ impl<'a> Prover<'a> {
             StmtKind::For { name, items, body } => {
                 let count = way.names.len();
                 let ExprKind::Range { start, end } = &items.kind else {
-                    return self.rounds(Round::Any, Some((&name.text, Val::Unknown)), body, way);
+                    for (mut way, items) in self.value(items, way) {
+                        // It walks through the items there are at the start.
+                        let (round, counter) = match items {
+                            Val::List(at) => {
+                                (Round::UpTo(count, way.lists[at].length.clone()), Val::Whole(Sum::just(1)))
+                            }
+                            _ => (Round::Any, Val::Nothing),
+                        };
+                        way.names.push((String::new(), counter));
+                        ends.add(self.rounds(round, Some((&name.text, Val::Unknown)), body, way));
+                    }
+                    ends.forget_past(count);
+                    return ends;
                 };
                 for (way, start) in self.value(start, way) {
                     for (mut way, end) in self.value(end, way) {
@@ -690,14 +1049,22 @@ impl<'a> Prover<'a> {
                 ends.next = self.where_true(condition, way);
             }
             StmtKind::Expect { condition } => ends.next = self.where_true(condition, way),
-            StmtKind::Using { body: Some(body), .. } => ends = self.block(body, way.vaguely()),
+            StmtKind::Using { body: Some(body), settings, .. } => {
+                let settings: Vec<&Expr> = settings.iter().map(|s| &s.value).collect();
+                let way = self.unfollowed(&settings, way);
+                ends = self.block(body, way);
+            }
             StmtKind::Expr(expr) => {
                 let ways = self.value(expr, way);
                 ends.next.extend(ways.into_iter().map(|(way, _)| way));
             }
             // A function inside can change any name, whenever it's called.
             StmtKind::Function(_) => self.steps = STEPS + 1,
-            _ => ends.next.push(way.vaguely()),
+            _ => {
+                let mut way = way.vaguely();
+                self.loosen(&mut way, |_, held| held != Held::Locked);
+                ends.next.push(way);
+            }
         }
         ends
     }
@@ -805,6 +1172,7 @@ impl<'a> Prover<'a> {
                 }
             }
         }
+        let grown = self.changed_lists(body, &start);
         'again: loop {
             if self.steps > STEPS {
                 return Ends::default();
@@ -814,18 +1182,21 @@ impl<'a> Prover<'a> {
             for at in &unknown {
                 any.names[*at].1 = Val::Unknown;
             }
-            let mut ids = Vec::new();
             let mut first = Vec::new();
             for at in &counts {
                 let open = self.open();
-                ids.push(self.met);
                 if let Val::Whole(was) = &start.names[*at].1 {
                     first.push((self.met, was.clone()));
                 }
                 any.names[*at].1 = Val::Whole(open);
             }
+            for at in &grown {
+                let open = self.open();
+                first.push((self.met, start.lists[*at].length.clone()));
+                any.lists[*at].length = open;
+            }
             let mut stay: Vec<Sum> = Vec::new();
-            for fact in self.likely(&round, &any, &ids, &first) {
+            for fact in self.likely(&round, &any, &first, &grown) {
                 if fact.with(&first).is_some_and(|at_first| sure(&start.facts, &at_first)) {
                     stay.push(fact);
                 }
@@ -841,7 +1212,7 @@ impl<'a> Prover<'a> {
                     }
                     if let Some((name, value)) = &item {
                         let value = match &round {
-                            Round::UpTo(at, _) => way.names[*at].1.clone(),
+                            Round::UpTo(at, _) if *value == Val::Nothing => way.names[*at].1.clone(),
                             _ => value.clone(),
                         };
                         way.names.push((name.to_string(), value));
@@ -872,10 +1243,13 @@ impl<'a> Prover<'a> {
                 stay.retain(|fact| {
                     lasts.iter().all(|way| {
                         let mut then = Vec::new();
-                        for (id, at) in ids.iter().zip(&counts) {
+                        for ((id, _), at) in first.iter().zip(&counts) {
                             if let Val::Whole(value) = &way.names[*at].1 {
                                 then.push((*id, value.clone()));
                             }
+                        }
+                        for ((id, _), at) in first[counts.len()..].iter().zip(&grown) {
+                            then.push((*id, way.lists[*at].length.clone()));
                         }
                         fact.with(&then).is_some_and(|after| sure(&way.facts, &after))
                     })
@@ -901,7 +1275,7 @@ impl<'a> Prover<'a> {
     }
 
     /// Facts that may hold each time round.
-    fn likely(&mut self, round: &Round<'a>, any: &Way, ids: &[usize], first: &[(usize, Sum)]) -> Vec<Sum> {
+    fn likely(&mut self, round: &Round<'a>, any: &Way, first: &[(usize, Sum)], grown: &[usize]) -> Vec<Sum> {
         let mut out: Vec<Option<Sum>> = Vec::new();
         for (id, was) in first {
             let now = Sum::open(*id);
@@ -909,12 +1283,14 @@ impl<'a> Prover<'a> {
             out.push(was.and(-1, &now));
             out.push(Some(now.clone()));
             out.push(now.plus(-1));
-            for (_, value) in &any.names {
-                if let Val::Whole(other) = value {
-                    if *other != now {
-                        out.push(now.and(-1, other));
-                        out.push(other.and(-1, &now));
-                    }
+            let named = any.names.iter().filter_map(|(_, value)| match value {
+                Val::Whole(sum) => Some(sum),
+                _ => None,
+            });
+            for other in named.chain(any.lists.iter().map(|l| &l.length)) {
+                if *other != now {
+                    out.push(now.and(-1, other));
+                    out.push(other.and(-1, &now));
                 }
             }
         }
@@ -933,7 +1309,6 @@ impl<'a> Prover<'a> {
         }
         // `while i < n` leaves i at most n.
         if let Round::UpTo(_, end) = round {
-            out.push(end.and(-1, &Sum::open(ids[0])).and_then(|f| f.plus(1)));
             for (id, _) in first {
                 out.push(end.and(-1, &Sum::open(*id)).and_then(|f| f.plus(1)));
             }
@@ -951,9 +1326,11 @@ impl<'a> Prover<'a> {
         if self.inside.len() == 1 {
             for stmt in self.promises_of(self.inside[0]) {
                 let StmtKind::Promise { condition, .. } = &stmt.kind else { continue };
-                for id in ids {
+                let wholes = first.len() - grown.len();
+                for (i, (id, _)) in first.iter().enumerate() {
                     asked.names = self.given.clone();
-                    asked.names.push(("result".to_string(), Val::Whole(Sum::open(*id))));
+                    let result = if i < wholes { Val::Whole(Sum::open(*id)) } else { Val::List(grown[i - wholes]) };
+                    asked.names.push(("result".to_string(), result));
                     let met = self.met;
                     let facts = self.only_way(condition, asked.clone());
                     if self.met == met {
@@ -1015,7 +1392,23 @@ impl<'a> Prover<'a> {
                     match value {
                         Val::Bool(b) if b == (*op == BinaryOp::And) => out.extend(self.value(right, way)),
                         Val::Bool(_) => out.push((way, value)),
-                        _ => out.push((way.vaguely(), Val::Unknown)),
+                        _ => out.push((self.unfollowed(&[right], way), Val::Unknown)),
+                    }
+                }
+                out
+            }
+            ExprKind::Binary { op: BinaryOp::OrElse, left, right } => {
+                let mut out = Vec::new();
+                for (way, value) in self.value(left, way) {
+                    match value {
+                        Val::Err | Val::Nothing => out.extend(self.value(right, way)),
+                        Val::Ok(value) => out.push((way, *value)),
+                        Val::Unknown => {
+                            let way = way.vaguely();
+                            out.push((way.clone(), Val::Unknown));
+                            out.extend(self.value(right, way));
+                        }
+                        value => out.push((way, value)),
                     }
                 }
                 out
@@ -1048,8 +1441,29 @@ impl<'a> Prover<'a> {
                 }
                 out
             }
-            ExprKind::Call { args, .. } => self.call(expr, args, way),
-            _ => vec![(way.vaguely(), Val::Unknown)],
+            ExprKind::Call { func, args } => self.call(expr, func, args, way),
+            ExprKind::List(items) if self.lists => {
+                let ways = self.values(items, way);
+                let made = |(mut way, values): (Way, Vec<Val>)| {
+                    let list = way.list(Sum::just(values.len() as i64), Held::Here);
+                    (way, list)
+                };
+                ways.into_iter().map(made).collect()
+            }
+            ExprKind::Field { target, name } if name.text == "length" => {
+                let mut out = Vec::new();
+                for (way, value) in self.value(target, way) {
+                    out.push(match value {
+                        Val::List(at) => {
+                            let length = way.lists[at].length.clone();
+                            (way, Val::Whole(length))
+                        }
+                        _ => (way.vaguely(), Val::Unknown),
+                    });
+                }
+                out
+            }
+            _ => vec![(self.unfollowed(&[expr], way), Val::Unknown)],
         }
     }
 
@@ -1062,6 +1476,15 @@ impl<'a> Prover<'a> {
             return ways.into_iter().map(|(way, yes)| (way, Val::Bool(yes))).collect();
         }
         let unknown = |way: Way| vec![(way.vaguely(), Val::Unknown)];
+        // `xs + ys` is a new list.
+        if let (BinaryOp::Add, Val::List(a), Val::List(b)) = (op, &left, &right) {
+            let mut way = way;
+            let Some(length) = way.lists[*a].length.and(1, &way.lists[*b].length) else {
+                return vec![self.some_list(way, None, Held::Here)];
+            };
+            let list = way.list(length, Held::Here);
+            return vec![(way, list)];
+        }
         let (Val::Whole(a), Val::Whole(b)) = (left, right) else { return unknown(way) };
         let sum = match op {
             BinaryOp::Add => a.and(1, &b),
@@ -1203,6 +1626,7 @@ impl<'a> Prover<'a> {
                 (_, Val::Unknown | Val::Ok(_) | Val::Err, _) | (_, _, Val::Unknown | Val::Ok(_) | Val::Err) => {
                     unsure(way)
                 }
+                (_, Val::List(_), Val::List(_)) => unsure(way),
                 (BinaryOp::Equal, _, _) => vec![(way, left == right)],
                 (BinaryOp::NotEqual, _, _) => vec![(way, left != right)],
                 _ => unsure(way),
@@ -1225,10 +1649,9 @@ impl<'a> Prover<'a> {
 
     // ---- Calls ----
 
-    fn call(&mut self, call: &'a Expr, args: &'a [Expr], way: Way) -> Vec<(Way, Val)> {
-        let unknown = |way: Way| vec![(way.vaguely(), Val::Unknown)];
+    fn call(&mut self, call: &'a Expr, func: &'a Expr, args: &'a [Expr], way: Way) -> Vec<(Way, Val)> {
         if args.iter().any(|a| matches!(a.kind, ExprKind::Named { .. })) {
-            return unknown(way);
+            return vec![(self.unfollowed(&[call], way), Val::Unknown)];
         }
         match self.info.calls.get(&key(call.span)) {
             Some(Callee::Builtin(b)) => {
@@ -1285,20 +1708,38 @@ impl<'a> Prover<'a> {
                         }
                         out
                     }
+                    "map" | "filter" if plain && args.len() == 2 && self.quiet(call, &mut |_| false) => {
+                        let mut out = Vec::new();
+                        for (mut way, value) in self.value(&args[0], way) {
+                            let Val::List(at) = value else {
+                                out.push((way.vaguely(), Val::Unknown));
+                                continue;
+                            };
+                            let length = way.lists[at].length.clone();
+                            if b.name == "filter" {
+                                out.push(self.some_list(way, Some(&length), Held::Here));
+                            } else {
+                                // What it does with each item can stop it.
+                                let list = way.list(length, Held::Here);
+                                out.push((way.vaguely(), list));
+                            }
+                        }
+                        out
+                    }
                     "min" | "max" if plain && args.len() == 1 => match &args[0].kind {
                         ExprKind::List(items) if !items.is_empty() => self.picked(b.name == "min", items, way),
-                        _ => unknown(way),
+                        _ => vec![(self.unfollowed(&[call], way), Val::Unknown)],
                     },
-                    _ => unknown(way),
+                    _ => vec![(self.unfollowed(&[call], way), Val::Unknown)],
                 }
             }
             Some(Callee::User(at)) => {
                 let Some(f) = self.functions.iter().find(|f| key(f.name.span) == *at).copied() else {
-                    return unknown(way);
+                    return vec![(self.unfollowed(&[call], way), Val::Unknown)];
                 };
                 let plain = f.settings.is_empty() && f.params.len() == args.len();
                 if !plain {
-                    return unknown(way);
+                    return vec![(self.unfollowed(&[call], way), Val::Unknown)];
                 }
                 let mut out = Vec::new();
                 for (way, values) in self.values(args, way) {
@@ -1306,8 +1747,48 @@ impl<'a> Prover<'a> {
                 }
                 out
             }
-            _ => unknown(way),
+            None => match &func.kind {
+                ExprKind::Field { target, name } => self.action(call, target, &name.text, args, way),
+                _ => vec![(self.unfollowed(&[call], way), Val::Unknown)],
+            },
+            _ => vec![(self.unfollowed(&[call], way), Val::Unknown)],
         }
+    }
+
+    /// `target.name(args)`: only what's done with a list is followed.
+    fn action(&mut self, call: &'a Expr, target: &'a Expr, name: &str, args: &'a [Expr], way: Way) -> Vec<(Way, Val)> {
+        let mut out = Vec::new();
+        for (way, target) in self.value(target, way) {
+            let Val::List(at) = target else {
+                out.push((self.unfollowed(&[call], way), Val::Unknown));
+                continue;
+            };
+            for (mut way, _) in self.values(args, way) {
+                let locked = way.lists[at].held == Held::Locked;
+                match (name, args.len()) {
+                    ("add", 1) if !locked => {
+                        self.resized(&mut way, at, 1);
+                        out.push((way, Val::Nothing));
+                    }
+                    ("pop", 0) | ("remove", 1) if !locked => {
+                        // It stops when there's nothing to take.
+                        let one = way.lists[at].length.plus(-1);
+                        let Some(mut way) = one.map_or(Some(way.clone()), |one| way.knowing(&[one])) else { continue };
+                        self.resized(&mut way, at, -1);
+                        way.exact &= name == "pop";
+                        out.push((way, if name == "pop" { Val::Unknown } else { Val::Nothing }));
+                    }
+                    ("add" | "pop" | "remove", _) if locked => {}
+                    ("slice", _) => {
+                        let most = way.lists[at].length.clone();
+                        out.push(self.some_list(way, Some(&most), Held::Here));
+                    }
+                    ("contains" | "find", 1) => out.push((way.vaguely(), Val::Unknown)),
+                    _ => out.push((self.unfollowed(&[call], way), Val::Unknown)),
+                }
+            }
+        }
+        out
     }
 
     fn values(&mut self, args: &'a [Expr], way: Way) -> Vec<(Way, Vec<Val>)> {
@@ -1352,8 +1833,13 @@ impl<'a> Prover<'a> {
 
     /// A call of a function in this file.
     fn called(&mut self, call: &'a Expr, f: &'a Function, values: Vec<Val>, way: Way) -> Vec<(Way, Val)> {
-        let whole = values.iter().all(|v| matches!(v, Val::Whole(_)));
-        let mut names: Vec<(String, Val)> =
+        let right = |(value, takes): (&Val, Takes)| match takes {
+            Takes::Whole => matches!(value, Val::Whole(_)),
+            Takes::List => matches!(value, Val::List(_)),
+            Takes::Other => false,
+        };
+        let expected = values.iter().zip(self.takes(f)).all(right);
+        let names: Vec<(String, Val)> =
             f.params.iter().map(|p| p.name.text.clone()).zip(values).collect();
         let kinds = f.params.iter().any(Param::checks);
         let mut ways = vec![way];
@@ -1381,19 +1867,41 @@ impl<'a> Prover<'a> {
         let mut out = Vec::new();
         self.inside.push(f);
         if makes_promises(f) || around || deep {
-            let gives_whole = whole && self.give_whole.contains(&f.name.text);
-            let result = if gives_whole { Val::Whole(self.open()) } else { Val::Unknown };
-            names.push(("result".to_string(), result.clone()));
-            for stmt in self.promises_of(f) {
-                let StmtKind::Promise { condition, .. } = &stmt.kind else { continue };
-                let mut kept = Vec::new();
-                for mut way in ways {
-                    way.names = names.clone();
-                    kept.extend(self.where_true(condition, way));
+            let quiet = self.quiet.contains(&f.name.text);
+            let gives_whole = expected && self.give_whole.contains(&f.name.text);
+            let gives_list = expected && self.give_list.contains(&f.name.text);
+            let given = self.open();
+            let promises = self.promises_of(f);
+            for mut way in ways {
+                if !quiet {
+                    self.loosen(&mut way, |_, held| held != Held::Locked);
                 }
-                ways = kept;
+                // It may give back, or keep, a list it was handed.
+                for list in &mut way.lists {
+                    if list.held == Held::Here {
+                        list.held = Held::Outside;
+                    }
+                }
+                let mut result = Val::Unknown;
+                if gives_whole {
+                    result = Val::Whole(given.clone());
+                } else if gives_list {
+                    way.facts.push(given.clone());
+                    result = way.list(given.clone(), Held::Outside);
+                }
+                let mut kept = vec![way];
+                for stmt in &promises {
+                    let StmtKind::Promise { condition, .. } = &stmt.kind else { continue };
+                    let mut next = Vec::new();
+                    for mut way in kept {
+                        way.names = names.clone();
+                        way.names.push(("result".to_string(), result.clone()));
+                        next.extend(self.where_true(condition, way));
+                    }
+                    kept = next;
+                }
+                out.extend(kept.into_iter().map(|way| (way.vaguely(), result.clone())));
             }
-            out.extend(ways.into_iter().map(|way| (way.vaguely(), result.clone())));
         } else {
             for mut way in ways {
                 way.exact &= !kinds;
@@ -1437,6 +1945,29 @@ impl<'a> Prover<'a> {
     }
 }
 
+/// "1 item" or "3 items"
+fn items(count: i64) -> String {
+    format!("{count} item{}", if count == 1 { "" } else { "s" })
+}
+
+/// Names these lines make.
+fn names_made<'a>(statements: &'a [Stmt], out: &mut HashSet<&'a str>) {
+    for stmt in statements {
+        match &stmt.kind {
+            StmtKind::Let { name, .. } | StmtKind::For { name, .. } => {
+                out.insert(&name.text);
+            }
+            StmtKind::Match { arms, .. } => {
+                out.extend(arms.iter().flat_map(|arm| arm.pattern.names()).map(|name| name.text.as_str()));
+            }
+            _ => {}
+        }
+        for block in blocks(stmt) {
+            names_made(block, out);
+        }
+    }
+}
+
 /// The `a` and `b` in the only value `a / b`.
 fn divides(args: &[Expr]) -> Option<(&Expr, &Expr)> {
     match args {
@@ -1449,6 +1980,8 @@ fn divides(args: &[Expr]) -> Option<(&Expr, &Expr)> {
 fn comparable(op: BinaryOp, left: &Val, right: &Val) -> bool {
     let known = |v: &Val| matches!(v, Val::Whole(_) | Val::Bool(_) | Val::Nothing);
     let wholes = matches!((left, right), (Val::Whole(_), Val::Whole(_)));
+    let list = |v: &Val| matches!(v, Val::List(_));
+    let known = |v: &Val| known(v) || (list(v) && !(list(left) && list(right)));
     wholes || (known(left) && known(right) && matches!(op, BinaryOp::Equal | BinaryOp::NotEqual))
 }
 
@@ -1460,7 +1993,7 @@ mod tests {
         rove_reader::lower::lower(&mut program).unwrap();
         let checked = crate::check(&program).unwrap();
         let (notes, proved) = super::find_proofs(&program.statements, &checked);
-        (notes.into_iter().map(|n| n.message).collect(), proved)
+        (notes.into_iter().map(|n| n.message).collect(), proved.into_iter().map(|p| p.name).collect())
     }
 
     #[test]
@@ -1486,5 +2019,32 @@ mod tests {
     fn unknown_says_nothing() {
         let source = "fn f(a, b):\n    promises result != 7\n    return a * b\n\nfn g(a):\n    promises result > a\n    return a + 0.5\n";
         assert_eq!(found(source), (vec![], vec![]));
+    }
+
+    #[test]
+    fn two_names_for_one_list() {
+        // `var` shares a list and `let` copies it.
+        let shared = "fn f(n):\n    promises result == 0\n    var a = [n]\n    var b = a\n    b.add(n)\n    return a.length - 1\n";
+        assert_eq!(found(shared).0, ["f doesn't keep this promise when n is 0: it gives back 1."]);
+        let copied = shared.replace("var b = a\n    b.add", "let b = a\n    a.add").replace("a.length - 1", "b.length - 1");
+        assert_eq!(found(&copied), (vec![], vec!["f".to_string()]));
+    }
+
+    #[test]
+    fn two_values_can_be_one_list() {
+        let source = "fn f(xs: list, ys: list):\n    promises result == 0\n    let start = ys.length\n    xs.add(1)\n    return ys.length - start\n";
+        assert_eq!(found(source), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_list_handed_over_can_come_back() {
+        let source = "fn same(xs: list):\n    promises result.length == xs.length\n    return xs\n\nfn f(n):\n    promises result == 1\n    var a = [n]\n    var b = same(a)\n    b.add(n)\n    return a.length\n";
+        assert_eq!(found(source), (vec![], vec!["same".to_string()]));
+    }
+
+    #[test]
+    fn or_else_is_only_used_when_its_needed() {
+        let source = "fn maybe(n):\n    if n > 9:\n        return n\n    return nothing\n\nfn f(n):\n    promises result > 100\n    let x = maybe(n) or else stop(\"too small\")\n    return x\n";
+        assert_eq!(found(source), (vec!["f doesn't keep this promise when n is 10: it gives back 10.".to_string()], vec![]));
     }
 }

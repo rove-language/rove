@@ -30,12 +30,18 @@
 # stand. A call is known by what the function promises, since that's
 # checked while the program runs; one that promises nothing is followed.
 #
+# Of a list only its length is known. Two names can hold the same list, so
+# a name holds which list it is, and a way knows how long each one is. When
+# something could change a list that isn't followed, any length it isn't
+# sure of any more is a new number. See Held and `quiet`.
+#
 # Whole numbers are what `rove test` tries too. For decimals nothing is
 # said, because they round: `x + 1 > x` isn't true of a large decimal.
 #
 # Lists and records here are made new instead of changed, since many ways
 # through a function hold on to the same ones.
 
+use catalog
 use checker
 use certain
 use parser
@@ -48,6 +54,9 @@ let STEPS = 4000
 let FACTS = 200
 # How deep calls are followed.
 let DEEP = 3
+# The built-ins besides `math` that change no list and call nothing but
+# what's written in them. `map` and `filter` do call a function.
+let QUIET = ["round", "min", "max", "sum", "average", "number", "text", "kind", "ok", "err", "stop", "print", "map", "filter"]
 
 # ---- Sums ----
 
@@ -190,7 +199,21 @@ fn solve(facts):
         left = rest
     if lost:
         return "unsure"
-    # Then give each a value, last one first, as near to 0 as it can be.
+    # Then give each a value, last one first, as near to 0 as it can be. A
+    # division can need another one, as in `2q + 1 = n`.
+    for near in [0, 1, -1, 2, 3]:
+        let numbers = numbers_near(near, taken)
+        if numbers != nothing and all_hold(facts, numbers):
+            return numbers
+    return "unsure"
+
+fn all_hold(facts, numbers):
+    for fact in facts:
+        if worth(fact, numbers) < 0:
+            return false
+    return true
+
+fn numbers_near(near, taken):
     var numbers = []
     var i = taken.length - 1
     while i >= 0:
@@ -205,12 +228,9 @@ fn solve(facts):
             else:
                 high = min([high, over(rest, -n)])
         if low > high:
-            return "unsure"
-        numbers.add([id, min([max([0, low]), high])])
+            return nothing
+        numbers.add([id, min([max([near, low]), high])])
         i -= 1
-    for fact in facts:
-        if worth(fact, numbers) < 0:
-            return "unsure"
     return numbers
 
 # Adds a fact, unless one like it says as much. False: it can't be.
@@ -259,8 +279,8 @@ fn sure(facts, goal):
 
 # ---- Values and ways ----
 
-# `what` is "whole" (a Sum), "bool", "nothing", "ok" (the value in it),
-# "err" or "unknown".
+# `what` is "whole" (a Sum), "list" (which of the way's lists it is),
+# "bool", "nothing", "ok" (the value in it), "err" or "unknown".
 type Val:
     what: text
     of = nothing
@@ -274,10 +294,23 @@ fn whole(sum) = if sum == nothing: UNKNOWN else: Val("whole", sum)
 
 fn is_whole(v) = v.what == "whole"
 
+fn is_list(v) = v.what == "list"
+
 fn truth(b) = if b: YES else: NO
+
+# A list, and who else can have it.
+#   length  a Sum
+#   held    "here": only the names that are known to hold it do
+#           "locked": it was made with `let`, so nothing changes it
+#           "outside": it's from outside, or handed over. Another list
+#           that is may be the same one, and it may be locked
+type Held:
+    length
+    held: text
 
 # One way through a function, as far as it has been followed.
 #   names  the names it has with their values, the newest last
+#   lists  the lists it has met, each a Held
 #   facts  what's known: each of these is 0 or more
 #   products  those that were met: the two that were multiplied, and the
 #          number that stands for what they come to
@@ -285,22 +318,34 @@ fn truth(b) = if b: YES else: NO
 #          do lead this way
 type Way:
     names: list
+    lists: list
     facts: list
     products: list
     exact: bool
 
-fn vaguely(way) = if way.exact: Way(way.names, way.facts, way.products, false) else: way
+fn vaguely(way) = if way.exact: Way(way.names, way.lists, way.facts, way.products, false) else: way
 
 # Nothing when that can't be.
 fn knowing(way, new):
     let facts = way.facts + new
     if possible(facts):
-        return Way(way.names, facts, way.products, way.exact)
+        return Way(way.names, way.lists, facts, way.products, way.exact)
     return nothing
 
-fn naming(way, name, value) = Way(way.names + [[name, value]], way.facts, way.products, way.exact)
+fn naming(way, name, value) = Way(way.names + [[name, value]], way.lists, way.facts, way.products, way.exact)
 
-fn with_names(way, names) = Way(names, way.facts, way.products, way.exact)
+fn with_names(way, names) = Way(names, way.lists, way.facts, way.products, way.exact)
+
+fn with_lists(way, lists) = Way(way.names, lists, way.facts, way.products, way.exact)
+
+# With one more list, that nothing had before: [way, the list].
+fn with_list(way, length, held) = [with_lists(way, way.lists + [Held(length, held)]), Val("list", way.lists.length)]
+
+# With another length for one of its lists.
+fn with_length(way, at, length):
+    var lists = way.lists.slice(0, way.lists.length)
+    lists[at] = Held(length, lists[at].held)
+    return with_lists(way, lists)
 
 # With a new value for the name at this place.
 fn setting(way, at, value):
@@ -340,6 +385,13 @@ var functions = []
 var constants = {}
 # Functions sure to give back a whole number when given only those.
 var give_whole = []
+# The same for a list.
+var give_list = []
+# Functions that change no list that isn't their own.
+var quiet_ones = []
+# Whether lists are followed: not when a type says what `+` does, as that
+# can be anything.
+var with_lists_too = false
 # The numbers met so far, by how many they are.
 var met = 0
 var steps = 0
@@ -347,16 +399,27 @@ var steps = 0
 var inside = []
 # What it was given: [name, value]s.
 var given = []
+# How long each list was that it was given.
+var lengths = []
 # Whether to say what was found.
 var telling = false
 var notes = []
 
-# [the notes, the functions whose promises hold for every whole number]
+# A function that's sure to keep its promises. `lists`: it takes a list,
+# and keeps them however long that is.
+type Proof:
+    name: text
+    lists: bool
+
+# [the notes, a Proof for each function whose promises always hold]
 fn find_proofs(statements, checked):
     calls = checked.calls
     functions = []
     constants = {}
     give_whole = []
+    give_list = []
+    quiet_ones = []
+    with_lists_too = not checked.operators and not has_own_actions(statements)
     telling = false
     notes = []
     for stmt in statements:
@@ -369,21 +432,37 @@ fn find_proofs(statements, checked):
     var says = filter(functions, says_something)
     if says.length == 0:
         return [[], []]
-    # Which give back whole numbers? Believe they all do, and cross out
-    # those that don't, until the rest stand.
+    # Believe that they all leave lists alone, and cross out those that
+    # don't, until the rest stand.
+    quiet_ones = map(functions, fn(f) = f.name.text)
+    while true:
+        let stay = filter(functions, fn(f) = quiet_ones.contains(f.name.text) and quiet_function(f))
+        let same = stay.length == quiet_ones.length
+        quiet_ones = map(stay, fn(f) = f.name.text)
+        if same:
+            break
+    # Which give back whole numbers, and which lists? The same way.
     give_whole = map(says, fn(f) = f.name.text)
     while true:
         let before = give_whole.length
         for f in says:
-            if give_whole.contains(f.name.text) and not gives_whole(f):
+            if give_whole.contains(f.name.text) and not gives(f, "whole"):
                 give_whole = filter(give_whole, fn(name) = name != f.name.text)
         if give_whole.length == before:
+            break
+    give_list = filter(map(says, fn(f) = f.name.text), fn(name) = not give_whole.contains(name))
+    while true:
+        let before = give_list.length
+        for f in says:
+            if give_list.contains(f.name.text) and not gives(f, "list"):
+                give_list = filter(give_list, fn(name) = name != f.name.text)
+        if give_list.length == before:
             break
     telling = true
     var proved = []
     for f in says:
         if keeps_promises(f):
-            proved.add(f.name.text)
+            proved.add(Proof(f.name.text, takes(f).contains("list")))
     return [notes, proved]
 
 # A whole number written out, like `12` or `-3`.
@@ -395,6 +474,49 @@ fn written_out(e):
         if n != nothing:
             return -n
     return nothing
+
+# Whether a type here has a field named like an action, as
+# `record.contains(x)` calls whatever that field holds.
+fn has_own_actions(statements):
+    for stmt in statements:
+        if kind(stmt) == "TypeDecl":
+            for field in stmt.fields:
+                if is_action(field.name.text):
+                    return true
+    return false
+
+fn is_action(name):
+    for all in [catalog.LIST_METHODS, catalog.DICT_METHODS, catalog.TEXT_METHODS]:
+        for method in all:
+            if method.name == name:
+                return true
+    return false
+
+# Whether these lines use a name as a list: they ask how long it is, walk
+# through it, add to it or take from it.
+fn used_as_list(name, statements):
+    for stmt in statements:
+        if kind(stmt) == "For" and is_name(stmt.items, name):
+            return true
+        if kind(stmt) == "Promise" and asks_length(name, stmt.condition):
+            return true
+        for e in checker.expressions_of(stmt):
+            if asks_length(name, e):
+                return true
+        for block in checker.blocks_of(stmt):
+            if used_as_list(name, block):
+                return true
+    return false
+
+fn asks_length(name, e):
+    if kind(e) == "Field" and is_name(e.target, name) and ["length", "add", "pop"].contains(e.name.text):
+        return true
+    for part in checker.parts_of(e):
+        if asks_length(name, part):
+            return true
+    return false
+
+fn is_name(e, name) = kind(e) == "Var" and e.name == name
 
 # Does it have `needs` or `promises` lines?
 fn says_something(f) = checker.has_needs(f) or makes_promises(f)
@@ -429,34 +551,222 @@ fn open_number():
     met += 1
     return open_sum(met)
 
-# Every way through a function given whole numbers, as [way, what it gives
+# What's tried for each of a function's values: "whole", "list" or
+# "other". One without a kind is taken for a whole number, unless it's used
+# as a list.
+fn takes(f):
+    let checks = promises_of(f)
+    fn one(param):
+        let written = if param.kind == nothing: "any" else: param.kind.text
+        if written == "number":
+            return "whole"
+        if written == "any":
+            let as_list = used_as_list(param.name.text, checks) or used_as_list(param.name.text, f.body)
+            return if with_lists_too and as_list: "list" else: "whole"
+        if with_lists_too and (written == "list" or parser.list_of(written) != nothing):
+            return "list"
+        return "other"
+    return map(f.params, one)
+
+# ---- What can change a list ----
+
+let FOLLOWED = ["Let", "Assign", "If", "For", "While", "Match", "Return", "Break", "Continue", "Expect", "ExprStmt"]
+
+fn never(name) = false
+
+# Whether these lines leave every list alone. `allowed` is asked about an
+# action that changes the list with this name.
+fn quiet_lines(statements, allowed):
+    for stmt in statements:
+        if kind(stmt) == "Promise":
+            if not quiet(stmt.condition, allowed):
+                return false
+        else if not FOLLOWED.contains(kind(stmt)):
+            return false
+        for e in checker.expressions_of(stmt):
+            if not quiet(e, allowed):
+                return false
+        for block in checker.blocks_of(stmt):
+            if not quiet_lines(block, allowed):
+                return false
+    return true
+
+fn quiet_function(f):
+    if f.settings.length > 0:
+        return false
+    for p in f.params:
+        if p.default != nothing and not quiet(p.default, never):
+            return false
+    return quiet_lines(f.body, never)
+
+# Whether working this out leaves every list alone.
+fn quiet(e, allowed):
+    match kind(e):
+        "Lambda" =>
+            if not quiet(e.body, allowed):
+                return false
+        # The functions in a tag are called too.
+        "Tagged" =>
+            for s in e.settings:
+                if kind(s.value) == "Var" or kind(s.value) == "Field":
+                    return false
+        "Call" =>
+            if not quiet_call(e, allowed):
+                return false
+        _ => nothing
+    for part in checker.parts_of(e):
+        if not quiet(part, allowed):
+            return false
+    return true
+
+fn quiet_call(e, allowed):
+    let callee = calls.get(checker.key(e.span), nothing)
+    if callee == nothing:
+        if kind(e.func) != "Field":
+            return false
+        let action = e.func.name.text
+        if catalog.CHANGING_METHODS.contains(action):
+            return kind(e.func.target) == "Var" and allowed(e.func.target.name)
+        return is_action(action)
+    if callee.kind == "builtin":
+        let b = callee.builtin
+        if b.module != nothing:
+            return b.module == "math"
+        if b.name == "map" or b.name == "filter":
+            return e.args.length > 1 and kind(e.args[1]) == "Lambda"
+        return QUIET.contains(b.name)
+    if callee.kind == "user":
+        for f in functions:
+            if checker.key(f.name.span) == callee.key:
+                return quiet_ones.contains(f.name.text)
+    return false
+
+# The lists `which` says can be any length now.
+fn loosen(given_way, which):
+    var way = given_way
+    for at in 0...way.lists.length - 1:
+        if which(at, way.lists[at].held):
+            let length = open_number()
+            let new = with_length(way, at, length)
+            way = Way(new.names, new.lists, new.facts + [length], new.products, false)
+    return way
+
+fn not_locked(at, held) = held != "locked"
+
+# Something was worked out that isn't followed.
+fn unfollowed(exprs, way):
+    if way.lists.length > 0:
+        for e in exprs:
+            if not quiet(e, never):
+                return loosen(vaguely(way), not_locked)
+    return vaguely(way)
+
+fn unsure_after(e, way) = [[unfollowed([e], way), UNKNOWN]]
+
+# A list got longer or shorter.
+fn resized(given_way, at, by):
+    var way = given_way
+    let length = plus(way.lists[at].length, by)
+    if length != nothing:
+        way = with_length(way, at, length)
+    else:
+        way = loosen(way, fn(other, held) = other == at)
+    if way.lists[at].held == "outside":
+        way = loosen(way, fn(other, held) = other != at and held == "outside")
+    return way
+
+# A list whose length is only known to be from 0 up, and up to `most`.
+fn some_list(way, most, held):
+    let length = open_number()
+    var facts = way.facts + [length]
+    let under = if most == nothing: nothing else: added(most, -1, length)
+    if under != nothing:
+        facts = facts + [under]
+    return with_list(Way(way.names, way.lists, facts, way.products, false), length, held)
+
+# With a new name, and what that holds: `let` takes a copy unless it's
+# locked, and `var` takes one when it is.
+fn named(way, name, value, can_change):
+    if value.what == "ok" and is_list(value.of):
+        return naming(way, name, Val("ok", UNKNOWN))
+    if not is_list(value):
+        return naming(way, name, value)
+    let it = way.lists[value.of]
+    if it.held == (if can_change: "here" else: "locked"):
+        return naming(way, name, value)
+    let held = if not can_change: "locked" else if it.held == "locked": "here" else: "outside"
+    let made = with_list(way, it.length, held)
+    return naming(made[0], name, made[1])
+
+# The lists that a loop's lines may change.
+fn changed_lists(body, start):
+    var own = {}
+    certain.names_assigned(body, own)
+    names_made(body, own)
+    var found = []
+    fn allowed(name):
+        let at = if own.contains(name): nothing else: place_of(start, name)
+        if at == nothing or not is_list(start.names[at][1]):
+            return false
+        found.add(start.names[at][1].of)
+        return true
+    let all_known = quiet_lines(body, allowed)
+    let outside = filter(found, fn(at) = start.lists[at].held == "outside").length > 0
+    var out = []
+    for at in 0...start.lists.length - 1:
+        let held = start.lists[at].held
+        if held == "locked":
+            continue
+        if not all_known or (if held == "outside": outside else: found.contains(at)):
+            out.add(at)
+    return out
+
+# Names these lines make.
+fn names_made(statements, out):
+    for stmt in statements:
+        match kind(stmt):
+            "Let" | "For" => out[stmt.name.text] = true
+            "Match" =>
+                for arm in stmt.arms:
+                    for name in parser.pattern_names(arm.pattern):
+                        out[name.text] = true
+            _ => nothing
+        for block in checker.blocks_of(stmt):
+            names_made(block, out)
+
+# Every way through a function given whole numbers and lists, as [way, what it gives
 # back], or nothing when there's too much to follow.
 fn ways_of(f):
     met = 0
     steps = 0
     var names = []
-    var exact = true
-    for p in f.params:
-        if p.kind == nothing or p.kind.text == "number" or p.kind.text == "any":
-            names.add([p.name.text, Val("whole", open_number())])
-        else:
-            names.add([p.name.text, UNKNOWN])
-            exact = false
+    var lists = []
+    let taken = takes(f)
+    for i in 0...f.params.length - 1:
+        var value = UNKNOWN
+        if taken[i] == "whole":
+            value = Val("whole", open_number())
+        else if taken[i] == "list":
+            value = Val("list", lists.length)
+            lists.add(Held(open_number(), "outside"))
+        names.add([f.params[i].name.text, value])
+    lengths = map(lists, fn(l) = l.length)
     given = names
     inside = [f]
-    var ends = lines(f.body, [Way(names, [], [], exact)])
+    var ends = lines(f.body, [Way(names, lists, lengths, [], not taken.contains("other"))])
     if steps > STEPS:
         return nothing
     return ends.gives
 
-fn gives_whole(f):
+# Whether it always gives back a whole number, or a list.
+fn gives(f, what):
     if not makes_promises(f):
         return false
     var ways = ways_of(f)
     if ways == nothing:
         return false
     for one in ways:
-        if not is_whole(one[1]):
+        if one[1].what != what:
             return false
     return true
 
@@ -491,7 +801,7 @@ fn keeps_promises(f):
                     let numbers = solve(answer[0].facts)
                     if kind(numbers) == "list":
                         said = true
-                        broken(f, stmt, one[1], numbers)
+                        broken(f, stmt, answer[0], one[1], numbers)
         asked = next
     return kept and steps <= STEPS
 
@@ -501,21 +811,26 @@ fn when(numbers):
     for pair in given:
         if is_whole(pair[1]):
             each.add("{pair[0]} is {worth(pair[1].of, numbers)}")
+        else if is_list(pair[1]):
+            each.add("{pair[0]} has {items(worth(lengths[pair[1].of], numbers))}")
     if each.length == 0:
         return ""
     if each.length == 1:
         return " when {each[0]}"
     return " when {join(each.slice(0, each.length - 1)) <with: ", ">} and {each[-1]}"
 
-fn broken(f, promise, result, numbers):
-    var gives = "nothing"
+fn items(count) = if count == 1: "1 item" else: "{count} items"
+
+fn broken(f, promise, way, result, numbers):
+    var back = "nothing"
     match result.what:
-        "whole" => gives = "{worth(result.of, numbers)}"
-        "bool" => gives = "{result.of}"
-        "nothing" => gives = "nothing"
+        "whole" => back = "{worth(result.of, numbers)}"
+        "bool" => back = "{result.of}"
+        "nothing" => back = "nothing"
+        "list" => back = "a list with {items(worth(way.lists[result.of].length, numbers))}"
         _ => return nothing
     note(
-        "{f.name.text} doesn't keep this promise{when(numbers)}: it gives back {gives}.",
+        "{f.name.text} doesn't keep this promise{when(numbers)}: it gives back {back}.",
         promise.span,
         "change what it gives back, or add a needs line that rules those values out.",
     )
@@ -543,7 +858,7 @@ fn block(statements, way) = forgetting(lines(statements, [way]), way.names.lengt
 
 fn line(stmt, way):
     match kind(stmt):
-        "Let" => return past(map(value_of(stmt.value, way), fn(one) = naming(one[0], stmt.name.text, one[1])))
+        "Let" => return past(map(value_of(stmt.value, way), fn(one) = named(one[0], stmt.name.text, one[1], stmt.can_change)))
         "Assign" => return past(assigned(stmt, way))
         "If" =>
             var ends = no_ends()
@@ -576,12 +891,12 @@ fn line(stmt, way):
             return no_ends()
         _ =>
             if kind(stmt) == "Using" and stmt.body != nothing:
-                return block(stmt.body, vaguely(way))
-            return past([vaguely(way)])
+                return block(stmt.body, unfollowed(map(stmt.settings, fn(s) = s.value), way))
+            return past([loosen(vaguely(way), not_locked)])
 
 fn assigned(stmt, way):
     if kind(stmt.target) != "Var":
-        return [vaguely(way)]
+        return [unfollowed([stmt.value, stmt.target], way)]
     var out = []
     for one in value_of(stmt.value, way):
         let at = place_of(one[0], stmt.target.name)
@@ -606,9 +921,17 @@ fn place_of(way, name):
 
 fn for_each(stmt, way):
     let count = way.names.length
-    if kind(stmt.items) != "Range":
-        return rounds(Round("any"), [stmt.name.text, UNKNOWN], stmt.body, way)
     var ends = no_ends()
+    if kind(stmt.items) != "Range":
+        for one in value_of(stmt.items, way):
+            # It walks through the items there are at the start.
+            var round = Round("any")
+            var counter = NOTHING
+            if is_list(one[1]):
+                round = Round("up to", one[0].lists[one[1].of].length, count)
+                counter = Val("whole", just(1))
+            ends = joined(ends, rounds(round, [stmt.name.text, UNKNOWN], stmt.body, naming(one[0], "", counter)))
+        return forgetting(ends, count)
     for first in value_of(stmt.items.start, way):
         for last in value_of(stmt.items.end, first[0]):
             # The counter has a name nothing in the file can have.
@@ -723,6 +1046,7 @@ fn rounds(round, item, body, start):
                 counts.add(at)
             else:
                 unknown.add(at)
+    let grown = changed_lists(body, start)
     while true:
         if steps > STEPS:
             return no_ends()
@@ -735,9 +1059,13 @@ fn rounds(round, item, body, start):
             let open = open_number()
             first.add([met, start.names[at][1].of])
             names[at] = [names[at][0], Val("whole", open)]
-        var any_round = Way(names, start.facts, start.products, false)
+        var any_round = Way(names, start.lists, start.facts, start.products, false)
+        for at in grown:
+            let open = open_number()
+            first.add([met, start.lists[at].length])
+            any_round = with_length(any_round, at, open)
         var stay = []
-        for fact in likely(round, any_round, first):
+        for fact in likely(round, any_round, first, grown):
             let at_first = with_new(fact, first)
             if at_first != nothing and sure(start.facts, at_first):
                 stay.add(fact)
@@ -754,7 +1082,7 @@ fn rounds(round, item, body, start):
                     continue
                 var way = one[0]
                 if item != nothing:
-                    way = naming(way, item[0], if round.what == "up to": way.names[round.at][1] else: item[1])
+                    way = naming(way, item[0], if round.what == "up to" and item[1] == NOTHING: way.names[round.at][1] else: item[1])
                 ends = joined(ends, lines(body, [way]))
             if steps > STEPS:
                 return no_ends()
@@ -770,7 +1098,7 @@ fn rounds(round, item, body, start):
                             odd = at
                             break
             if odd == nothing:
-                var last_values = map(lasts, fn(way) = after_round(way, first, counts))
+                var last_values = map(lasts, fn(way) = after_round(way, first, counts, grown))
                 let before = stay.length
                 stay = filter(stay, fn(fact) = holds_after(fact, lasts, last_values))
                 if stay.length == before:
@@ -782,10 +1110,12 @@ fn counted_up(way, at):
     let counter = way.names[at][1]
     return if is_whole(counter): setting(way, at, whole(plus(counter.of, 1))) else: way
 
-fn after_round(way, first, counts):
+fn after_round(way, first, counts, grown):
     var out = []
     for i in 0...counts.length - 1:
         out.add([first[i][0], way.names[counts[i]][1].of])
+    for i in 0...grown.length - 1:
+        out.add([first[counts.length + i][0], way.lists[grown[i]].length])
     return out
 
 fn holds_after(fact, lasts, last_values):
@@ -802,7 +1132,7 @@ fn goes_on(round, way):
         _ => return [[way, true], [way, false]]
 
 # Facts that may hold each time round.
-fn likely(round, any_round, first):
+fn likely(round, any_round, first, grown):
     var out = []
     for pair in first:
         let now = open_sum(pair[0])
@@ -810,10 +1140,11 @@ fn likely(round, any_round, first):
         out.add(added(pair[1], -1, now))
         out.add(now)
         out.add(plus(now, -1))
-        for other in any_round.names:
-            if is_whole(other[1]) and other[1].of != now:
-                out.add(added(now, -1, other[1].of))
-                out.add(added(other[1].of, -1, now))
+        let sums = map(filter(any_round.names, fn(n) = is_whole(n[1])), fn(n) = n[1].of)
+        for other in sums + map(any_round.lists, fn(l) = l.length):
+            if other != now:
+                out.add(added(now, -1, other))
+                out.add(added(other, -1, now))
     # Two that move together, or against each other.
     for i in 0...first.length - 1:
         for j in i + 1...first.length - 1:
@@ -829,16 +1160,17 @@ fn likely(round, any_round, first):
             out.add(plus(added(round.of, -1, open_sum(pair[0])), 1))
     if round.what == "while":
         let before = met
-        for fact in only_way(round.of, Way(any_round.names, [], any_round.products, false)):
+        for fact in only_way(round.of, Way(any_round.names, any_round.lists, [], any_round.products, false)):
             out.add(plus(fact, 1))
         met = before
     # What's promised of the result may be true of it all along.
     if inside.length == 1:
         for stmt in promises_of(inside[0]):
-            for pair in first:
+            for i in 0...first.length - 1:
                 let before = met
-                let result = Val("whole", open_sum(pair[0]))
-                let facts = only_way(stmt.condition, Way(given + [["result", result]], [], any_round.products, false))
+                let wholes = first.length - grown.length
+                let result = if i < wholes: Val("whole", open_sum(first[i][0])) else: Val("list", grown[i - wholes])
+                let facts = only_way(stmt.condition, Way(given + [["result", result]], any_round.lists, [], any_round.products, false))
                 if met == before:
                     out = out + facts
                 met = before
@@ -884,10 +1216,21 @@ fn value_of(e, way):
             return out
         "Binary" =>
             var out = []
+            if e.op == "or else":
+                for one in value_of(e.left, way):
+                    match one[1].what:
+                        "err" | "nothing" => out = out + value_of(e.right, one[0])
+                        "ok" => out.add([one[0], one[1].of])
+                        "unknown" =>
+                            let either_way = vaguely(one[0])
+                            out.add([either_way, UNKNOWN])
+                            out = out + value_of(e.right, either_way)
+                        _ => out.add(one)
+                return out
             for left in value_of(e.left, way):
                 if e.op == "and" or e.op == "or":
                     if left[1].what != "bool":
-                        out.add([vaguely(left[0]), UNKNOWN])
+                        out.add([unfollowed([e.right], left[0]), UNKNOWN])
                     else if left[1].of == (e.op == "and"):
                         out = out + value_of(e.right, left[0])
                     else:
@@ -912,13 +1255,31 @@ fn value_of(e, way):
                     _ => out.add(one)
             return out
         "Call" => return call(e, way)
-        _ => return unsure_of(way)
+        "ListValue" =>
+            if with_lists_too:
+                return map(values(e.items, way), fn(one) = with_list(one[0], just(one[1].length), "here"))
+            return unsure_after(e, way)
+        "Field" =>
+            if e.name.text != "length":
+                return unsure_after(e, way)
+            var out = []
+            for one in value_of(e.target, way):
+                if is_list(one[1]):
+                    out.add([one[0], Val("whole", one[0].lists[one[1].of].length)])
+                else:
+                    out.add([vaguely(one[0]), UNKNOWN])
+            return out
+        _ => return unsure_after(e, way)
 
 fn worked_out(op, left, right, way):
     if ["==", "!=", "<", "<=", ">", ">="].contains(op):
         if not comparable(op, left, right):
             return unsure_of(way)
         return map(compared(op, left, right, way), fn(one) = [one[0], truth(one[1])])
+    # `xs + ys` is a new list.
+    if op == "+" and is_list(left) and is_list(right):
+        let length = added(way.lists[left.of].length, 1, way.lists[right.of].length)
+        return [if length == nothing: some_list(way, nothing, "here") else: with_list(way, length, "here")]
     if not is_whole(left) or not is_whole(right):
         return unsure_of(way)
     let a = left.of
@@ -948,7 +1309,9 @@ fn worked_out(op, left, right, way):
 fn comparable(op, left, right):
     if is_whole(left) and is_whole(right):
         return true
-    fn known(v) = ["whole", "bool", "nothing"].contains(v.what)
+    if is_list(left) and is_list(right):
+        return false
+    fn known(v) = ["whole", "list", "bool", "nothing"].contains(v.what)
     return known(left) and known(right) and (op == "==" or op == "!=")
 
 # `a * b` is some whole number. Of `a * a`, and of two that aren't below
@@ -968,7 +1331,7 @@ fn multiplied(a, b, way):
         if more_b != nothing and sure(way.facts, more_b):
             facts.add(added(product, -1, a))
     let known = filter(facts, fn(fact) = fact != nothing)
-    return [[Way(way.names, way.facts + known, found[0].products, false), Val("whole", product)]]
+    return [[Way(way.names, way.lists, way.facts + known, found[0].products, false), Val("whole", product)]]
 
 # The number that stands for `a * b`, the same one each time, after the
 # way that knows it.
@@ -977,7 +1340,7 @@ fn with_product(a, b, way):
         if met[0] == a and met[1] == b or met[0] == b and met[1] == a:
             return [way, met[2]]
     let product = open_number()
-    return [Way(way.names, way.facts, way.products + [[a, b, product]], way.exact), product]
+    return [Way(way.names, way.lists, way.facts, way.products + [[a, b, product]], way.exact), product]
 
 # `math.floor(a / b)` or `math.ceil(a / b)`: with that called `often`,
 # `a - b * often` is between 0 and b, or between -b and 0. That's true
@@ -1058,6 +1421,8 @@ fn compared(op, left, right, way):
         for v in [left, right]:
             if ["unknown", "ok", "err"].contains(v.what):
                 return either(way)
+        if is_list(left) and is_list(right):
+            return either(way)
         match op:
             "==" => return [[way, left == right]]
             "!=" => return [[way, left != right]]
@@ -1091,33 +1456,70 @@ fn compared(op, left, right, way):
 fn call(e, way):
     for arg in e.args:
         if kind(arg) == "NamedArg":
-            return unsure_of(way)
+            return unsure_after(e, way)
     let callee = calls.get(checker.key(e.span), nothing)
     if callee == nothing:
-        return unsure_of(way)
+        if kind(e.func) == "Field":
+            return action(e, way)
+        return unsure_after(e, way)
     if callee.kind == "builtin":
-        return built_in(callee.builtin, e.args, way)
+        return built_in(e, callee.builtin, e.args, way)
     if callee.kind != "user":
-        return unsure_of(way)
+        return unsure_after(e, way)
     for f in functions:
         if checker.key(f.name.span) == callee.key:
             if f.settings.length > 0 or f.params.length != e.args.length:
-                return unsure_of(way)
+                return unsure_after(e, way)
             var out = []
             for one in values(e.args, way):
                 out = out + called(e, f, one[1], one[0])
             return out
-    return unsure_of(way)
+    return unsure_after(e, way)
 
-fn built_in(b, args, way):
+# `target.name(args)`: only what's done with a list is followed.
+fn action(e, way):
+    let name = e.func.name.text
+    var out = []
+    for one in value_of(e.func.target, way):
+        if not is_list(one[1]):
+            out.add([unfollowed([e], one[0]), UNKNOWN])
+            continue
+        for pair in values(e.args, one[0]):
+            out = out + done_with(e, name, one[1].of, pair[0])
+    return out
+
+fn done_with(e, name, at, way):
+    let count = e.args.length
+    let locked = way.lists[at].held == "locked"
+    if catalog.CHANGING_METHODS.contains(name) and locked:
+        return []
+    if name == "add" and count == 1:
+        return [[resized(way, at, 1), NOTHING]]
+    if name == "pop" and count == 0 or name == "remove" and count == 1:
+        # It stops when there's nothing to take.
+        let one = plus(way.lists[at].length, -1)
+        let able = if one == nothing: way else: knowing(way, [one])
+        if able == nothing:
+            return []
+        let shorter = resized(able, at, -1)
+        return [if name == "pop": [shorter, UNKNOWN] else: [vaguely(shorter), NOTHING]]
+    if name == "slice":
+        return [some_list(way, way.lists[at].length, "here")]
+    if (name == "contains" or name == "find") and count == 1:
+        return [[vaguely(way), UNKNOWN]]
+    return unsure_after(e, way)
+
+fn built_in(e, b, args, way):
     let name = if b.module == nothing: b.name else: "{b.module}.{b.name}"
     match name:
         "stop" => return []
         "err" => return [[way, Val("err")]]
         "print" => return map(values(args, way), fn(pair) = [pair[0], NOTHING])
         _ => nothing
+    if (name == "map" or name == "filter") and args.length == 2 and quiet(e, never):
+        return through_items(name, args[0], way)
     if args.length != 1:
-        return unsure_of(way)
+        return unsure_after(e, way)
     if (name == "math.floor" or name == "math.ceil") and kind(args[0]) == "Binary" and args[0].op == "/":
         return rounded_division(name == "math.ceil", args[0], way)
     match name:
@@ -1137,8 +1539,23 @@ fn built_in(b, args, way):
         "min" | "max" =>
             if kind(args[0]) == "ListValue" and args[0].items.length > 0:
                 return picked(if name == "min": "<" else: ">", args[0].items, way)
-            return unsure_of(way)
-        _ => return unsure_of(way)
+            return unsure_after(e, way)
+        _ => return unsure_after(e, way)
+
+# `map(xs, fn(x) = ...)` or `filter(xs, fn(x) = ...)`.
+fn through_items(name, list, way):
+    var out = []
+    for one in value_of(list, way):
+        if not is_list(one[1]):
+            out.add([vaguely(one[0]), UNKNOWN])
+            continue
+        let length = one[0].lists[one[1].of].length
+        if name == "filter":
+            out.add(some_list(one[0], length, "here"))
+        else:
+            # What it does with each item can stop it.
+            out.add(with_list(vaguely(one[0]), length, "here"))
+    return out
 
 fn rounded_division(up, e, way):
     var out = []
@@ -1181,10 +1598,12 @@ fn picked(op, items, way):
 
 # A call of a function in this file.
 fn called(e, f, handed, way):
-    let all_whole = filter(handed, is_whole).length == handed.length
+    let taken = takes(f)
+    var expected = true
     var names = []
     for i in 0...handed.length - 1:
         names.add([f.params[i].name.text, handed[i]])
+        expected = expected and handed[i].what == taken[i]
     let kinds = filter(f.params, checker.checks_kind).length > 0
     let around = filter(inside, fn(g) = g.name.text == f.name.text).length > 0
     let deep = inside.length > DEEP
@@ -1206,22 +1625,38 @@ fn called(e, f, handed, way):
     var out = []
     inside.add(f)
     if makes_promises(f) or around or deep:
-        var result = UNKNOWN
-        if all_whole and give_whole.contains(f.name.text):
-            result = Val("whole", open_number())
-        names = names + [["result", result]]
-        for stmt in promises_of(f):
-            var kept = []
-            for one in ways:
-                kept = kept + where_true(stmt.condition, with_names(one, names))
-            ways = kept
-        out = map(ways, fn(one) = [vaguely(one), result])
+        let changes = not quiet_ones.contains(f.name.text)
+        let open = open_number()
+        for one in ways:
+            var after = if changes: loosen(one, not_locked) else: one
+            # It may give back, or keep, a list it was handed.
+            after = with_lists(after, map(after.lists, handed_over))
+            var result = UNKNOWN
+            if expected and give_whole.contains(f.name.text):
+                result = Val("whole", open)
+            else if expected and give_list.contains(f.name.text):
+                let made = with_list(knowing_too(after, open), open, "outside")
+                after = made[0]
+                result = made[1]
+            var left = [after]
+            for stmt in promises_of(f):
+                var kept = []
+                for way_left in left:
+                    kept = kept + where_true(stmt.condition, with_names(way_left, names + [["result", result]]))
+                left = kept
+            for way_left in left:
+                out.add([vaguely(way_left), result])
     else:
         for one in ways:
-            var ends = lines(f.body, [Way(names, one.facts, one.products, one.exact and not kinds)])
+            var ends = lines(f.body, [Way(names, one.lists, one.facts, one.products, one.exact and not kinds)])
             out = out + ends.gives + map(ends.next, fn(end) = [end, NOTHING])
     inside.pop()
     return map(out, fn(one) = [with_names(one[0], way.names), one[1]])
+
+fn handed_over(l) = if l.held == "here": Held(l.length, "outside") else: l
+
+# One more fact, without asking whether it can be.
+fn knowing_too(way, fact) = Way(way.names, way.lists, way.facts + [fact], way.products, way.exact)
 
 # A call that can't go on, because of what the function needs.
 fn not_met(e, f, condition, way):

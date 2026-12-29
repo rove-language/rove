@@ -1,0 +1,110 @@
+use math
+
+fn evens(xs):
+    promises result.length <= xs.length
+    var out = []
+    for x in xs:
+        if x % 2 == 0:
+            out.add(x)
+    return out
+
+fn doubled(xs: list):
+    promises result.length == xs.length
+    var out = []
+    for x in xs:
+        out.add(x * 2)
+    return out
+
+fn numbers(n):
+    needs n >= 0
+    promises result.length == n
+    var out = []
+    var i = 0
+    while i < n:
+        i += 1
+        out.add(i)
+    return out
+
+fn place(xs, wanted):
+    promises result >= -1 and result < xs.length
+    var i = 0
+    while i < xs.length:
+        if xs[i] == wanted:
+            return i
+        i += 1
+    return -1
+
+fn count(xs, wanted):
+    promises result >= 0 and result <= xs.length
+    var found = 0
+    for x in xs:
+        if x == wanted:
+            found += 1
+    return found
+
+fn both(xs, ys):
+    promises result.length == xs.length + ys.length
+    return xs + ys
+
+# It forgets the last one when there's an odd number.
+fn pairs(xs: list):
+    promises result * 2 >= xs.length
+    return math.floor(xs.length / 2)
+
+# Two names hold the same list.
+fn shared(n):
+    promises result == 1
+    var xs = [1]
+    var ys = xs
+    ys.add(n)
+    return xs.length
+
+fn copied(n):
+    promises result == 1
+    var xs = [1]
+    let ys = xs
+    xs.add(n)
+    return ys.length
+
+# `xs` and `ys` can be the same one.
+fn handed(xs, ys):
+    promises result == 0
+    let before = ys.length
+    xs.add(1)
+    return ys.length - before
+
+fn inside(xs):
+    promises xs.length == 1
+    var all = [xs]
+    all[0].add(1)
+    return all
+
+fn add_to(xs, n):
+    xs.add(n)
+
+fn grows(n):
+    promises result == 3
+    var xs = [n]
+    add_to(xs, n)
+    add_to(xs, n)
+    return xs.length
+
+fn all_but_last(xs):
+    needs xs.length > 0
+    promises result.length == xs.length - 1
+    return evens(xs).slice(0, 1)
+
+fn page(xs, size):
+    needs size > 0
+    promises result * size >= xs.length
+    return math.ceil(xs.length / size)
+
+fn first_big(n):
+    promises result > 100
+    return may(n) or else 5
+
+fn may(n) = if n > 100: ok(n) else: err("small")
+
+var mine = [1, 2, 3]
+print(evens(mine), doubled(mine), numbers(3), place(mine, 2), count(mine, 1), both(mine, mine), pairs(mine), shared(1), copied(1))
+print(handed([1], [2]), inside([]), grows(1), attempt(fn() = all_but_last(mine)), page(mine, 2), attempt(fn() = first_big(1)))

@@ -84,7 +84,10 @@ rounded for whole numbers). A promise that can't be broken on any way is
 proved; when one can, the solution is an example. For a loop it guesses facts
 that stay true each time round and crosses out those that don't. Anything
 else is unknown, which proves nothing and is never shown as an example.
-`node tests/proofs.js` makes up functions and runs what was said about them.
+Of a list only its length is known. A name holds which list it is, since two
+names can hold the same one, and anything that could change a list without
+being followed makes its length unknown again. `node tests/proofs.js` makes up
+functions and runs what was said about them.
 
 It also records which function every call and `using` line refers to
 (`Checked`), keyed by source position, so later stages don't repeat that.

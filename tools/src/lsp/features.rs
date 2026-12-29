@@ -20,7 +20,7 @@ pub struct Document {
     pub index: Option<Index>,
     pub libraries: HashMap<String, Library>,
     /// Functions sure to keep their promises, from the last check of this text.
-    pub proved: Vec<String>,
+    pub proved: Vec<rove_checker::Proof>,
 }
 
 impl Document {
@@ -70,7 +70,7 @@ pub struct Problem {
 /// Check a file exactly as `rove check` does, and give back its mistakes,
 /// or its notes when it has none, and the functions sure to keep their
 /// promises.
-pub fn check(doc: &Document) -> (Vec<Problem>, Vec<String>) {
+pub fn check(doc: &Document) -> (Vec<Problem>, Vec<rove_checker::Proof>) {
     let filename =
         doc.path.file_name().map_or_else(|| "program.rv".into(), |f| f.to_string_lossy().into_owned());
     let text = doc.text.strip_prefix('\u{feff}').unwrap_or(&doc.text).to_string();
@@ -252,8 +252,10 @@ fn describe_target(doc: &Document, index: &Index, target: &Target) -> Option<Str
         Target::Def(at) => {
             let def = &index.defs[*at];
             let mut shown = describe_def(index, def);
-            if def.top && matches!(def.kind, DefKind::Function { .. }) && doc.proved.contains(&def.name) {
-                shown.push_str("\n\nIt keeps its promises, whatever whole numbers it's given.");
+            let proof = doc.proved.iter().find(|proof| proof.name == def.name);
+            if let Some(proof) = proof.filter(|_| def.top && matches!(def.kind, DefKind::Function { .. })) {
+                let given = crate::check::given_words(proof.lists);
+                shown.push_str(&format!("\n\nIt keeps its promises, whatever {given} it's given."));
             }
             Some(shown)
         }

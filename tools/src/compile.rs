@@ -154,8 +154,8 @@ pub fn to_c(source: &Source) -> Result<String, Failure> {
 /// What `rove check` has to say about a file with no mistakes.
 pub struct Looked {
     pub notes: Vec<Mistake>,
-    /// Functions sure to keep their promises for every whole number.
-    pub proved: Vec<String>,
+    /// Functions sure to keep their promises for every whole number and list.
+    pub proved: Vec<rove_checker::Proof>,
 }
 
 /// Everything `rove check` does, giving back the notes on the program's

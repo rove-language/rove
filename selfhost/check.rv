@@ -47,12 +47,14 @@ fn main():
 fn proved_line():
     let shown = 6
     let count = proved.length
+    let each = map(proved, fn(p) = p.name)
+    let given = if filter(proved, fn(p) = p.lists).length > 0: "whole numbers and lists" else: "whole numbers"
     if count == 1:
-        return "{proved[0]} keeps its promises, whatever whole numbers it's given."
-    var names = "{join(proved.slice(0, count - 1)) <with: ", ">} and {proved[-1]}"
+        return "{each[0]} keeps its promises, whatever {given} it's given."
+    var names = "{join(each.slice(0, count - 1)) <with: ", ">} and {each[-1]}"
     if count > shown:
-        names = "{join(proved.slice(0, shown - 1)) <with: ", ">} and {count - shown + 1} more"
-    return "{names} keep their promises, whatever whole numbers they're given."
+        names = "{join(each.slice(0, shown - 1)) <with: ", ">} and {count - shown + 1} more"
+    return "{names} keep their promises, whatever {given} they're given."
 
 fn counted(n, what) = if n == 1: "1 {what}" else: "{n} {what}s"
 
