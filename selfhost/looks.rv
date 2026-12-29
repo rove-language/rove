@@ -1,0 +1,91 @@
+# Loops that only look at lists.
+#
+# The Rove version of the first half of translator/src/looks.rs; the C is
+# written in translate.rv.
+#
+#     for k in 0...size - 1:
+#         total += a[i][k] * b[k][j]
+#
+# Nothing in this loop can change a list, so where the items of `b` are,
+# how many there are and how they're kept is the same each time round, and
+# so is the row `a[i]`. They're looked up once, before the loop, and held
+# in C variables, which is what C keeps in registers.
+#
+# A loop is left alone if anything in it could change a list: giving an
+# item or a field a new value, an action like `add`, calling a function,
+# or a type with operators, which are functions too.
+
+use checker
+
+# The built-ins besides math that only work things out.
+let ONLY_LOOK = ["round", "min", "max", "sum", "average", "number", "text", "kind", "ok", "err", "stop"]
+
+var calls = {}
+var indexed = []
+
+# Each `xs[i]` in a loop that leaves every list as it is, or nothing when
+# it may change one.
+fn looked_into(loop, checked):
+    calls = checked.calls
+    indexed = []
+    return if only_looks([loop]): indexed else: nothing
+
+fn only_looks(statements):
+    for stmt in statements:
+        if not line_only_looks(stmt):
+            return false
+    return true
+
+fn line_only_looks(stmt):
+    match kind(stmt):
+        "Let" => return looks(stmt.value)
+        "Assign" => return kind(stmt.target) == "Var" and looks(stmt.value)
+        "If" =>
+            if not looks(stmt.condition) or not only_looks(stmt.body):
+                return false
+            return stmt.else_body == nothing or only_looks(stmt.else_body)
+        "For" => return looks(stmt.items) and only_looks(stmt.body)
+        "While" => return looks(stmt.condition) and only_looks(stmt.body)
+        "Return" => return stmt.value == nothing or looks(stmt.value)
+        "Break" | "Continue" => return true
+        "ExprStmt" => return looks(stmt.expr)
+        _ => return false
+
+fn all_look(list):
+    for e in list:
+        if not looks(e):
+            return false
+    return true
+
+fn looks(e):
+    match kind(e):
+        "Whole" | "Decimal" | "Text" | "Bool" | "NothingValue" | "Var" => return true
+        "ListValue" => return all_look(e.items)
+        "Unary" => return looks(e.operand)
+        "Binary" => return looks(e.left) and looks(e.right)
+        "Range" => return looks(e.start) and looks(e.end)
+        "IfValue" => return looks(e.condition) and looks(e.yes) and looks(e.no)
+        "Index" =>
+            indexed.add(e)
+            return looks(e.target) and looks(e.index)
+        "Field" => return looks(e.target)
+        "Call" =>
+            let callee = calls.get(checker.key(e.span), nothing)
+            if callee == nothing or callee.kind != "builtin":
+                return false
+            let b = callee.builtin
+            let safe = b.module == "math" or b.module == nothing and ONLY_LOOK.contains(b.name)
+            return safe and all_look(e.args)
+        _ => return false
+
+# Every name these lines make or give a new value, as keys of `out`.
+fn names_changed(statements, out):
+    for stmt in statements:
+        match kind(stmt):
+            "Let" | "For" => out[stmt.name.text] = true
+            "Assign" =>
+                if kind(stmt.target) == "Var":
+                    out[stmt.target.name] = true
+            _ => nothing
+        for inside in checker.blocks_of(stmt):
+            names_changed(inside, out)

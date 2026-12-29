@@ -31,6 +31,7 @@ use catalog
 use settings
 use captures
 use numbers
+use looks
 use tries
 use ccode
 
@@ -146,6 +147,10 @@ var scopes = []
 var bindings = {}
 var contexts = []
 var counter = 0
+# A type somewhere in the program has operators.
+var operators = false
+# What the loops being written look into (see looks.rv).
+var looking = []
 
 # Translate a program and its libraries into one C file. `units` are in
 # the order their top-level code runs: every library before the files
@@ -166,6 +171,10 @@ fn translate_all(units, runtime):
                 t = "{base}{n}__"
                 n += 1
             all_tags.add(t)
+    operators = false
+    for u in units:
+        if u.checked.operators:
+            operators = true
     var parts = []
     var i = 0
     while i < units.length:
@@ -198,6 +207,7 @@ fn translate_all(units, runtime):
         bindings = {}
         contexts = [Context([], nothing)]
         counter = 0
+        looking = []
         let chunks = top_block(unit.program)
         parts.add(finish(chunks))
         i += 1
@@ -733,6 +743,7 @@ fn statement(stmt, out, early):
                 block(stmt.else_body, out)
             ccode.close(out, "\}")
         "While" =>
+            let before = look_ahead(stmt, out)
             # The condition is worked out inside the loop, so it can use
             # statement expressions freely.
             ccode.open(out, "for (;;) \{")
@@ -742,7 +753,11 @@ fn statement(stmt, out, early):
                 ccode.line(out, "rv_still_trying();")
             block(stmt.body, out)
             ccode.close(out, "\}")
-        "For" => for_loop(stmt.name, stmt.items, stmt.body, out)
+            forget_looks(before, out)
+        "For" =>
+            let before = look_ahead(stmt, out)
+            for_loop(stmt.name, stmt.items, stmt.body, out)
+            forget_looks(before, out)
         "Match" => match_statement(stmt.subject, stmt.arms, stmt.span, out)
         "Test" =>
             # A library's tests are for `rove test` with the library itself.
@@ -999,6 +1014,117 @@ fn type_c_name(callee):
     if callee.key != nothing:
         return ["T_{tag}{ccode.ident(info.name)}", info]
     return ["T_{tags[callee.unit]}{ccode.ident(callee.name)}", info]
+
+# A list that a loop looks into: `list` is the name that holds it, and
+# `item` which of its items is looked into, as [the name whose value is the
+# place, what's added to it], or nothing for the list itself. `kept` is the
+# C variable holding that item, and `view` the one that says where its own
+# items are.
+type Look:
+    list
+    item
+    kept: text
+    view: text
+
+# Before a loop: look up what stays the same. Gives back how many looks
+# there were before, for forget_looks.
+fn look_ahead(stmt, out):
+    let before = looking.length
+    let indexed = if operators: nothing else: looks.looked_into(stmt, checked)
+    if indexed == nothing:
+        return before
+    var changed = {}
+    looks.names_changed([stmt], changed)
+    for e in indexed:
+        var list = nothing
+        var item = nothing
+        let steady_one = steady_item(e, changed)
+        if steady_one != nothing:
+            list = steady_one[0]
+            item = steady_one[1]
+        else:
+            list = steady(e.target, changed)
+        if list == nothing or look(list, item) != nothing:
+            continue
+        if looking.length == before:
+            ccode.open(out, "\{")
+        var at = place(list)
+        var kept = ""
+        if item != nothing:
+            kept = fresh("kept_")
+            let from = if item[0] == nothing: "rv_whole({item[1]}LL)" else: place(item[0])
+            let more = if item[0] == nothing: 0 else: item[1]
+            ccode.line(out, "RV {kept} = rv_peek({at}, {from}, {more}LL);")
+            at = kept
+        let view = fresh("view_")
+        ccode.line(out, "RvView {view} = rv_view({at});")
+        looking.add(Look(list, item, kept, view))
+    return before
+
+# After the loop.
+fn forget_looks(before, out):
+    if looking.length > before:
+        looking = looking.slice(0, before)
+        ccode.close(out, "\}")
+
+# A name that holds the same value all through a loop, or nothing.
+fn steady(e, changed):
+    if kind(e) != "Var" or changed.contains(e.name):
+        return nothing
+    let decl = lookup(e.name)
+    if decl == nothing:
+        return nothing
+    let b = bindings[decl]
+    let own = b.storage.kind == "local" and b.depth == depth()
+    return if own or b.storage.kind == "global": decl else: nothing
+
+# `a[i]`, `a[i + 1]` or `a[0]`, when it's the same item all through, as
+# [the list, which item]; or nothing.
+fn steady_item(e, changed):
+    if kind(e) != "Index":
+        return nothing
+    let list = steady(e.target, changed)
+    if list == nothing:
+        return nothing
+    let i = e.index
+    if kind(i) == "Whole":
+        return [list, [nothing, i.value]]
+    if kind(i) == "Binary" and (i.op == "+" or i.op == "-"):
+        let from = steady(i.left, changed)
+        if from == nothing or kind(i.right) != "Whole":
+            return nothing
+        return [list, [from, if i.op == "+": i.right.value else: -i.right.value]]
+    let from = steady(i, changed)
+    return if from == nothing: nothing else: [list, [from, 0]]
+
+fn look(list, item):
+    for one in looking:
+        if one.list == list and one.item == item:
+            return one
+    return nothing
+
+# `target[index]`
+fn index(e):
+    var kept = nothing
+    var view = nothing
+    if looking.length > 0:
+        # Every name in a look is steady, or it wouldn't be there.
+        let own = steady_item(e, {})
+        if own != nothing:
+            kept = look(own[0], own[1])
+        let inner = steady_item(e.target, {})
+        if inner != nothing:
+            view = look(inner[0], inner[1])
+        else:
+            let list = steady(e.target, {})
+            if list != nothing:
+                view = look(list, nothing)
+    let o = in_order([expr(e.target), expr(e.index)])
+    let read = if view == nothing: "rv_index(" else: "rv_look({view.view}, "
+    let all = done(o, "{read}{o[0][0]}, {o[0][1]}, {rw(e.span)})")
+    if kept == nothing:
+        return all
+    return complex("(RV_LIKELY({kept.kept}.kind != RV_UNSET) ? {kept.kept} : {all.code})")
 
 fn for_loop(name, items, body, out):
     ccode.open(out, "\{")
@@ -1377,8 +1503,7 @@ fn expr(e):
                 return call(e.expr, e.expr.func, e.expr.args)
             return expr(e.expr)
         "Index" =>
-            let o = in_order([expr(e.target), expr(e.index)])
-            return done(o, "rv_index({o[0][0]}, {o[0][1]}, {rw(e.span)})")
+            return index(e)
         "Field" => return field(e.target, e.name)
         "NamedArg" => return expr(e.value)
         "Lambda" => return lambda(e.params, e.body, e.span)

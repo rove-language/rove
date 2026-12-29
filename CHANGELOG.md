@@ -238,6 +238,9 @@ change the language.
   three times faster.** Each `body.x` remembers where the field is instead of
   looking for its name again. Function calls are about 10% faster, and long
   lists can take less memory.
+- **Loops that read from lists inside lists are about a third faster**, like
+  multiplying two grids. When nothing in a loop can change a list, Rove finds
+  the list once instead of every time round.
 - **Functions that work with numbers are up to 40% faster to call.** Rove works
   out by itself which ones only ever get whole numbers, decimals or bools, so
   nothing has to be said about it.

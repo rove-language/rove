@@ -115,6 +115,10 @@ Writes one C file: the runtime, then the program.
   functions with plain C numbers, `static int64_t fw_fib(int64_t a0)`, which
   stay in registers. One used as a value, with settings or with promises is
   written the usual way, since anything may call it.
+- In a loop where nothing can change a list (`looks.rs`), the lists it reads
+  and rows like `a[i]` are looked up once before it, with `rv_peek` and
+  `rv_view`. Those never stop the program: an index that isn't there is
+  reported by the line that reads it, when it runs.
 - Functions inside functions and `fn(x) = ...` values are closures. A first
   pass (`captures.rs`) finds the variables they capture; those live in heap
   cells so every closure shares them, and each loop round gets a fresh one.

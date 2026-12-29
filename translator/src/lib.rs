@@ -30,11 +30,12 @@ mod functions;
 mod js;
 pub mod js_small;
 mod js_trim;
+mod looks;
 mod numbers;
 
 pub use js::{js_string, translate_all_js, translate_all_js_mapped, Problem as JsProblem};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rove_checker::{key, Callee, Checked, Key, Kind, SettingInfo, TypeInfo};
 use rove_library::catalog::{DICT_METHODS, LIST_METHODS, TEXT_METHODS, TO_THE_END};
@@ -166,6 +167,8 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
             bindings: HashMap::new(),
             contexts: vec![Context { captures: Vec::new(), section: None, gives: Holds::Anything }],
             counter: 0,
+            operators: units.iter().any(|u| u.checked.operators),
+            looks: Vec::new(),
         };
         let chunks = gen.top_block(&unit.program.statements);
         parts.push(gen.finish(chunks));
@@ -272,6 +275,10 @@ struct Gen<'a> {
     bindings: HashMap<DeclId, Binding>,
     contexts: Vec<Context>,
     counter: usize,
+    /// A type somewhere in the program has operators.
+    operators: bool,
+    /// What the loops being written look into (see looks.rs).
+    looks: Vec<looks::Look>,
 }
 
 /// A C expression, and how careful we must be about when it's worked out.

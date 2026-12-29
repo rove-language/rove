@@ -259,6 +259,7 @@ impl<'a> Gen<'a> {
                 }
             }
             StmtKind::While { condition, body } => {
+                let looks = self.look_ahead(stmt, out);
                 // The condition is worked out inside the loop, so it can use
                 // statement expressions freely.
                 out.open("for (;;) {");
@@ -269,8 +270,13 @@ impl<'a> Gen<'a> {
                 }
                 self.block(body, out, |_, _| {});
                 out.close("}");
+                self.forget_looks(looks, out);
             }
-            StmtKind::For { name, items, body } => self.for_loop(name, items, body, out),
+            StmtKind::For { name, items, body } => {
+                let looks = self.look_ahead(stmt, out);
+                self.for_loop(name, items, body, out);
+                self.forget_looks(looks, out);
+            }
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, stmt.span, out),
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
             StmtKind::Test { .. } | StmtKind::TryPromises { .. } if !self.writes_tests() => {}

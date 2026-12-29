@@ -124,9 +124,7 @@ impl<'a> Gen<'a> {
                 _ => self.expr(inner),
             },
             ExprKind::Index { target, index } => {
-                let parts = vec![self.expr(target), self.expr(index)];
-                let w = self.rw(expr.span);
-                self.in_order(parts, |c| format!("rv_index({}, {}, {w})", c[0], c[1]))
+                self.index(expr, target, index)
             }
             ExprKind::Field { target, name } => self.field(target, name),
             ExprKind::Named { value, .. } => self.expr(value),

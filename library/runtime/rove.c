@@ -3096,6 +3096,40 @@ static inline RV rv_index(RV items, RV index, RvWhere w) {
     return rv_index_slow(items, index, w);
 }
 
+/* Where a list's items are, held in C variables through a loop that can't
+ * change any list. Anything else has a view of no items, so that reading
+ * from it goes the ordinary way. */
+typedef struct {
+    uint64_t len;
+    const void *at;
+    int64_t packed;
+} RvView;
+
+static inline RvView rv_view(RV v) {
+    if (v.kind != RV_LIST) return (RvView){0, NULL, 0};
+    return (RvView){(uint64_t)v.as.l->len, v.as.l->at.any, v.as.l->packed};
+}
+
+/* items[index], where `view` is the view of `items`. */
+static inline RV rv_look(RvView view, RV items, RV index, RvWhere w) {
+    if (RV_LIKELY(index.kind == RV_WHOLE && (uint64_t)index.as.i < view.len)) {
+        if (!view.packed) return ((const RV *)view.at)[index.as.i];
+        if (view.packed == RV_BOOL) return rv_bool(((const bool *)view.at)[index.as.i]);
+        int64_t bits = ((const int64_t *)view.at)[index.as.i];
+        if (view.packed == RV_NUMBERS) return rv_number_unpack(bits);
+        return (RV){.kind = view.packed, .as.i = bits};
+    }
+    return rv_index(items, index, w);
+}
+
+/* items[index + more] ahead of time, or an unset value when there's no such
+ * item: the line that reads it says so, if it ever runs. */
+static inline RV rv_peek(RV items, RV index, int64_t more) {
+    int64_t at;
+    if (items.kind != RV_LIST || index.kind != RV_WHOLE || __builtin_add_overflow(index.as.i, more, &at)) return rv_unset();
+    return (uint64_t)at < (uint64_t)items.as.l->len ? rv_item(items.as.l, at) : rv_unset();
+}
+
 /* `let` locks a list, and every list inside it, so its items stay the same. */
 static RV rv_lock(RV v) {
     if (v.kind == RV_RECORD && v.as.r->locked != RV_LOCKED) {
