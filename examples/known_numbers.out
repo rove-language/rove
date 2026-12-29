@@ -1,0 +1,19 @@
+6765
+true false
+8 3
+[2, "aa", 5] 6
+-1 1 nothing
+3 3.5
+3.5 3
+111 3486784401 55
+ok(3) err("9 is too big")
+10 20 30 14
+2 6 3
+1 2.5
+9 1
+19 6
+err("down kept calling itself and never stopped.")
+err("down kept calling itself and never stopped.")
+err("this number got too big for a whole number (the most is 9223372036854775807).")
+err("I can't divide by zero.")
+err("no 1")

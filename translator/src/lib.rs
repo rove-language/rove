@@ -30,6 +30,7 @@ mod functions;
 mod js;
 pub mod js_small;
 mod js_trim;
+mod numbers;
 
 pub use js::{js_string, translate_all_js, translate_all_js_mapped, Problem as JsProblem};
 
@@ -44,6 +45,7 @@ use rove_settings::{Chosen, Resolved, Value};
 
 use c::Code;
 use captures::{settings_decl, Captures, DeclId, FnId};
+use numbers::{Holds, Plain};
 
 /// One .rv file to translate: the program itself, or a library it uses.
 pub struct Unit<'a> {
@@ -132,11 +134,18 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
                 _ => None,
             })
             .collect();
+        // What a library's functions are handed depends on other files.
+        let plain = if file_id + 1 == units.len() {
+            numbers::find(unit.program, unit.resolved)
+        } else {
+            HashMap::new()
+        };
         let mut gen = Gen {
             program: unit.program,
             checked: unit.checked,
             resolved: unit.resolved,
             captures: &captures,
+            plain,
             tag: tags[file_id].clone(),
             tags: tags.clone(),
             file_id,
@@ -155,7 +164,7 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
             type_defs: Vec::new(),
             scopes: Vec::new(),
             bindings: HashMap::new(),
-            contexts: vec![Context { captures: Vec::new(), section: None }],
+            contexts: vec![Context { captures: Vec::new(), section: None, gives: Holds::Anything }],
             counter: 0,
         };
         let chunks = gen.top_block(&unit.program.statements);
@@ -223,6 +232,8 @@ struct Context {
     captures: Vec<DeclId>,
     /// For a named section: the C name of its timing record.
     section: Option<String>,
+    /// What it gives back, when that goes around as a plain C number.
+    gives: Holds,
 }
 
 struct Gen<'a> {
@@ -230,6 +241,8 @@ struct Gen<'a> {
     checked: &'a Checked,
     resolved: &'a Resolved,
     captures: &'a Captures,
+    /// The functions written with plain C numbers.
+    plain: HashMap<FnId, Plain>,
     /// Put in front of this file's C names: "" for the program, "robot__"
     /// for the robot library.
     tag: String,

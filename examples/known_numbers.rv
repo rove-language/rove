@@ -1,0 +1,118 @@
+# Rove works out by itself which values are always numbers, and writes
+# such functions with plain C numbers. That may never change an answer.
+
+# Every call here hands over whole numbers, so nothing has to say so.
+fn fib(n):
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+# Calls each other, and give back a bool.
+fn even(n) = if n == 0: true else: odd(n - 1)
+fn odd(n) = if n == 0: false else: even(n - 1)
+
+# Handed a whole number in one place and a decimal in another.
+fn double(x) = x * 2
+
+# Used as a value, so it can be handed anything.
+fn twice(x) = x + x
+
+# Only sometimes gives something back.
+fn sign(n):
+    if n < 0:
+        return -1
+    if n > 0:
+        return 1
+
+# 6 / 2 is whole and 7 / 2 isn't.
+fn half(n) = n / 2
+
+fn mean_of(total: number, count: number) = total * 1.0 / count
+
+fn steps(start):
+    var n = start
+    var count = 0
+    while n != 1:
+        if n % 2 == 0:
+            n = n / 2
+        else:
+            n = 3 * n + 1
+        count += 1
+    return count
+
+fn power(base, times):
+    var answer = 1
+    for i in 1...times:
+        answer *= base
+    return answer
+
+# The variable an inner function holds on to is a whole number too.
+fn counted(times):
+    var count = 0
+    for i in 1...times:
+        count += i
+    let read = fn() = count
+    return read()
+
+fn checked(n):
+    if n > 3:
+        return err("{n} is too big")
+    return n
+
+fn sum_checked(a, b):
+    let x = checked(a)?
+    let y = checked(b)?
+    return ok(x + y)
+
+fn pick(n):
+    match n:
+        0 => return 10
+        1...5 => return 20
+        _ => return 30
+
+fn forever(n):
+    var i = n
+    while true:
+        i += 1
+        if i % 7 == 0:
+            return i
+
+fn with_note(n, note = 1) = n + note
+
+fn choose(yes, a, b) = if yes: a else: b
+
+fn take_away(a, b) = a - b
+
+var seen = 0
+fn note(n):
+    seen += n
+    return seen
+
+print(fib(20))
+print("{even(10)} {odd(10)}")
+print("{double(4)} {double(1.5)}")
+print("{map([1, "a", 2.5], twice)} {twice(3)}")
+print("{sign(-4)} {sign(4)} {sign(0)}")
+print("{half(6)} {half(7)}")
+print("{mean_of(7, 2)} {mean_of(6, 2)}")
+print("{steps(27)} {power(3, 20)} {counted(10)}")
+print("{sum_checked(1, 2)} {sum_checked(1, 9)}")
+print("{pick(0)} {pick(3)} {pick(9)} {forever(8)}")
+print("{with_note(1)} {with_note(1, 5)} {with_note(1, note: 2)}")
+print("{choose(true, 1, 2)} {choose(false, 1.5, 2.5)}")
+print("{take_away(b: 1, a: 10)} {take_away(2, 1)}")
+print("{note(1) + note(2) * note(3)} {seen}")
+
+# The reports are the same as ever.
+fn down(n) = down(n + 1) + 1
+fn grow(n) = grow_more(n * 1000)
+fn grow_more(n) = if n > 100: grow(n) else: n
+fn left_over(a, b) = a % b
+fn never(n):
+    if n > 0:
+        stop("no {n}")
+    else:
+        stop("low {n}")
+
+for f in [fn() = down(1), fn() = down(1), fn() = grow(5), fn() = left_over(1, 0), fn() = never(1)]:
+    print(attempt(f))

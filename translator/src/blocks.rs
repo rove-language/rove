@@ -305,7 +305,8 @@ impl<'a> Gen<'a> {
                     Some(value) => self.expr(value).code,
                     None => "rv_nothing()".into(),
                 };
-                out.line(format!("{{ RV _r = {value}; {} return _r; }}", self.leave()));
+                let given = self.contexts.last().unwrap().gives.plainly("_r");
+                out.line(format!("{{ RV _r = {value}; {} return {given}; }}", self.leave()));
             }
             StmtKind::Use { .. } => {} // libraries start before the file that uses them
             StmtKind::UseC { .. } | StmtKind::CFunction(_) => {} // written at the top of the C file

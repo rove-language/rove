@@ -1,0 +1,481 @@
+# Which values are certain to be numbers or bools, worked out without
+# anyone saying so.
+#
+# The Rove version of translator/src/numbers.rs.
+#
+# In
+#
+#     fn fib(n):
+#         if n < 2:
+#             return n
+#         return fib(n - 1) + fib(n - 2)
+#
+#     print(fib(30))
+#
+# every call of `fib` hands it a whole number, so `n` is one, and so is
+# what `fib` gives back. Such a function is written as a C function that
+# takes and gives back plain C numbers, which C keeps in registers. Any
+# other value goes around as an `RV`, which says what it holds.
+#
+# This only follows what's certain. It starts out believing that nothing
+# is known to reach any name, walks the program, notes what every call,
+# assignment and `return` puts where, and starts again until a walk finds
+# nothing new. A name that two kinds of value reach can hold anything.
+#
+# Only the program's own file is looked at: what a library's functions
+# are handed depends on every file that uses it.
+#
+# What a name holds is one of these words: "unseen" (nothing has reached
+# it so far), "whole", "decimal", "bool" or "anything".
+
+use parser
+use checker
+use settings
+use captures
+
+# How a function that's written with plain C numbers takes its values and
+# gives one back.
+type Plain:
+    params: list
+    gives: text
+
+fn both(a, b):
+    if a == "unseen" or a == b:
+        return b
+    if b == "unseen":
+        return a
+    return "anything"
+
+fn is_number(h) = h == "whole" or h == "decimal"
+
+# Whether C has a plain type for it.
+fn is_plain(h) = is_number(h) or h == "bool"
+
+# The C type it goes around as.
+fn c_type(h):
+    match h:
+        "whole" => return "int64_t"
+        "decimal" => return "double"
+        "bool" => return "bool"
+        _ => return "RV"
+
+# From an RV to that C type.
+fn plainly(h, code):
+    match h:
+        "whole" => return "({code}).as.i"
+        "decimal" => return "({code}).as.d"
+        "bool" => return "({code}).as.b"
+        _ => return code
+
+# From that C type to an RV.
+fn as_rv(h, code):
+    match h:
+        "whole" => return "rv_whole({code})"
+        "decimal" => return "rv_decimal({code})"
+        "bool" => return "rv_bool({code})"
+        _ => return code
+
+var resolved = nothing
+var scopes = []
+# The functions we're inside, outermost first.
+var functions = []
+# Every function with a name, and its parameters.
+var written = {}
+var holds = {}
+var gives = {}
+# Functions that are used as a value somewhere, like map(xs, double), so
+# they can be called with anything.
+var as_value = {}
+# Whether the program has a name `stop` of its own.
+var own_stop = false
+var changed = true
+
+# The functions at the top of the program that can be written with plain
+# C numbers.
+fn find(statements, given_resolved):
+    resolved = given_resolved
+    functions = []
+    written = {}
+    holds = {}
+    gives = {}
+    as_value = {}
+    own_stop = false
+    changed = true
+    while changed:
+        changed = false
+        scopes = [{}]
+        block_in_scope(statements)
+    var plain = {}
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            let id = checker.key(stmt.name.span)
+            var params = []
+            for p in stmt.params:
+                params.add(holds.get(checker.key(p.name.span), "unseen"))
+            let given = gives.get(id, "unseen")
+            var any_plain = is_plain(given)
+            for h in params:
+                any_plain = any_plain or is_plain(h)
+            if any_plain and not as_value.contains(id) and only_takes_values(stmt, params):
+                plain[id] = Plain(params, given)
+    return plain
+
+# Whether all a function does with its call is take its values.
+fn only_takes_values(f, params):
+    if f.name.text.starts_with("<") or f.server or f.settings.length > 0:
+        return false
+    for stmt in f.body:
+        if kind(stmt) == "Promise":
+            return false
+    var i = 0
+    while i < params.length:
+        if f.params[i].default != nothing or not fits(f.params[i], params[i]):
+            return false
+        i += 1
+    return true
+
+# Whether what a parameter says it takes is certain to be what it gets.
+fn fits(p, h):
+    if not checker.checks_kind(p):
+        return true
+    match p.kind.text:
+        "number" => return is_number(h)
+        "bool" => return h == "bool"
+        _ => return false
+
+# A value reaches a name.
+fn reach(decl, value):
+    let before = holds.get(decl, "unseen")
+    let after = both(before, value)
+    if after != before:
+        holds[decl] = after
+        changed = true
+
+# The function we're in gives a value back.
+fn give(value):
+    if functions.length == 0:
+        return
+    let f = functions[-1]
+    let before = gives.get(f, "unseen")
+    let after = both(before, value)
+    if after != before:
+        gives[f] = after
+        changed = true
+
+fn declare(name, decl):
+    if name == "stop":
+        own_stop = true
+    scopes[-1][name] = decl
+
+fn lookup(name):
+    var i = scopes.length - 1
+    while i >= 0:
+        if scopes[i].contains(name):
+            return scopes[i][name]
+        i -= 1
+    return nothing
+
+# Reading a name. A function's name read this way is a value.
+fn read(name):
+    let decl = lookup(name)
+    if decl == nothing:
+        # a built-in, or a choice word
+        return "anything"
+    if written.contains(decl):
+        if not as_value.contains(decl):
+            as_value[decl] = true
+            changed = true
+        for param in written[decl]:
+            reach(param, "anything")
+        return "anything"
+    return holds.get(decl, "unseen")
+
+fn block(statements):
+    scopes.add({})
+    block_in_scope(statements)
+    scopes.pop()
+
+fn block_in_scope(statements):
+    var fns = []
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            let decl = checker.key(stmt.name.span)
+            written[decl] = map(stmt.params, fn(p) = checker.key(p.name.span))
+            declare(stmt.name.text, decl)
+            fns.add(stmt)
+    for stmt in statements:
+        statement(stmt)
+    for f in fns:
+        function(f)
+
+fn function(f):
+    functions.add(checker.key(f.name.span))
+    scopes.add({})
+    params_of(f.params)
+    if f.settings.length > 0:
+        declare("settings", captures.settings_decl(f))
+        reach(captures.settings_decl(f), "anything")
+    block_in_scope(f.body)
+    if not always_leaves(f.body):
+        # It can give back nothing.
+        give("anything")
+    scopes.pop()
+    functions.pop()
+
+fn params_of(list):
+    for p in list:
+        let decl = checker.key(p.name.span)
+        if p.default != nothing:
+            reach(decl, expr(p.default))
+        declare(p.name.text, decl)
+
+# Whether these statements are certain never to run past their end.
+fn always_leaves(statements):
+    if statements.length == 0:
+        return false
+    let last = statements[-1]
+    match kind(last):
+        "Return" => return true
+        "If" =>
+            if last.else_body == nothing:
+                return false
+            return always_leaves(last.body) and always_leaves(last.else_body)
+        "While" =>
+            return kind(last.condition) == "Bool" and last.condition.value and not has_break(last.body)
+        "Match" =>
+            if last.arms.length == 0:
+                return false
+            let end = last.arms[-1]
+            if end.guard != nothing or kind(end.pattern) != "PAnything":
+                return false
+            for arm in last.arms:
+                if not always_leaves(arm.body):
+                    return false
+            return true
+        "ExprStmt" =>
+            let e = last.expr
+            if own_stop or kind(e) != "Call" or kind(e.func) != "Var":
+                return false
+            return e.func.name == "stop"
+        _ => return false
+
+# Whether a `break` in these statements leaves the loop they're in.
+fn has_break(statements):
+    for stmt in statements:
+        match kind(stmt):
+            "Break" => return true
+            "If" =>
+                if has_break(stmt.body):
+                    return true
+                if stmt.else_body != nothing and has_break(stmt.else_body):
+                    return true
+            "Match" =>
+                for arm in stmt.arms:
+                    if has_break(arm.body):
+                        return true
+            "Using" =>
+                if stmt.body != nothing and has_break(stmt.body):
+                    return true
+            _ => nothing
+    return false
+
+fn statement(stmt):
+    match kind(stmt):
+        "Let" =>
+            let value = expr(stmt.value)
+            let decl = checker.key(stmt.name.span)
+            declare(stmt.name.text, decl)
+            reach(decl, value)
+        "Assign" =>
+            let value = expr(stmt.value)
+            let before = expr(stmt.target)
+            if kind(stmt.target) == "Var":
+                let decl = lookup(stmt.target.name)
+                if decl != nothing:
+                    if stmt.op == "=":
+                        reach(decl, value)
+                    else:
+                        reach(decl, worked_out(stmt.op.slice(0, 1), before, value))
+        "If" =>
+            expr(stmt.condition)
+            block(stmt.body)
+            if stmt.else_body != nothing:
+                block(stmt.else_body)
+        "For" =>
+            expr(stmt.items)
+            # A range counts in whole numbers, or stops the program.
+            let item = if kind(stmt.items) == "Range": "whole" else: "anything"
+            scopes.add({})
+            declare(stmt.name.text, checker.key(stmt.name.span))
+            reach(checker.key(stmt.name.span), item)
+            block_in_scope(stmt.body)
+            scopes.pop()
+        "While" =>
+            expr(stmt.condition)
+            block(stmt.body)
+        "Test" => block(stmt.body)
+        "Expect" | "Promise" => expr(stmt.condition)
+        "TryPromises" => read(stmt.function.text)
+        "TypeDecl" =>
+            # What its operators do is called with anything.
+            for operator in stmt.operators:
+                read(operator.function.text)
+            scopes.add({})
+            for field in stmt.fields:
+                if field.default != nothing:
+                    expr(field.default)
+                declare(field.name.text, checker.key(field.name.span))
+                reach(checker.key(field.name.span), "anything")
+            scopes.pop()
+        "Match" =>
+            expr(stmt.subject)
+            for arm in stmt.arms:
+                scopes.add({})
+                pattern(arm.pattern)
+                for name in parser.pattern_names(arm.pattern):
+                    declare(name.text, checker.key(name.span))
+                    reach(checker.key(name.span), "anything")
+                if arm.guard != nothing:
+                    expr(arm.guard)
+                block_in_scope(arm.body)
+                scopes.pop()
+        "Return" => give(if stmt.value == nothing: "anything" else: expr(stmt.value))
+        "Using" =>
+            for s in stmt.settings:
+                expr(s.value)
+            if stmt.body != nothing:
+                block(stmt.body)
+        "ExprStmt" => expr(stmt.expr)
+        _ => nothing
+
+# The values written in a pattern.
+fn pattern(p):
+    match kind(p):
+        "PValue" => expr(p.value)
+        "PRange" =>
+            expr(p.start)
+            expr(p.end)
+        "PList" =>
+            for item in p.items:
+                pattern(item)
+        "PRecord" =>
+            for pair in p.fields:
+                pattern(pair[1])
+        "PEither" =>
+            for option in p.options:
+                pattern(option)
+        _ => nothing
+
+# Walks an expression, and says what it gives.
+fn expr(e):
+    match kind(e):
+        "Whole" => return "whole"
+        "Decimal" => return "decimal"
+        "Bool" => return "bool"
+        "Var" => return read(e.name)
+        "Word" => return read(e.word)
+        "TextWithSlots" =>
+            for part in e.parts:
+                if kind(part) == "Slot":
+                    expr(part.expr)
+                    for s in part.format:
+                        expr(s.value)
+                    resolved_values(settings.slot_settings(resolved, checker.key(part.expr.span)))
+        "ListValue" =>
+            for item in e.items:
+                expr(item)
+        "DictValue" =>
+            for pair in e.entries:
+                expr(pair[0])
+                expr(pair[1])
+        "Unary" =>
+            let value = expr(e.operand)
+            if e.op == "not":
+                return "bool"
+            return if is_number(value) or value == "unseen": value else: "anything"
+        "Binary" =>
+            let left = expr(e.left)
+            let right = expr(e.right)
+            return worked_out(e.op, left, right)
+        "IfValue" =>
+            expr(e.condition)
+            let yes = expr(e.yes)
+            let no = expr(e.no)
+            return both(yes, no)
+        "Range" =>
+            expr(e.start)
+            expr(e.end)
+        "Call" => return call(e)
+        "Tagged" =>
+            expr(e.expr)
+            for s in e.settings:
+                expr(s.value)
+        "Index" =>
+            expr(e.target)
+            expr(e.index)
+        "Field" => expr(e.target)
+        "Try" =>
+            expr(e.inner)
+            # An err(...) goes straight back.
+            give("anything")
+        "NamedArg" => expr(e.value)
+        "Lambda" =>
+            functions.add(checker.key(e.span))
+            scopes.add({})
+            params_of(e.params)
+            for p in e.params:
+                reach(checker.key(p.name.span), "anything")
+            expr(e.body)
+            scopes.pop()
+            functions.pop()
+        _ => nothing
+    return "anything"
+
+fn call(e):
+    var decl = nothing
+    if kind(e.func) == "Var":
+        decl = lookup(e.func.name)
+        if decl != nothing and not written.contains(decl):
+            decl = nothing
+    if decl == nothing:
+        expr(e.func)
+    var values = []
+    var by_place = true
+    for arg in e.args:
+        values.add(expr(arg))
+        if kind(arg) == "NamedArg":
+            by_place = false
+    # Settings from a `using` line are worked out where the call is.
+    resolved_values(settings.call_settings(resolved, checker.key(e.span)))
+    if decl == nothing:
+        return "anything"
+    var i = 0
+    for param in written[decl]:
+        if not by_place:
+            reach(param, "anything")
+        else if i < values.length:
+            reach(param, values[i])
+        i += 1
+    return gives.get(decl, "unseen")
+
+fn resolved_values(chosen):
+    for c in chosen:
+        match c.value.kind:
+            "word" => read(c.value.word)
+            "expr" => expr(c.value.expr)
+            _ => nothing
+
+# What an operator gives. Whole numbers that get too big stop the program,
+# so they stay whole; 7 / 2 is a decimal and 6 / 2 isn't.
+fn worked_out(op, left, right):
+    match op:
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => return "bool"
+        "and" | "or" | "or else" => return both(left, right)
+        _ => nothing
+    if left == "anything" or left == "bool" or right == "anything" or right == "bool":
+        return "anything"
+    if left == "unseen" or right == "unseen":
+        return "unseen"
+    if left == "whole" and right == "whole":
+        return if op == "/": "anything" else: "whole"
+    return "decimal"

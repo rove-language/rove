@@ -34,6 +34,7 @@ agree.
 | `load.rv` | reads a file and every module it uses, in order, and checks each one; finds libraries the way `rove` does |
 | `settings.rv` | works out the settings of every call: from its tag, a `using` line, or the default |
 | `captures.rv` | finds the variables a function written inside another one uses, which then live in heap cells |
+| `numbers.rv` | finds the functions that only take and give back numbers and bools, which are written with plain C numbers |
 | `ccode.rv` | small helpers for writing C: quoted text, safe names, indented lines |
 | `certain.rv` | finds lines that would stop the program whenever they run, for the notes of `rove check` |
 | `project.rv` | the notes that need a whole project: its SQL, what its keys hold, and what the next five find |

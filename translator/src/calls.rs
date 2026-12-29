@@ -140,6 +140,20 @@ impl<'a> Gen<'a> {
                 // left out before another is filled in by the function.
                 let slots = self.checked.slots(&callee, args);
                 let n = slots.iter().map(|s| s + 1).max().unwrap_or(0);
+                let plain = match &callee {
+                    Callee::User(id) => self.plain.get(id).cloned(),
+                    _ => None,
+                };
+                if let (Some(plain), Some(code)) = (plain, &direct) {
+                    let name = functions::plain_name(code);
+                    return self.in_order(parts, |c| {
+                        let mut values = vec![String::new(); n];
+                        for (value, slot) in c.iter().zip(&slots) {
+                            values[*slot] = plain.params[*slot].plainly(value);
+                        }
+                        plain.gives.as_value(&format!("{name}({})", values.join(", ")))
+                    });
+                }
                 let into_library = matches!(callee, Callee::Module { .. });
                 let needs = info.needs;
                 // Or only when it's about to refuse one of them: looking

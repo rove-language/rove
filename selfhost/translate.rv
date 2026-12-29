@@ -30,6 +30,7 @@ use checker
 use catalog
 use settings
 use captures
+use numbers
 use tries
 use ccode
 
@@ -89,10 +90,12 @@ type Binding:
 
 # The function being written: the cells it was handed, in the order
 # self->cells holds them, and for a named section the C name of its
-# timing record.
+# timing record. `gives` is what it gives back, when that goes around as
+# a plain C number (see numbers.rv).
 type Context:
     captures: list
     section
+    gives: text = "anything"
 
 # A C expression, and how careful we must be about when it's worked out.
 # `constant` can be worked out at any time; `simple` reads a variable or
@@ -114,6 +117,8 @@ var program = []
 var checked = nothing
 var resolved = nothing
 var caps = nothing
+# The functions written with plain C numbers.
+var plain = {}
 # Put in front of this file's C names: "" for the program, "robot__"
 # for the robot library.
 var tag = ""
@@ -169,6 +174,8 @@ fn translate_all(units, runtime):
         checked = unit.checked
         resolved = unit.resolved
         caps = captures.find(unit.program, unit.resolved)
+        # What a library's functions are handed depends on other files.
+        plain = if i == units.length - 1: numbers.find(unit.program, unit.resolved) else: {}
         tag = all_tags[i]
         tags = all_tags
         file_id = i
@@ -764,7 +771,7 @@ fn statement(stmt, out, early):
             var value = "rv_nothing()"
             if stmt.value != nothing:
                 value = expr(stmt.value).code
-            ccode.line(out, "\{ RV _r = {value}; {leave()} return _r; \}")
+            ccode.line(out, "\{ RV _r = {value}; {leave()} return {numbers.plainly(contexts[-1].gives, "_r")}; \}")
         "Break" => ccode.line(out, "break;")
         "Continue" => ccode.line(out, "continue;")
         "Using" =>
@@ -1063,19 +1070,23 @@ fn function(f, code):
     if f.name.text.starts_with("<"):
         section = fresh("SEC_")
         type_defs.add("static RvSection {section} = \{{ccode.string(f.name.text)}, {file_id}, {f.name.span.line}, 0, 0, 0, 0, false, NULL\};")
-    contexts.add(Context(captures.of(caps, id), section))
+    let as_plain = plain.get(id, nothing)
+    let gives = if as_plain == nothing: "anything" else: as_plain.gives
+    contexts.add(Context(captures.of(caps, id), section, gives))
     scopes.add({})
     var body = ccode.code(1)
-    ccode.line(body, "(void)self; (void)argc; (void)argv; (void)settings;")
-    ccode.line(body, "rv_enter({rw(f.name.span)}, {ccode.string(f.name.text)});")
+    if as_plain == nothing:
+        ccode.line(body, "(void)self; (void)argc; (void)argv; (void)settings;")
+    ccode.line(body, "int _depth = rv_enter({rw(f.name.span)}, {ccode.string(f.name.text)});")
     if section != nothing:
         ccode.line(body, "rv_section_enter(&{section});")
     if checker.has_needs(f):
         ccode.line(body, "RvWhere _from = rv_take_call();")
-    params(f.params, body)
+    params(f.params, as_plain, body)
     let from = if checker.has_needs(f): "_from" else: "rv_take_call()"
     for p in f.params:
-        if checker.checks_kind(p):
+        # Plain numbers are sure to be what it takes.
+        if checker.checks_kind(p) and as_plain == nothing:
             let at = place(key(p.name.span))
             let k = field_kind_c(p)
             ccode.line(body, "if (!rv_fits_kind({at}, (RvFieldKind){k})) rv_wrong_kind({ccode.string(f.name.text)}, {ccode.string(p.name.text)}, (RvFieldKind){k}, {at}, {from}, {rw(p.name.span)});")
@@ -1098,16 +1109,21 @@ fn function(f, code):
 
     block_in_scope(f.body, body)
     ccode.line(body, leave())
-    ccode.line(body, "return rv_nothing();")
+    ccode.line(body, if numbers.is_plain(gives): "return 0;" else: "return rv_nothing();")
     scopes.pop()
     contexts.pop()
-    emit_function(code, f.name.text, body)
+    if as_plain == nothing:
+        emit_function(code, f.name.text, body)
+    else:
+        emit_plain(code, f.name.text, as_plain, body)
 
-fn params(list, out):
+fn params(list, as_plain, out):
     var i = 0
     while i < list.length:
         let p = list[i]
         var value = "argv[{i}]"
+        if as_plain != nothing:
+            value = numbers.as_rv(as_plain.params[i], "a{i}")
         if p.default != nothing:
             let default = expr(p.default)
             value = "argc > {i} && argv[{i}].kind != RV_UNSET ? argv[{i}] : {default.code}"
@@ -1191,13 +1207,36 @@ fn has_promises() = program.length > 0 and kind(program[-1]) == "TryPromises"
 fn leave():
     let section = contexts[-1].section
     if section != nothing:
-        return "rv_section_leave(&{section}); rv_leave();"
-    return "rv_leave();"
+        return "rv_section_leave(&{section}); rv_leave(_depth);"
+    return "rv_leave(_depth);"
 
 fn emit_function(code, rove_name, body):
     let signature = "static RV {code}(RvFunc *self, int argc, RV *argv, const RV *settings)"
     prototypes.add("{signature};")
     functions.add("/* fn {rove_name} */\n{signature} \{\n{ccode.text_of(body)}\}\n")
+
+# The C name of a function written with plain numbers: fw_x for fn_x.
+fn plain_name(code) = "fw_" + code.slice(3, code.length)
+
+# A function that takes and gives back plain C numbers, fw_name, and the
+# way in that every function has, for the value that holds it.
+fn emit_plain(code, rove_name, as_plain, body):
+    let name = plain_name(code)
+    var params = []
+    var values = []
+    var i = 0
+    for h in as_plain.params:
+        params.add("{numbers.c_type(h)} a{i}")
+        values.add(numbers.plainly(h, "argv[{i}]"))
+        i += 1
+    let taken = if params.length == 0: "void" else: joined(params)
+    let signature = "static {numbers.c_type(as_plain.gives)} {name}({taken})"
+    prototypes.add("{signature};")
+    functions.add("/* fn {rove_name} */\n{signature} \{\n{ccode.text_of(body)}\}\n")
+    var way_in = ccode.code(1)
+    ccode.line(way_in, "(void)self; (void)argc; (void)argv; (void)settings;")
+    ccode.line(way_in, "return {numbers.as_rv(as_plain.gives, "{name}({joined(values)})")};")
+    emit_function(code, rove_name, way_in)
 
 fn lambda(list, body, at):
     let id = key(at)
@@ -1206,11 +1245,11 @@ fn lambda(list, body, at):
     scopes.add({})
     var out = ccode.code(1)
     ccode.line(out, "(void)self; (void)argc; (void)argv; (void)settings;")
-    ccode.line(out, "rv_enter({rw_len(at, 2)}, \"fn\");")
-    params(list, out)
+    ccode.line(out, "int _depth = rv_enter({rw_len(at, 2)}, \"fn\");")
+    params(list, nothing, out)
     let value = expr(body)
     ccode.line(out, "RV _r = {value.code};")
-    ccode.line(out, "rv_leave();")
+    ccode.line(out, "rv_leave(_depth);")
     ccode.line(out, "return _r;")
     scopes.pop()
     contexts.pop()
@@ -1693,6 +1732,14 @@ fn user_call(c, callee, func, args, shown, w):
     let n = if slots.length == 0: 0 else: max(slots) + 1
     let o = in_order(parts)
     let values = in_places(o[0], slots, n)
+    if callee.kind == "user" and direct != nothing and plain.contains(callee.key):
+        let as_plain = plain[callee.key]
+        var given = []
+        var i = 0
+        for value in values:
+            given.add(numbers.plainly(as_plain.params[i], value))
+            i += 1
+        return done(o, numbers.as_rv(as_plain.gives, "{plain_name(direct)}({joined(given)})"))
     var argv = "NULL"
     if n > 0:
         argv = "(RV[])\{{joined(values)}\}"

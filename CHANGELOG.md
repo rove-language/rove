@@ -225,6 +225,9 @@ change the language.
   three times faster.** Each `body.x` remembers where the field is instead of
   looking for its name again. Function calls are about 10% faster, and long
   lists can take less memory.
+- **Functions that work with numbers are up to 40% faster to call.** Rove works
+  out by itself which ones only ever get whole numbers, decimals or bools, so
+  nothing has to be said about it.
 - Comparing two pieces of text, and looking for one in a list, is faster.
 - Programs that make many small values are faster, servers most of all: a
   [harbor](https://github.com/rove-language/harbor) server answers about

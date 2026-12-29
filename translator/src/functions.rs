@@ -53,20 +53,25 @@ impl<'a> Gen<'a> {
             ));
             record
         });
-        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: section.clone() });
+        let plain = self.plain.get(&id).cloned();
+        let gives = plain.as_ref().map_or(Holds::Anything, |p| p.gives);
+        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: section.clone(), gives });
         self.scopes.push(HashMap::new());
         let mut body = Code { indent: 1, ..Code::default() };
-        body.line("(void)self; (void)argc; (void)argv; (void)settings;");
-        body.line(format!("rv_enter({}, {});", self.rw(function.name.span), c::string(&function.name.text)));
+        if plain.is_none() {
+            body.line("(void)self; (void)argc; (void)argv; (void)settings;");
+        }
+        body.line(format!("int _depth = rv_enter({}, {});", self.rw(function.name.span), c::string(&function.name.text)));
         if let Some(record) = &section {
             body.line(format!("rv_section_enter(&{record});"));
         }
         if function.needs_line() {
             body.line("RvWhere _from = rv_take_call();");
         }
-        self.params(&function.params, &mut body);
+        self.params(&function.params, plain.as_ref(), &mut body);
         let from = if function.needs_line() { "_from" } else { "rv_take_call()" };
-        for param in function.params.iter().filter(|p| p.checks()) {
+        // Plain numbers are sure to be what it takes.
+        for param in function.params.iter().filter(|p| p.checks() && plain.is_none()) {
             let place = self.place(key(param.name.span));
             let kind = self.kind(param.kind.as_ref(), param.or_nothing());
             body.line(format!(
@@ -101,20 +106,26 @@ impl<'a> Gen<'a> {
 
         self.block_in_scope(&function.body, &mut body);
         body.line(self.leave());
-        body.line("return rv_nothing();");
+        body.line(if gives.plain() { "return 0;" } else { "return rv_nothing();" });
         self.scopes.pop();
         self.contexts.pop();
-        self.emit_function(&code, &function.name.text, body);
+        match plain {
+            Some(plain) => self.emit_plain(&code, &function.name.text, &plain, body),
+            None => self.emit_function(&code, &function.name.text, body),
+        }
     }
 
-    pub(super) fn params(&mut self, params: &[Param], out: &mut Code) {
+    pub(super) fn params(&mut self, params: &[Param], plain: Option<&Plain>, out: &mut Code) {
         for (i, param) in params.iter().enumerate() {
             let value = match &param.default {
                 Some(default) => {
                     let default = self.expr(default);
                     format!("argc > {i} && argv[{i}].kind != RV_UNSET ? argv[{i}] : {}", default.code)
                 }
-                None => format!("argv[{i}]"),
+                None => match plain {
+                    Some(plain) => plain.params[i].as_value(&format!("a{i}")),
+                    None => format!("argv[{i}]"),
+                },
             };
             let decl = key(param.name.span);
             let id = c::ident(&param.name.text);
@@ -222,8 +233,8 @@ impl<'a> Gen<'a> {
     /// The C that ends a function: a section also stops its clock.
     pub(super) fn leave(&self) -> String {
         match self.contexts.last().and_then(|c| c.section.as_ref()) {
-            Some(record) => format!("rv_section_leave(&{record}); rv_leave();"),
-            None => "rv_leave();".into(),
+            Some(record) => format!("rv_section_leave(&{record}); rv_leave(_depth);"),
+            None => "rv_leave(_depth);".into(),
         }
     }
 
@@ -233,18 +244,37 @@ impl<'a> Gen<'a> {
         self.functions.push(format!("/* fn {rove_name} */\n{signature} {{\n{}}}\n", body.text));
     }
 
+    /// A function that takes and gives back plain C numbers, `fw_name`, and
+    /// the way in that every function has, for the value that holds it.
+    fn emit_plain(&mut self, code: &str, rove_name: &str, plain: &Plain, body: Code) {
+        let name = plain_name(code);
+        let params: Vec<String> =
+            plain.params.iter().enumerate().map(|(i, p)| format!("{} a{i}", p.c_type())).collect();
+        let params = if params.is_empty() { "void".to_string() } else { params.join(", ") };
+        let signature = format!("static {} {name}({params})", plain.gives.c_type());
+        self.prototypes.push(format!("{signature};"));
+        self.functions.push(format!("/* fn {rove_name} */\n{signature} {{\n{}}}\n", body.text));
+
+        let values: Vec<String> =
+            plain.params.iter().enumerate().map(|(i, p)| p.plainly(&format!("argv[{i}]"))).collect();
+        let mut way_in = Code { indent: 1, ..Code::default() };
+        way_in.line("(void)self; (void)argc; (void)argv; (void)settings;");
+        way_in.line(format!("return {};", plain.gives.as_value(&format!("{name}({})", values.join(", ")))));
+        self.emit_function(code, rove_name, way_in);
+    }
+
     pub(super) fn lambda(&mut self, params: &[Param], body: &Expr, span: Span) -> CExpr {
         let id = key(span);
         let code = self.fresh("lambda_");
-        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: None });
+        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: None, gives: Holds::Anything });
         self.scopes.push(HashMap::new());
         let mut out = Code { indent: 1, ..Code::default() };
         out.line("(void)self; (void)argc; (void)argv; (void)settings;");
-        out.line(format!("rv_enter({}, \"fn\");", self.rw_len(span, 2)));
-        self.params(params, &mut out);
+        out.line(format!("int _depth = rv_enter({}, \"fn\");", self.rw_len(span, 2)));
+        self.params(params, None, &mut out);
         let value = self.expr(body);
         out.line(format!("RV _r = {};", value.code));
-        out.line("rv_leave();");
+        out.line("rv_leave(_depth);");
         out.line("return _r;");
         self.scopes.pop();
         self.contexts.pop();
@@ -254,4 +284,9 @@ impl<'a> Gen<'a> {
         let required = params.iter().filter(|p| p.default.is_none()).count();
         CExpr::complex(self.closure(&code, "fn", &names, required, id))
     }
+}
+
+/// The C name of a function written with plain numbers: `fw_x` for `fn_x`.
+pub(super) fn plain_name(code: &str) -> String {
+    code.replacen("fn_", "fw_", 1)
 }

@@ -99,6 +99,12 @@ Writes one C file: the runtime, then the program.
 - Every value is an `RV`, a 16-byte tagged union (see the runtime).
 - A top-level `let`/`var` is a C global; other variables are C locals.
 - A top-level function is a C function, called directly by name.
+- Another first pass (`numbers.rs`) finds the functions at the top of the
+  program whose values are certain to be numbers or bools, from what every
+  call hands them and every `return` gives back. Those are written as C
+  functions with plain C numbers, `static int64_t fw_fib(int64_t a0)`, which
+  stay in registers. One used as a value, with settings or with promises is
+  written the usual way, since anything may call it.
 - Functions inside functions and `fn(x) = ...` values are closures. A first
   pass (`captures.rs`) finds the variables they capture; those live in heap
   cells so every closure shares them, and each loop round gets a fresh one.
