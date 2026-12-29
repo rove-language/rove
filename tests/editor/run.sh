@@ -2,7 +2,8 @@
 # rove lsp in a real editor: Neovim (0.9 or newer) opens a Rove file,
 # starts `rove lsp`, and checks what an editor shows: the mistake
 # underlined, hover, completion inside < >, go to definition, and the
-# mistake going away once it's fixed. tools/tests/lsp.rs checks the same
+# mistake going away once it's fixed, and a warning for a promise that
+# isn't kept. tools/tests/lsp.rs checks the same
 # messages one by one; this checks them through an editor that isn't ours.
 #
 #   tests/editor/run.sh [path/to/rove]
@@ -25,6 +26,7 @@ hover on sort: sort(list) <order: low_first, method: auto, stable: yes, by: the 
 completion inside < >: by, method, order, stable
 go to definition of double: line 1
 after fixing the typo: no mistakes
+warning on line 6: less doesn't keep this promise when n is 0: it gives back -1.
 WANT
 cd "$work"
 timeout 60 nvim --headless --clean \

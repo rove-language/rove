@@ -30,6 +30,12 @@ say("go to definition of double: " .. (d and ("line " .. ((d.range or d.targetRa
 vim.api.nvim_buf_set_lines(buf, 4, 5, false, { "print(scores)" })
 local cleared = vim.wait(10000, function() return #vim.diagnostic.get(buf) == 0 end, 100)
 say("after fixing the typo: " .. (cleared and "no mistakes" or (#vim.diagnostic.get(buf) .. " mistakes")))
+vim.api.nvim_buf_set_lines(buf, 4, 5, false, { "fn less(n):", "    promises result >= 0", "    return n - 1" })
+vim.wait(10000, function() return #vim.diagnostic.get(buf) > 0 end, 100)
+for _, d in ipairs(vim.diagnostic.get(buf)) do
+  local kind = d.severity == vim.diagnostic.severity.WARN and "warning" or "mistake"
+  say(string.format("%s on line %d: %s", kind, d.lnum + 1, (d.message:gsub("\n.*", ""))))
+end
 vim.fn.writefile(out, result_file)
 vim.lsp.stop_client(client_id)
 vim.cmd("qa!")

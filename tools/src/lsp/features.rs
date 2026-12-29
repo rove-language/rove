@@ -19,17 +19,20 @@ pub struct Document {
     /// From the last time the file read without mistakes.
     pub index: Option<Index>,
     pub libraries: HashMap<String, Library>,
+    /// Functions sure to keep their promises, from the last check of this text.
+    pub proved: Vec<String>,
 }
 
 impl Document {
     pub fn new(path: PathBuf, text: String) -> Document {
-        let mut doc = Document { path, text, index: None, libraries: HashMap::new() };
+        let mut doc = Document { path, text, index: None, libraries: HashMap::new(), proved: Vec::new() };
         doc.reindex();
         doc
     }
 
     pub fn set_text(&mut self, text: String) {
         self.text = text;
+        self.proved.clear();
         self.reindex();
     }
 
@@ -49,7 +52,7 @@ impl Document {
 
 // ---------------------------------------------------------------- mistakes
 
-/// A mistake `rove check` would report, taken apart.
+/// A mistake or a note `rove check` would report, taken apart.
 #[derive(Debug, PartialEq)]
 pub struct Problem {
     pub message: String,
@@ -60,42 +63,63 @@ pub struct Problem {
     pub len: usize,
     pub pointer: Option<String>,
     pub fix: Option<String>,
+    /// A note: the program can be built, but this is worth a look.
+    pub note: bool,
 }
 
-/// Check a file exactly as `rove check` does, and give back its mistakes.
-pub fn check(doc: &Document) -> Vec<Problem> {
+/// Check a file exactly as `rove check` does, and give back its mistakes,
+/// or its notes when it has none, and the functions sure to keep their
+/// promises.
+pub fn check(doc: &Document) -> (Vec<Problem>, Vec<String>) {
     let filename =
         doc.path.file_name().map_or_else(|| "program.rv".into(), |f| f.to_string_lossy().into_owned());
     let text = doc.text.strip_prefix('\u{feff}').unwrap_or(&doc.text).to_string();
     let source = Source { path: doc.path.clone(), filename, text };
     // A bug in a later stage must not stop the editor's help.
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::compile::to_c(&source)));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::compile::notes(&source)));
     match result {
-        Ok(Ok(_)) => Vec::new(),
-        Ok(Err(Failure::Rove(report))) => report.0.iter().map(|m| read_report(&m.shown())).collect(),
-        Ok(Err(Failure::Other(report))) => vec![read_report(&report)],
-        Err(_) => vec![Problem {
-            message: "Rove itself ran into a problem checking this file. This is a bug in Rove: please report it, with the program.".into(),
-            file: None,
-            line: 1,
-            col: 1,
-            len: 1,
-            pointer: None,
-            fix: None,
-        }],
+        Ok(Ok(found)) => (found.notes.iter().map(|m| read_report(&m.shown())).collect(), found.proved),
+        Ok(Err(Failure::Rove(report))) => {
+            (report.0.iter().map(|m| read_report(&m.shown())).collect(), Vec::new())
+        }
+        Ok(Err(Failure::Other(report))) => (vec![read_report(&report)], Vec::new()),
+        Err(_) => {
+            let problem = Problem {
+                message: "Rove itself ran into a problem checking this file. This is a bug in Rove: please report it, with the program.".into(),
+                file: None,
+                line: 1,
+                col: 1,
+                len: 1,
+                pointer: None,
+                fix: None,
+                note: false,
+            };
+            (vec![problem], Vec::new())
+        }
     }
 }
 
 /// Take a report apart: its message, where it points and its fix.
 pub fn read_report(report: &str) -> Problem {
-    let mut problem =
-        Problem { message: String::new(), file: None, line: 1, col: 1, len: 1, pointer: None, fix: None };
+    let mut problem = Problem {
+        message: String::new(),
+        file: None,
+        line: 1,
+        col: 1,
+        len: 1,
+        pointer: None,
+        fix: None,
+        note: report.starts_with("Note: "),
+    };
     let lines: Vec<&str> = report.lines().collect();
     let mut message = Vec::new();
     let mut i = 0;
     while i < lines.len() && !lines[i].starts_with("  --> ") && !lines[i].starts_with("  Fix: ") {
         let line = lines[i];
-        let line = line.strip_prefix("Error: ").or_else(|| line.strip_prefix("Stopped: ")).unwrap_or(line);
+        let line = ["Error: ", "Stopped: ", "Note: "]
+            .iter()
+            .find_map(|word| line.strip_prefix(word))
+            .unwrap_or(line);
         message.push(line);
         i += 1;
     }
@@ -132,9 +156,12 @@ pub fn read_report(report: &str) -> Problem {
     problem
 }
 
-/// The `publishDiagnostics` list for a file: empty when it has no mistakes.
-pub fn diagnostics(doc: &Document) -> Json {
-    Json::List(check(doc).iter().map(|problem| diagnostic(doc, problem)).collect())
+/// The `publishDiagnostics` list for a file: empty when there's nothing to
+/// say about it.
+pub fn diagnostics(doc: &mut Document) -> Json {
+    let (problems, proved) = check(doc);
+    doc.proved = proved;
+    Json::List(problems.iter().map(|problem| diagnostic(doc, problem)).collect())
 }
 
 fn diagnostic(doc: &Document, problem: &Problem) -> Json {
@@ -172,7 +199,8 @@ fn diagnostic(doc: &Document, problem: &Problem) -> Json {
     let (col, len) = if col > line_len { (line_len.max(1), 1) } else { (col, len) };
     obj([
         ("range", text::range(&lines, line, col, len)),
-        ("severity", 1.into()),
+        // 1: a mistake; 2: a warning.
+        ("severity", if problem.note { 2 } else { 1 }.into()),
         ("source", "rove".into()),
         ("message", message.into()),
     ])
@@ -221,7 +249,14 @@ pub fn hover(doc: &Document, line: usize, col: usize) -> Json {
 
 fn describe_target(doc: &Document, index: &Index, target: &Target) -> Option<String> {
     match target {
-        Target::Def(at) => Some(describe_def(index, &index.defs[*at])),
+        Target::Def(at) => {
+            let def = &index.defs[*at];
+            let mut shown = describe_def(index, def);
+            if def.top && matches!(def.kind, DefKind::Function { .. }) && doc.proved.contains(&def.name) {
+                shown.push_str("\n\nIt keeps its promises, whatever whole numbers it's given.");
+            }
+            Some(shown)
+        }
         Target::Builtin(b) => Some(describe_builtin(b)),
         Target::Module(name) => {
             let library = doc.libraries.get(name);
@@ -272,6 +307,9 @@ fn describe_def(index: &Index, def: &Def) -> String {
             if !settings.is_empty() {
                 let shown: Vec<String> = settings.iter().map(setting_decl_shown).collect();
                 sig.push_str(&format!(" <{}>", shown.join(", ")));
+            }
+            for line in index.promises(def.span.line) {
+                sig.push_str(&format!("\n    {line}"));
             }
             sig
         }
@@ -564,7 +602,10 @@ pub fn method_about(name: &str) -> Option<(&'static str, &'static str)> {
         "code" => ("text", "A one-character text's number: \"A\".code() is 65."),
         "slice_bytes" => ("text", "Like slice, with positions that count bytes, for files that aren't text."),
         "bytes" => ("text", "Each byte of the text as a number from 0 to 255."),
-        "is_text" => ("text", "True if it's text people can read, and false for the bytes of a picture or another file."),
+        "is_text" => (
+            "text",
+            "True if it's text people can read, and false for the bytes of a picture or another file.",
+        ),
         "length" => ("lists, dictionaries and text", "How many items, keys or characters there are."),
         _ => return None,
     })
@@ -729,14 +770,23 @@ pub fn completion(doc: &Document, line: usize, col: usize) -> Json {
             return Json::List(items);
         }
         // The name of a `type` or a `dict`: what it can check.
-        let library = target.split_once('.').and_then(|(library, _)| doc.libraries.get(library)?.index.as_ref());
+        let library =
+            target.split_once('.').and_then(|(library, _)| doc.libraries.get(library)?.index.as_ref());
         let is_type = |index: &Index| {
             let name = target.rsplit('.').next();
-            index.defs.iter().any(|d| d.top && Some(d.name.as_str()) == name && matches!(d.kind, DefKind::Type { .. }))
+            index
+                .defs
+                .iter()
+                .any(|d| d.top && Some(d.name.as_str()) == name && matches!(d.kind, DefKind::Type { .. }))
         };
         if library.or(doc.index.as_ref()).is_some_and(is_type) {
             let about = format!("{target}.from(value)");
-            items.push(item("from", kind::FUNCTION, &about, "ok(...) when a value from outside holds what it should, or err(why)"));
+            items.push(item(
+                "from",
+                kind::FUNCTION,
+                &about,
+                "ok(...) when a value from outside holds what it should, or err(why)",
+            ));
             let about = format!("{target}.list_from(value)");
             items.push(item("list_from", kind::FUNCTION, &about, "the same for a whole list of them"));
             return Json::List(items);

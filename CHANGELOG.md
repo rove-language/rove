@@ -31,6 +31,11 @@ change the language.
   end, after infinity.
 
 ### Added
+- **Editors show what `rove check` notes, while you type**: a line that's sure
+  to stop the program, a value that may be nothing, a promise that isn't kept.
+  They come as warnings, beside the mistakes that were there before. Hovering
+  over a function shows what it needs and promises, and says when that's
+  certain to hold.
 - **`rove check` proves promises.** For functions on whole numbers it follows
   every way through, and says which ones keep their promises whatever they're
   given. For the others it shows the exact values that go wrong, even one in

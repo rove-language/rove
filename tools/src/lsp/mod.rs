@@ -8,7 +8,8 @@
 //!
 //! What it offers:
 //!
-//! - **mistakes**: the same ones `rove check` finds, underlined as you type
+//! - **mistakes** and **notes**: the same ones `rove check` finds, underlined
+//!   as you type
 //! - **hover**: what a function, setting, value or keyword is
 //! - **completion**: names, built-ins, a library's functions after `math.`,
 //!   and a function's settings (and their choices) inside `< >`
@@ -139,7 +140,7 @@ impl Server {
     }
 
     fn publish(&mut self, uri: &str) {
-        let Some(doc) = self.documents.get(uri) else { return };
+        let Some(doc) = self.documents.get_mut(uri) else { return };
         let diagnostics = features::diagnostics(doc);
         let params = obj([("uri", uri.into()), ("diagnostics", diagnostics)]);
         self.send(obj([

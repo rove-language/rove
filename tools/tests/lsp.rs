@@ -241,10 +241,80 @@ fn shown(all: list of Message):
     let more = format!("{program}let m = Message.from(1)\n");
     editor.tell(
         "textDocument/didChange",
-        &format!(r#"{{"textDocument":{{"uri":"{uri}","version":2}},"contentChanges":[{{"text":"{}"}}]}}"#, quoted(&more)),
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","version":2}},"contentChanges":[{{"text":"{}"}}]}}"#,
+            quoted(&more)
+        ),
     );
     editor.mistakes();
     let from = editor.ask("textDocument/completion", &at(&uri, 6, 16));
-    assert!(from.contains(r#""label":"from""#) && from.contains(r#""label":"list_from""#) && !from.contains(r#""label":"add""#), "{from}");
+    assert!(
+        from.contains(r#""label":"from""#)
+            && from.contains(r#""label":"list_from""#)
+            && !from.contains(r#""label":"add""#),
+        "{from}"
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn shows_notes_and_what_is_proved() {
+    let folder = std::env::temp_dir().join(format!("rove-lsp-notes-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("shop.rv");
+    let program = "\
+fn larger(a, b):
+    promises result >= a and result >= b
+    return if a > b: a else: b
+
+fn half_off(price):
+    needs price >= 0
+    promises result < price
+    return price - 1
+
+fn discount(price):
+    promises result >= 0
+    return price - 5
+
+print(larger(1, 2), half_off(10), discount(20))
+";
+    std::fs::write(&file, program).unwrap();
+    let uri = format!("file://{}", file.display());
+
+    let mut editor = Editor::start();
+    editor.ask("initialize", r#"{"capabilities":{}}"#);
+    editor.tell("initialized", "{}");
+    let open = format!(
+        r#"{{"textDocument":{{"uri":"{uri}","languageId":"rove","version":1,"text":"{}"}}}}"#,
+        quoted(program)
+    );
+    editor.tell("textDocument/didOpen", &open);
+
+    // A broken promise is a warning, not a mistake.
+    let notes = editor.mistakes();
+    assert_eq!(notes.matches(r#""severity":2"#).count(), 1, "{notes}");
+    assert!(!notes.contains(r#""severity":1"#), "{notes}");
+    assert!(notes.contains("discount") && notes.contains(r#""line":10"#), "{notes}");
+    assert!(!notes.contains("Note: "), "{notes}");
+
+    // Hover shows what a function promises, and whether that's certain.
+    let larger = editor.ask("textDocument/hover", &at(&uri, 13, 7));
+    assert!(larger.contains("    promises result >= a and result >= b"), "{larger}");
+    assert!(larger.contains("It keeps its promises"), "{larger}");
+    let discount = editor.ask("textDocument/hover", &at(&uri, 9, 4));
+    assert!(discount.contains("promises result >= 0"), "{discount}");
+    assert!(!discount.contains("It keeps its promises"), "{discount}");
+
+    // Once it's fixed, the warning goes away.
+    let fixed = program.replace("return price - 5", "return if price > 5: price - 5 else: 0");
+    editor.tell(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","version":2}},"contentChanges":[{{"text":"{}"}}]}}"#,
+            quoted(&fixed)
+        ),
+    );
+    let none = editor.mistakes();
+    assert!(none.contains(r#""diagnostics":[]"#), "{none}");
     let _ = std::fs::remove_dir_all(&folder);
 }

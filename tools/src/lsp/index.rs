@@ -194,6 +194,15 @@ impl Index {
         out.join("\n")
     }
 
+    /// What the function on this line needs and promises, as written.
+    pub fn promises(&self, line: usize) -> Vec<&str> {
+        let below = self.lines.iter().skip(line).map(|l| l.trim());
+        below
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .take_while(|l| l.starts_with("needs ") || l.starts_with("promises "))
+            .collect()
+    }
+
     /// The comment at the very top of the file, which says what a library is for.
     pub fn file_comment(&self) -> String {
         let mut out = Vec::new();

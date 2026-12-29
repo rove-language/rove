@@ -440,7 +440,6 @@ impl<'a> Gen<'a> {
                 out.line(format!("RV _v = {};", value.code));
                 let code = self.expr(record).code;
                 out.line(format!("RV _rec = {code};"));
-                let w = self.rw(name.span);
                 let current = self.read_field(record, "_rec", name);
                 out.line(self.set_field(record, name, &combine(&current, "_v")));
                 out.close("}");
