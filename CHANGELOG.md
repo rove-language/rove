@@ -233,6 +233,9 @@ change the language.
 - **`<align: center>`** in a `{slot}` in text.
 
 ### Changed
+- **Adding up long lists of numbers is up to 40% faster**, once the total is a
+  decimal: `total += xs[i]`, or `total += a[i][k] * b[k][j]` when multiplying
+  two grids. The answers are the same to the last digit.
 - **`math.floor(a / b)` and `math.ceil(a / b)` are exact for whole numbers**,
   however big. Past about 9 thousand million million they could be off by
   one, because `a / b` was rounded first.

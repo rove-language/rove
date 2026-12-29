@@ -127,6 +127,10 @@ Writes one C file: the runtime, then the program.
   and rows like `a[i]` are looked up once before it, with `rv_peek` and
   `rv_view`. Those never stop the program: an index that isn't there is
   reported by the line that reads it, when it runs.
+- A loop with a running total, like `total += a[i] * b[i]`, is written twice:
+  once for packed lists, where a decimal total takes each number as a decimal
+  without asking its kind, and once for any others ("Running totals" in
+  `rove.c`).
 - Functions inside functions and `fn(x) = ...` values are closures. A first
   pass (`captures.rs`) finds the variables they capture; those live in heap
   cells so every closure shares them, and each loop round gets a fresh one.

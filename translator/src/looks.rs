@@ -137,11 +137,7 @@ impl<'a> Gen<'a> {
             .steady_item(expr, &none)
             .and_then(|(list, at)| self.look(list, Some(at)))
             .map(|look| look.kept.clone());
-        let view = match self.steady_item(target, &none) {
-            Some((list, at)) => self.look(list, Some(at)),
-            None => self.steady(target, &none).and_then(|list| self.look(list, None)),
-        };
-        let view = view.map(|look| look.view.clone());
+        let view = self.view_of(target).map(str::to_string);
         let parts = vec![self.expr(target), self.expr(index)];
         let w = self.rw(expr.span);
         let read = self.in_order(parts, |c| match &view {
@@ -154,6 +150,143 @@ impl<'a> Gen<'a> {
             }
             None => read,
         }
+    }
+}
+
+/// Running totals: `total += xs[i]` or `total += a[i] * b[i]`.
+///
+/// When the lists are packed, a decimal total can be added to without asking
+/// which kind each number is: see "Running totals" in rove.c. A loop with such
+/// a line is written twice, once for packed lists and once for any others, so
+/// that neither is slower for the other.
+impl Gen<'_> {
+    /// Whether a loop has a running total in it, and no other loop.
+    pub(super) fn has_total(&self, body: &[Stmt]) -> bool {
+        fn has_loop(body: &[Stmt]) -> bool {
+            let is_loop = |stmt: &Stmt| matches!(stmt.kind, StmtKind::For { .. } | StmtKind::While { .. });
+            body.iter().any(|s| is_loop(s) || rove_reader::lower::blocks(s).into_iter().any(|b| has_loop(b)))
+        }
+        !self.looks.is_empty() && self.adds_items(body) && !has_loop(body)
+    }
+
+    fn adds_items(&self, body: &[Stmt]) -> bool {
+        body.iter().any(|stmt| match &stmt.kind {
+            StmtKind::Assign { target: Expr { kind: ExprKind::Name(name), .. }, op, value } => {
+                let item = |e: &Expr| matches!(e.kind, ExprKind::Index { .. });
+                let adds = match &value.kind {
+                    ExprKind::Binary { left, right, .. } => item(left) || item(right),
+                    _ => item(value),
+                };
+                adds && matches!(op, AssignOp::Add | AssignOp::Subtract) && self.totals.contains(name)
+            }
+            _ => rove_reader::lower::blocks(stmt).into_iter().any(|b| self.adds_items(b)),
+        })
+    }
+
+    /// Writes the quick way, up to the `else` before the ordinary way.
+    pub(super) fn running_total(&mut self, name: &str, op: AssignOp, value: &Expr, out: &mut Code) -> bool {
+        if self.packed.is_none() {
+            return false;
+        }
+        let Some((line, views)) = self.quick_total(name, op, value) else { return false };
+        for view in views {
+            if let Some(packed) = self.packed.as_mut().filter(|packed| !packed.contains(&view)) {
+                packed.push(view);
+            }
+        }
+        out.open("{");
+        out.line("double _a, _b;");
+        out.line(line);
+        out.line("else");
+        true
+    }
+
+    /// The quick way as C, and the views it looks into; or None when this
+    /// isn't such a line.
+    fn quick_total(&self, name: &str, op: AssignOp, value: &Expr) -> Option<(String, Vec<String>)> {
+        let place = self.place_of_value(name).filter(|_| self.totals.contains(name))?;
+        let sign = match op {
+            AssignOp::Add => "+",
+            AssignOp::Subtract => "-",
+            _ => return None,
+        };
+        let (parts, value, fits) = match &value.kind {
+            ExprKind::Binary { op: BinaryOp::Add, left, right } => (vec![&**left, &**right], "(_a + _b)", ""),
+            ExprKind::Binary { op: BinaryOp::Subtract, left, right } => (vec![&**left, &**right], "(_a - _b)", ""),
+            ExprKind::Binary { op: BinaryOp::Multiply, left, right } => {
+                (vec![&**left, &**right], "_a * _b", " && rv_fits(_a * _b)")
+            }
+            _ => (vec![value], "_a", ""),
+        };
+        let mut views = Vec::new();
+        let mut tests = Vec::new();
+        for (part, into) in parts.iter().zip(["_a", "_b"]) {
+            tests.push(self.as_decimal(part, into, &mut views)?);
+        }
+        if views.is_empty() {
+            return None;
+        }
+        let tests = tests.join(" && ");
+        Some((
+            format!("if (RV_LIKELY({place}.kind == RV_DECIMAL && {tests}{fits})) {place}.as.d {sign}= {value};"),
+            views,
+        ))
+    }
+
+    /// C that puts a number in `into`, or is false.
+    fn as_decimal(&self, expr: &Expr, into: &str, views: &mut Vec<String>) -> Option<String> {
+        let ExprKind::Index { target, index } = &expr.kind else {
+            return Some(match &expr.kind {
+                ExprKind::Name(name) => format!("rv_as_decimal({}, &{into})", self.place_of_value(name)?),
+                ExprKind::Whole(n) => format!("rv_as_decimal(rv_whole({n}LL), &{into})"),
+                ExprKind::Decimal(n) => format!("({into} = {}, true)", c::double(*n)),
+                _ => return None,
+            });
+        };
+        let none = HashSet::new();
+        if let Some(look) = self.steady_item(expr, &none).and_then(|(list, at)| self.look(list, Some(at))) {
+            return Some(format!("rv_as_decimal({}, &{into})", look.kept));
+        }
+        let at = self.position(index)?;
+        if let Some(view) = self.view_of(target) {
+            views.push(view.to_string());
+            return Some(format!("rv_look_decimal({view}, {at}, &{into})"));
+        }
+        // `b[k][j]`, where only `b` stays the same.
+        let ExprKind::Index { target, index } = &target.kind else { return None };
+        let view = self.view_of(target)?;
+        Some(format!("rv_item_decimal(rv_look_quietly({view}, {}), {at}, &{into})", self.position(index)?))
+    }
+
+    /// `i`, `i + 1` or `0`, worked out without stopping anything.
+    fn position(&self, index: &Expr) -> Option<String> {
+        match &index.kind {
+            ExprKind::Whole(n) => Some(format!("rv_whole({n}LL)")),
+            ExprKind::Name(name) => self.place_of_value(name),
+            ExprKind::Binary { op: op @ (BinaryOp::Add | BinaryOp::Subtract), left, right } => {
+                let (ExprKind::Name(name), ExprKind::Whole(n)) = (&left.kind, &right.kind) else { return None };
+                let sign = if *op == BinaryOp::Add { "" } else { "-" };
+                Some(format!("rv_ahead({}, {sign}{n}LL)", self.place_of_value(name)?))
+            }
+            _ => None,
+        }
+    }
+
+    /// Where a name in this function, or at the top of the file, is.
+    fn place_of_value(&self, name: &str) -> Option<String> {
+        let decl = self.lookup(name)?;
+        let binding = &self.bindings[&decl];
+        let here = matches!(binding.storage, Storage::Local(_)) && binding.depth == self.depth();
+        (here || matches!(binding.storage, Storage::Global(_))).then(|| self.place(decl))
+    }
+
+    fn view_of(&self, list: &Expr) -> Option<&str> {
+        let none = HashSet::new();
+        let look = match self.steady_item(list, &none) {
+            Some((list, at)) => self.look(list, Some(at)),
+            None => self.steady(list, &none).and_then(|list| self.look(list, None)),
+        };
+        look.map(|look| look.view.as_str())
     }
 }
 
@@ -218,6 +351,48 @@ fn only_looks_in<'s>(expr: &'s Expr, info: &Checked, indexed: &mut Vec<&'s Expr>
             safe && args.iter().all(|arg| only_looks_in(arg, info, indexed))
         }
         _ => false,
+    }
+}
+
+/// The names that start as a number that's written out and are only added to
+/// or subtracted from, so they're never -0.0. By name alone: one other use of
+/// the same name in the file leaves it out.
+pub(super) fn totals(statements: &[Stmt]) -> HashSet<String> {
+    let (mut start, mut other) = (HashSet::new(), HashSet::new());
+    find_totals(statements, &mut start, &mut other);
+    start.retain(|name| !other.contains(name));
+    start
+}
+
+fn find_totals(statements: &[Stmt], start: &mut HashSet<String>, other: &mut HashSet<String>) {
+    let written = |value: &Expr| matches!(value.kind, ExprKind::Whole(_) | ExprKind::Decimal(_));
+    for stmt in statements {
+        match &stmt.kind {
+            StmtKind::Let { name, value, .. } if written(value) => {
+                start.insert(name.text.clone());
+            }
+            StmtKind::Let { name, .. } | StmtKind::For { name, .. } => {
+                other.insert(name.text.clone());
+            }
+            StmtKind::Assign { target: Expr { kind: ExprKind::Name(name), .. }, op, value } => match op {
+                AssignOp::Add | AssignOp::Subtract => {}
+                AssignOp::Set if written(value) => {}
+                _ => {
+                    other.insert(name.clone());
+                }
+            },
+            StmtKind::Function(f) => {
+                other.extend(f.params.iter().map(|p| p.name.text.clone()));
+                other.extend(f.settings.iter().map(|s| s.name.text.clone()));
+            }
+            StmtKind::Match { arms, .. } => {
+                other.extend(arms.iter().flat_map(|arm| arm.pattern.names()).map(|name| name.text.clone()));
+            }
+            _ => {}
+        }
+        for block in rove_reader::lower::blocks(stmt) {
+            find_totals(block, start, other);
+        }
     }
 }
 

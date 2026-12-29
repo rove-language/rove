@@ -1,0 +1,17 @@
+-50 1247.5 45 6.5 0
+9.007199254741062e+17 -1.6888498602638684e+18
+0.5 20208 29
+-99 -24.75 -0.3 -99
+280 25 -1147.5 4.0532396646334464e+17
+-33.55 -45
+err("this number got too big for a whole number (the most is 9223372036854775807).")
+err("there's no item at position 3. It has 3 items, at positions 0 to 2.")
+err("I can't add a number and a true/false value.")
+err("I can't add a number and text.")
+err("there's no item at position 5. It has 3 items, at positions 0 to 2.")
+err("I can only multiply numbers, but got a number and text.")
+err("this number got too big for a whole number (the most is 9223372036854775807).")
+1.8 6.5 73.8
+infinity -infinity 0
+1.776356839e-14
+1

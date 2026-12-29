@@ -152,6 +152,11 @@ var counter = 0
 var operators = false
 # What the loops being written look into (see looks.rv).
 var looking = []
+# The names that are running totals.
+var totals = {}
+# While a loop is written for packed lists: the views it needs to be of
+# those.
+var packed = nothing
 # Where each field most likely is (see likely.rv).
 var places = {}
 # The locals whose type is in a C variable beside them.
@@ -213,6 +218,8 @@ fn translate_all(units, runtime):
         contexts = [Context([], nothing)]
         counter = 0
         looking = []
+        totals = looks.totals(unit.program)
+        packed = nothing
         places = likely.find(units, all_tags, i)
         typed = {}
         let chunks = top_block(unit.program)
@@ -751,19 +758,11 @@ fn statement(stmt, out, early):
             ccode.close(out, "\}")
         "While" =>
             let before = look_ahead(stmt, out)
-            # The condition is worked out inside the loop, so it can use
-            # statement expressions freely.
-            ccode.open(out, "for (;;) \{")
-            let condition = expr(stmt.condition)
-            ccode.line(out, "if (!rv_truthy({condition.code})) break;")
-            if has_promises():
-                ccode.line(out, "rv_still_trying();")
-            block(stmt.body, out)
-            ccode.close(out, "\}")
+            loop_or_two(stmt, out)
             forget_looks(before, out)
         "For" =>
             let before = look_ahead(stmt, out)
-            for_loop(stmt.name, stmt.items, stmt.body, out)
+            loop_or_two(stmt, out)
             forget_looks(before, out)
         "Match" => match_statement(stmt.subject, stmt.arms, stmt.span, out)
         "Test" =>
@@ -881,16 +880,17 @@ fn assign(target, op, value_expr, out):
                 ccode.line(out, "{p} = rv_keeps_kind({value.code}, {held}, {w});")
             else if op == "=":
                 ccode.line(out, "{p} = {value.code};")
-            else if op == "+=":
-                ccode.open(out, "\{")
-                ccode.line(out, "RV _v = {value.code};")
-                ccode.line(out, "rv_add_to(&{p}, _v, {w});")
-                ccode.close(out, "\}")
             else:
+                let total = running_total(target.name, op, value_expr, out)
                 ccode.open(out, "\{")
                 ccode.line(out, "RV _v = {value.code};")
-                ccode.line(out, "{p} = {combine(op, p, "_v", w)};")
+                if op == "+=":
+                    ccode.line(out, "rv_add_to(&{p}, _v, {w});")
+                else:
+                    ccode.line(out, "{p} = {combine(op, p, "_v", w)};")
                 ccode.close(out, "\}")
+                if total:
+                    ccode.close(out, "\}")
             if op != "=" and held != nothing:
                 ccode.line(out, "rv_keeps_kind({p}, {held}, {w});")
         "Index" =>
@@ -1154,6 +1154,137 @@ fn look(list, item):
             return one
     return nothing
 
+# The look that has the view of this list, or nothing.
+fn view_of(list):
+    let inner = steady_item(list, {})
+    if inner != nothing:
+        return look(inner[0], inner[1])
+    let decl = steady(list, {})
+    return if decl == nothing: nothing else: look(decl, nothing)
+
+# Running totals: `total += xs[i]` or `total += a[i] * b[i]`.
+#
+# When the lists are packed, a decimal total can be added to without asking
+# which kind each number is: see "Running totals" in rove.c. A loop with
+# such a line is written twice, once for packed lists and once for any
+# others, so that neither is slower for the other.
+fn loop_or_two(stmt, out):
+    if looking.length == 0 or not looks.adds_items(stmt.body, totals) or looks.has_loop(stmt.body):
+        one_loop(stmt, out)
+        return nothing
+    var quick = ccode.code(out.indent + 1)
+    packed = []
+    one_loop(stmt, quick)
+    let views = packed
+    packed = nothing
+    if views.length == 0:
+        one_loop(stmt, out)
+        return nothing
+    ccode.open(out, "if ({join(map(views, fn(view) = "{view}.packed")) <with: " && ">}) \{")
+    for text in quick.lines:
+        out.lines.add(text)
+    out.newlines += quick.newlines
+    ccode.close(out, "\}")
+    ccode.open(out, "else \{")
+    one_loop(stmt, out)
+    ccode.close(out, "\}")
+
+fn one_loop(stmt, out):
+    if kind(stmt) == "For":
+        for_loop(stmt.name, stmt.items, stmt.body, out)
+        return nothing
+    # The condition is worked out inside the loop, so it can use statement
+    # expressions freely.
+    ccode.open(out, "for (;;) \{")
+    let condition = expr(stmt.condition)
+    ccode.line(out, "if (!rv_truthy({condition.code})) break;")
+    if has_promises():
+        ccode.line(out, "rv_still_trying();")
+    block(stmt.body, out)
+    ccode.close(out, "\}")
+
+# Writes the quick way, up to the `else` before the ordinary way. False:
+# this isn't such a line.
+fn running_total(name, op, value, out):
+    if packed == nothing or op != "+=" and op != "-=" or not totals.contains(name):
+        return false
+    let at = place_of_value(name)
+    if at == nothing:
+        return false
+    var parts = [value]
+    var sum = "_a"
+    var fits = ""
+    if kind(value) == "Binary" and ["+", "-", "*"].contains(value.op):
+        parts = [value.left, value.right]
+        sum = if value.op == "*": "_a * _b" else: "(_a {value.op} _b)"
+        fits = if value.op == "*": " && rv_fits(_a * _b)" else: ""
+    var views = []
+    var tests = []
+    for i in 0...parts.length - 1:
+        let test = as_decimal(parts[i], ["_a", "_b"][i], views)
+        if test == nothing:
+            return false
+        tests.add(test)
+    if views.length == 0:
+        return false
+    for view in views:
+        if not packed.contains(view):
+            packed.add(view)
+    ccode.open(out, "\{")
+    ccode.line(out, "double _a, _b;")
+    ccode.line(out, "if (RV_LIKELY({at}.kind == RV_DECIMAL && {join(tests) <with: " && ">}{fits})) {at}.as.d {op} {sum};")
+    ccode.line(out, "else")
+    return true
+
+# C that puts a number in `into`, or is false; or nothing.
+fn as_decimal(e, into, views):
+    match kind(e):
+        "Var" =>
+            let at = place_of_value(e.name)
+            return if at == nothing: nothing else: "rv_as_decimal({at}, &{into})"
+        "Whole" => return "rv_as_decimal(rv_whole({e.value}LL), &{into})"
+        "Decimal" => return "({into} = {ccode.double(e.written)}, true)"
+        "Index" => nothing
+        _ => return nothing
+    let own = steady_item(e, {})
+    let kept = if own == nothing: nothing else: look(own[0], own[1])
+    if kept != nothing:
+        return "rv_as_decimal({kept.kept}, &{into})"
+    let at = position(e.index)
+    if at == nothing:
+        return nothing
+    let view = view_of(e.target)
+    if view != nothing:
+        views.add(view.view)
+        return "rv_look_decimal({view.view}, {at}, &{into})"
+    # `b[k][j]`, where only `b` stays the same.
+    let outer = if kind(e.target) == "Index": view_of(e.target.target) else: nothing
+    let row = if outer == nothing: nothing else: position(e.target.index)
+    if row == nothing:
+        return nothing
+    return "rv_item_decimal(rv_look_quietly({outer.view}, {row}), {at}, &{into})"
+
+# `i`, `i + 1` or `0`, worked out without stopping anything; or nothing.
+fn position(i):
+    if kind(i) == "Whole":
+        return "rv_whole({i.value}LL)"
+    if kind(i) == "Var":
+        return place_of_value(i.name)
+    if kind(i) != "Binary" or i.op != "+" and i.op != "-" or kind(i.left) != "Var" or kind(i.right) != "Whole":
+        return nothing
+    let at = place_of_value(i.left.name)
+    let sign = if i.op == "+": "" else: "-"
+    return if at == nothing: nothing else: "rv_ahead({at}, {sign}{i.right.value}LL)"
+
+# Where a name in this function, or at the top of the file, is.
+fn place_of_value(name):
+    let decl = lookup(name)
+    if decl == nothing:
+        return nothing
+    let b = bindings[decl]
+    let here = b.storage.kind == "local" and b.depth == depth()
+    return if here or b.storage.kind == "global": place(decl) else: nothing
+
 # `target[index]`
 fn index(e):
     var kept = nothing
@@ -1163,13 +1294,7 @@ fn index(e):
         let own = steady_item(e, {})
         if own != nothing:
             kept = look(own[0], own[1])
-        let inner = steady_item(e.target, {})
-        if inner != nothing:
-            view = look(inner[0], inner[1])
-        else:
-            let list = steady(e.target, {})
-            if list != nothing:
-                view = look(list, nothing)
+        view = view_of(e.target)
     let o = in_order([expr(e.target), expr(e.index)])
     let read = if view == nothing: "rv_index(" else: "rv_look({view.view}, "
     let all = done(o, "{read}{o[0][0]}, {o[0][1]}, {rw(e.span)})")

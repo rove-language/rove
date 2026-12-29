@@ -16,6 +16,7 @@
 # or a type with operators, which are functions too.
 
 use checker
+use parser
 
 # The built-ins besides math that only work things out.
 let ONLY_LOOK = ["round", "min", "max", "sum", "average", "number", "text", "kind", "ok", "err", "stop"]
@@ -77,6 +78,66 @@ fn looks(e):
             let safe = b.module == "math" or b.module == nothing and ONLY_LOOK.contains(b.name)
             return safe and all_look(e.args)
         _ => return false
+
+# The names that start as a number that's written out and are only added to
+# or subtracted from, so they're never -0.0. By name alone: one other use of
+# the same name in the file leaves it out.
+fn totals(statements):
+    var start = {}
+    var other = {}
+    find_totals(statements, start, other)
+    for name in other.keys():
+        if start.contains(name):
+            start.remove(name)
+    return start
+
+fn is_written(e) = kind(e) == "Whole" or kind(e) == "Decimal"
+
+fn find_totals(statements, start, other):
+    for stmt in statements:
+        match kind(stmt):
+            "Let" =>
+                if is_written(stmt.value):
+                    start[stmt.name.text] = true
+                else:
+                    other[stmt.name.text] = true
+            "For" => other[stmt.name.text] = true
+            "Assign" =>
+                let adds = stmt.op == "+=" or stmt.op == "-="
+                if kind(stmt.target) == "Var" and not adds and not (stmt.op == "=" and is_written(stmt.value)):
+                    other[stmt.target.name] = true
+            "Function" =>
+                for p in stmt.params + stmt.settings:
+                    other[p.name.text] = true
+            "Match" =>
+                for arm in stmt.arms:
+                    for name in parser.pattern_names(arm.pattern):
+                        other[name.text] = true
+            _ => nothing
+        for inside in checker.blocks_of(stmt):
+            find_totals(inside, start, other)
+
+fn has_loop(body):
+    for stmt in body:
+        if kind(stmt) == "For" or kind(stmt) == "While":
+            return true
+        for inside in checker.blocks_of(stmt):
+            if has_loop(inside):
+                return true
+    return false
+
+# Whether any of these lines adds an `xs[i]` to one of the `totals`.
+fn adds_items(body, totals):
+    for stmt in body:
+        if kind(stmt) == "Assign" and kind(stmt.target) == "Var":
+            let v = stmt.value
+            let item = kind(v) == "Index" or kind(v) == "Binary" and (kind(v.left) == "Index" or kind(v.right) == "Index")
+            if item and (stmt.op == "+=" or stmt.op == "-=") and totals.contains(stmt.target.name):
+                return true
+        for inside in checker.blocks_of(stmt):
+            if adds_items(inside, totals):
+                return true
+    return false
 
 # Every name these lines make or give a new value, as keys of `out`.
 fn names_changed(statements, out):

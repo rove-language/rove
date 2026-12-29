@@ -261,21 +261,12 @@ impl<'a> Gen<'a> {
             }
             StmtKind::While { condition, body } => {
                 let looks = self.look_ahead(stmt, out);
-                // The condition is worked out inside the loop, so it can use
-                // statement expressions freely.
-                out.open("for (;;) {");
-                let condition = self.expr(condition);
-                out.line(format!("if (!rv_truthy({})) break;", condition.code));
-                if self.tests == Tests::Keep && self.program.has_promises() {
-                    out.line("rv_still_trying();");
-                }
-                self.block(body, out, |_, _| {});
-                out.close("}");
+                self.loop_or_two(body, out, |gen, out| gen.while_loop(condition, body, out));
                 self.forget_looks(looks, out);
             }
             StmtKind::For { name, items, body } => {
                 let looks = self.look_ahead(stmt, out);
-                self.for_loop(name, items, body, out);
+                self.loop_or_two(body, out, |gen, out| gen.for_loop(name, items, body, out));
                 self.forget_looks(looks, out);
             }
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, stmt.span, out),
@@ -385,8 +376,8 @@ impl<'a> Gen<'a> {
         format!("{{RVK_{tag}, {}{maybe}}}", made_from.unwrap_or("NULL".into()))
     }
 
-    pub(super) fn assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, out: &mut Code) {
-        let value = self.expr(value);
+    pub(super) fn assign(&mut self, target: &Expr, op: AssignOp, value_expr: &Expr, out: &mut Code) {
+        let value = self.expr(value_expr);
         let w = self.rw(target.span);
         let combine = |place: &str, value: &str| match op {
             AssignOp::Set => value.to_string(),
@@ -406,15 +397,23 @@ impl<'a> Gen<'a> {
                     };
                     out.line(format!("{place} = {new};"));
                 } else if op == AssignOp::Add {
+                    let total = self.running_total(name, op, value_expr, out);
                     out.open("{");
                     out.line(format!("RV _v = {};", value.code));
                     out.line(format!("rv_add_to(&{place}, _v, {w});"));
                     out.close("}");
+                    if total {
+                        out.close("}");
+                    }
                 } else {
+                    let total = self.running_total(name, op, value_expr, out);
                     out.open("{");
                     out.line(format!("RV _v = {};", value.code));
                     out.line(format!("{place} = {};", combine(&place, "_v")));
                     out.close("}");
+                    if total {
+                        out.close("}");
+                    }
                 }
                 if let Some(kind) = self.keeps.get(&decl).filter(|_| op != AssignOp::Set) {
                     out.line(format!("rv_keeps_kind({place}, {kind}, {w});"));
@@ -557,6 +556,40 @@ impl<'a> Gen<'a> {
             _ => unreachable!(),
         };
         (c_name, info)
+    }
+
+    /// Writes a loop, and once more for packed lists when that's quicker.
+    fn loop_or_two(&mut self, body: &[Stmt], out: &mut Code, write: impl Fn(&mut Self, &mut Code)) {
+        if !self.has_total(body) {
+            return write(self, out);
+        }
+        let mut quick = Code { indent: out.indent + 1, ..Code::default() };
+        self.packed = Some(Vec::new());
+        write(self, &mut quick);
+        let views = self.packed.take().unwrap_or_default();
+        if views.is_empty() {
+            return write(self, out);
+        }
+        let test: Vec<String> = views.iter().map(|view| format!("{view}.packed")).collect();
+        out.open(format!("if ({}) {{", test.join(" && ")));
+        out.text.push_str(&quick.text);
+        out.close("}");
+        out.open("else {");
+        write(self, out);
+        out.close("}");
+    }
+
+    fn while_loop(&mut self, condition: &Expr, body: &[Stmt], out: &mut Code) {
+        // The condition is worked out inside the loop, so it can use
+        // statement expressions freely.
+        out.open("for (;;) {");
+        let condition = self.expr(condition);
+        out.line(format!("if (!rv_truthy({})) break;", condition.code));
+        if self.tests == Tests::Keep && self.program.has_promises() {
+            out.line("rv_still_trying();");
+        }
+        self.block(body, out, |_, _| {});
+        out.close("}");
     }
 
     pub(super) fn for_loop(&mut self, name: &Name, items: &Expr, body: &[Stmt], out: &mut Code) {

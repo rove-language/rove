@@ -249,11 +249,12 @@ struct RvText {
  * are in it (dividing often gives both: 5 / 10 is 0.5, and 10 / 10 is 1),
  * and otherwise 0. See rv_item. */
 #define RV_NUMBERS 255
+typedef union { int64_t i; double d; } RvNumber;
 struct RvList {
     int64_t len, cap;
     union {
         RV *any;
-        union { int64_t i; double d; } *number;
+        RvNumber *number;
         bool *yes;
     } at;
     uint8_t locked; /* RV_LOCKED or RV_COPIED, or 0 */
@@ -3129,6 +3130,61 @@ static inline RV rv_peek(RV items, RV index, int64_t more) {
     if (items.kind != RV_LIST || index.kind != RV_WHOLE || __builtin_add_overflow(index.as.i, more, &at)) return rv_unset();
     return (uint64_t)at < (uint64_t)items.as.l->len ? rv_item(items.as.l, at) : rv_unset();
 }
+
+/* ---- Running totals ----
+ *
+ * `total += a[i] * b[i]` where the total is a decimal already. In a list
+ * with both kinds of number, asking of each one which kind it is costs more
+ * than the sum, since there's no telling ahead. A decimal total stays one,
+ * so here each number is made a decimal without asking, and the sum is one
+ * of decimals. These give false, and stop nothing, when it can't be done
+ * that way or would come to something else; then the line does what it
+ * always did.
+ *
+ * One thing would be different: 0 * -5 is 0, but as decimals it's -0.0. A
+ * total that isn't -0.0 comes to the same either way, and the compiler only
+ * writes this for one that can't be (see totals in looks.rs). */
+
+/* Up to here every whole number is a decimal too. */
+#define RV_SURE_WHOLE ((int64_t)1 << 53)
+
+static inline bool rv_as_decimal(RV v, double *d) {
+    if (RV_LIKELY(v.kind == RV_DECIMAL)) return *d = v.as.d, true;
+    if (v.kind != RV_WHOLE || v.as.i > RV_SURE_WHOLE || v.as.i < -RV_SURE_WHOLE) return false;
+    return *d = (double)v.as.i, true;
+}
+
+/* Only for packed lists, which every longer list of numbers is. In a short
+ * one there's a kind beside each number anyway. */
+static inline bool rv_look_decimal(RvView view, RV index, double *d) {
+    if (index.kind != RV_WHOLE || (uint64_t)index.as.i >= view.len) return false;
+    const RvNumber *n = (const RvNumber *)view.at + index.as.i;
+    if (RV_LIKELY(view.packed == RV_NUMBERS)) {
+        double whole = (double)((int64_t)((uint64_t)n->i << 16) >> 16);
+        return *d = (uint64_t)n->i >> 48 == RV_WHOLE_MARK ? whole : n->d, true;
+    }
+    if (view.packed == RV_DECIMAL) return *d = n->d, true;
+    return view.packed == RV_WHOLE && rv_as_decimal(rv_whole(n->i), d);
+}
+
+static inline bool rv_item_decimal(RV items, RV index, double *d) {
+    return items.kind == RV_LIST && rv_look_decimal(rv_view(items), index, d);
+}
+
+/* items[index], or an unset value when it isn't there. */
+static inline RV rv_look_quietly(RvView view, RV index) {
+    if (index.kind != RV_WHOLE || (uint64_t)index.as.i >= view.len || view.packed) return rv_unset();
+    return ((const RV *)view.at)[index.as.i];
+}
+
+/* index + more, for a place in a list. */
+static inline RV rv_ahead(RV index, int64_t more) {
+    if (index.kind == RV_WHOLE) index.as.i = (int64_t)((uint64_t)index.as.i + (uint64_t)more);
+    return index;
+}
+
+/* Two whole numbers could come to more than fits in one, which stops. */
+static inline bool rv_fits(double d) { return d < 4e18 && d > -4e18; }
 
 /* `let` locks a list, and every list inside it, so its items stay the same. */
 static RV rv_lock(RV v) {

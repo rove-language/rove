@@ -1,0 +1,90 @@
+# Adding up the items of long lists. A total that's a decimal takes a
+# quicker way, which has to come to exactly the same.
+
+fn sum_of(xs):
+    var total = 0.0
+    for i in 0...xs.length - 1:
+        total += xs[i]
+    return total
+
+fn product_sum(a, b):
+    var total = 0.5
+    for i in 0...a.length - 1:
+        total += a[i] * b[i]
+    return total
+
+fn differences(xs):
+    var total = 0
+    for i in 1...xs.length - 1:
+        total -= xs[i] - xs[i - 1]
+    return total
+
+fn scaled(xs, by):
+    var total = 0.0
+    var i = 0
+    while i < xs.length:
+        total += xs[i] * by
+        total += xs[i] + 1
+        i += 1
+    return total
+
+fn column(rows, c):
+    var total = 0.0
+    for r in 0...rows.length - 1:
+        total += rows[r][c]
+    return total
+
+fn many(make):
+    var out = []
+    for i in 0...99:
+        out.add(make(i))
+    return out
+
+let wholes = many(fn(i) = i - 50)
+let decimals = many(fn(i) = i * 0.25 + 0.1)
+let mixed = many(fn(i) = (i * 7 % 10) / 10)
+let few = [1, 2.5, 3]
+let huge = many(fn(i) = 9007199254740993 + i)
+let bigger = many(fn(i) = 140737488355327 - i)
+
+print(sum_of(wholes), sum_of(decimals), sum_of(mixed), sum_of(few), sum_of([]))
+print(sum_of(huge), product_sum(huge, few + wholes.slice(0, 97)))
+print(product_sum(mixed, wholes), product_sum(wholes, decimals), product_sum(mixed, mixed))
+print(differences(wholes), differences(decimals), differences(mixed), differences(huge))
+print(scaled(mixed, 3), scaled(wholes, 0.5), scaled(decimals, -2), scaled(mixed, huge[1]))
+print(column([mixed, wholes, decimals], 13), column([few, wholes], 2))
+
+# The same stops as ever.
+print(attempt(fn() = product_sum(bigger, bigger)))
+print(attempt(fn() = product_sum(mixed, few)))
+print(attempt(fn() = sum_of(many(fn(i) = i > 5))))
+print(attempt(fn() = sum_of(mixed + ["end"])))
+print(attempt(fn() = column([mixed, few], 5)))
+print(attempt(fn() = scaled(mixed, "2")))
+print(attempt(fn() = product_sum(huge, huge)))
+
+# From the end, without a list, and with no number to speak of.
+fn last_ones(xs):
+    var total = 0.0
+    for i in -3...-1:
+        total += xs[i]
+    return total
+
+print(last_ones(mixed), last_ones(few), last_ones(decimals))
+let odd = many(fn(i) = if i == 40: 1e308 * 10 else: i * -0.0)
+print(sum_of(odd), product_sum(odd, wholes), sum_of(many(fn(i) = i * -0.0)))
+
+# At the top of a file, and with -0.0 as the start.
+var top = 0.0
+for i in 0...99:
+    top += mixed[i] * wholes[i]
+print(top)
+
+fn from_minus(xs, ys):
+    var start = -0.0
+    for i in 0...xs.length - 1:
+        start += xs[i] * ys[i]
+    return 1 / (start + 1) + start
+
+let none = many(fn(i) = 0)
+print(from_minus(none, wholes))
