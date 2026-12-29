@@ -3,6 +3,17 @@
 
 use super::*;
 
+/// The `a` and `b` in `math.floor(a / b)` or `math.ceil(a / b)`, which are
+/// exact for whole numbers however big they are.
+pub(super) fn rounded_division<'e>(b: &rove_library::Builtin, args: &'e [Expr]) -> Option<(&'e Expr, &'e Expr)> {
+    let rounds = matches!(b.name, "floor" | "ceil")
+        && rove_library::catalog::module_of(b).is_some_and(|m| m.name == "math");
+    match args {
+        [Expr { kind: ExprKind::Binary { op: BinaryOp::Divide, left, right }, .. }] if rounds => Some((left, right)),
+        _ => None,
+    }
+}
+
 impl<'a> Gen<'a> {
     pub(super) fn call(&mut self, call: &Expr, func: &Expr, args: &[Expr]) -> CExpr {
         let callee = match &func.kind {
@@ -44,6 +55,13 @@ impl<'a> Gen<'a> {
                 // A function from a built-in library, like math.sqrt or file.read,
                 // is `rv_<library>_<name>` in the runtime.
                 if let Some(m) = rove_library::catalog::module_of(b) {
+                    if let Some((left, right)) = rounded_division(b, args) {
+                        let parts = vec![self.expr(left), self.expr(right)];
+                        let at = self.rw_len(args[0].span, 1);
+                        let name = b.name;
+                        return self
+                            .in_order(parts, |c| format!("rv_math_{name}_of({}, {}, {at}, {w})", c[0], c[1]));
+                    }
                     let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
                     let function = format!("rv_{}_{}", m.name, b.name);
                     // Its settings, if it has any, come after the values: rv_files_list(path, deep, w).

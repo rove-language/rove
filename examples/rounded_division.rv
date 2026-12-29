@@ -1,0 +1,36 @@
+# math.floor(a / b) and math.ceil(a / b) are exact for whole numbers,
+# also when what they divide to is too long for a decimal.
+use math
+
+print(math.floor(7 / 2), math.ceil(7 / 2), math.floor(6 / 2), math.ceil(6 / 2))
+print(math.floor(-7 / 2), math.ceil(-7 / 2), math.floor(7 / -2), math.ceil(7 / -2))
+print(math.floor(-7 / -2), math.ceil(-7 / -2), math.floor(-1 / 3), math.ceil(-1 / 3))
+
+let huge = 9007199254740993
+print(math.floor(huge / 2), math.ceil(huge / 2))
+print(math.floor(9223372036854775807 / 2), math.ceil(9223372036854775807 / 3))
+print(math.floor(-9223372036854775807 / 2), math.ceil(-9223372036854775807 / 10))
+print(math.floor(9223372036854775807 / -1), math.ceil(5 / 9223372036854775807))
+
+# With a decimal it's as before.
+print(math.floor(7.5 / 2), math.ceil(1 / 0.3), math.floor(-0.5 / 2))
+
+fn pages(items, size):
+    needs items >= 0 and size > 0
+    promises result * size >= items
+    return math.ceil(items / size)
+
+fn middle(low, high):
+    needs low <= high
+    promises result >= low and result <= high
+    return math.floor((low + high) / 2)
+
+fn percent(part, whole):
+    needs part >= 0 and part <= whole and whole > 0
+    promises result >= 0 and result <= 100
+    return math.floor(part * 100 / whole)
+
+print(pages(41, 10), middle(3, 8), percent(2, 3))
+
+fn each(sweets, people) = math.floor(sweets / people)
+print(each(9, 4), attempt(fn() = each(9, 0)))

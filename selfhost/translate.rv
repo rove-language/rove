@@ -1794,6 +1794,10 @@ fn call(c, func, args):
             # A function from a built-in library, like math.sqrt or
             # files.read, is rv_<library>_<name> in the runtime.
             if b.module != nothing:
+                # math.floor(a / b) is exact for whole numbers, however big.
+                if b.module == "math" and ["floor", "ceil"].contains(b.name) and is_division(args):
+                    let o = in_order([expr(args[0].left), expr(args[0].right)])
+                    return done(o, "rv_math_{b.name}_of({o[0][0]}, {o[0][1]}, {rw_len(args[0].span, 1)}, {w})")
                 var parts = []
                 for a in args:
                     parts.add(expr(a))
@@ -1808,6 +1812,8 @@ fn call(c, func, args):
             return builtin_call(b, args, key(c.span), func.span, w)
         "c" => return c_call(callee, args, w)
         _ => return user_call(c, callee, func, args, shown, w)
+
+fn is_division(args) = args.length == 1 and kind(args[0]) == "Binary" and args[0].op == "/"
 
 # Each value in its own place among the `n` a call hands over.
 fn in_places(values, slots, n):

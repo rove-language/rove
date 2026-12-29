@@ -31,6 +31,9 @@ change the language.
   end, after infinity.
 
 ### Added
+- **`rove check` proves promises about divisions that are rounded**, with
+  `math.floor(a / b)` and `math.ceil(a / b)`: how many pages a list needs, the
+  middle of two numbers, or a percentage that can't go past 100.
 - **Editors show what `rove check` notes, while you type**: a line that's sure
   to stop the program, a value that may be nothing, a promise that isn't kept.
   They come as warnings, beside the mistakes that were there before. Hovering
@@ -217,6 +220,9 @@ change the language.
 - **`<align: center>`** in a `{slot}` in text.
 
 ### Changed
+- **`math.floor(a / b)` and `math.ceil(a / b)` are exact for whole numbers**,
+  however big. Past about 9 thousand million million they could be off by
+  one, because `a / b` was rounded first.
 - **Showing a decimal, as in `"{total}"`, is more than 10 times faster.** Nearly
   every decimal from 0.0001 up to 1e15 gets its digits in one step instead of
   by trying one length after another. The digits are the same as before.
@@ -278,6 +284,8 @@ change the language.
   33 seconds to build takes 11 the first time and 1 to 4 after an edit.
 
 ### Fixed
+- **A program that keeps many copies made by `let` could crash.** It was rare:
+  Rove looked for a copy in memory it had just moved.
 - **An address with broken letters in it says so.** `http.decode` left out
   bytes that aren't a letter, so `a%ffb` became `ab`. They are now shown as
   `\u{FFFD}`, and so is a `/` or a `.` written the long way (`%C0%AF`), a

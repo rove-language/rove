@@ -269,6 +269,9 @@ struct Way {
     names: Vec<(String, Val)>,
     /// What's known: each of these is 0 or more.
     facts: Vec<Sum>,
+    /// Products that were met: the two that were multiplied, and the number
+    /// that stands for what they come to.
+    products: Vec<(Sum, Sum, Sum)>,
     /// Nothing unknown was met, so numbers that fit the facts really do
     /// lead this way.
     exact: bool,
@@ -459,7 +462,7 @@ impl<'a> Prover<'a> {
     fn ways(&mut self, f: &'a Function) -> Option<Vec<(Way, Val)>> {
         self.met = 0;
         self.steps = 0;
-        let mut way = Way { names: Vec::new(), facts: Vec::new(), exact: true };
+        let mut way = Way { names: Vec::new(), facts: Vec::new(), products: Vec::new(), exact: true };
         for param in &f.params {
             let whole = param.kind.as_ref().is_none_or(|k| k.text == "number" || k.text == "any");
             let value = if whole { Val::Whole(self.open()) } else { Val::Unknown };
@@ -1084,8 +1087,8 @@ impl<'a> Prover<'a> {
     /// `a * b` is some whole number. Of `a * a`, and of two that aren't
     /// below 0, it's known that it isn't either.
     fn multiplied(&mut self, a: Sum, b: Sum, way: Way) -> Vec<(Way, Val)> {
-        let product = self.open();
         let mut way = way.vaguely();
+        let product = self.product(&a, &b, &mut way);
         let mut facts = Vec::new();
         if a == b {
             facts.push(Some(product.clone()));
@@ -1102,6 +1105,63 @@ impl<'a> Prover<'a> {
         }
         way.facts.extend(facts.into_iter().flatten());
         vec![(way, Val::Whole(product))]
+    }
+
+    /// The number that stands for `a * b`: the same one each time.
+    fn product(&mut self, a: &Sum, b: &Sum, way: &mut Way) -> Sum {
+        let same = |(x, y, _): &&(Sum, Sum, Sum)| (x == a && y == b) || (x == b && y == a);
+        if let Some((_, _, product)) = way.products.iter().find(same) {
+            return product.clone();
+        }
+        let product = self.open();
+        way.products.push((a.clone(), b.clone(), product.clone()));
+        product
+    }
+
+    /// `math.floor(a / b)` or `math.ceil(a / b)`: with that called `times`,
+    /// `a - b * times` is between 0 and b, or between -b and 0. That's true
+    /// however big they are, since the runtime never makes a decimal of it.
+    fn rounded(&mut self, up: bool, a: Sum, b: Sum, way: Way) -> Vec<(Way, Val)> {
+        let times = self.open();
+        let known = b.of.is_empty() && b.more > 0;
+        if !known && !b.plus(-1).is_some_and(|b| sure(&way.facts, &b)) {
+            return vec![(way.vaguely(), Val::Whole(times))];
+        }
+        let mut way = way;
+        let whole = if known {
+            times.times(b.more)
+        } else {
+            way = way.vaguely();
+            Some(self.product(&times, &b, &mut way))
+        };
+        let left = whole.and_then(|whole| if up { whole.and(-1, &a) } else { a.and(-1, &whole) });
+        let room = left.as_ref().and_then(|left| b.and(-1, left)).and_then(|room| room.plus(-1));
+        let (Some(left), Some(room)) = (left, room) else { return vec![(way.vaguely(), Val::Whole(times))] };
+        let mut facts = vec![left, room];
+        if !known {
+            // Between two numbers when `a` is between that many times `b`.
+            let mut tried = vec![0, 1];
+            for (_, n) in &a.of {
+                if !tried.contains(n) {
+                    tried.push(*n);
+                }
+            }
+            for n in tried {
+                let Some(over) = a.and(-n, &b) else { continue };
+                if sure(&way.facts, &over) {
+                    facts.extend(times.plus(-n));
+                }
+                let Some(under) = over.times(-1) else { continue };
+                if sure(&way.facts, &under) {
+                    facts.extend(times.times(-1).and_then(|t| t.plus(n)));
+                }
+            }
+            if sure(&way.facts, &a) {
+                facts.extend(a.and(-1, &times));
+            }
+        }
+        let way = way.knowing(&facts);
+        way.map(|way| (way, Val::Whole(times))).into_iter().collect()
     }
 
     /// `a % b` is `a - b * times`, and between 0 and b.
@@ -1185,7 +1245,22 @@ impl<'a> Prover<'a> {
                         let ways = self.value(&args[0], way);
                         ways.into_iter().map(|(way, value)| (way, Val::Ok(Box::new(value)))).collect()
                     }
-                    "round" | "floor" if (plain || of_math) && args.len() == 1 => {
+                    "floor" | "ceil" if of_math && divides(args).is_some() => {
+                        let mut out = Vec::new();
+                        let Some((left, right)) = divides(args) else { return out };
+                        for (way, left) in self.value(left, way) {
+                            for (way, right) in self.value(right, way) {
+                                match (&left, right) {
+                                    (Val::Whole(top), Val::Whole(by)) => {
+                                        out.extend(self.rounded(b.name == "ceil", top.clone(), by, way))
+                                    }
+                                    _ => out.push((way.vaguely(), Val::Unknown)),
+                                }
+                            }
+                        }
+                        out
+                    }
+                    "round" | "floor" | "ceil" if (plain || of_math) && args.len() == 1 => {
                         let mut out = Vec::new();
                         for (way, value) in self.value(&args[0], way) {
                             match value {
@@ -1359,6 +1434,14 @@ impl<'a> Prover<'a> {
         let mut note = RoveError::new(message, span).with_fix(fix);
         note.when = When::Note;
         self.notes.push(note);
+    }
+}
+
+/// The `a` and `b` in the only value `a / b`.
+fn divides(args: &[Expr]) -> Option<(&Expr, &Expr)> {
+    match args {
+        [Expr { kind: ExprKind::Binary { op: BinaryOp::Divide, left, right }, .. }] => Some((left, right)),
+        _ => None,
     }
 }
 

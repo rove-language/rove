@@ -50,7 +50,7 @@ and haven't changed shape since they were built. Build on them.
 | Control | `if` / `else if` / `else`, `for ... in`, `while`, `break`, `continue` |
 | Ranges | `a...b` includes both ends and only counts up: it is empty when `b` is smaller, so `0...n - 1` with `n` at 0 runs no times |
 | Functions | `fn`, defaults, functions without names, closures, recursion |
-| Numbers | whole numbers are 64-bit and stop instead of overflowing; decimals are 64-bit; `/` gives a whole number when exact; `%` takes the sign of the number on its right; dividing by zero stops |
+| Numbers | whole numbers are 64-bit and stop instead of overflowing; decimals are 64-bit; `/` gives a whole number when exact; `%` takes the sign of the number on its right; dividing by zero stops; `math.floor(a / b)` and `math.ceil(a / b)` are exact for whole numbers |
 | Text | `"..."` with `{slots}`, positions count characters (not bytes), `+` joins |
 | Lists and dictionaries | positions from 0, `-1` is the last, a missing position stops; dictionaries keep the order keys were added; `==` compares deeply |
 | Settings | `<name: value>` tags on calls and in slots, `using` blocks and lines, `using ... in <section>`, closest wins; each built-in's settings and defaults as `rove settings` lists them |

@@ -54,6 +54,10 @@ for file in "$ROOT"/examples/*.rv "$ROOT"/examples/*/main.rv; do
         echo "skip    ${file#$ROOT/} (time zones by name: a board has no zone database)"
         continue
     fi
+    if [[ "$file" == */copies_remembered.rv ]]; then
+        echo "skip    ${file#$ROOT/} (it keeps 4,000 lists: more than a board has room for)"
+        continue
+    fi
     if [[ "$file" == */c_memory/main.rv ]]; then
         echo "skip    ${file#$ROOT/} (it takes 8 MB at a time: more than a board has)"
         continue

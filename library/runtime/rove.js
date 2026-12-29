@@ -2997,6 +2997,18 @@ function rv_math_abs(x, w) {
 }
 const rv_math_floor = (x, w) => (rv_is_whole(x) ? x : rv_number_result(Math.floor(rv_num(x, "floor", w))));
 const rv_math_ceil = (x, w) => (rv_is_whole(x) ? x : rv_number_result(Math.ceil(rv_num(x, "ceil", w))));
+// `math.floor(a / b)` and `math.ceil(a / b)`. A decimal can't hold what two
+// huge whole numbers divide to, so for whole numbers these never make one.
+// `at` is where the / is.
+function rv_math_floor_of(a, b, at, w) {
+    if (!rv_is_whole(a) || !rv_is_whole(b) || b === 0) return rv_math_floor(rv_div(a, b, at), w);
+    const left = rv_rem(a, b, at);
+    return left === 0 ? rv_div(a, b, at) : rv_whole((rv_big(a) - rv_big(left)) / rv_big(b), w);
+}
+function rv_math_ceil_of(a, b, at, w) {
+    if (!rv_is_whole(a) || !rv_is_whole(b) || b === 0) return rv_math_ceil(rv_div(a, b, at), w);
+    return rv_rem(a, b, at) === 0 ? rv_div(a, b, at) : rv_whole(rv_big(rv_math_floor_of(a, b, at, w)) + 1n, w);
+}
 const rv_math_sin = (x, w) => rv_dec(Math.sin(rv_num(x, "sin", w)));
 const rv_math_cos = (x, w) => rv_dec(Math.cos(rv_num(x, "cos", w)));
 const rv_math_tan = (x, w) => rv_dec(Math.tan(rv_num(x, "tan", w)));

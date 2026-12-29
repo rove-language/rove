@@ -60,7 +60,11 @@ function makeFile(start) {
       const v = pick(vars);
       return `((${v} - ${v} % 2) / 2)`;
     }
-    if (r < 0.96) return `(${inner()} / ${between(1, 3)})`;
+    if (r < 0.955) return `(${inner()} / ${between(1, 3)})`;
+    if (r < 0.98) {
+      const by = pick([String(between(1, 7)), '-2', pick(vars), `(${pick(vars)} + ${between(0, 3)})`]);
+      return `math.${pick(['floor', 'ceil'])}(${inner()} / ${by})`;
+    }
     if (made.length === 0) return pick(vars);
     const f = pick(made);
     return `${f.name}(${Array.from({ length: f.takes }, inner).join(', ')})`;

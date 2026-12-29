@@ -1361,6 +1361,11 @@ impl<'a> Gen<'a> {
             }
             Some(Callee::Builtin(b)) => {
                 if let Some(m) = rove_library::catalog::module_of(b) {
+                    if let Some((left, right)) = crate::calls::rounded_division(b, args) {
+                        let at = self.rw_len(args[0].span, 1);
+                        let (left, right) = (self.expr(left), self.expr(right));
+                        return format!("rv_math_{}_of({left}, {right}, {at}, {w})", b.name);
+                    }
                     let mut values: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
                     let chosen = self.unit.resolved.call(key(call.span)).to_vec();
                     values.extend(self.settings_args(&chosen, b.settings, func.span));

@@ -3227,8 +3227,10 @@ static RV rv_copy_with(RV v, RvCopies *seen, bool lock) {
 }
 
 static RV rv_copy_all(RV v, RvCopies *seen, bool lock) {
-    if (seen->used > RV_MOST_COPIES + seen->most * 4 && seen->slots[rv_copies_find(seen, rv_object(v))].when != seen->now)
-        rv_copies_forget(seen);
+    if (seen->used > RV_MOST_COPIES + seen->most * 4) {
+        size_t at = rv_copies_find(seen, rv_object(v)); /* first: it can move the slots */
+        if (seen->slots[at].when != seen->now) rv_copies_forget(seen);
+    }
     size_t before = seen->used;
     rv_copying = seen;
     v = rv_copy_with(v, seen, lock);
@@ -5455,6 +5457,20 @@ static RV rv_math_abs(RV x, RvWhere w) {
 }
 static RV rv_math_floor(RV x, RvWhere w) { return x.kind == RV_WHOLE ? x : rv_number_result(floor(rv_num(x, "floor", w))); }
 static RV rv_math_ceil(RV x, RvWhere w) { return x.kind == RV_WHOLE ? x : rv_number_result(ceil(rv_num(x, "ceil", w))); }
+
+/* `math.floor(a / b)` and `math.ceil(a / b)`. A decimal can't hold what two
+ * huge whole numbers divide to, so for whole numbers these never make one.
+ * `at` is where the / is. */
+static RV rv_math_floor_of(RV a, RV b, RvWhere at, RvWhere w) {
+    if (a.kind != RV_WHOLE || b.kind != RV_WHOLE || b.as.i == 0 || b.as.i == -1) return rv_math_floor(rv_div(a, b, at), w);
+    int64_t q = a.as.i / b.as.i, left = a.as.i % b.as.i;
+    return rv_whole(left != 0 && (left < 0) != (b.as.i < 0) ? q - 1 : q);
+}
+static RV rv_math_ceil_of(RV a, RV b, RvWhere at, RvWhere w) {
+    if (a.kind != RV_WHOLE || b.kind != RV_WHOLE || b.as.i == 0 || b.as.i == -1) return rv_math_ceil(rv_div(a, b, at), w);
+    int64_t q = a.as.i / b.as.i, left = a.as.i % b.as.i;
+    return rv_whole(left != 0 && (left < 0) == (b.as.i < 0) ? q + 1 : q);
+}
 static RV rv_math_sin(RV x, RvWhere w) { return rv_decimal(sin(rv_num(x, "sin", w))); }
 static RV rv_math_cos(RV x, RvWhere w) { return rv_decimal(cos(rv_num(x, "cos", w))); }
 static RV rv_math_tan(RV x, RvWhere w) { return rv_decimal(tan(rv_num(x, "tan", w))); }

@@ -279,25 +279,28 @@ fn truth(b) = if b: YES else: NO
 # One way through a function, as far as it has been followed.
 #   names  the names it has with their values, the newest last
 #   facts  what's known: each of these is 0 or more
+#   products  those that were met: the two that were multiplied, and the
+#          number that stands for what they come to
 #   exact  nothing unknown was met, so numbers that fit the facts really
 #          do lead this way
 type Way:
     names: list
     facts: list
+    products: list
     exact: bool
 
-fn vaguely(way) = if way.exact: Way(way.names, way.facts, false) else: way
+fn vaguely(way) = if way.exact: Way(way.names, way.facts, way.products, false) else: way
 
 # Nothing when that can't be.
 fn knowing(way, new):
     let facts = way.facts + new
     if possible(facts):
-        return Way(way.names, facts, way.exact)
+        return Way(way.names, facts, way.products, way.exact)
     return nothing
 
-fn naming(way, name, value) = Way(way.names + [[name, value]], way.facts, way.exact)
+fn naming(way, name, value) = Way(way.names + [[name, value]], way.facts, way.products, way.exact)
 
-fn with_names(way, names) = Way(names, way.facts, way.exact)
+fn with_names(way, names) = Way(names, way.facts, way.products, way.exact)
 
 # With a new value for the name at this place.
 fn setting(way, at, value):
@@ -441,7 +444,7 @@ fn ways_of(f):
             exact = false
     given = names
     inside = [f]
-    var ends = lines(f.body, [Way(names, [], exact)])
+    var ends = lines(f.body, [Way(names, [], [], exact)])
     if steps > STEPS:
         return nothing
     return ends.gives
@@ -732,7 +735,7 @@ fn rounds(round, item, body, start):
             let open = open_number()
             first.add([met, start.names[at][1].of])
             names[at] = [names[at][0], Val("whole", open)]
-        var any_round = Way(names, start.facts, false)
+        var any_round = Way(names, start.facts, start.products, false)
         var stay = []
         for fact in likely(round, any_round, first):
             let at_first = with_new(fact, first)
@@ -826,7 +829,7 @@ fn likely(round, any_round, first):
             out.add(plus(added(round.of, -1, open_sum(pair[0])), 1))
     if round.what == "while":
         let before = met
-        for fact in only_way(round.of, Way(any_round.names, [], false)):
+        for fact in only_way(round.of, Way(any_round.names, [], any_round.products, false)):
             out.add(plus(fact, 1))
         met = before
     # What's promised of the result may be true of it all along.
@@ -835,7 +838,7 @@ fn likely(round, any_round, first):
             for pair in first:
                 let before = met
                 let result = Val("whole", open_sum(pair[0]))
-                let facts = only_way(stmt.condition, Way(given + [["result", result]], [], false))
+                let facts = only_way(stmt.condition, Way(given + [["result", result]], [], any_round.products, false))
                 if met == before:
                     out = out + facts
                 met = before
@@ -951,7 +954,8 @@ fn comparable(op, left, right):
 # `a * b` is some whole number. Of `a * a`, and of two that aren't below
 # 0, it's known that it isn't either.
 fn multiplied(a, b, way):
-    let product = open_number()
+    let found = with_product(a, b, way)
+    let product = found[1]
     var facts = []
     if a == b:
         facts = [product, added(product, -1, a), added(product, 1, a)]
@@ -964,7 +968,64 @@ fn multiplied(a, b, way):
         if more_b != nothing and sure(way.facts, more_b):
             facts.add(added(product, -1, a))
     let known = filter(facts, fn(fact) = fact != nothing)
-    return [[Way(way.names, way.facts + known, false), Val("whole", product)]]
+    return [[Way(way.names, way.facts + known, found[0].products, false), Val("whole", product)]]
+
+# The number that stands for `a * b`, the same one each time, after the
+# way that knows it.
+fn with_product(a, b, way):
+    for met in way.products:
+        if met[0] == a and met[1] == b or met[0] == b and met[1] == a:
+            return [way, met[2]]
+    let product = open_number()
+    return [Way(way.names, way.facts, way.products + [[a, b, product]], way.exact), product]
+
+# `math.floor(a / b)` or `math.ceil(a / b)`: with that called `often`,
+# `a - b * often` is between 0 and b, or between -b and 0. That's true
+# however big they are, since the runtime never makes a decimal of it.
+fn rounded(up, a, b, given_way):
+    var way = given_way
+    let often = open_number()
+    let by_known = b.of.length == 0 and b.more > 0
+    if not by_known:
+        let less = plus(b, -1)
+        if less == nothing or not sure(way.facts, less):
+            return [[vaguely(way), Val("whole", often)]]
+    var all_of_it = nothing
+    if by_known:
+        all_of_it = times(often, b.more)
+    else:
+        let found = with_product(often, b, vaguely(way))
+        way = found[0]
+        all_of_it = found[1]
+    var left = nothing
+    if all_of_it != nothing:
+        left = if up: added(all_of_it, -1, a) else: added(a, -1, all_of_it)
+    var room = if left == nothing: nothing else: added(b, -1, left)
+    room = if room == nothing: nothing else: plus(room, -1)
+    if room == nothing:
+        return [[vaguely(way), Val("whole", often)]]
+    var facts = [left, room]
+    if not by_known:
+        # Between two numbers when `a` is between that many times `b`.
+        var tried = [0, 1]
+        for pair in a.of:
+            if not tried.contains(pair[1]):
+                tried.add(pair[1])
+        for n in tried:
+            let over = added(a, -n, b)
+            if over == nothing:
+                continue
+            if sure(way.facts, over):
+                facts.add(plus(often, -n))
+            let under = times(over, -1)
+            if under == nothing:
+                continue
+            if sure(way.facts, under):
+                facts.add(plus(times(often, -1), n))
+        if sure(way.facts, a):
+            facts.add(added(a, -1, often))
+    let known = knowing(way, filter(facts, fn(fact) = fact != nothing))
+    return if known == nothing: [] else: [[known, Val("whole", often)]]
 
 # `a % b` is `a - b * times`, and between 0 and b.
 fn remainder(a, b, way):
@@ -1057,9 +1118,11 @@ fn built_in(b, args, way):
         _ => nothing
     if args.length != 1:
         return unsure_of(way)
+    if (name == "math.floor" or name == "math.ceil") and kind(args[0]) == "Binary" and args[0].op == "/":
+        return rounded_division(name == "math.ceil", args[0], way)
     match name:
         "ok" => return map(value_of(args[0], way), fn(pair) = [pair[0], Val("ok", pair[1])])
-        "round" | "math.floor" =>
+        "round" | "math.floor" | "math.ceil" =>
             return map(value_of(args[0], way), fn(pair) = if is_whole(pair[1]): pair else: [vaguely(pair[0]), UNKNOWN])
         "math.abs" =>
             var out = []
@@ -1076,6 +1139,17 @@ fn built_in(b, args, way):
                 return picked(if name == "min": "<" else: ">", args[0].items, way)
             return unsure_of(way)
         _ => return unsure_of(way)
+
+fn rounded_division(up, e, way):
+    var out = []
+    for one in values([e.left, e.right], way):
+        let top = one[1][0]
+        let by = one[1][1]
+        if is_whole(top) and is_whole(by):
+            out = out + rounded(up, top.of, by.of, one[0])
+        else:
+            out.add([vaguely(one[0]), UNKNOWN])
+    return out
 
 # What each of these comes to, as [way, values]s.
 fn values(args, way):
@@ -1144,7 +1218,7 @@ fn called(e, f, handed, way):
         out = map(ways, fn(one) = [vaguely(one), result])
     else:
         for one in ways:
-            var ends = lines(f.body, [Way(names, one.facts, one.exact and not kinds)])
+            var ends = lines(f.body, [Way(names, one.facts, one.products, one.exact and not kinds)])
             out = out + ends.gives + map(ends.next, fn(end) = [end, NOTHING])
     inside.pop()
     return map(out, fn(one) = [with_names(one[0], way.names), one[1]])

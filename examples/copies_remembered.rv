@@ -1,0 +1,25 @@
+# What a let copied is remembered until something in it changes. These are
+# as many copies as fit before the memory of them has to grow, right when
+# the next let looks for one.
+
+fn made(n):
+    var out = []
+    for i in 1...n:
+        out.add([i])
+    return out
+
+var big = map(1...8, fn(n) = made(249))
+var small = made(47)
+var last = made(3)
+
+for one in big:
+    let copy = one
+    if copy.length != 249:
+        print("wrong")
+let copy = small
+let after = last
+small[0].add("changed")
+last[0].add("changed")
+print(copy[0], after[0], small[0], last[0])
+let again = last
+print(again[0])
