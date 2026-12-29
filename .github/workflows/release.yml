@@ -1,17 +1,15 @@
 # Make a release: the `rove` program for each kind of computer, which
 # install.sh downloads.
 #
-# It runs when a push to main changes the version in tools/Cargo.toml, and
-# makes the tag and the release for it. A version that already has a
-# release is left alone. To try again after a failure: Actions, Release,
-# Run workflow.
+# A push to main makes the tag and the release for the version in
+# tools/Cargo.toml. A version that already has a release is left alone, so
+# most pushes only look. After a failure, the push that fixes it tries again.
 name: Release
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [tools/Cargo.toml]
 
 permissions:
   contents: write

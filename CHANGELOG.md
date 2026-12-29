@@ -302,6 +302,8 @@ change the language.
   33 seconds to build takes 11 the first time and 1 to 4 after an edit.
 
 ### Fixed
+- On a Mac, a pattern with `\1` in it, for the same text as the first `( )`
+  found, never matched. It works as on Linux and in browsers now.
 - **A program that keeps many copies made by `let` could crash.** It was rare:
   Rove looked for a copy in memory it had just moved.
 - **An address with broken letters in it says so.** `http.decode` left out
