@@ -284,6 +284,9 @@ same way.
 
 ## Read more when you need it
 
+(Reading this from a web address? The two files are next to it, in
+`https://raw.githubusercontent.com/rove-language/rove/main/skills/rove/references/`.)
+
 - [references/library.md](references/library.md): lists, text, dictionaries,
   files, JSON, running programs, HTTP, time, random, terminal output. Read it
   before writing anything that touches files, the network or other programs.
