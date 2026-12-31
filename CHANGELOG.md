@@ -18,6 +18,10 @@ change the language.
   write instead of Python's or JavaScript's way, the mistakes `rove check`
   can't see, and examples that `rove test skills` runs.
 
+### Fixed
+- **On a Mac, one visitor who stops reading no longer freezes a server.** It
+  waited for that visitor before it did anything for the others.
+
 ## [0.6.0] - 2026-12-29
 
 ### Breaking
