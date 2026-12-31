@@ -1,0 +1,52 @@
+# A to-do list: typing, ticking, filtering, and remembering between
+# visits. About 50 lines, and no JavaScript.
+#
+#   rove web todos.rv
+
+use page
+
+type Todo:
+    id: number
+    words: text
+    done: bool = false
+
+# What was saved last visit, if anything: they come back as Todos. From
+# then on they're saved whenever they change.
+var todos = page.load("todos", [])
+page.keep("todos", fn() = todos)
+
+fn add(words):
+    todos.add(Todo(1 + max(map(todos, fn(t) = t.id) + [0]), words))
+
+fn tick(todo):
+    todo.done = not todo.done
+
+fn clear_done():
+    todos = filter(todos, fn(t) = not t.done)
+
+# The filter is part of the address: #/active, #/done, or everything.
+fn showing(todo) = page.route() == "/" or todo.done == (page.route() == "/done")
+
+fn item(todo):
+    return page.row([
+        page.checkbox(todo.done, fn(d) = tick(todo), todo.words),
+        page.button("×", fn() = todos.remove(todo)) <look: subtle>,
+    ]) <align: start> |> page.with_key(todo.id)
+
+fn view():
+    let left = filter(todos, fn(t) = not t.done).length
+    return page.column([
+        page.heading("To do") <color: "accent">,
+        page.entry("What needs doing?", add),
+        page.column(map(filter(todos, showing), item)) <gap: small>,
+        page.row([
+            page.muted("{left} left"),
+            page.link("All", "/"),
+            page.link("Active", "/active"),
+            page.link("Done", "/done"),
+            page.when(left < todos.length, page.button("Clear done", clear_done) <look: subtle>),
+        ]),
+    ]) <width: narrow, pad: large>
+
+page.show(view) <title: "To do">
+page.focus("input[name=words]")

@@ -1,0 +1,1125 @@
+# tensor: fast number arrays that can learn.
+#
+# A tensor is a list, a grid or a block of numbers, kept in one piece of
+# memory so maths on all of them at once is fast. It also remembers how it
+# was made, so it can work out which way to change each weight to make a
+# result smaller. That is all a neural network needs to learn.
+#
+#   use tensor
+#
+#   let x = tensor.from([[1, 2], [3, 4]])
+#   tensor.show(x * 10 + 1)
+#
+#   let w = tensor.weights([2, 1])
+#   for step in 1...200:
+#       let miss = tensor.multiply(x, w) - tensor.from([[5], [11]])
+#       tensor.backward(tensor.mean(miss * miss))
+#       tensor.improve([w]) <rate: 0.05>
+#
+# + - * and / work on every number at once, and either side can be a plain
+# number or list. For grids multiplied as grids, there's multiply. A tensor
+# frees its memory by itself, once nothing uses it.
+#
+# The maths is in tensor.h, in C, and uses every processor core. So this
+# package works in programs, but not in a web page.
+
+use c "tensor.h"
+use files
+use json
+use math
+use random
+
+c fn tn_error() -> text
+c fn tn_pick(want: text) -> bool
+c fn tn_loops() -> text
+c fn tn_threads() -> int64
+c fn tn_set_threads(n: int64)
+c fn tn_let_go(t: pointer)
+c fn tn_shape_start()
+c fn tn_shape_add(n: int64)
+c fn tn_filled(x: double) -> pointer <free: tn_let_go>
+c fn tn_random(seed: int64, bell: bool, low: double, high: double) -> pointer <free: tn_let_go>
+c fn tn_set(t: pointer, i: int64, x: double) -> bool
+c fn tn_at(t: pointer, i: int64) -> double
+c fn tn_rank(t: pointer) -> int64
+c fn tn_size(t: pointer, i: int64) -> int64
+c fn tn_memory() -> int64
+c fn tn_count() -> int64
+c fn tn_weight(t: pointer) -> bool
+c fn tn_record(on: bool) -> bool
+c fn tn_add(a: pointer, b: pointer) -> pointer <free: tn_let_go>
+c fn tn_sub(a: pointer, b: pointer) -> pointer <free: tn_let_go>
+c fn tn_mul(a: pointer, b: pointer) -> pointer <free: tn_let_go>
+c fn tn_div(a: pointer, b: pointer) -> pointer <free: tn_let_go>
+c fn tn_each(x: pointer, op: int64, power: double) -> pointer <free: tn_let_go>
+c fn tn_matmul(a: pointer, b: pointer) -> pointer <free: tn_let_go>
+c fn tn_layer(a: pointer, b: pointer, shift: pointer) -> pointer <free: tn_let_go>
+c fn tn_linear(a: pointer, w: pointer, shift: pointer) -> pointer <free: tn_let_go>
+c fn tn_swap(x: pointer, a: int64, b: int64) -> pointer <free: tn_let_go>
+c fn tn_reshape(x: pointer) -> pointer <free: tn_let_go>
+c fn tn_part(x: pointer, start: int64, end: int64, axis: int64) -> pointer <free: tn_let_go>
+c fn tn_stack(a: pointer, b: pointer, axis: int64) -> pointer <free: tn_let_go>
+c fn tn_total(x: pointer) -> pointer <free: tn_let_go>
+c fn tn_total_axis(x: pointer, axis: int64) -> pointer <free: tn_let_go>
+c fn tn_biggest(x: pointer) -> pointer <free: tn_let_go>
+c fn tn_top(x: pointer, k: int64) -> pointer <free: tn_let_go>
+c fn tn_softmax(x: pointer, scale: double, causal: bool) -> pointer <free: tn_let_go>
+c fn tn_attend(q: pointer, k: pointer, v: pointer, heads: int64, key_heads: int64, causal: bool) -> pointer <free: tn_let_go>
+c fn tn_compare(a: pointer, b: pointer, op: int64) -> pointer <free: tn_let_go>
+c fn tn_choose(test: pointer, yes: pointer, no: pointer) -> pointer <free: tn_let_go>
+c fn tn_largest_axis(x: pointer, axis: int64) -> pointer <free: tn_let_go>
+c fn tn_rms(x: pointer, gain: pointer, tiny: double) -> pointer <free: tn_let_go>
+c fn tn_rotary(x: pointer, heads: int64, base: double, start: int64) -> pointer <free: tn_let_go>
+c fn tn_lookup(table: pointer, ids: pointer) -> pointer <free: tn_let_go>
+c fn tn_norm(x: pointer, gain: pointer, shift: pointer) -> pointer <free: tn_let_go>
+c fn tn_loss(scores: pointer, answers: pointer) -> pointer <free: tn_let_go>
+c fn tn_dropout(x: pointer, chance: double, seed: int64) -> pointer <free: tn_let_go>
+c fn tn_backward(t: pointer) -> bool
+c fn tn_gradient(t: pointer) -> pointer <free: tn_let_go>
+c fn tn_new_round() -> int64
+c fn tn_gradient_squares(t: pointer, round: int64) -> double
+c fn tn_improve(t: pointer, adam: bool, rate: double, decay: double, scale: double) -> bool
+c fn tn_runs(x: pointer, count: int64, length: int64, shift: int64, seed: int64) -> pointer <free: tn_let_go>
+c fn tn_file_create(path: text, header: text) -> bool
+c fn tn_file_add(t: pointer) -> bool
+c fn tn_file_finish() -> bool
+c fn tn_file_open(path: text) -> text
+c fn tn_file_read(offset: int64, end: int64, how: text) -> pointer <free: tn_let_go>
+c fn tn_file_close()
+c fn tn_npy_open(path: text) -> text
+c fn tn_npy_create(path: text, header: text) -> bool
+
+# A tensor: its shape, and where C keeps its numbers. [] is the shape of a
+# single number, [3] of a list of 3, [2, 3] of 2 rows with 3 columns.
+type Tensor:
+    shape: list
+    data
+    + = plus
+    - = minus
+    * = times
+    / = divide
+
+# ---- Making tensors ----
+
+# A tensor from a number, a list of numbers, or lists inside lists, which
+# must all be the same length: tensor.from([[1, 2], [3, 4]]).
+fn from(values):
+    if kind(values) == "Tensor":
+        return values
+    var shape = []
+    var inside = values
+    while kind(inside) == "list":
+        shape.add(inside.length)
+        if inside.length == 0:
+            break
+        inside = inside[0]
+    let t = filled(shape, 0)
+    fill_from(t.data, values, shape, 0, 0)
+    return t
+
+fn fill_from(data, values, shape, depth, at):
+    if depth == shape.length:
+        if kind(values) != "number":
+            stop("tensor.from needs numbers, or lists of the same length inside each other, but found {describe(values)}.")
+        tn_set(data, at, values)
+        return at + 1
+    if kind(values) != "list" or values.length != shape[depth]:
+        stop("tensor.from: every list at the same depth needs {shape[depth]} items, but found {describe(values)}.")
+    var place = at
+    for v in values:
+        place = fill_from(data, v, shape, depth + 1, place)
+    return place
+
+# A tensor with this shape and the same number everywhere:
+# tensor.filled([2, 3], 0).
+fn filled(shape, value):
+    give_shape(shape)
+    return made(tn_filled(value), "filled")
+
+# Random numbers in this shape: evenly spread from <low:> to <high:>, or in
+# a bell shape around 0, reaching about <high:>, with <kind: bell>.
+# random.seed(n) first makes them the same every run.
+fn random_numbers(shape) <kind: even | bell = even, low: number = 0, high: number = 1>:
+    give_shape(shape)
+    return made(tn_random(new_seed(), settings.kind == "bell", settings.low, settings.high), "random_numbers")
+
+# Weights: numbers that learn. They start small and random, in a bell shape
+# of size <spread:>, or all 0 or 1 with <start: zeros> or <start: ones>.
+fn weights(shape) <start: random | zeros | ones = random, spread: number = 0.02>:
+    if settings.start == "random":
+        return learn(random_numbers(shape) <kind: bell, high: settings.spread>)
+    if settings.start == "ones":
+        return learn(filled(shape, 1))
+    return learn(filled(shape, 0))
+
+# Make a tensor a weight, so that it learns. Gives back the same tensor.
+fn learn(t):
+    check(tn_weight(data_of(t, "learn")), "learn")
+    return t
+
+# ---- Reading them ----
+
+# The number in a tensor that holds just one, like a loss.
+fn number_in(t):
+    let data = data_of(t, "number_in")
+    if count_of(t.shape) != 1:
+        stop("tensor.number_in needs a tensor holding one number, but this has the shape {t.shape}.")
+    return tn_at(data, 0)
+
+# The numbers as plain Rove lists, in the tensor's shape.
+fn to_list(t):
+    let data = data_of(t, "to_list")
+    return list_from(data, t.shape, 0, 0, count_of(t.shape))
+
+fn list_from(data, shape, depth, at, size):
+    if depth == shape.length:
+        return tn_at(data, at)
+    var out = []
+    if shape[depth] == 0:
+        return out
+    let each = size / shape[depth]
+    for i in 0...shape[depth] - 1:
+        out.add(list_from(data, shape, depth + 1, at + i * each, each))
+    return out
+
+# Print a tensor: its shape, and its numbers to <digits:> places. Only the
+# first <items:> along each dimension are shown.
+fn show(t) <digits: number = 4, items: number = 8>:
+    print("shape {t.shape}")
+    print(describe_numbers(t, settings.digits, settings.items))
+
+fn describe_numbers(t, digits, items):
+    let data = data_of(t, "show")
+    return text_from(data, t.shape, 0, 0, count_of(t.shape), digits, items)
+
+fn text_from(data, shape, depth, at, size, digits, items):
+    if depth == shape.length:
+        return "{tn_at(data, at) <digits: digits>}"
+    if shape[depth] == 0:
+        return "[]"
+    let each = size / shape[depth]
+    let shown = min([items, shape[depth]])
+    var parts = []
+    for i in 0...shown - 1:
+        parts.add(text_from(data, shape, depth + 1, at + i * each, each, digits, items))
+    if shown < shape[depth]:
+        parts.add("...")
+    if depth == shape.length - 1:
+        return "[" + join(parts) + "]"
+    return "[" + join(parts) <with: ",\n" + " ".repeat(depth + 1)> + "]"
+
+# ---- Maths, number by number ----
+#
+# These four are also what + - * and / do.
+#
+# The two shapes must match from the right, or have a 1, which is repeated:
+# [4, 3] works with [4, 3], [3], [4, 1] and a plain number.
+
+# a + b
+fn plus(a, b) = made(tn_add(data_from(a, "plus"), data_from(b, "plus")), "plus")
+
+# a - b
+fn minus(a, b) = made(tn_sub(data_from(a, "minus"), data_from(b, "minus")), "minus")
+
+# a * b, number by number. For grids multiplied as grids, see multiply.
+fn times(a, b) = made(tn_mul(data_from(a, "times"), data_from(b, "times")), "times")
+
+# a / b
+fn divide(a, b) = made(tn_div(data_from(a, "divide"), data_from(b, "divide")), "divide")
+
+# Every number to the power p: tensor.power(t, 2) squares them.
+fn power(t, p) = made(tn_each(data_of(t, "power"), 12, p), "power")
+
+# e to the power of every number.
+fn exp(t) = made(tn_each(data_of(t, "exp"), 5, 0), "exp")
+
+# The natural logarithm of every number.
+fn log(t) = made(tn_each(data_of(t, "log"), 6, 0), "log")
+
+# The square root of every number.
+fn sqrt(t) = made(tn_each(data_of(t, "sqrt"), 7, 0), "sqrt")
+
+# Every number bent, which is what lets a network learn more than straight
+# lines. relu turns negative numbers into 0; gelu does so smoothly.
+fn relu(t) = made(tn_each(data_of(t, "relu"), 8, 0), "relu")
+fn gelu(t) = made(tn_each(data_of(t, "gelu"), 9, 0), "gelu")
+
+# Every number squeezed: tanh to between -1 and 1, sigmoid to between 0 and 1.
+fn tanh(t) = made(tn_each(data_of(t, "tanh"), 10, 0), "tanh")
+fn sigmoid(t) = made(tn_each(data_of(t, "sigmoid"), 11, 0), "sigmoid")
+# x * sigmoid(x), the smooth step Llama and most new models use (SiLU, or swish).
+fn silu(t) = made(tn_each(data_of(t, "silu"), 27, 0), "silu")
+
+# Each number without its sign.
+fn abs(t) = made(tn_each(data_of(t, "abs"), 26, 0), "abs")
+
+# The larger of each pair of numbers, and the smaller. Either side can be a
+# plain number, like larger(t, 0).
+fn larger(a, b) = made(tn_compare(data_from(a, "larger"), data_from(b, "larger"), 0), "larger")
+fn smaller(a, b) = made(tn_compare(data_from(a, "smaller"), data_from(b, "smaller"), 1), "smaller")
+
+# Each number kept between low and high.
+fn clamp(t, low, high) = larger(smaller(t, high), low)
+
+# 1 where the first number is above the second (or below, or equal), and 0
+# elsewhere. These don't carry gradients.
+fn above(a, b) = made(tn_compare(data_from(a, "above"), data_from(b, "above"), 2), "above")
+fn below(a, b) = made(tn_compare(data_from(a, "below"), data_from(b, "below"), 3), "below")
+fn equal(a, b) = made(tn_compare(data_from(a, "equal"), data_from(b, "equal"), 4), "equal")
+
+# Where test isn't 0, the number from yes, and elsewhere the one from no.
+# Any of the three can be a plain number, and they're stretched to fit.
+fn choose(test, yes, no):
+    let shape = fit_shapes(fit_shapes(shape_of(test), shape_of(yes), "choose"), shape_of(no), "choose")
+    fn stretched(x) = plus(x, filled(shape, 0))
+    return made(tn_choose(data_of(stretched(test), "choose"), data_of(stretched(yes), "choose"), data_of(stretched(no), "choose")), "choose")
+
+# ---- Grids ----
+
+# Two grids multiplied: rows of a times columns of b. With more dimensions,
+# the last two are the grids, and the ones before them count grids.
+fn multiply(a, b) = made(tn_matmul(data_of(a, "multiply"), data_of(b, "multiply")), "multiply")
+
+# multiply(a, b), plus a shift for each column: one layer of a network.
+fn layer(a, b, shift) = made(tn_layer(data_of(a, "layer"), data_of(b, "layer"), data_of(shift, "layer")), "layer")
+
+# x times a weight kept as [out, in], the way PyTorch's nn.Linear and Hugging
+# Face's model files keep it, plus a shift for each output if one is given.
+# The same as layer(x, transpose(weight), shift), without the copy.
+fn linear(x, weight, shift = nothing):
+    var s = nothing
+    if shift != nothing:
+        s = data_of(shift, "linear")
+    return made(tn_linear(data_of(x, "linear"), data_of(weight, "linear"), s), "linear")
+
+# Two dimensions swapped: the last two, or the ones you name. -1 is the last.
+fn transpose(t) <first: number = -2, second: number = -1>:
+    return made(tn_swap(data_of(t, "transpose"), settings.first, settings.second), "transpose")
+
+# The same numbers in another shape. One size can be -1: whatever is left.
+fn reshape(t, shape):
+    let data = data_of(t, "reshape")
+    give_shape(shape)
+    return made(tn_reshape(data), "reshape")
+
+# Items from `start` up to (not including) `end` along a dimension: the
+# first one, or the one <along:> names.
+fn part(t, start, end) <along: number = 0>:
+    return made(tn_part(data_of(t, "part"), start, end, settings.along), "part")
+
+# Two tensors joined, one after the other, along a dimension.
+fn stack(a, b) <along: number = 0>:
+    return made(tn_stack(data_of(a, "stack"), data_of(b, "stack"), settings.along), "stack")
+
+# ---- Adding up ----
+
+# All the numbers added up.
+fn total(t) = made(tn_total(data_of(t, "total")), "total")
+
+# The average of all the numbers.
+fn mean(t) = total(t) / count_of(t.shape)
+
+# Added up along one dimension, which stays, with size 1.
+fn total_along(t, dimension) = made(tn_total_axis(data_of(t, "total_along"), dimension), "total_along")
+
+# The average along one dimension, which stays, with size 1.
+fn mean_along(t, dimension):
+    let sums = total_along(t, dimension)
+    var at = dimension
+    if at < 0:
+        at += t.shape.length
+    return sums / t.shape[at]
+
+# The position of the biggest number in each line of the last dimension.
+fn biggest(t) = made(tn_biggest(data_of(t, "biggest")), "biggest")
+
+# The positions of the count largest numbers in each line of the last
+# dimension, largest first, like torch.topk's indices. Their numbers are
+# lookup(reshape(t, [-1, 1]), top(t, count)) for one line.
+fn top(t, count) = made(tn_top(data_of(t, "top"), count), "top")
+
+# The largest number along a dimension, which stays with size 1, like
+# total_along. And the smallest.
+fn largest_along(t, dimension) = made(tn_largest_axis(data_of(t, "largest_along"), dimension), "largest_along")
+fn smallest_along(t, dimension) = -largest_along(-t, dimension)
+
+# The largest number of all, and the smallest, as tensors holding one number.
+fn largest(t) = reshape(largest_along(reshape(t, [-1]), 0), [])
+fn smallest(t) = -largest(-t)
+
+# Tensors joined one after another along a dimension: stack, for a list of any length.
+fn stack_all(tensors) <along: number = 0>:
+    if tensors.length == 0:
+        stop("tensor.stack_all needs at least one tensor.")
+    # Pairs first, then pairs of those: far less copying than one at a time.
+    var all = tensors
+    while all.length > 1:
+        var joined = []
+        var i = 0
+        while i + 1 < all.length:
+            joined.add(stack(all[i], all[i + 1]) <along: settings.along>)
+            i += 2
+        if i < all.length:
+            joined.add(all[i])
+        all = joined
+    return all[0]
+
+# ---- The parts of a neural network ----
+
+# Scores as chances: each line of the last dimension becomes positive and
+# adds up to 1. The scores are multiplied by <scale:> first. In a grid of
+# scores, <ahead: no> lets row i use only columns 0 to i, so a place in a
+# text can't look at what comes after it.
+fn softmax(t) <scale: number = 1, ahead: yes | no = yes>:
+    return made(tn_softmax(data_of(t, "softmax"), settings.scale, settings.ahead == "no"), "softmax")
+
+# The rows of a table with these numbers: how a model turns words into
+# numbers it can work with.
+fn lookup(table, ids) = made(tn_lookup(data_of(table, "lookup"), data_of(from(ids), "lookup")), "lookup")
+
+# Each line of the last dimension brought to average 0 and spread 1, then
+# times `gain`, plus `shift`, which are weights. It keeps a deep network's
+# numbers from growing out of hand.
+fn normalize(t, gain, shift):
+    return made(tn_norm(data_of(t, "normalize"), data_of(gain, "normalize"), data_of(shift, "normalize")), "normalize")
+
+# RMS norm, as Llama uses: each line of the last dimension divided by the
+# square root of its average square, then times `gain`, a weight. <tiny:>
+# keeps it from dividing by 0.
+fn rms_normalize(t, gain) <tiny: number = 0.000001>:
+    return made(tn_rms(data_of(t, "rms_normalize"), data_of(gain, "rms_normalize"), settings.tiny), "rms_normalize")
+
+# Rotary positions (RoPE), as Llama uses, on queries or keys of shape
+# [..., places, size]: in each of <heads:> parts, pairs of numbers are
+# turned by an angle that grows with the place, so attention can tell how
+# far apart two places are. <start:> is the place of the first one, and
+# <base:> how slowly the angles grow.
+fn rotary(t) <heads: number = 1, base: number = 10000, start: number = 0>:
+    return made(tn_rotary(data_of(t, "rotary"), settings.heads, settings.base, settings.start), "rotary")
+
+# How wrong the scores are, as one number to make smaller. `answers` has
+# the right position for each line of scores (-1 to skip a line). It is 0
+# when the model is sure and right.
+fn loss(scores, answers) = made(tn_loss(data_of(scores, "loss"), data_of(from(answers), "loss")), "loss")
+
+# Turn a random share of the numbers into 0, while learning, so a model
+# doesn't lean too hard on any one of them. Inside `fixed` it changes nothing.
+fn dropout(t, chance) = made(tn_dropout(data_of(t, "dropout"), chance, new_seed()), "dropout")
+
+# Attention: each place in a text looks at the places before it, and takes
+# from the ones whose key fits its query. The shapes are [..., places, size].
+# With <ahead: yes> it can look at the places after it too. With <heads: n>
+# the last size is cut into n parts that each attend on their own, and the
+# answers are put side by side again. It's all done in one step, which is
+# faster and uses less memory than doing it with multiply and softmax.
+#
+# With fewer queries than keys, the queries are for the last places, so a
+# model writing one token at a time can keep the keys and values it made.
+#
+# Keys and values can have fewer heads than queries, each shared by a few
+# query heads, which saves memory: say how many with <key_heads:>.
+fn attend(queries, keys, values) <ahead: no | yes = no, heads: number = 1, key_heads: number = 0>:
+    let q = data_of(queries, "attend")
+    let k = data_of(keys, "attend")
+    let v = data_of(values, "attend")
+    var key_heads = settings.key_heads
+    if key_heads == 0:
+        key_heads = settings.heads
+    return made(tn_attend(q, k, v, settings.heads, key_heads, settings.ahead == "no"), "attend")
+
+# ---- Learning ----
+
+# Work out, for every weight a loss was made from, which way to change it.
+# How the loss was made is forgotten then, so its memory can be freed: call
+# this once for each loss.
+fn backward(t):
+    check(tn_backward(data_of(t, "backward")), "backward")
+
+# A weight's gradient: how fast the loss grows as each number in it does.
+fn gradient(t) = made(tn_gradient(data_of(t, "gradient")), "gradient")
+
+# Change each weight a little to make the loss smaller, and forget the
+# gradients. <method: adam> picks a step for each number by itself, and
+# <method: simple> just follows the gradient. <rate:> is how big a step,
+# <decay:> pulls grids of weights towards 0, and <limit:> shrinks the whole
+# step when the gradients together are bigger than it (0 for no limit).
+# Gives back how big the gradients were. If they aren't numbers any more, it
+# stops, before a single weight is spoiled.
+fn improve(weights) <method: adam | simple = adam, rate: number = 0.001, decay: number = 0, limit: number = 1>:
+    let round = tn_new_round()
+    var squares = 0
+    for w in weights:
+        squares += tn_gradient_squares(data_of(w, "improve"), round)
+    if squares - squares != 0:
+        stop("tensor.improve: the gradients aren't ordinary numbers any more, so the weights were left as they are. The loss probably grew without end: try a smaller <rate:>, and look for a division by 0 or a log of 0.")
+    let size = math.sqrt(squares)
+    var scale = 1
+    if settings.limit > 0 and size > settings.limit:
+        scale = settings.limit / size
+    for w in weights:
+        # Shifts and gains are single lines; pulling them to 0 only hurts.
+        var decay = settings.decay
+        if w.shape.length < 2:
+            decay = 0
+        check(tn_improve(w.data, settings.method == "adam", settings.rate, decay, scale), "improve")
+    return size
+
+# ---- Memory ----
+
+# Run a function without remembering how its tensors are made: faster, and
+# with less memory, when a model is used and isn't learning.
+fn fixed(f):
+    let before = tn_record(false)
+    var value = nothing
+    # Kept in `value`, so that an ok(...) or err(...) from f comes back as it is.
+    fn run():
+        value = f()
+    let result = attempt(run)
+    tn_record(before)
+    match result:
+        ok(_) => return value
+        err(why) => stop(why)
+
+# How much memory tensors use now: {"tensors": 12, "bytes": 48000}. Ones that
+# nothing uses any more count until Rove next frees memory, which it does by
+# itself.
+fn memory() = {"tensors": tn_count(), "bytes": tn_memory()}
+
+# How many processor cores to use. All of them, unless you say.
+fn use_cores(n):
+    tn_set_threads(n)
+
+# ---- Batches to learn from ----
+
+# `count` pieces of `length` numbers from random places in a long flat
+# tensor, and for each number the one that comes next, as [pieces, next].
+fn examples(t, count, length):
+    let data = data_of(t, "examples")
+    let seed = new_seed()
+    return [made(tn_runs(data, count, length, 0, seed), "examples"), made(tn_runs(data, count, length, 1, seed), "examples")]
+
+# ---- Files ----
+
+# Save tensors, by name, in a safetensors file, which Python and other
+# tools read too. `notes` is a dictionary of text to keep with them.
+fn save(path, tensors, notes = {}):
+    var header = {}
+    if notes.length > 0:
+        for key in notes:
+            if kind(notes[key]) != "text":
+                stop("tensor.save: notes must be text, but \"{key}\" is {describe(notes[key])}.")
+        header["__metadata__"] = notes
+    var at = 0
+    for name in tensors:
+        let t = tensors[name]
+        data_of(t, "save")
+        if name == "__metadata__":
+            stop("tensor.save: a tensor can't be called __metadata__, which is where the file keeps its notes.")
+        let end = at + count_of(t.shape) * 4
+        header[name] = {"dtype": "F32", "shape": t.shape, "data_offsets": [at, end]}
+        at = end
+    # Written next to the old file first, so a full disk never leaves half
+    # a model where a good one was.
+    let new = path + ".new"
+    check(tn_file_create(new, json.text(header)), "save")
+    for name in tensors:
+        check(tn_file_add(tensors[name].data), "save")
+    check(tn_file_finish(), "save")
+    files.move(new, path)
+
+# Load a safetensors file: {"tensors": {name: tensor}, "notes": {...}}.
+fn load(path):
+    let source = tn_file_open(path)
+    if source == nothing:
+        stop("tensor.load: {tn_error()}")
+    let header = json.parse(source)
+    var tensors = {}
+    var notes = {}
+    for name in header:
+        let about = header[name]
+        if name == "__metadata__":
+            notes = about
+            continue
+        give_shape(about["shape"])
+        let data = tn_file_read(about["data_offsets"][0], about["data_offsets"][1], about["dtype"])
+        if data == nothing:
+            tn_file_close()
+            stop("tensor.load: {name} in {path}: {tn_error()}")
+        tensors[name] = Tensor(about["shape"], data)
+    tn_file_close()
+    return {"tensors": tensors, "notes": notes}
+
+# Load one array from a NumPy .npy file (np.save writes them). It can hold
+# decimals, whole numbers or true/false; they all become 32-bit decimals.
+fn load_numpy(path):
+    let header = tn_npy_open(path)
+    if header == nothing:
+        stop("tensor.load_numpy: {tn_error()}")
+    let descr = header.find_all("'descr': *'[<>|=][a-zA-Z][0-9]+'")
+    let shape_text = header.find_all("'shape': *\\([0-9, ]*\\)")
+    if descr.length == 0 or shape_text.length == 0:
+        tn_file_close()
+        stop("tensor.load_numpy: {path} has a header tensor can't read: {header.trim()}")
+    let kind_text = descr[0].find_all("[<>|=][a-zA-Z][0-9]+")[0]
+    let order = kind_text.slice(0, 1)
+    let name = kind_text.slice(1, kind_text.length)
+    let kinds = {"f8": "F64", "f4": "F32", "f2": "F16", "i8": "I64", "i4": "I32", "i2": "I16", "i1": "I8", "u1": "U8", "b1": "BOOL"}
+    if not kinds.contains(name) or (order == ">" and not name.ends_with("1")):
+        tn_file_close()
+        stop("tensor.load_numpy: {path} stores numbers as {kind_text}, which tensor can't read. It reads little-endian f8, f4, f2, i8, i4, i2, i1, u1 and b1: in NumPy, try a.astype('float32').")
+    let shape = map(shape_text[0].find_all("[0-9]+"), fn(size) = number(size))
+    let fortran = header.find_all("'fortran_order': *True").length > 0
+    if fortran and shape.length > 2:
+        tn_file_close()
+        stop("tensor.load_numpy: {path} is in Fortran order with more than 2 dimensions, which tensor can't read. In NumPy, save np.ascontiguousarray(a) instead.")
+    var stored = shape
+    if fortran and shape.length == 2:
+        stored = [shape[1], shape[0]]
+    give_shape(stored)
+    let data = tn_file_read(0, -1, kinds[name])
+    tn_file_close()
+    if data == nothing:
+        stop("tensor.load_numpy: {path}: {tn_error()}")
+    let t = Tensor(stored, data)
+    if fortran and shape.length == 2:
+        return transpose(t)
+    return t
+
+# Save a tensor as a NumPy .npy file, of 32-bit decimals, for np.load.
+fn save_numpy(path, t):
+    data_of(t, "save_numpy")
+    var sizes = join(map(t.shape, fn(n) = "{n}")) <with: ", ">
+    if t.shape.length == 1:
+        sizes += ","
+    let new = path + ".new"
+    check(tn_npy_create(new, "\{'descr': '<f4', 'fortran_order': False, 'shape': ({sizes}), \}"), "save_numpy")
+    check(tn_file_add(t.data), "save_numpy")
+    check(tn_file_finish(), "save_numpy")
+    files.move(new, path)
+
+# Read a CSV file of numbers: {"names": the first line's names, "numbers":
+# a tensor with a row for each line}. With <names: no> the first line is
+# numbers too. An empty cell is an error, so missing data isn't silently 0.
+fn load_csv(path) <names: yes | no = yes>:
+    # Excel puts U+FEFF at the start of a file.
+    var lines = files.read(path).replace("\u{FEFF}", "").replace("\r", "").split("\n")
+    while lines.length > 0 and lines[lines.length - 1].trim() == "":
+        lines = lines.slice(0, lines.length - 1)
+    var names = []
+    var start = 0
+    if settings.names == "yes" and lines.length > 0:
+        names = map(lines[0].split(","), fn(cell) = cell.trim().replace("\"", ""))
+        start = 1
+    var rows = []
+    for at in start...lines.length - 1:
+        let cells = lines[at].split(",")
+        if rows.length > 0 and cells.length != rows[0].length:
+            stop("tensor.load_csv: line {at + 1} of {path} has {cells.length} cells, but the lines before it have {rows[0].length}.")
+        var row = []
+        for c in 0...cells.length - 1:
+            let cell = cells[c].trim().replace("\"", "")
+            if not cell.matches("[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?"):
+                stop("tensor.load_csv: line {at + 1}, column {c + 1} of {path} is \"{cell}\", which isn't a number.")
+            row.add(number(cell))
+        rows.add(row)
+    if rows.length > 0 and names.length > 0 and names.length != rows[0].length:
+        stop("tensor.load_csv: {path} has {names.length} names in its first line, but {rows[0].length} numbers in the lines after it.")
+    if rows.length == 0:
+        stop("tensor.load_csv: {path} has no lines of numbers.")
+    return {"names": names, "numbers": from(rows)}
+
+# ---- Inside ----
+
+fn check(fine, name):
+    if not fine:
+        stop("tensor.{name}: {tn_error()}")
+
+fn made(data, name):
+    if data == nothing:
+        stop("tensor.{name}: {tn_error()}")
+    var shape = []
+    var i = 0
+    let rank = tn_rank(data)
+    while i < rank:
+        shape.add(tn_size(data, i))
+        i += 1
+    return Tensor(shape, data)
+
+fn data_of(t, name):
+    if kind(t) != "Tensor":
+        stop("tensor.{name} needs a tensor, but got {describe(t)}. tensor.from makes one from numbers.")
+    return t.data
+
+fn data_from(t, name):
+    if kind(t) == "number":
+        tn_shape_start()
+        return tn_filled(t)
+    if kind(t) == "list":
+        return from(t).data
+    return data_of(t, name)
+
+fn give_shape(shape):
+    if kind(shape) != "list":
+        stop("a tensor's shape is a list, like [2, 3], but got {describe(shape)}.")
+    tn_shape_start()
+    for n in shape:
+        tn_shape_add(n)
+
+fn shape_of(x):
+    if kind(x) == "Tensor":
+        return x.shape
+    if kind(x) == "number":
+        return []
+    return from(x).shape
+
+# The shape two shapes stretch to: from the right, sizes must match or be 1.
+fn fit_shapes(a, b, name):
+    var shape = []
+    let longest = max([a.length, b.length])
+    for i in 0...longest - 1:
+        var sa = 1
+        var sb = 1
+        if i >= longest - a.length:
+            sa = a[i - (longest - a.length)]
+        if i >= longest - b.length:
+            sb = b[i - (longest - b.length)]
+        if sa != sb and sa != 1 and sb != 1:
+            stop("tensor.{name}: can't match the shapes {a} and {b}. From the right, each size must be the same, or 1.")
+        if sa == 1:
+            shape.add(sb)
+        else:
+            shape.add(sa)
+    return shape
+
+fn count_of(shape):
+    var n = 1
+    for size in shape:
+        n *= size
+    return n
+
+fn describe(value):
+    match kind(value):
+        "list" => return "a list of {value.length}"
+        "number" => return "the number {value}"
+        "text" => return "the text \"{value}\""
+        "nothing" => return "nothing"
+        _ => return "a {kind(value)}"
+
+fn new_seed() = random.whole(0, 9007199254740991)
+
+# ---- Tests ----
+
+test "making and reading":
+    let t = from([[1, 2, 3], [4, 5, 6]])
+    expect t.shape == [2, 3]
+    expect to_list(t) == [[1, 2, 3], [4, 5, 6]]
+    expect from(5).shape == [] and number_in(from(5)) == 5
+    expect from([]).shape == [0] and to_list(from([])) == []
+    expect to_list(filled([2, 2], 7)) == [[7, 7], [7, 7]]
+    expect describe_numbers(t, 0, 2) == "[[1, 2, ...],\n [4, 5, ...]]"
+    expect attempt(fn() = from([[1, 2], [3]])) == err("tensor.from: every list at the same depth needs 2 items, but found a list of 1.")
+    expect attempt(fn() = from([1, "two"])) == err("tensor.from needs numbers, or lists of the same length inside each other, but found the text \"two\".")
+    random.seed(4)
+    let a = random_numbers([100]) <low: 2, high: 3>
+    random.seed(4)
+    expect to_list(a) == to_list(random_numbers([100]) <low: 2, high: 3>)
+    expect min(to_list(a)) >= 2 and max(to_list(a)) <= 3
+
+test "maths, number by number":
+    let a = from([[1, 2], [3, 4]])
+    expect to_list(plus(a, 1)) == [[2, 3], [4, 5]]
+    expect to_list(minus(10, a)) == [[9, 8], [7, 6]]
+    expect to_list(times(a, from([10, 100]))) == [[10, 200], [30, 400]]
+    expect to_list(times(a, from([[10], [100]]))) == [[10, 20], [300, 400]]
+    expect to_list(divide(from([[1], [2]]), from([1, 2]))) == [[1, 0.5], [2, 1]]
+    expect to_list(power(a, 2)) == [[1, 4], [9, 16]]
+    expect to_list(relu(from([-1, 0, 2]))) == [0, 0, 2]
+    expect to_list(plus(from([]), 1)) == []
+    match attempt(fn() = plus(a, from([1, 2, 3]))):
+        ok(_) => expect false
+        err(why) => expect why.contains("the shapes [2, 2] and [3]")
+    expect to_list(a + a * 2 - 1) == [[2, 5], [8, 11]]
+    expect to_list(1 / a) == [[1, 0.5], to_list(1 / from([3, 4]))]
+    expect to_list(-a) == [[-1, -2], [-3, -4]]
+    expect to_list([10, 20] + a) == [[11, 22], [13, 24]]
+    match attempt(fn() = a + "1"):
+        ok(_) => expect false
+        err(why) => expect why.contains("needs a tensor, but got the text \"1\"")
+
+# e to the power x from the maths library, to check against.
+c fn exp(x: double) -> double as c_exp
+
+test "the fast loops agree with the maths library":
+    for loops in ["any", "avx2", "avx512"]:
+        if not tn_pick(loops):
+            continue
+        var xs = []
+        for i in 0...400:
+            xs.add((i - 200) / 9)
+        let e = to_list(exp(from(xs)))
+        let g = to_list(gelu(from(xs)))
+        for i in 0...400:
+            expect math.abs(e[i] / c_exp(xs[i]) - 1) < 0.000001
+            let u = xs[i] * (0.7978845608 + 0.0356774081 * xs[i] * xs[i])
+            expect math.abs(g[i] - xs[i] / (1 + c_exp(-2 * u))) < 0.000004
+        expect to_list(exp(from([-1000]))) == [0]
+    tn_pick("best")
+
+test "multiplying grids":
+    let a = from([[1, 2], [3, 4], [5, 6]])
+    expect to_list(multiply(a, from([[1, 2, 3], [4, 5, 6]]))) == [[9, 12, 15], [19, 26, 33], [29, 40, 51]]
+    expect multiply(filled([4, 5, 2, 3], 1), filled([3, 7], 1)).shape == [4, 5, 2, 7]
+    # Sizes around the edges of the fast blocks, against the plain sum.
+    for loops in ["any", "avx2", "avx512"]:
+        if not tn_pick(loops):
+            continue
+        for sizes in [[1, 1, 1], [5, 3, 15], [6, 2, 16], [7, 300, 33], [97, 5, 31], [100, 257, 65]]:
+            let x = random_numbers([sizes[0], sizes[1]])
+            let y = random_numbers([sizes[1], sizes[2]])
+            let z = to_list(multiply(x, y))
+            var worst = 0
+            for i in 0...sizes[0] - 1:
+                for j in 0...sizes[2] - 1:
+                    var sum = 0
+                    for k in 0...sizes[1] - 1:
+                        sum += tn_at(x.data, i * sizes[1] + k) * tn_at(y.data, k * sizes[2] + j)
+                    worst = max([worst, math.abs(sum - z[i][j])])
+            expect worst < 0.0002
+    tn_pick("best")
+    # Many small grids at once give what each gives alone.
+    let many = random_numbers([9, 40, 50])
+    let others = random_numbers([9, 50, 30])
+    let all = multiply(many, others)
+    let one = multiply(reshape(part(many, 8, 9), [40, 50]), reshape(part(others, 8, 9), [50, 30]))
+    expect to_list(reshape(part(all, 8, 9), [40, 30])) == to_list(one)
+
+test "shapes":
+    let t = from([[[1, 2, 3], [4, 5, 6]]])
+    expect transpose(t).shape == [1, 3, 2]
+    expect to_list(transpose(t) <first: 0, second: 1>) == [[[1, 2, 3]], [[4, 5, 6]]]
+    expect to_list(transpose(t) <first: 0, second: 2>) == [[[1], [4]], [[2], [5]], [[3], [6]]]
+    expect to_list(reshape(t, [3, -1])) == [[1, 2], [3, 4], [5, 6]]
+    expect to_list(part(t, 1, 3) <along: -1>) == [[[2, 3], [5, 6]]]
+    expect to_list(stack(from([[1], [2]]), from([[3], [4]])) <along: 1>) == [[1, 3], [2, 4]]
+    expect to_list(total_along(from([[1, 2], [3, 4]]), 0)) == [[4, 6]]
+    expect to_list(mean_along(from([[1, 2], [3, 5]]), -1)) == [[1.5], [4]]
+    expect to_list(biggest(from([[1, 9, 3], [8, 2, 3]]))) == [1, 0]
+    match attempt(fn() = reshape(t, [4, 2])):
+        ok(_) => expect false
+        err(why) => expect why.contains("holds 6 numbers")
+
+test "softmax and loss":
+    expect to_list(softmax(from([0, 0]))) == [0.5, 0.5]
+    expect to_list(softmax(from([[0, 5], [0, 0]])) <ahead: no>) == [[1, 0], [0.5, 0.5]]
+    expect math.abs(number_in(loss(from([[0, 0, 0, 0]]), [2])) - 1.3862943611) < 0.000001
+    # Far too sure and wrong: still a number, and the right one.
+    expect number_in(loss(from([[0, 200]]), [0])) == 200
+    expect number_in(loss(from([[0, 200], [5, 5]]), [1, -1])) == 0
+    match attempt(fn() = loss(from([[0, 0]]), [2])):
+        ok(_) => expect false
+        err(why) => expect why.contains("the answer 2 isn't one of the 2 choices")
+
+# How far backward's gradients are from measured ones, at worst: nudge each
+# weight and see how the result moves.
+fn gradient_miss(shapes, f) <positive: no | yes = no>:
+    var ws = []
+    for shape in shapes:
+        var w = random_numbers(shape) <kind: bell>
+        if settings.positive == "yes":
+            w = random_numbers(shape) + 0.7
+        ws.add(learn(w))
+    let mix = random_numbers(f(ws).shape) <low: -1>
+    fn score():
+        let result = f(ws)
+        return total(result * mix)
+    backward(score())
+    var worst = 0
+    for w in ws:
+        let slopes = gradient(w)
+        for i in 0...count_of(w.shape) - 1:
+            let was = tn_at(w.data, i)
+            tn_set(w.data, i, was + 0.01)
+            let up = number_in(score())
+            tn_set(w.data, i, was - 0.01)
+            let down = number_in(score())
+            tn_set(w.data, i, was)
+            worst = max([worst, math.abs((up - down) / 0.02 - tn_at(slopes.data, i))])
+    return worst
+
+test "gradients are right":
+    random.seed(11)
+    let near = 0.003
+    let two = [[2, 3], [2, 3]]
+    expect gradient_miss(two, fn(w) = plus(w[0], w[1])) < near
+    expect gradient_miss([[2, 1, 3], [4, 1]], fn(w) = plus(w[0], w[1])) < near
+    expect gradient_miss([[3], [2, 3]], fn(w) = minus(w[0], w[1])) < near
+    expect gradient_miss([[2, 3], [2, 1]], fn(w) = times(w[0], w[1])) < near
+    expect gradient_miss([[2, 3], [3]], fn(w) = divide(w[0], w[1])) <positive: yes> < near
+    expect gradient_miss([[3], [2, 3]], fn(w) = divide(w[0], w[1])) <positive: yes> < near
+    expect gradient_miss([[5]], fn(w) = times(w[0], w[0])) < near
+    expect gradient_miss([[5]], fn(w) = exp(w[0])) < near
+    expect gradient_miss([[5]], fn(w) = log(w[0])) <positive: yes> < near
+    expect gradient_miss([[5]], fn(w) = sqrt(w[0])) <positive: yes> < near
+    expect gradient_miss([[5]], fn(w) = power(w[0], 3)) <positive: yes> < near
+    expect gradient_miss([[5]], fn(w) = relu(w[0])) <positive: yes> < near
+    expect gradient_miss([[21]], fn(w) = gelu(w[0])) < near
+    expect gradient_miss([[5]], fn(w) = tanh(w[0])) < near
+    expect gradient_miss([[5]], fn(w) = sigmoid(w[0])) < near
+    expect gradient_miss([[3, 4], [4, 5]], fn(w) = multiply(w[0], w[1])) < near
+    expect gradient_miss([[2, 3, 4], [4, 5]], fn(w) = multiply(w[0], w[1])) < near
+    expect gradient_miss([[2, 3, 4], [2, 4, 5]], fn(w) = multiply(w[0], w[1])) < near
+    expect gradient_miss([[2, 3, 2]], fn(w) = transpose(w[0]) <first: 0, second: 2>) < near
+    expect gradient_miss([[2, 3], [3, 4], [4]], fn(w) = layer(w[0], w[1], w[2])) < near
+    expect gradient_miss([[2, 20, 20]], fn(w) = softmax(w[0]) <scale: 0.7, ahead: no>) < near
+    expect gradient_miss([[2, 3]], fn(w) = reshape(w[0], [6])) < near
+    expect gradient_miss([[2, 5]], fn(w) = part(w[0], 1, 4) <along: 1>) < near
+    expect gradient_miss([[2, 2], [2, 3]], fn(w) = stack(w[0], w[1]) <along: 1>) < near
+    expect gradient_miss([[2, 3]], fn(w) = mean(w[0])) < near
+    expect gradient_miss([[2, 3, 2]], fn(w) = mean_along(w[0], 1)) < near
+    expect gradient_miss([[2, 4]], fn(w) = softmax(w[0])) < near
+    expect gradient_miss([[4, 2]], fn(w) = lookup(w[0], [3, 1, 3])) < near
+    expect gradient_miss([[3, 4], [4], [4]], fn(w) = normalize(w[0], w[1], w[2])) < near * 2
+    expect gradient_miss([[3, 4]], fn(w) = loss(w[0], [1, -1, 3])) < near
+    expect gradient_miss([[2, 3, 4], [2, 3, 4], [2, 3, 4]], fn(w) = attend(w[0], w[1], w[2])) < near
+    expect gradient_miss([[2, 3, 4], [2, 5, 4], [2, 5, 6]], fn(w) = attend(w[0], w[1], w[2]) <ahead: yes, heads: 2>) < near
+    expect gradient_miss([[3, 6], [3, 6], [3, 4]], fn(w) = attend(w[0], w[1], w[2]) <heads: 2>) < near
+
+test "gradients of the newer parts":
+    let near = 0.01
+    expect gradient_miss([[3, 4]], fn(w) = silu(w[0])) < near
+    expect gradient_miss([[3, 4]], fn(w) = abs(w[0])) < near
+    expect gradient_miss([[3, 4], [4]], fn(w) = larger(w[0], w[1])) < near
+    expect gradient_miss([[3, 4], [3, 1]], fn(w) = smaller(w[0], w[1])) < near
+    expect gradient_miss([[3, 4], [3, 4]], fn(w) = choose(above(w[0], 0.5), w[0], w[1] * 2)) < near
+    expect gradient_miss([[3, 4, 2]], fn(w) = largest_along(w[0], 1)) < near
+    expect gradient_miss([[3, 4]], fn(w) = smallest(w[0])) < near
+    expect gradient_miss([[3, 2], [3, 1], [3, 3]], fn(w) = stack_all([w[0], w[1], w[2]]) <along: 1>) < near
+    expect gradient_miss([[3, 4], [4]], fn(w) = rms_normalize(w[0], w[1])) < near * 2
+    expect gradient_miss([[2, 3, 4], [5, 4], [5]], fn(w) = linear(w[0], w[1], w[2])) < near
+    expect gradient_miss([[3, 4], [5, 4]], fn(w) = linear(w[0], w[1])) < near
+    expect gradient_miss([[2, 3, 8]], fn(w) = rotary(w[0]) <heads: 2, start: 5>) < near
+    expect gradient_miss([[2, 3, 8], [2, 5, 4], [2, 5, 6]], fn(w) = attend(w[0], w[1], w[2]) <heads: 4, key_heads: 2>) < near
+
+test "top gives the largest first":
+    let t = from([[3, 9, 1, 9, 4], [0, -1, 5, 2, 2]])
+    expect to_list(top(t, 3)) == [[1, 3, 4], [2, 3, 4]]
+    expect to_list(top(t, 5))[1] == [2, 3, 4, 0, 1]
+    var long = []
+    for i in 0...999:
+        long.add((i * 37) % 1000)
+    let where = to_list(top(from(long), 4))
+    expect where == [27, 54, 81, 108]
+    expect top(from(long), 0).shape == [0]
+    expect to_list(lookup(reshape(from(long), [-1, 1]), top(from(long), 2))) == [[999], [998]]
+
+test "newer parts give the right numbers":
+    let t = from([[-2, 0.5], [3, -1]])
+    expect to_list(abs(t)) == [[2, 0.5], [3, 1]]
+    expect to_list(larger(t, 0)) == [[0, 0.5], [3, 0]]
+    expect to_list(clamp(t, -1, 1)) == [[-1, 0.5], [1, -1]]
+    expect to_list(above(t, 0)) == [[0, 1], [1, 0]]
+    expect to_list(equal(t, [3, -1])) == [[0, 0], [1, 1]]
+    expect to_list(choose(below(t, 0), 0, t)) == [[0, 0.5], [3, 0]]
+    expect to_list(largest_along(t, 1)) == [[0.5], [3]]
+    expect number_in(smallest(t)) == -2
+    expect stack_all([t, t, t]).shape == [6, 2]
+    let c = learn(from([-2, 0.5, 3]))
+    backward(total(clamp(c, -1, 1)))
+    expect to_list(gradient(c)) == [0, 1, 0]
+    # rms: [3, 4] has average square 12.5
+    expect math.abs(number_in(part(rms_normalize(from([[3, 4]]), from([1, 2])) <tiny: 0>, 0, 1) <along: 1>) - 3 / math.sqrt(12.5)) < 0.000001
+    # rotary at place 0 changes nothing, and keeps lengths everywhere
+    let r = random_numbers([1, 4, 8])
+    expect to_list(part(rotary(r), 0, 1) <along: 1>) == to_list(part(r, 0, 1) <along: 1>)
+    expect math.abs(number_in(total(rotary(r) * rotary(r)) - total(r * r))) < 0.0001
+
+test "attention with shared key heads is attention with copied keys":
+    random.seed(4)
+    let q = random_numbers([2, 5, 8])
+    let k = random_numbers([2, 5, 4])
+    let v = random_numbers([2, 5, 2])
+    let shared = attend(q, k, v) <heads: 4, key_heads: 2>
+    fn half(t, i, size) = part(t, i * size, (i + 1) * size) <along: -1>
+    let k4 = stack_all([half(k, 0, 2), half(k, 0, 2), half(k, 1, 2), half(k, 1, 2)]) <along: -1>
+    let v4 = stack_all([half(v, 0, 1), half(v, 0, 1), half(v, 1, 1), half(v, 1, 1)]) <along: -1>
+    let miss = shared - attend(q, k4, v4) <heads: 4>
+    expect number_in(total(miss * miss)) < 0.000000001
+
+test "attention with heads is attention on each part":
+    random.seed(3)
+    let q = random_numbers([2, 5, 6])
+    let k = random_numbers([2, 5, 6])
+    let v = random_numbers([2, 5, 4])
+    let both = attend(q, k, v) <heads: 2>
+    fn by_hand(t, i, size) = part(t, i * size, (i + 1) * size) <along: -1>
+    fn alone(i):
+        let scores = multiply(by_hand(q, i, 3), transpose(by_hand(k, i, 3)))
+        return multiply(softmax(scores) <scale: 1 / math.sqrt(3), ahead: no>, by_hand(v, i, 2))
+    let apart = stack(alone(0), alone(1)) <along: -1>
+    let miss = both - apart
+    expect number_in(total(miss * miss)) < 0.000000001
+
+test "learning":
+    random.seed(1)
+    # x and y the same or different: the smallest puzzle that needs a hidden layer.
+    let x = from([[0, 0], [0, 1], [1, 0], [1, 1]])
+    let hidden = weights([2, 8]) <spread: 1>
+    let shift = weights([8]) <start: zeros>
+    let out = weights([8, 2]) <spread: 1>
+    fn scores() = multiply(tanh(multiply(x, hidden) + shift), out)
+    fn step():
+        let miss = loss(scores(), [0, 1, 1, 0])
+        backward(miss)
+        improve([hidden, shift, out]) <rate: 0.05>
+        return number_in(miss)
+    var last = 9
+    for i in 1...200:
+        last = step()
+    expect last < 0.05
+    expect to_list(biggest(scores())) == [0, 1, 1, 0]
+
+# The gradient of a grid was once written past the end of its memory, when
+# its size was a multiple of 96 and there were 256 lines or more.
+test "gradients of big grids":
+    random.seed(8)
+    for size in [96, 192, 384]:
+        let w = weights([size, 200])
+        let x = random_numbers([700, size])
+        backward(total(multiply(x, w)))
+        let right = transpose(total_along(x, 0))
+        expect number_in(largest(abs(gradient(w) - right))) < 0.002
+
+test "what isn't a number shows":
+    let zero = from(0)
+    let lost = zero / zero
+    let t = stack_all([from([1]), reshape(lost, [1]), from([5])])
+    fn is_lost(x) = not (x == x)
+    expect is_lost(number_in(largest(t))) and is_lost(number_in(smallest(t)))
+    expect is_lost(number_in(larger(lost, 0))) and is_lost(number_in(larger(0, lost)))
+    expect is_lost(number_in(clamp(lost, 0, 1)))
+    expect number_in(biggest(t)) == 1
+    expect to_list(top(t, 3)) == [1, 2, 0]
+    expect "{number_in(exp(from(100)))}" == "infinity"
+    # Improve stops before it spoils the weights.
+    let w = learn(from([1, 2]))
+    backward(total(w * lost))
+    match attempt(fn() = improve([w])):
+        ok(_) => expect false
+        err(why) => expect why.contains("aren't ordinary numbers")
+    expect to_list(w) == [1, 2]
+
+test "only what the loss used learns, and only once":
+    fn after(names, steps):
+        let w = learn(from([1, 1]))
+        backward(total(w * 3))
+        for i in 1...steps:
+            improve(map(names, fn(_) = w)) <rate: 0.1>
+        return to_list(w)
+    expect after(["w", "w"], 1) == after(["w"], 1)
+    expect after(["w"], 4) == after(["w"], 1)
+    let zero = learn(from([0, 2]))
+    backward(total(power(zero, 0)))
+    expect to_list(gradient(zero)) == [0, 0]
+
+test "positions and answers must fit":
+    fn why(f):
+        match attempt(f):
+            ok(_) => return "fine"
+            err(why) => return why
+    expect why(fn() = lookup(from([[1], [2]]), [0.5])).contains("whole numbers")
+    expect why(fn() = loss(from([[1, 2]]), [0.5])).contains("isn't one of the 2 choices")
+    expect why(fn() = loss(filled([2, 3, 4], 0), filled([3, 2], 0))).contains("same sizes")
+    expect to_list(linear(filled([2, 0], 1), filled([3, 0], 1))) == [[0, 0, 0], [0, 0, 0]]
+    expect mean_along(filled([3, 0], 1), 0).shape == [1, 0]
+
+test "fixed":
+    expect to_list(fixed(fn() = dropout(filled([50], 1), 0.5))) == to_list(filled([50], 1))
+    expect fixed(fn() = err("no")) == err("no")
+    let w = weights([1])
+    let _ = attempt(fn() = fixed(fn() = stop("oh")))
+    backward(total(w))
+
+test "examples line up with what comes next":
+    var count_up = []
+    for i in 0...20:
+        count_up.add(i)
+    let some = examples(from(count_up), 200, 5)
+    expect some[0].shape == [200, 5]
+    expect to_list(plus(some[0], 1)) == to_list(some[1])
+    match attempt(fn() = examples(from([1, 2, 3]), 1, 3)):
+        ok(_) => expect false
+        err(why) => expect why.contains("aren't enough for a run of 3")
+
+test "memory is freed by itself":
+    # A gigabyte in all, and never more than a small part of it at once.
+    let w = weights([500, 500])
+    var most = 0
+    for i in 1...200:
+        let there = w * 2 + 1
+        backward(mean(there * there))
+        most = max([most, memory()["bytes"]])
+    expect most < 300000000
+    expect to_list(gradient(w) - gradient(w))[0][0] == 0
+
+test "backward":
+    let w = weights([2])
+    match attempt(fn() = fixed(fn() = backward(total(w)))):
+        ok(_) => expect false
+        err(why) => expect why.contains("nothing here can learn")
+    backward(total(w))
+    expect to_list(gradient(w)) == [1, 1]
+    # What backward went through can still be read, but not gone through again.
+    let twice = w * 2
+    let sum = total(twice)
+    backward(sum)
+    expect to_list(gradient(w)) == [3, 3] and twice.shape == [2]
+    for again in [sum, total(twice)]:
+        match attempt(fn() = backward(again)):
+            ok(_) => expect false
+            err(why) => expect why.contains("an earlier backward")
+    # A very long history is no trouble, and is freed without trouble.
+    var long = w
+    for i in 1...100000:
+        long = long + 0
+    long = from(1)
+
+test "files":
+    let folder = files.temp_folder()
+    let path = folder + "/model.safetensors"
+    let grid = random_numbers([3, 5])
+    save(path, {"grid": grid, "one": from(2.5)}, {"made by": "a test"})
+    let back = load(path)
+    expect to_list(back["tensors"]["grid"]) == to_list(grid)
+    expect number_in(back["tensors"]["one"]) == 2.5
+    expect back["notes"] == {"made by": "a test"}
+    files.write(path, "not a model")
+    expect attempt(fn() = load(path)) == err("tensor.load: {path} isn't a safetensors file.")
+    # NumPy files, both ways
+    let npy = folder + "/grid.npy"
+    save_numpy(npy, grid)
+    expect to_list(load_numpy(npy)) == to_list(grid)
+    save_numpy(npy, from([1, 2, 3]))
+    expect load_numpy(npy).shape == [3]
+    expect attempt(fn() = load_numpy(path)) == err("tensor.load_numpy: {path} isn't a NumPy .npy file.")
+    # CSV
+    let csv = folder + "/table.csv"
+    files.write(csv, "height, weight\n1.5, 60\n1.75,82\n")
+    let table = load_csv(csv)
+    expect table["names"] == ["height", "weight"]
+    expect to_list(table["numbers"]) == [[1.5, 60], [1.75, 82]]
+    files.write(csv, "\u{FEFF}a,b\r\n1,2\r\n")
+    expect load_csv(csv)["names"] == ["a", "b"]
+    files.write(csv, "a,b,c\n1,2\n")
+    expect attempt(fn() = load_csv(csv)) == err("tensor.load_csv: {csv} has 3 names in its first line, but 2 numbers in the lines after it.")
+    # A shape that doesn't fit its bytes, and a name that's taken
+    save(path, {"grid": grid})
+    files.write(folder + "/bad.safetensors", files.read(path).replace("[3,5]", "[3,4]").replace("[3, 5]", "[3, 4]"))
+    match attempt(fn() = load(folder + "/bad.safetensors")):
+        ok(_) => expect false
+        err(why) => expect why.contains("doesn't fit") or why.contains("cut short")
+    match attempt(fn() = save(path, {"__metadata__": grid})):
+        ok(_) => expect false
+        err(why) => expect why.contains("can't be called")
+    files.write(csv, "a,b\n1,\n")
+    expect attempt(fn() = load_csv(csv)) == err("tensor.load_csv: line 2, column 2 of {csv} is \"\", which isn't a number.")
+    files.delete_folder(folder)

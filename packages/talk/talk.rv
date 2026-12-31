@@ -1,0 +1,759 @@
+# talk: ask AI models, and hear their answers as they're written.
+#
+#   use talk
+#
+#   let model = talk.anthropic(system.env("ANTHROPIC_API_KEY"))
+#   match talk.ask(model, "Name three rivers in Kerala."):
+#       ok(answer) => print(answer.words)
+#       err(why) => print("no answer: {why}")
+#
+# A web app shows each piece as it comes, and goes on serving everyone
+# else meanwhile:
+#
+#   talk.begin(model, messages, harbor.follow, fn(answer, piece) = show(answer, piece))
+#
+# It works with Anthropic's models, with every company and program that
+# speaks the way OpenAI's chat completions do (talk.compatible), and with a
+# practice model that needs no account and costs nothing.
+#
+# Give a model tools, and it can ask your program for things it doesn't
+# know: see talk.tool.
+#
+# Keys stay out of your program: read them with system.env. They are given
+# to curl through its input, so nobody else on the computer sees them.
+
+use c "talk_files.h"
+use files
+use http
+use json
+use math
+use net
+
+c fn talk_base64_file(path: text) -> text
+
+# Who answers, and how. Make one with anthropic, compatible or practice.
+type Model:
+    # "anthropic", "compatible" or "practice".
+    company: text
+    # The model's name, as its company writes it.
+    name: text
+    address: text = ""
+    # Gives the key, or "" for a model that needs none. It's behind a
+    # function so that printing a model or an answer never shows it.
+    key: any = no_key
+    # The most tokens an answer may take, thinking included. A token is
+    # about three quarters of an English word.
+    most: number = 32000
+    # How hard it thinks first: "low", "medium", "high", or "" for what the
+    # company does by itself.
+    effort: text = ""
+    # What a million tokens cost, to read and to write, in dollars. For
+    # cost; talk doesn't know anybody's prices.
+    price_in: number = 0
+    price_out: number = 0
+    # For a practice model: what it answers with.
+    says: any = nothing
+
+# One of Anthropic's models. The names and prices are on their site.
+fn anthropic(key, name: text = "claude-opus-5-6") <most: number = 32000, effort: low | medium | high | usual = usual, price_in: number = 0, price_out: number = 0>:
+    return Model("anthropic", name, address: "https://api.anthropic.com/v1/messages", key: hidden(real_key(key)), most: settings.most, effort: effort_name(settings.effort), price_in: settings.price_in, price_out: settings.price_out)
+
+# A model behind an address that works like OpenAI's chat completions. Many
+# companies have one, and so do programs that run a model on your own
+# computer, which need no key:
+#
+#   talk.compatible("https://api.openai.com/v1", system.env("OPENAI_API_KEY"), "gpt-...")
+#   talk.compatible("http://localhost:11434/v1", "", "llama...")
+fn compatible(address: text, key, name: text) <most: number = 0, effort: low | medium | high | usual = usual, price_in: number = 0, price_out: number = 0>:
+    var at = address
+    while at.ends_with("/"):
+        at = at.slice(0, at.length - 1)
+    let own = at.contains("//localhost") or at.contains("//127.0.0.1")
+    return Model("compatible", name, address: "{at}/chat/completions", key: hidden(if own: text(key or "") else: real_key(key)), most: settings.most, effort: effort_name(settings.effort), price_in: settings.price_in, price_out: settings.price_out)
+
+# A model for trying things out. says gets the conversation so far and
+# gives back the answer, which then comes word by word, like a real one.
+# Without it, it repeats what it was told.
+#
+#   talk.practice(fn(messages) = "You said {messages.length} things.")
+#
+# <pause: 0.03> waits that many seconds before each word.
+fn practice(says = nothing) <pause: number = 0>:
+    return Model("practice", "practice", says: says or repeats, most: settings.pause)
+
+fn repeats(messages) = "You said: {words_of(messages[-1])}"
+
+fn real_key(key):
+    if kind(key) != "text" or key.trim() == "":
+        stop("this model needs a key, but there isn't one: is the environment variable set?")
+    return key.trim()
+
+fn no_key() = ""
+
+fn hidden(key) = fn() = key
+
+fn effort_name(effort) = if effort == "usual": "" else: effort
+
+# ---- What is said ----
+#
+# A conversation is a list of dictionaries, oldest first:
+#
+#   {"role": "user", "content": "What's in this picture?", "pictures": ["cat.png"]}
+#   {"role": "assistant", "content": "A cat."}
+#
+# Text alone is a conversation with one question in it.
+
+# Something the model may ask your program for.
+type Tool:
+    name: text
+    # What it does and when to use it, for the model to read.
+    about: text
+    # What it needs, by name, each with a few words about it.
+    needs: dict
+    run: any
+
+# A tool. The model reads name, about and needs, and may ask for it as
+# often as it likes. run then gets a dictionary with what it needs, all
+# as text, and gives back what to tell the model, or err(why).
+#
+#   let weather = talk.tool("weather", "The weather in a city now", {"city": "Like Pune"}, fn(asked) = weather_in(asked["city"]))
+#   talk.ask(model, "Do I need an umbrella in Pune?", "", [weather])
+#
+# The model chooses what it asks for, and what it has read can sway it. So
+# a tool should only do what the person asking is allowed to do.
+fn tool(name: text, about: text, needs: dict, run: function):
+    if not name.matches("^[a-z][a-z0-9_]\{0,40\}$"):
+        stop("a tool's name is small letters, numbers and _, like \"weather\", not \"{name}\"")
+    return Tool(name, about, needs, run)
+
+# An answer, while it's written and after.
+type Answer:
+    # What it has said so far.
+    words: text = ""
+    # True once there is no more to come.
+    ended: bool = false
+    # Why it went wrong, or "".
+    problem: text = ""
+    # True if it reached the model's most before it was done.
+    cut_short: bool = false
+    # Tokens read and written, over all of its rounds. read_again is how
+    # many of those read were remembered from the last question, which
+    # companies charge less for; cost counts them at a tenth.
+    read: number = 0
+    read_again: number = 0
+    written: number = 0
+    # Each time it asked for a tool: {"name", "asked", "told"}.
+    used: list = []
+    model: any = nothing
+    # From here on it's for talk itself.
+    messages: list = []
+    about: text = ""
+    tools: list = []
+    rounds: number = 0
+    going: any = nothing
+    # The end of what arrived: a line that isn't whole yet.
+    rest: text = ""
+    # The blocks of this round, as they came, and why it stopped.
+    blocks: list = []
+    reason: text = ""
+    refused: text = ""
+
+# How many times in a row a model may ask for tools, for one question.
+let MOST_ROUNDS = 12
+
+# Ask, and wait for the whole answer: ok(answer) or err(why).
+#   about   what the model should know and how it should answer, whatever
+#           is asked ("system prompt")
+#   tools   what it may ask your program for: see tool
+#   hear    gets the answer and each new piece of it, to show them at once:
+#           fn(answer, piece) = print(piece) <end: nothing>
+fn ask(model: Model, messages, about: text = "", tools: list = [], hear = nothing):
+    var waiting = []
+    fn follow(going, hear):
+        waiting.add([going, hear])
+    var last = begin(model, messages, follow, hear or fn(_answer, _piece) = nothing, about, tools)?
+    while waiting.length > 0:
+        var next = waiting.pop()
+        let tell = next[1]
+        while not next[0].ended:
+            let piece = http.more(next[0])
+            tell(next[0], piece)
+    return if last.problem != "": err(last.problem) else: ok(last)
+
+# Ask, and go on at once: ok(answer), or err(why) if it couldn't start.
+# hear gets the answer with each new piece of its words, and one last time,
+# with answer.ended true, when it's done. follow is what listens to the
+# connection: harbor.follow in a web app. about and tools are as in ask.
+#
+#   var answer = talk.begin(model, messages, harbor.follow, fn(answer, piece) = harbor.send_all(room, piece))?
+#
+# talk.cancel(answer) ends it early.
+fn begin(model: Model, messages, follow: function, hear: function, about: text = "", tools: list = []):
+    let said = if kind(messages) == "text": [{"role": "user", "content": messages}] else: messages
+    if said.length == 0:
+        return err("there's no question to answer")
+    var answer = Answer(model: model, messages: map(said, fn(one) = one), about: about, tools: tools)
+    next_round(answer, follow, hear)?
+    return ok(answer)
+
+# Stop an answer. What it has said stays in answer.words, and hear is told
+# that it ended.
+fn cancel(answer: Answer):
+    if not answer.ended:
+        http.stop_waiting(answer.going)
+
+# What an answer cost, in dollars, at the prices its model was made with.
+# What a company had read before counts for a tenth, so it is close, not exact.
+fn cost(answer: Answer) = ((answer.read - answer.read_again * 0.9) * answer.model.price_in + answer.written * answer.model.price_out) / 1000000
+
+# One question to the company. A model that asks for a tool gets another
+# round, with what the tool said.
+fn next_round(answer, follow, hear):
+    answer.rounds += 1
+    answer.rest = ""
+    answer.blocks = []
+    answer.reason = ""
+    var going = send_question(answer)?
+    answer.going = going
+    follow(going, fn(going, piece) = arrived(answer, going, piece, follow, hear))
+    return ok(true)
+
+fn send_question(answer):
+    let model = answer.model
+    if model.company == "practice":
+        return practice_answer(answer)
+    let question = attempt(fn() = if model.company == "anthropic": anthropic_question(answer) else: compatible_question(answer))?
+    let get_key = model.key
+    let key = get_key()
+    var headers = {"Content-Type": "application/json"}
+    if model.company == "anthropic":
+        headers["x-api-key"] = key
+        headers["anthropic-version"] = "2026-10-21"
+        if question.contains("fallbacks"):
+            headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
+    else if key != "":
+        headers["Authorization"] = "Bearer {key}"
+    return http.start("POST", model.address, json.text(question), headers) <seconds: 900>
+
+# A piece has arrived, or the end.
+fn arrived(answer, going, piece, follow, hear):
+    let status = if going.response == nothing: 0 else: going.response.status
+    if status >= 400:
+        answer.rest += piece
+        if going.ended:
+            end_with(answer, why_not(status, answer.rest), hear)
+        return
+    let lines = (answer.rest + piece).split("\n")
+    answer.rest = lines[-1]
+    var new = ""
+    for line in lines.slice(0, lines.length - 1):
+        if line.starts_with("data:"):
+            new += read_line(answer, line.slice(5).trim())
+    if new != "":
+        answer.words += new
+        hear(answer, new)
+    if not going.ended:
+        return
+    if going.problem == "stopped":
+        end_with(answer, "", hear)
+    else if answer.problem != "":
+        end_with(answer, answer.problem, hear)
+    else if going.problem != "":
+        end_with(answer, going.problem.replace(going.url, answer.model.name), hear)
+    else if answer.reason == "":
+        end_with(answer, "the answer broke off before it was done", hear)
+    else if answer.reason == "refused":
+        end_with(answer, "the model wouldn't answer this", hear)
+    else if answer.reason == "tools":
+        run_tools(answer)
+        if answer.rounds >= MOST_ROUNDS:
+            end_with(answer, "the model kept asking for tools", hear)
+        else:
+            match next_round(answer, follow, hear):
+                ok(_) => return
+                err(why) => end_with(answer, why, hear)
+    else:
+        answer.cut_short = answer.reason == "cut short"
+        end_with(answer, "", hear)
+
+fn end_with(answer, problem, hear):
+    # A company says what an answer took when it's done, so for one that
+    # ended early this is a guess: about four letters a token.
+    if answer.written == 0 and answer.words != "" and answer.reason == "":
+        answer.written = math.ceil(answer.words.length / 4)
+    answer.problem = problem
+    answer.ended = true
+    hear(answer, "")
+
+# Why a company said no, in its own words if it gave any.
+fn why_not(status, body):
+    var why = ""
+    match attempt(fn() = json.parse(body)):
+        ok(said) =>
+            if kind(said) == "dict":
+                let problem = said.get("error", nothing)
+                why = if kind(problem) == "dict": text(problem.get("message", "")) else: text(problem or "")
+        err(_) => why = ""
+    let meaning = match_status(status)
+    return if why == "": meaning else: "{meaning}: {why}"
+
+fn match_status(status):
+    match status:
+        401 | 403 => return "the company didn't accept the key"
+        404 => return "the company has no such model or address"
+        413 => return "the conversation is too long"
+        429 => return "too many questions for now, or the account's limit is reached"
+        529 | 503 => return "the company is too busy: try again in a moment"
+        _ => return "the company answered with {status}"
+
+# One event, as JSON. Gives back the words it adds.
+fn read_line(answer, line):
+    if line == "[DONE]" or line == "":
+        return ""
+    match attempt(fn() = json.parse(line)):
+        err(_) =>
+            answer.problem = "the company sent something that isn't JSON"
+            return ""
+        ok(event) =>
+            if kind(event) != "dict":
+                return ""
+            # Not everyone who says they speak this way quite does. A stop here
+            # would leave whoever is listening waiting for ever.
+            match attempt(fn() = if answer.model.company == "anthropic": anthropic_event(answer, event) else: compatible_event(answer, event)):
+                ok(new) => return new
+                err(why) =>
+                    answer.problem = "the company sent something talk doesn't know: {why}"
+                    return ""
+
+# ---- Tools ----
+
+fn run_tools(answer):
+    let calls = filter(answer.blocks, fn(one) = one["type"] == "tool_use")
+    var results = []
+    for call in calls:
+        let told = told_by(answer.tools, call["name"], call["input"])
+        answer.used.add({"name": call["name"], "asked": call["input"], "told": told["content"]})
+        results.add(told + {"id": call["id"]})
+    # Companies turn down a piece of text with nothing in it.
+    answer.messages.add({"role": "assistant", "blocks": filter(answer.blocks, fn(one) = one["type"] != "text" or one["text"] != "")})
+    answer.messages.add({"role": "tools", "results": results})
+
+# What a tool says. A tool that stops doesn't stop the program: the model
+# is told that it didn't work.
+fn told_by(tools, name, asked):
+    let found = filter(tools, fn(one) = one.name == name)
+    if found.length == 0:
+        return {"content": "there's no tool called {name}", "failed": true}
+    let tool = found[0]
+    if kind(asked) != "dict":
+        return {"content": "what it needs has to be JSON, with {join(tool.needs.keys())}", "failed": true}
+    var needs = {}
+    for need in tool.needs:
+        let given = asked.get(need, nothing)
+        needs[need] = if given == nothing: "" else: text(given)
+    let run = tool.run
+    match attempt(fn() = run(needs)):
+        err(why) => return {"content": "it didn't work: {why}", "failed": true}
+        ok(said) => return {"content": told_words(said), "failed": false}
+
+# What a tool gave back, as text. 0 and false are answers like any other.
+fn told_words(said):
+    if said == nothing:
+        return "done"
+    return if text(said) == "": "(empty)" else: text(said)
+
+fn schema(tool):
+    var needs = {}
+    for need in tool.needs:
+        needs[need] = {"type": "string", "description": tool.needs[need]}
+    return {"type": "object", "properties": needs, "required": tool.needs.keys()}
+
+fn words_of(message) = text(message.get("content", "") or "")
+
+# A picture as {"kind", "data"}, its data in base64.
+fn picture(path):
+    let kinds = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
+    let ending = path.lower().split(".")[-1]
+    if not kinds.contains(ending):
+        stop("a picture for a model is a .png, .jpg, .gif or .webp file, not \"{path}\"")
+    if not files.exists(path):
+        stop("there's no picture called \"{path}\"")
+    return {"kind": kinds[ending], "data": talk_base64_file(path)}
+
+# ---- Anthropic ----
+
+fn anthropic_question(answer):
+    let model = answer.model
+    var question = {"model": model.name, "max_tokens": model.most, "stream": true, "messages": map(answer.messages, anthropic_message), "cache_control": {"type": "ephemeral"}}
+    if answer.about != "":
+        question["system"] = answer.about
+    if model.effort != "":
+        question["output_config"] = {"effort": model.effort}
+    if answer.tools.length > 0:
+        question["tools"] = map(answer.tools, fn(one) = {"name": one.name, "description": one.about, "input_schema": schema(one)})
+    # A question the model turns down by mistake is tried on another one.
+    if model.name.matches("^claude-(opus-5|sonnet-5-[5-9]|fable-5)"):
+        question["fallbacks"] = "default"
+    return question
+
+fn anthropic_message(message):
+    match message["role"]:
+        "tools" => return {"role": "user", "content": map(message["results"], fn(one) = {"type": "tool_result", "tool_use_id": one["id"], "content": one["content"], "is_error": one["failed"]})}
+        "assistant" =>
+            if message.contains("blocks"):
+                return {"role": "assistant", "content": message["blocks"]}
+            return {"role": "assistant", "content": words_of(message)}
+        _ =>
+            var parts = []
+            for path in message.get("pictures", []):
+                let made = picture(path)
+                parts.add({"type": "image", "source": {"type": "base64", "media_type": made["kind"], "data": made["data"]}})
+            parts.add({"type": "text", "text": words_of(message)})
+            return {"role": "user", "content": parts}
+
+fn anthropic_event(answer, event):
+    match event.get("type", ""):
+        "message_start" => count(answer, event["message"].get("usage", {}))
+        "content_block_start" =>
+            var block = event["content_block"]
+            if block["type"] == "tool_use":
+                block["input"] = ""
+            answer.blocks.add(block)
+            return if block["type"] == "text": block["text"] else: ""
+        "content_block_delta" =>
+            let delta = event["delta"]
+            var block = answer.blocks[-1]
+            match delta["type"]:
+                "text_delta" =>
+                    block["text"] += delta["text"]
+                    answer.blocks[-1] = block
+                    return delta["text"]
+                "thinking_delta" => block["thinking"] = block.get("thinking", "") + delta["thinking"]
+                "signature_delta" => block["signature"] = block.get("signature", "") + delta["signature"]
+                "input_json_delta" => block["input"] += delta["partial_json"]
+                _ => return ""
+            answer.blocks[-1] = block
+        "content_block_stop" =>
+            var block = answer.blocks[-1]
+            if block["type"] == "tool_use":
+                block["input"] = read_input(block["input"])
+                answer.blocks[-1] = block
+        "message_delta" =>
+            count(answer, {"output_tokens": event.get("usage", {}).get("output_tokens", 0)})
+            match event["delta"].get("stop_reason", nothing) or "":
+                "tool_use" => answer.reason = "tools"
+                "max_tokens" => answer.reason = "cut short"
+                "model_context_window_exceeded" => answer.reason = "cut short"
+                "refusal" => answer.reason = "refused"
+                "" => return ""
+                _ => answer.reason = "done"
+        "error" => answer.problem = text((event.get("error", nothing) or {}).get("message", nothing) or "the company stopped the answer")
+        _ => return ""
+    return ""
+
+# What a tool was asked, which comes in pieces of JSON. One that isn't
+# whole stays text, and its tool is told so.
+fn read_input(words):
+    if words == "":
+        return {}
+    match attempt(fn() = json.parse(words)):
+        ok(asked) => return asked
+        err(_) => return words
+
+# message_start counts what was read, and message_delta what was written.
+fn count(answer, usage):
+    let again = usage.get("cache_read_input_tokens", 0) or 0
+    answer.read += (usage.get("input_tokens", 0) or 0) + again + (usage.get("cache_creation_input_tokens", 0) or 0)
+    answer.read_again += again
+    if not usage.contains("input_tokens"):
+        answer.written += usage.get("output_tokens", 0) or 0
+
+# ---- OpenAI's way, and everyone who follows it ----
+
+fn compatible_question(answer):
+    let model = answer.model
+    var messages = []
+    if answer.about != "":
+        messages.add({"role": "system", "content": answer.about})
+    for message in answer.messages:
+        messages = messages + compatible_messages(message)
+    var question = {"model": model.name, "stream": true, "stream_options": {"include_usage": true}, "messages": messages}
+    if model.most > 0:
+        question["max_completion_tokens"] = model.most
+    if model.effort != "":
+        question["reasoning_effort"] = model.effort
+    if answer.tools.length > 0:
+        question["tools"] = map(answer.tools, fn(one) = {"type": "function", "function": {"name": one.name, "description": one.about, "parameters": schema(one)}})
+    return question
+
+fn compatible_messages(message):
+    match message["role"]:
+        "tools" => return map(message["results"], fn(one) = {"role": "tool", "tool_call_id": one["id"], "content": one["content"]})
+        "assistant" =>
+            if not message.contains("blocks"):
+                return [{"role": "assistant", "content": words_of(message)}]
+            let calls = filter(message["blocks"], fn(one) = one["type"] == "tool_use")
+            let words = join(map(filter(message["blocks"], fn(one) = one["type"] == "text"), fn(one) = one["text"])) <with: "">
+            return [{"role": "assistant", "content": words, "tool_calls": map(calls, fn(one) = {"id": one["id"], "type": "function", "function": {"name": one["name"], "arguments": if kind(one["input"]) == "text": one["input"] else: json.text(one["input"])}})}]
+        _ =>
+            let pictures = map(message.get("pictures", []), picture)
+            if pictures.length == 0:
+                return [{"role": "user", "content": words_of(message)}]
+            return [{"role": "user", "content": [{"type": "text", "text": words_of(message)}] + map(pictures, fn(one) = {"type": "image_url", "image_url": {"url": "data:{one["kind"]};base64,{one["data"]}"}})}]
+
+fn compatible_event(answer, event):
+    if event.get("error", nothing) != nothing:
+        let problem = event["error"]
+        answer.problem = if kind(problem) == "dict": text(problem.get("message", nothing) or "the company stopped the answer") else: text(problem)
+        return ""
+    let usage = event.get("usage", nothing)
+    if usage != nothing:
+        answer.read += usage.get("prompt_tokens", 0) or 0
+        answer.read_again += (usage.get("prompt_tokens_details", nothing) or {}).get("cached_tokens", 0) or 0
+        answer.written += usage.get("completion_tokens", 0) or 0
+    let choices = event.get("choices", []) or []
+    if choices.length == 0:
+        return ""
+    let choice = choices[0]
+    let delta = choice.get("delta", nothing) or {}
+    let words = content_words(delta.get("content", nothing))
+    if words != "":
+        if answer.blocks.length == 0 or answer.blocks[-1]["type"] != "text":
+            answer.blocks.add({"type": "text", "text": ""})
+        answer.blocks[-1]["text"] += words
+    for part in delta.get("tool_calls", nothing) or []:
+        add_call(answer, part)
+    match choice.get("finish_reason", nothing) or "":
+        "" => return words
+        "length" => answer.reason = "cut short"
+        "content_filter" => answer.reason = "refused"
+        _ =>
+            # Some programs say "stop" even when they ask for a tool.
+            var asks = false
+            for block in answer.blocks:
+                if block["type"] == "tool_use":
+                    block["input"] = read_input(block["input"])
+                    asks = true
+            answer.reason = if asks: "tools" else: "done"
+    return words
+
+# Words are nearly always text. Some send a list of parts, where those with
+# "text" are for the reader and the others are what it thought first.
+fn content_words(content):
+    if kind(content) == "list":
+        return join(map(filter(content, fn(one) = one.get("type", "") == "text"), fn(one) = one["text"])) <with: "">
+    return text(content or "")
+
+# Calls come in pieces, told apart by their index. Some give every call the
+# same index, or none, and only another id says that a new one starts.
+fn add_call(answer, part):
+    let index = part.get("index", 0) or 0
+    let about = part.get("function", nothing) or {}
+    let id = part.get("id", nothing) or ""
+    let arguments = about.get("arguments", nothing) or ""
+    # Most send text. An object is whole already.
+    let words = if kind(arguments) == "text": arguments else: json.text(arguments)
+    let same = filter(answer.blocks, fn(one) = one["type"] == "tool_use" and one["index"] == index)
+    if same.length > 0 and (id == "" or id == same[-1]["id"]):
+        for block in answer.blocks:
+            if block["type"] == "tool_use" and block["id"] == same[-1]["id"]:
+                block["input"] += words
+        return
+    answer.blocks.add({"type": "tool_use", "index": index, "id": if id == "": "call_{answer.rounds}_{index}" else: id, "name": about.get("name", nothing) or "", "input": words})
+
+# ---- Practice ----
+
+# A practice answer is a real response, sent by a small program on this
+# computer, so everything after it works as with a company.
+fn practice_answer(answer):
+    let says = answer.model.says
+    let said = attempt(fn() = says(answer.messages))?
+    var lines = ["HTTP/1.1 200 OK", "Content-Type: text/event-stream", ""]
+    var words = 0
+    for piece in in_pieces(text(said)):
+        lines.add("data: " + json.text({"choices": [{"delta": {"content": piece}}]}))
+        words += 1
+    lines.add("data: " + json.text({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": practice_size(answer), "completion_tokens": words}}))
+    let input = join(lines) <with: "\r\n"> + "\r\n"
+    let pause = answer.model.most
+    let command = if pause == 0: ["cat"] else: ["sh", "-c", "while IFS= read -r line; do printf '%s\\n' \"$line\"; case \"$line\" in data:*) sleep {pause};; esac; done"]
+    match attempt(fn() = net.run(command, {"input": input})):
+        ok(connection) => return ok(http.Going(connection, "practice"))
+        err(why) => return err(why)
+
+fn practice_size(answer):
+    var size = answer.about.words().length
+    for message in answer.messages:
+        size += words_of(message).words().length
+    return size
+
+# Words with the space before them, so together they're the text again.
+fn in_pieces(words):
+    var pieces = []
+    var piece = ""
+    for ch in words:
+        if ch == " " and piece.trim() != "":
+            pieces.add(piece)
+            piece = ""
+        piece += ch
+    if piece != "":
+        pieces.add(piece)
+    return pieces
+
+# ---- Tests ----
+
+# An answer that has heard these events, as a company would send them.
+fn heard(model, events, cut = 40):
+    var answer = Answer(model: model, messages: [{"role": "user", "content": "Hello"}], rounds: MOST_ROUNDS)
+    var going = http.Going(0, model.address)
+    going.response = http.Response(200, {}, "")
+    let all = join(map(events, fn(one) = "event: x\r\ndata: {if kind(one) == "text": one else: json.text(one)}\r\n\r\n")) <with: "">
+    fn nothing_more(_answer, _piece) = nothing
+    var at = 0
+    while at < all.length:
+        arrived(answer, going, all.slice(at, at + cut), nothing, nothing_more)
+        at += cut
+    going.ended = true
+    arrived(answer, going, "", nothing, nothing_more)
+    return answer
+
+fn fails(result):
+    match result:
+        ok(_) => return false
+        err(_) => return true
+
+fn said_by(model, question):
+    match ask(model, question):
+        ok(answer) => return answer.words
+        err(why) => return "failed: {why}"
+
+fn claude() = anthropic("key") <price_in: 4, price_out: 20>
+fn other() = compatible("https://example.com/v1/", "key", "some-model")
+
+test "an answer from Anthropic, in pieces cut anywhere":
+    for cut in [1, 7, 40, 5000]:
+        let answer = heard(claude(), [
+            {"type": "message_start", "message": {"usage": {"input_tokens": 100, "cache_read_input_tokens": 900, "cache_creation_input_tokens": 0, "output_tokens": 1}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "abc"}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+            {"type": "ping"},
+            {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Namasté, "}},
+            {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "नमस्ते"}},
+            {"type": "content_block_stop", "index": 1},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 50}},
+            {"type": "message_stop"},
+        ], cut)
+        expect answer.words == "Namasté, नमस्ते"
+        expect answer.ended and answer.problem == "" and not answer.cut_short
+        expect answer.read == 1000 and answer.read_again == 900 and answer.written == 50
+        expect round(cost(answer) * 1000000) == 1760
+        expect answer.blocks[0]["signature"] == "abc"
+
+test "answers that go wrong say so":
+    let start = {"type": "message_start", "message": {"usage": {"input_tokens": 1}}}
+    expect heard(claude(), [start]).problem == "the answer broke off before it was done"
+    expect heard(claude(), [start, {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}]).problem == "Overloaded"
+    expect heard(claude(), [start, {"type": "message_delta", "delta": {"stop_reason": "refusal"}, "usage": {"output_tokens": 0}}]).problem == "the model wouldn't answer this"
+    expect heard(claude(), [start, {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 9}}]).cut_short
+    expect heard(claude(), ["\{oh"]).problem == "the company sent something that isn't JSON"
+    expect heard(other(), [{"error": {"message": "No credit"}}]).problem == "No credit"
+    expect why_not(401, "\{\"error\": \{\"message\": \"bad key\"\}\}") == "the company didn't accept the key: bad key"
+    expect why_not(500, "<html>") == "the company answered with 500"
+
+test "an answer the way OpenAI sends them":
+    let answer = heard(other(), [
+        {"choices": [{"delta": {"role": "assistant", "content": ""}, "finish_reason": nothing}]},
+        {"choices": [{"delta": {"content": "Hel"}}]},
+        {"choices": [{"delta": {"content": "lo"}}]},
+        {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 4}}},
+        "[DONE]",
+    ])
+    expect answer.words == "Hello" and answer.problem == ""
+    expect answer.read == 12 and answer.read_again == 4 and answer.written == 2
+
+test "tools are asked, and what they said goes back both ways":
+    let add = tool("add_up", "Adds two numbers", {"a": "the first", "b": "the second"}, fn(asked) = number(asked["a"]) + number(asked["b"]))
+    var answer = Answer(model: claude(), tools: [add], rounds: MOST_ROUNDS)
+    for event in [
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "t1", "name": "add_up", "input": {}}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "\{\"a\": 2,"}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": " \"b\": \"3\"\}"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "t2", "name": "fly", "input": {}}},
+        {"type": "content_block_stop", "index": 1},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}},
+    ]:
+        anthropic_event(answer, event)
+    expect answer.reason == "tools"
+    run_tools(answer)
+    expect answer.used[0] == {"name": "add_up", "asked": {"a": 2, "b": "3"}, "told": "5"}
+    let question = anthropic_question(answer)
+    expect question["messages"][0]["content"][0]["input"] == {"a": 2, "b": "3"}
+    expect question["messages"][1]["content"][0] == {"type": "tool_result", "tool_use_id": "t1", "content": "5", "is_error": false}
+    expect question["messages"][1]["content"][1]["is_error"]
+    expect question["tools"][0]["input_schema"]["required"] == ["a", "b"]
+    let same = compatible_question(answer)["messages"]
+    expect same[0]["tool_calls"][0]["function"]["arguments"] == "\{\"a\":2,\"b\":\"3\"\}"
+    expect same[1] == {"role": "tool", "tool_call_id": "t1", "content": "5"}
+
+test "tool calls in pieces, the way OpenAI sends them":
+    var answer = Answer(model: other(), rounds: 1)
+    for delta in [
+        {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "look", "arguments": ""}}]},
+        {"tool_calls": [{"index": 1, "id": "c2", "function": {"name": "look", "arguments": "\{\"at\":"}}]},
+        {"tool_calls": [{"index": 1, "function": {"arguments": "\"b\"\}"}}]},
+        {"tool_calls": [{"index": 0, "function": {"arguments": "\{\"at\":\"a\"\}"}}]},
+    ]:
+        compatible_event(answer, {"choices": [{"delta": delta}]})
+    compatible_event(answer, {"choices": [{"delta": {}, "finish_reason": "stop"}]})
+    expect answer.reason == "tools"
+    expect map(answer.blocks, fn(one) = one["input"]) == [{"at": "a"}, {"at": "b"}]
+
+test "calls that share an index, and ones that come whole":
+    var answer = Answer(model: other(), rounds: 1)
+    for delta in [
+        {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "look", "arguments": "\{\"at\":"}}]},
+        {"tool_calls": [{"index": 0, "function": {"arguments": "\"a\"\}"}}]},
+        {"tool_calls": [{"id": "c2", "function": {"name": "look", "arguments": "\{\"at\":\"b\"\}"}}, {"id": "c3", "function": {"name": "look", "arguments": {"at": "c"}}}]},
+    ]:
+        compatible_event(answer, {"choices": [{"delta": delta}]})
+    compatible_event(answer, {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+    expect map(answer.blocks, fn(one) = [one["id"], one["input"]]) == [["c1", {"at": "a"}], ["c2", {"at": "b"}], ["c3", {"at": "c"}]]
+
+test "companies that send something else":
+    expect heard(other(), [{"choices": ["x"]}]).problem.contains("doesn't know")
+    expect heard(claude(), [{"type": "content_block_delta", "delta": {"type": "text_delta", "text": "x"}}]).problem.contains("doesn't know")
+    expect heard(claude(), [{"type": "error", "error": nothing}]).problem == "the company stopped the answer"
+    let parts = heard(other(), [{"choices": [{"delta": {"content": [{"type": "thinking", "thinking": []}, {"type": "text", "text": "Hi"}]}}]}, {"choices": [{"delta": {}, "finish_reason": "stop"}]}])
+    expect parts.words == "Hi" and parts.problem == ""
+
+test "what a tool gives back is what the model hears":
+    fn says(value) = told_by([tool("t", "Says it", {"x": "anything"}, fn(_asked) = value)], "t", {})["content"]
+    expect map([0, false, [], "", nothing, "yes"], says) == ["0", "false", "[]", "(empty)", "done", "yes"]
+    let echo = tool("t", "Says it back", {"x": "anything"}, fn(asked) = asked["x"])
+    expect told_by([echo], "t", {"x": 0})["content"] == "0" and told_by([echo], "t", {"x": false})["content"] == "false"
+
+test "a tool that fails, or is asked wrongly, tells the model":
+    let broken = tool("broken", "Never works", {"x": "anything"}, fn(_asked) = err("no signal"))
+    expect told_by([broken], "broken", {}) == {"content": "it didn't work: no signal", "failed": true}
+    expect told_by([broken], "broken", "\{x")["failed"]
+    expect told_by([], "gone", {})["failed"]
+
+test "practice answers come whole, whatever is in them":
+    for words in ["one", "two  spaces, \"quotes\" \\ and\nlines\n\n- a list", "नमस्ते 👋", "%s $HOME `ls`"]:
+        expect said_by(practice(fn(_messages) = words), "Hello") == words
+    match ask(practice() <pause: 0.01>, [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello"}, {"role": "user", "content": "How are you?"}]):
+        ok(answer) => expect answer.words == "You said: How are you?" and answer.read == 5
+        err(_) => expect false
+
+test "nobody to talk to, and nothing to say":
+    expect ask(practice(), []) == err("there's no question to answer")
+    expect fails(ask(compatible("http://localhost:1/v1", "", "x"), "Hello"))
+    expect fails(attempt(fn() = anthropic(nothing)))
+    expect fails(attempt(fn() = compatible("https://example.com", "", "x")))
+
+test "a key is never shown":
+    expect not text(Answer(model: anthropic("sk-secret"))).contains("sk-secret")

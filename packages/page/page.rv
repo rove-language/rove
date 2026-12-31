@@ -1,0 +1,1423 @@
+# page: web pages and apps in Rove, running in the browser.
+#
+#   use page
+#
+#   var count = 0
+#
+#   fn add():
+#       count += 1
+#
+#   fn view() = [
+#       page.heading("Clicks: {count}"),
+#       page.button("Add one", add) <look: primary>,
+#   ]
+#
+#   page.show(view)
+#
+# Add page to a project with `rove add page`. Build an app with
+# `rove web counter.rv` (it opens at http://localhost:8000 and reloads when
+# you save) or `rove build counter.rv --web` for a folder to put on any web
+# host.
+#
+# How it works: view() gives back what the page should look like right
+# now, built from the pieces below. After anything your code does (a
+# click, a timer, an answer from a server) the page asks view() again
+# and changes only the parts of the page that are different. So your
+# code changes plain variables, and never the page itself: there's
+# nothing to keep in step.
+#
+# A piece of the page (a "node") is a dictionary: its HTML tag, its
+# attributes, the functions to call for its events, and what's inside it.
+# Text, numbers and lists of nodes can go anywhere a node can; nothing is
+# left out, so page.when(done, ...) works in a list.
+#
+# A server can send the same pieces as a finished page, with nothing to
+# run in the browser: see page.document.
+#
+# Built on the js library, which this file uses to talk to the page. The
+# other side is rove-web.js, which comes with Rove (library/web/ in its
+# repository).
+
+use js
+use json
+
+# ---- Showing the page ----
+
+# Show view() on the page now, and again after every change. <look: none>
+# leaves out the plain built-in look, for pages with their own CSS. <at:>
+# says where: a CSS selector for an element already on the page. <title:>
+# is for the browser's tab.
+#
+# view() can give back one piece, or a list of them: a list goes one under
+# another, as in page.column.
+fn show(view: function) <title: text = "", look: simple | none = simple, at: text = "#app">:
+    style(BASE)
+    if settings.title != "":
+        title(settings.title)
+    if settings.look == "none":
+        js.call("rove.page.show", [view, settings.at, "none"])
+    else:
+        js.call("rove.page.show", [fn() = in_column(view()), settings.at, "simple"])
+
+# A list of pieces, one under another.
+fn in_column(pieces):
+    if kind(pieces) == "list":
+        return element("div", pieces, {"class": "rove-column"})
+    return pieces
+
+# What every page needs for grids and layers, whatever its look.
+let BASE = join([
+    ".rove-grid\{display:grid;grid-template-columns:repeat(var(--rove-columns,2),minmax(0,1fr));gap:1rem\}",
+    "@media (max-width:700px)\{.rove-grid\{grid-template-columns:repeat(var(--rove-narrow,1),minmax(0,1fr))\}\}",
+    ".rove-layers\{display:grid\} .rove-layers>*\{grid-area:1/1;min-width:0\}",
+    "@keyframes rove-spin\{to\{transform:rotate(360deg)\}\} @keyframes rove-pulse\{to\{transform:scale(1.08);opacity:.75\}\}",
+    "@keyframes rove-float\{to\{transform:translateY(-10px)\}\} @keyframes rove-twinkle\{from\{opacity:.5\}to\{opacity:1\}\} @keyframes rove-breathe\{to\{transform:scale(1.12);opacity:.7\}\}",
+    ".rove-hover-lift,.rove-hover-grow,.rove-hover-glow,.rove-hover-brighten\{transition:transform .3s cubic-bezier(.2,.7,.2,1),box-shadow .3s,filter .3s\}",
+    ".rove-hover-lift:hover\{transform:translateY(-4px)\} .rove-hover-grow:hover\{transform:scale(1.05)\} .rove-hover-glow:hover\{box-shadow:0 0 30px color-mix(in srgb,var(--rove-accent,#888) 55%,transparent)\} .rove-hover-brighten:hover\{filter:brightness(1.18)\}",
+    "@media (prefers-reduced-motion:reduce)\{*\{animation:none!important;transition:none!important\}\}",
+]) <with: "\n">
+
+# Draw again now. Only needed when something outside your code changed
+# what view() would give back.
+fn redraw():
+    js.call("rove.page.redraw", [])
+
+# The browser tab's title.
+fn title(words):
+    js.call("rove.page.title", [text(words)])
+
+# Add CSS to the page, like page.style("h1 \{ color: tomato \}"). In a
+# server, call it once as the program starts: every page.document has it.
+fn style(css):
+    match attempt(fn() = js.call("rove.page.style", [css])):
+        ok(done) => return
+        err(not_in_a_browser) =>
+            if not server_styles.contains(css):
+                server_styles.add(css)
+
+# The CSS from page.style and page.theme, when there's no browser to give
+# it to. page.document puts it in each page.
+var server_styles = []
+
+# ---- Pieces of the page ----
+
+# Any HTML element: page.element("section", [...], {"class": "intro"}).
+fn element(tag: text, kids = [], attrs: dict = {}):
+    return {"tag": tag, "attrs": attrs, "on": NO_EVENTS, "kids": as_list(kids), "key": nothing}
+
+let NO_EVENTS = {}
+
+fn as_list(kids):
+    if kind(kids) == "list":
+        return kids
+    return [kids]
+
+# A title on the page. <level: 2> and up for smaller ones, to 6.
+fn heading(words) <level: number = 1, size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0>:
+    let level = min([max([settings.level, 1]), 6])
+    return dress(element("h{level}", [words]), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# A paragraph of text.
+fn paragraph(words) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0> = dress(element("p", [words]), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# Quieter text, for hints and details.
+fn muted(words) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0> = dress(element("span", [words], {"class": "rove-muted"}), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# Bold text, to put inside a paragraph or anywhere.
+fn bold(words) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0> = dress(element("strong", [words]), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# Slanted (italic) text.
+fn slanted(words) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0> = dress(element("em", [words]), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# A button. on_click is a function, with no values or with one: the click
+# (a dictionary with "x", "y", "shift" and so on). In a page.form, leave
+# on_click out for the button that sends the form: page.button("Save").
+fn button(label, on_click = nothing) <look: plain | primary | danger | subtle = plain, size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0>:
+    var attrs = {"type": "button"}
+    var events = {}
+    if on_click == nothing:
+        attrs["type"] = "submit"
+    else:
+        events["click"] = called(on_click, "page.button")
+    if settings.look != "plain":
+        attrs["class"] = "rove-{settings.look}"
+    return dress({"tag": "button", "attrs": attrs, "on": events, "kids": [label], "key": nothing}, settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# A box that keeps what's in it in a dictionary of yours, by its key, so
+# there's no function to write:
+#
+#   var find = {"words": "", "stocked": false}
+#
+#   page.edit(find, "words") <hint: "Search">
+#   page.edit(find, "stocked", "Only in stock")
+#
+# What's in the dictionary says what kind of box it is: true or false makes
+# a box to tick, a number a box for numbers (find["age"] stays a number),
+# and text a box to type in. label goes next to it. <kind:> is the HTML
+# input type for a box of text, like "email", "password" or "date", and
+# <rows: 3> makes a bigger box, over several lines. page.pick is the same
+# for a list to choose from.
+fn edit(store, key, label = "") <kind: text = "text", hint: text = "", rows: number = 1>:
+    let now = store[key]
+    if kind(now) == "bool":
+        return checkbox(now, fn(ticked) = put(store, key, ticked), label)
+    if settings.rows > 1:
+        return beside(label, text_area(now, fn(typed) = put(store, key, typed)) <rows: settings.rows, hint: settings.hint>)
+    var attrs = {"type": settings.kind, "value": text(now)}
+    var changed = fn(event) = put(store, key, event["value"])
+    if kind(now) == "number":
+        attrs["type"] = "number"
+        attrs["step"] = "any"
+        changed = fn(event) = put_number(store, key, event["value"])
+    if settings.hint != "":
+        attrs["placeholder"] = settings.hint
+    return beside(label, {"tag": "input", "attrs": attrs, "on": {"input": changed}, "kids": [], "key": nothing})
+
+# A box with its label in front, if it has one.
+fn beside(label, box):
+    if label == "":
+        return box
+    return element("label", [label, box])
+
+# A list to choose one from that keeps the choice in a dictionary of
+# yours, by its key, as page.edit does. A choice can be [value, words],
+# to show other words than the value that is kept:
+#
+#   page.pick(order, "size", ["small", "large"], "Size")
+#   page.pick(order, "to", [[1, "Mia"], [2, "Leo"]], "For")
+fn pick(store, key, choices: list, label = ""):
+    return choose(choices, store[key], fn(typed) = put(store, key, picked(choices, typed)), label)
+
+# The value of the choice with this text, so a number stays a number.
+fn picked(choices, typed):
+    for choice in choices:
+        if text(choice_pair(choice)[0]) == typed:
+            return choice_pair(choice)[0]
+    return typed
+
+fn choice_pair(choice):
+    if kind(choice) == "list":
+        return choice
+    return [choice, choice]
+
+fn put(store, key, value):
+    store[key] = value
+
+# An empty box, or a number half typed like "-", leaves the number as it was.
+fn put_number(store, key, typed):
+    match attempt(fn() = number(typed)):
+        ok(n) => store[key] = n
+        err(why) => return
+
+# A box to type in. value is what it shows; on_change(text) is called as
+# the text changes, to keep it in a variable:
+#
+#   page.text_box(name, fn(t) = set_name(t)) <hint: "Your name">
+#
+# <kind:> is the HTML input type, like "email", "password" or "number"
+# (a number box still gives text: number(t) turns it into a number).
+# <name:> names it in a page.form. Every box with an on_change takes
+# nothing for it too: then only the form reads the box.
+fn text_box(value, on_change: function or nothing) <kind: text = "text", hint: text = "", name: text = "">:
+    var attrs = {"type": settings.kind, "value": text(value)}
+    if settings.hint != "":
+        attrs["placeholder"] = settings.hint
+    if settings.name != "":
+        attrs["name"] = settings.name
+    let changed = fn(event) = on_change(event["value"])
+    return {"tag": "input", "attrs": attrs, "on": heard("input", on_change, changed), "kids": [], "key": nothing}
+
+# A box's events: none if its on_change is nothing.
+fn heard(event, on_change, changed):
+    if on_change == nothing:
+        return {}
+    return {event: changed}
+
+# A bigger box to type in, over several lines.
+fn text_area(value, on_change: function or nothing) <rows: number = 4, hint: text = "", name: text = "">:
+    var attrs = {"rows": settings.rows, "value": text(value)}
+    if settings.hint != "":
+        attrs["placeholder"] = settings.hint
+    if settings.name != "":
+        attrs["name"] = settings.name
+    let changed = fn(event) = on_change(event["value"])
+    return {"tag": "textarea", "attrs": attrs, "on": heard("input", on_change, changed), "kids": [], "key": nothing}
+
+# A button that lets somebody choose a file from their computer. Then
+# on_files gets a list with one dictionary for each: its "name", "kind"
+# (like "image/png"), "size" in bytes, and "file", which is what
+# wire.form sends.
+#
+#   page.file_box("Add a photo", picked) <kinds: "image/*", many: yes>
+#
+# page.on(piece, "paste", ...) and "drop" have files too: event["files"].
+fn file_box(label, on_files) <kinds: text = "", many: no | yes = no>:
+    let call = called(on_files, "page.file_box")
+    fn picked(event):
+        if event["files"].length > 0:
+            call(event["files"])
+    let box = element("input", [], {"type": "file", "style": "position:absolute;width:1px;height:1px;opacity:0", "accept": if settings.kinds == "": nothing else: settings.kinds, "multiple": settings.many == "yes"})
+    return element("label", [label, on(box, "change", picked)], {"class": "rove-button"})
+
+# A box to tick, with a label. on_change(ticked) gets true or false.
+fn checkbox(ticked, on_change: function or nothing, label = "") <name: text = "">:
+    var attrs = {"type": "checkbox", "checked": ticked}
+    if settings.name != "":
+        attrs["name"] = settings.name
+    let changed = fn(event) = on_change(event["checked"])
+    let box = {"tag": "input", "attrs": attrs, "on": heard("change", on_change, changed), "kids": [], "key": nothing}
+    return element("label", [box, label])
+
+# A list to choose one from. on_change(choice) gets the chosen text. A
+# choice can be [value, words]: the words are shown, and chosen and
+# on_change go by the value.
+fn choose(choices: list, chosen, on_change, label = "") <name: text = "">:
+    var options = []
+    for choice in choices:
+        let pair = choice_pair(choice)
+        options.add(element("option", [pair[1]], {"value": text(pair[0]), "selected": text(pair[0]) == text(chosen)}))
+    var attrs = {}
+    if settings.name != "":
+        attrs["name"] = settings.name
+    let changed = fn(event) = on_change(event["value"])
+    return beside(label, {"tag": "select", "attrs": attrs, "on": heard("change", on_change, changed), "kids": options, "key": nothing})
+
+# A slider for a number from low to high. on_change(n) gets a number.
+fn slider(value: number, low: number, high: number, on_change) <step: number = 1>:
+    let attrs = {"type": "range", "min": low, "max": high, "step": settings.step, "value": text(value)}
+    let changed = fn(event) = on_change(number(event["value"]))
+    return {"tag": "input", "attrs": attrs, "on": heard("input", on_change, changed), "kids": [], "key": nothing}
+
+# An address to go to, harmless even if somebody unkind typed it. An
+# address starting with "javascript:" is code that a browser runs in your
+# page when it's clicked. "unsafe:" in front makes it one that leads
+# nowhere, and is still there to see. Browsers skip spaces and invisible
+# characters at the start and new lines anywhere, so this does too.
+fn safe_address(to):
+    if to.starts_with("/") or to.starts_with("https://"):
+        return to
+    var seen = ""
+    for ch in to:
+        if ch.code() > 32:
+            seen += ch.lower()
+        if seen.length > 11:
+            break
+    for bad in ["javascript:", "vbscript:", "data:"]:
+        if seen.starts_with(bad):
+            return "unsafe:{to}"
+    return to
+
+# A link. To another page of this app: page.link("About", "/about"), which
+# page.route() then gives back. Or anywhere: page.link("Rove", "https://...").
+# An address that is code, like "javascript:...", is made harmless, so an
+# address a visitor typed is safe to show.
+fn link(words, to) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0>:
+    var href = safe_address(to)
+    if to.starts_with("/"):
+        href = "#{to}"
+    return dress(element("a", [words], {"href": href}), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# A picture, by its address. about says what it shows, for people who
+# can't see it.
+fn image(source, about = "") <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0> = dress(element("img", [], {"src": source, "alt": about}), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# Pieces side by side, wrapping onto more lines when there's no room.
+fn row(kids) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0> = dress(element("div", kids, {"class": "rove-row"}), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# Pieces one under another, with some space between.
+fn column(kids) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0> = dress(element("div", kids, {"class": "rove-column"}), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# Pieces in a box with a border.
+fn card(kids) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0> = dress(element("div", kids, {"class": "rove-card"}), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# Pieces together, with nothing added: for page.with_class and the like.
+fn group(kids) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0> = dress(element("div", kids), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# Pieces in a grid of equal columns, <columns: 3>, filling row by row. On a
+# narrow screen (a phone) it has <narrow:> columns instead, 1 unless you
+# say: page.grid(cards) <columns: 3, narrow: 1, gap: large>.
+fn grid(kids) <columns: number = 2, narrow: number = 1, size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0>:
+    let counts = "--rove-columns:{text(round(settings.columns))};--rove-narrow:{text(round(settings.narrow))}"
+    let node = element("div", kids, {"class": "rove-grid", "style": counts})
+    return dress(node, settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# Pieces on top of each other, the first at the back: a sky, then the
+# picture, then the words. Each fills the whole space.
+fn layers(kids) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0> = dress(element("div", kids, {"class": "rove-layers"}), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# A list with bullets. Each item is a node, or text.
+fn bullets(items) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0>:
+    return dress(element("ul", map(items, fn(item) = element("li", [item])), {"class": "rove-list"}), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# A list with numbers.
+fn numbered(items) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0>:
+    return dress(element("ol", map(items, fn(item) = element("li", [item])), {"class": "rove-list"}), settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+# A table: rows is a list of lists. header, if given, is the top row.
+fn table(rows: list, header: list = []):
+    var parts = []
+    if header.length > 0:
+        parts.add(element("thead", [element("tr", map(header, fn(cell) = element("th", [cell])))]))
+    parts.add(element("tbody", map(rows, fn(cells) = element("tr", map(cells, fn(cell) = element("td", [cell]))))))
+    return element("table", parts)
+
+# A form. When it's sent (a button in it, or Enter in a box), on_submit
+# gets a dictionary of what's in each named field, and the form empties:
+#
+#   page.form([page.field("email") <kind: "email">, page.button("Join")], joined)
+#
+# fn joined(fields) then reads fields["email"]. If something's wrong with
+# what was typed, give back err("Use 8 characters or more"): the form shows
+# the words, and keeps what was typed so it can be put right. An address in place of the
+# function sends the form to a server, as a POST request, and shows the
+# page it answers with: page.form([...], "/notes").
+fn form(kids, on_submit):
+    if kind(on_submit) == "text":
+        return element("form", kids, {"method": "post", "action": safe_address(on_submit)})
+    let sent = fn(event) = on_submit(event["form"])
+    return {"tag": "form", "attrs": {}, "on": {"submit": sent}, "kids": as_list(kids), "key": nothing}
+
+# A box for a page.form, by its name. Unlike page.text_box, what's typed
+# isn't kept in a variable as it changes: the form hands it all over when
+# it's sent. <kind: "checkbox"> makes a box to tick (true or false), and
+# the HTML input types like "email", "password" and "date" work too.
+#
+# value is what's in it to begin with. As in page.edit, true or false makes
+# a box to tick and a number a box for numbers, so a form for changing
+# something can be page.field("price", "Price", item["price"]). <rows: 3>
+# makes a bigger box, over several lines.
+fn field(name: text, label = "", value = nothing) <kind: text = "text", hint: text = "", rows: number = 1>:
+    if kind(value) == "bool":
+        return checkbox(value, nothing, label) <name: name>
+    if settings.rows > 1:
+        return beside(label, text_area(words_or_none(value), nothing) <rows: settings.rows, hint: settings.hint, name: name>)
+    var attrs = {"type": settings.kind, "name": name}
+    if value != nothing:
+        attrs["value"] = text(value)
+    if kind(value) == "number" and settings.kind == "text":
+        attrs["type"] = "number"
+        attrs["step"] = "any"
+    if settings.hint != "":
+        attrs["placeholder"] = settings.hint
+    let box = {"tag": "input", "attrs": attrs, "on": {}, "kids": [], "key": nothing}
+    if label != "" and (settings.kind == "checkbox" or settings.kind == "radio"):
+        return element("label", [box, label])
+    return beside(label, box)
+
+fn words_or_none(value):
+    if value == nothing:
+        return ""
+    return text(value)
+
+# A form of one box and a button, for adding to a list, sending a message
+# and the like. then(words) gets what was typed, without spaces around it,
+# and isn't called for an empty box. It can give back err(why), as in
+# page.form.
+#
+#   page.entry("What needs doing?", add)
+fn entry(hint, then: function) <button: text = "Add">:
+    return form([field("words") <hint: hint>, button(settings.button) <look: primary>], fn(fields) = entered(fields["words"].trim(), then))
+
+fn entered(words, then):
+    if words == "":
+        return nothing
+    return then(words)
+
+# A canvas to draw on with page.draw, by its id.
+fn canvas(id, width, height) = element("canvas", [], {"id": id, "width": width, "height": height})
+
+# HTML written out, shown as it is. Only for HTML you wrote yourself: never
+# put what a visitor typed in here (it could run their script).
+fn html(code):
+    return {"tag": "div", "attrs": {}, "on": {}, "kids": [], "key": nothing, "html": code}
+
+# Things for the page's head, from anywhere in a page a server sends:
+# page.document moves them up there. In a live answer they are left out.
+#
+#   page.head([page.element("link", [], {"rel": "icon", "href": "/icon.png"})])
+fn head(kids) = {"tag": "head", "attrs": {}, "on": NO_EVENTS, "kids": as_list(kids), "key": nothing}
+
+# What this page is about, in a sentence or two, for search engines and
+# for the card that shows when somebody shares a link to it:
+#
+#   page.about("Stoneware mugs, made by hand in Pune.") <picture: "https://.../mug.jpg">
+#
+# title is for the card, and address the page's own full address, when it
+# can be reached at several. <find: no> asks search engines to leave the
+# page out, like a basket or somebody's order.
+fn about(words) <title: text = "", picture: text = "", address: text = "", find: yes | no = yes>:
+    var kids = []
+    fn say(kind_of_name, name, value):
+        if value != "":
+            kids.add(element("meta", [], {kind_of_name: name, "content": value}))
+    say("name", "description", words)
+    say("property", "og:description", words)
+    say("property", "og:title", settings.title)
+    say("property", "og:image", settings.picture)
+    say("property", "og:url", settings.address)
+    say("name", "twitter:card", if settings.picture == "": "" else: "summary_large_image")
+    if settings.address != "":
+        kids.add(element("link", [], {"rel": "canonical", "href": settings.address}))
+    if settings.find == "no":
+        say("name", "robots", "noindex")
+    return head(kids)
+
+# Facts about a page in the shape search engines read (schema.org), so a
+# product can show its price and stars in the results:
+#
+#   page.facts({"@type": "Product", "name": "Mug", "offers": {...}})
+fn facts(data) = head([element("script", [json.text({"@context": "https://schema.org"} + data)], {"type": "application/ld+json"})])
+
+# A node only when something is true: page.when(saving, page.muted("Saving...")).
+fn when(condition, node):
+    if condition:
+        return node
+    return nothing
+
+# ---- Style tags ----
+#
+# Every piece above takes the same style settings, so a page never needs
+# CSS:
+#
+#   page.column([
+#       page.heading("Planets") <size: huge, color: "navy">,
+#       page.card(facts) <pad: large, round: large, shadow: soft>,
+#   ]) <gap: large, align: center>
+#
+#   size        small | normal | large | huge     how big the text is
+#   weight      normal | bold
+#   color       a colour, like "tomato" or "#1e90ff", or one of the
+#   background  theme's own: "accent", "soft", "danger", "panel", "line", "ink"
+#   pad         none | small | normal | large     space inside the edge
+#   gap         none | small | normal | large     space between what's inside
+#   align       start | center | end
+#   width       narrow | half | full
+#   round       none | small | large              how round the corners are
+#   shadow      none | soft | strong
+#
+# auto, the default for each, leaves the piece as it is. page.styled puts
+# the same settings on a piece made somewhere else, like a kit dialog.
+# For anything they don't cover, page.with_style takes CSS.
+
+# The same style tags on a piece made somewhere else, like a kit dialog:
+# page.styled(dialog) <shadow: strong>.
+fn styled(node) <size: auto | small | normal | large | huge = auto, weight: auto | normal | bold = auto, color: text = "", background: text = "", pad: auto | none | small | normal | large = auto, gap: auto | none | small | normal | large = auto, align: auto | start | center | end = auto, width: auto | narrow | half | full = auto, round: auto | none | small | large = auto, shadow: auto | none | soft | strong = auto, glass: auto | none | soft | strong = auto, glow: text = "", pin: auto | none | top | bottom | full = auto, stick: auto | none | top = auto, place: auto | top_left | top | top_right | left | center | right | bottom_left | bottom | bottom_right = auto, caps: auto | yes | no = auto, spacing: auto | tight | normal | wide = auto, line: auto | tight | normal | loose = auto, loop: auto | none | spin | pulse | float | twinkle | breathe = auto, seconds: number = 0, hover: auto | none | lift | grow | glow | brighten = auto, smooth: number = 0> = dress(node, settings.size, settings.weight, settings.color, settings.background, settings.pad, settings.gap, settings.align, settings.width, settings.round, settings.shadow, settings.glass, settings.glow, settings.pin, settings.stick, settings.place, settings.caps, settings.spacing, settings.line, settings.loop, settings.seconds, settings.hover, settings.smooth)
+
+let SIZES = {"small": ".875rem", "normal": "1rem", "large": "1.25rem", "huge": "2rem"}
+let SPACES = {"none": "0", "small": ".4rem", "normal": "1rem", "large": "2rem"}
+let CORNERS = {"none": "0", "small": "6px", "large": "18px"}
+
+fn dress(node, size, weight, color, background, pad, gap, align, width, round, shadow, glass = "auto", glow = "", pin = "auto", stick = "auto", place = "auto", caps = "auto", spacing = "auto", line = "auto", loop = "auto", seconds = 0, hover = "auto", smooth = 0):
+    # The CSS for a piece's style settings, added to the piece. Most pieces
+    # have none, so those are quick: one look at each setting.
+    if size == "auto" and weight == "auto" and color == "" and background == "" and pad == "auto" and gap == "auto" and align == "auto" and width == "auto" and round == "auto" and shadow == "auto" and glass == "auto" and glow == "" and pin == "auto" and stick == "auto" and place == "auto" and caps == "auto" and spacing == "auto" and line == "auto" and loop == "auto" and hover == "auto" and smooth == 0:
+        return node
+    var css = []
+    if size != "auto":
+        css.add("font-size:{SIZES[size]}")
+    if weight == "bold":
+        css.add("font-weight:700")
+    if weight == "normal":
+        css.add("font-weight:400")
+    if color != "":
+        css.add("color:{colour(color)}")
+    if background != "":
+        css.add("background:{colour(background)}")
+    if pad != "auto":
+        css.add("padding:{SPACES[pad]}")
+    if gap != "auto":
+        css.add("gap:{SPACES[gap]}")
+    if align != "auto":
+        let side = {"start": "flex-start", "center": "center", "end": "flex-end"}[align]
+        let words = {"start": "left", "center": "center", "end": "right"}[align]
+        let classes = node["attrs"].get("class", "").split(" ")
+        if classes.contains("rove-row"):
+            css.add("justify-content:{side}")
+        else if classes.contains("rove-column"):
+            css.add("align-items:{side}")
+        css.add("text-align:{words}")
+    if width == "narrow":
+        css.add("width:100%;max-width:32rem")
+    if width == "half":
+        css.add("width:50%")
+    if width == "full":
+        css.add("width:100%")
+    if round != "auto":
+        css.add("border-radius:{CORNERS[round]}")
+    if shadow == "none":
+        css.add("box-shadow:none")
+    if shadow == "soft":
+        css.add("box-shadow:0 2px 10px rgba(0,0,0,.12)")
+    if shadow == "strong":
+        css.add("box-shadow:0 8px 28px rgba(0,0,0,.28)")
+    if glow != "":
+        css.add("box-shadow:0 0 28px {colour(glow)}")
+    if glass == "none":
+        css.add("backdrop-filter:none;-webkit-backdrop-filter:none")
+    if glass == "soft":
+        css.add("background:color-mix(in srgb,var(--rove-panel) 60%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)")
+    if glass == "strong":
+        css.add("background:color-mix(in srgb,var(--rove-panel) 40%,transparent);backdrop-filter:blur(22px) saturate(1.4);-webkit-backdrop-filter:blur(22px) saturate(1.4)")
+    if pin == "none" or stick == "none":
+        css.add("position:static")
+    if pin == "top":
+        css.add("position:fixed;top:0;left:0;right:0;z-index:20")
+    if pin == "bottom":
+        css.add("position:fixed;bottom:0;left:0;right:0;z-index:20")
+    if pin == "full":
+        css.add("position:fixed;inset:0;z-index:-1")
+    if stick == "top":
+        css.add("position:sticky;top:0;z-index:10")
+    if place != "auto":
+        let parts = place.split("_")
+        var up_down = "center"
+        var side = "center"
+        for part in parts:
+            if part == "top":
+                up_down = "start"
+            if part == "bottom":
+                up_down = "end"
+            if part == "left":
+                side = "start"
+            if part == "right":
+                side = "end"
+        css.add("align-self:{up_down};justify-self:{side}")
+    if caps == "yes":
+        css.add("text-transform:uppercase")
+    if caps == "no":
+        css.add("text-transform:none")
+    if spacing != "auto":
+        css.add("letter-spacing:{{"tight": "-.03em", "normal": "0", "wide": ".14em"}[spacing]}")
+    if line != "auto":
+        css.add("line-height:{{"tight": "1.05", "normal": "1.5", "loose": "1.8"}[line]}")
+    if loop == "none":
+        css.add("animation:none")
+    if loop != "auto" and loop != "none":
+        var length = seconds
+        if length <= 0:
+            length = {"spin": 20, "pulse": 2, "float": 6, "twinkle": 4, "breathe": 4}[loop]
+        var how = "ease-in-out infinite alternate"
+        if loop == "spin":
+            how = "linear infinite"
+        css.add("animation:rove-{loop} {text(length)}s {how}")
+    if smooth > 0:
+        css.add("transition:all {text(smooth)}s cubic-bezier(.2,.7,.2,1)")
+    var dressed = node
+    if hover != "auto" and hover != "none":
+        dressed = with_class(node, "rove-hover-{hover}")
+    if css.length == 0:
+        return dressed
+    return with_style(dressed, join(css) <with: ";">)
+
+fn colour(name):
+    # A colour for CSS: one of the theme's names, or a colour as written,
+    # with anything that could end the CSS taken out.
+    let theme = {"accent": "var(--rove-accent)", "soft": "var(--rove-soft)", "danger": "var(--rove-danger)", "panel": "var(--rove-panel)", "line": "var(--rove-line)", "ink": "var(--rove-ink)"}
+    if theme.contains(name):
+        return theme[name]
+    var safe = text(name)
+    for bad in [";", "\{", "\}", "<", ">", "\"", ":"]:
+        safe = safe.replace(bad, "")
+    return safe
+
+# Colours that fade into each other, for <background:>:
+#
+#   page.card(parts) <background: page.fade(["#1e3a8a", "black"])>
+#   page.group([]) <background: page.fade(["white", "gold", "orange"]) <way: ball>>
+#
+# <way: down> goes top to bottom, across goes left to right, corner from
+# the top left, round from the middle out, and ball lights a sphere from
+# its top left, for planets, buttons and bubbles.
+fn fade(colours) <way: down | across | corner | round | ball = down>:
+    let parts = join(map(colours, fn(c) = colour(c))) <with: ", ">
+    match settings.way:
+        "across" => return "linear-gradient(90deg, {parts})"
+        "corner" => return "linear-gradient(135deg, {parts})"
+        "round" => return "radial-gradient(circle, {parts})"
+        "ball" => return "radial-gradient(circle at 35% 35%, {parts})"
+        _ => return "linear-gradient(180deg, {parts})"
+
+# The look of the whole app, set once, next to page.show:
+#
+#   page.theme() <mode: dark, accent: "teal", font: "serif", corners: large>
+#
+# mode is light or dark (auto follows the computer's own setting). accent
+# is the colour of links, main buttons and color: "accent". font is serif,
+# sans, mono or the name of any Google font, like "Inter", which is loaded
+# for you; titles is the same for headings. corners is how round buttons, boxes and
+# cards are.
+fn theme() <mode: auto | light | dark = auto, accent: text = "", font: text = "", titles: text = "", corners: auto | none | small | large = auto>:
+    var css = []
+    if settings.mode == "light":
+        css.add(":root\{--rove-ink:#1f2328;--rove-soft:#59636e;--rove-line:#d1d9e0;--rove-danger:#cf222e;--rove-bg:#fff;--rove-panel:#f6f8fa;--rove-accent:#0b6bcb\}")
+    if settings.mode == "dark":
+        css.add(":root\{--rove-ink:#e6edf3;--rove-soft:#9198a1;--rove-line:#3d444d;--rove-danger:#f85149;--rove-bg:#0d1117;--rove-panel:#151b23;--rove-accent:#4493f8\}")
+    if settings.accent != "":
+        css.add(":root\{--rove-accent:{colour(settings.accent)}\}")
+    if settings.font != "":
+        css.add("body,#app button,#app input,#app select,#app textarea\{font-family:{font_family(settings.font)}\}")
+    if settings.titles != "":
+        css.add("h1,h2,h3,h4,h5,h6\{font-family:{font_family(settings.titles)}\}")
+    if settings.corners != "auto":
+        let r = {"none": "0", "small": "6px", "large": "18px"}[settings.corners]
+        css.add("#app button,#app input,#app select,#app textarea,#app .rove-card\{border-radius:{r}\}")
+    for name in [settings.font, settings.titles]:
+        if font_family(name) != "" and not BUILT_IN_FONTS.contains(name):
+            style("@import url('https://fonts.googleapis.com/css2?family={font_name(name).replace(" ", "+")}:wght@400;500;600;700&display=swap');")
+    if css.length > 0:
+        style(join(css) <with: "\n">)
+
+let BUILT_IN_FONTS = {"serif": "Georgia,'Times New Roman',serif", "sans": "system-ui,-apple-system,'Segoe UI',Roboto,sans-serif", "mono": "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"}
+
+# A font for CSS: serif, sans or mono, or a font's name from Google Fonts
+# (fonts.google.com), like "Inter", which is loaded for you.
+fn font_family(name):
+    if name == "":
+        return ""
+    if BUILT_IN_FONTS.contains(name):
+        return BUILT_IN_FONTS[name]
+    return "'{font_name(name)}',system-ui,sans-serif"
+
+# Only letters, digits and spaces, so a name can't break the CSS.
+fn font_name(name):
+    var out = ""
+    for c in name:
+        if "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ".contains(c):
+            out = "{out}{c}"
+    return out.trim()
+
+
+# ---- Changing a piece ----
+#
+# Each takes a node and gives back a changed copy, so they read well in a
+# pipeline:
+#
+#   page.button("Save", save) |> page.with_id("save") |> page.with_class("wide")
+
+# A copy of a node with more HTML attributes: page.with(node, {"title": "Hi"}).
+fn with(node, attrs: dict):
+    var all = copied(node["attrs"])
+    for name in attrs.keys():
+        all[name] = attrs[name]
+    return changed(node, "attrs", all)
+
+fn changed(node, part, value):
+    # A new node like this one, with one part different. (Nodes may be held
+    # with let, or used twice, so they're never changed in place.)
+    # Written out, because long lists come through here at every draw.
+    var copy = {"tag": node["tag"], "attrs": node.get("attrs", {}), "on": node["on"], "kids": node["kids"], "key": node.get("key", nothing)}
+    if node.contains("html"):
+        copy["html"] = node["html"]
+    copy[part] = value
+    return copy
+
+fn copied(d):
+    var copy = {}
+    for key in d.keys():
+        copy[key] = d[key]
+    return copy
+
+# A copy with a CSS class added.
+fn with_class(node, name):
+    let before = node["attrs"].get("class", "")
+    if before == "":
+        return with(node, {"class": name})
+    return with(node, {"class": "{before} {name}"})
+
+# A copy with some CSS of its own: page.with_style(node, "color: tomato").
+fn with_style(node, css):
+    var before = node["attrs"].get("style", "")
+    if before != "" and not before.trim().ends_with(";"):
+        before = "{before};"
+    return with(node, {"style": "{before}{css};"})
+
+# A copy with an id, for CSS, page.focus and page.draw.
+fn with_id(node, id) = with(node, {"id": id})
+
+# A key tells items in a list apart when the list changes, so each keeps
+# its place on the page (what's typed in it, where it's scrolled to). Give
+# each item its own, like the id of what it shows.
+fn with_key(node, key) = changed(node, "key", text(key))
+
+# Can't be clicked or changed while yes is true.
+fn disabled(node, yes) = with(node, {"disabled": yes})
+
+# Call handler(event) when an event happens on the node, like
+# page.on(node, "mouseover", hovered). The event is a dictionary of what
+# happened: "value", "checked", "key", "x", "y", "shift"...
+fn on(node, event: text, handler):
+    let call = called(handler, "page.on")
+    if node["on"].length == 0:
+        return changed(node, "on", {event: call})
+    var events = copied(node["on"])
+    events[event] = call
+    return changed(node, "on", events)
+
+# Inside a handler: do this instead of what the browser does by itself.
+# Without it, Enter in a text area also starts a new line.
+#
+#   fn typed(event):
+#       if event["key"] == "Enter" and not event["shift"]:
+#           page.instead()
+#           send()
+fn instead():
+    js.call("rove.page.instead", [])
+
+# What to call when something happens. Anything but a function would do
+# nothing, without a word, so say so now.
+fn called(handler, asked_by):
+    if handler != nothing and kind(handler) != "function":
+        stop("{asked_by} needs a function to call, like fn() = add(1), but got {kind(handler)}. A function's name goes without its brackets: add, not add()")
+    return handler
+
+# Call then() when Enter is pressed in a box.
+fn on_enter(node, then: function):
+    let pressed = fn(event) = if_enter(event, then)
+    return on(node, "keydown", pressed)
+
+fn if_enter(event, then):
+    if event["key"] == "Enter":
+        then()
+
+# ---- Time ----
+#
+# Each gives back a number, to stop it with page.cancel.
+
+# Call then() once, after some seconds.
+fn after(seconds: number, then: function) = js.call("rove.page.after", [seconds, then])
+
+# Call then() every so many seconds, until it's stopped.
+fn every(seconds: number, then: function) = js.call("rove.page.every", [seconds, then])
+
+# Call then(seconds) before each frame the screen draws (about 60 a
+# second), with the seconds since the last one: for games and animation.
+fn every_frame(then: function) = js.call("rove.page.every_frame", [then])
+
+# Stop a timer from page.after, page.every or page.every_frame.
+fn cancel(timer):
+    js.call("rove.page.stop_timer", [timer])
+
+# ---- Pages within the app ----
+
+# Which page of the app is showing, like "/" or "/about", from the end of
+# the address (#/about). page.link and page.go change it; the page is
+# drawn again when it does.
+fn route() = js.call("rove.page.route", [])
+
+# Show another page of the app, like page.go("/notes/3").
+fn go(path: text):
+    js.call("rove.page.go", [path])
+
+# The parts of a route, like ["notes", "3"] for "/notes/3".
+fn route_parts():
+    var parts = []
+    for part in route().split("/"):
+        if part != "":
+            parts.add(part)
+    return parts
+
+# ---- Keeping things ----
+#
+# Saved in the browser, so they're still there next visit. Any value JSON
+# can hold: text, numbers, true/false, lists and dictionaries.
+
+# Keep a value under a name.
+fn save(key: text, value):
+    js.call("rove.page.save", [key, value])
+
+# Keep a value saved from now on: whenever what value() gives back has
+# changed, it's saved again. With page.load, a variable is remembered
+# between visits in two lines:
+#
+#   var todos = page.load("todos", [])
+#   page.keep("todos", fn() = todos)
+fn keep(key: text, value):
+    js.call("rove.page.keep", [key, value])
+
+# The value kept under a name, or default if there isn't one.
+fn load(key: text, default = nothing) = js.call("rove.page.load", [key, default])
+
+# Throw away the value kept under a name.
+fn forget(key: text):
+    js.call("rove.page.forget", [key])
+
+# ---- Scrolling ----
+
+# Where the page is scrolled to: {"y": pixels from the top, "height": how
+# much of the page the window shows, "page_height": how tall the whole page
+# is, "progress": from 0 at the top to 1 at the bottom}.
+fn scroll():
+    let y = js.get("scrollY")
+    let height = js.get("innerHeight")
+    let whole = js.get("document.documentElement.scrollHeight")
+    var progress = 0
+    if whole > height:
+        progress = y / (whole - height)
+    return {"y": y, "height": height, "page_height": whole, "progress": progress}
+
+# Call handler(where) whenever the page scrolls, with what page.scroll()
+# gives. The page is drawn again after.
+fn on_scroll(handler):
+    let heard = fn() = handler(scroll())
+    js.call("addEventListener", ["scroll", heard, {"passive": true}])
+
+# Call handler(size) when the window changes size, with what page.size() gives.
+fn on_resize(handler):
+    let heard = fn() = handler(size())
+    js.call("addEventListener", ["resize", heard])
+
+# Call handler(point) when the mouse moves anywhere on the page: point is
+# {"x": ..., "y": ...} from the window's top left.
+fn on_mouse(handler):
+    let heard = fn(event) = handler({"x": js.get([event, "clientX"]), "y": js.get([event, "clientY"])})
+    js.call("addEventListener", ["mousemove", heard, {"passive": true}])
+
+# A copy of a node that can be dragged with a mouse, finger or pen.
+# handler(drag) is called as the drag starts, moves and ends: drag is
+# {"state": "start", "move" or "end", "x", "y": where the pointer is now,
+# "dx", "dy": how far it has come since the drag started}.
+#
+#   page.element("div", [map_view]) |> page.on_drag(dragged)
+#
+#   fn dragged(drag):
+#       if drag["state"] == "move":
+#           turn = start_turn + drag["dx"] * 0.3
+fn on_drag(node, handler):
+    let begin = fn(event) = drag_begin(event, handler)
+    return on(node, "pointerdown", begin) |> with_style("touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab")
+
+var drag_handler = nothing
+var drag_from = [0, 0]
+var drag_listening = false
+
+fn drag_begin(event, handler):
+    drag_handler = handler
+    drag_from = [event["x"], event["y"]]
+    if not drag_listening:
+        drag_listening = true
+        js.call("addEventListener", ["pointermove", drag_moved, {"passive": true}])
+        js.call("addEventListener", ["pointerup", drag_ended])
+        js.call("addEventListener", ["pointercancel", drag_ended])
+    handler(drag_report("start", event["x"], event["y"]))
+
+fn drag_moved(event):
+    if drag_handler != nothing:
+        drag_handler(drag_report("move", js.get([event, "clientX"]), js.get([event, "clientY"])))
+
+fn drag_ended(event):
+    if drag_handler != nothing:
+        let handler = drag_handler
+        drag_handler = nothing
+        handler(drag_report("end", js.get([event, "clientX"]), js.get([event, "clientY"])))
+
+fn drag_report(state, x, y) = {"state": state, "x": x, "y": y, "dx": x - drag_from[0], "dy": y - drag_from[1]}
+
+# Where an element is in the window, by CSS selector: {"top", "left",
+# "width", "height"} in pixels, with top counted from the top of the
+# window (so it's below the window when top > page.scroll()["height"]), or
+# nothing if there's no such element yet.
+fn box(selector):
+    let found = js.call("document.querySelector", [selector])
+    if found == nothing:
+        return nothing
+    let rect = js.method(found, "getBoundingClientRect", [])
+    return {"top": js.get([rect, "top"]), "left": js.get([rect, "left"]), "width": js.get([rect, "width"]), "height": js.get([rect, "height"])}
+
+# Has an element come into view? true once its top is above the bottom of
+# the window, less <margin:> pixels.
+fn in_view(selector) <margin: number = 80>:
+    let b = box(selector)
+    if b == nothing:
+        return false
+    return b["top"] < js.get("innerHeight") - settings.margin and b["top"] + b["height"] > 0
+
+# Scroll the page so an element is at the top, gently.
+fn scroll_to(selector):
+    let found = js.call("document.querySelector", [selector])
+    if found != nothing:
+        js.method(found, "scrollIntoView", [{"behavior": "smooth", "block": "start"}])
+
+# ---- Pictures made in code ----
+
+# An address for an SVG picture written as text, for page.image or CSS.
+# The picture is kept by the browser, so a big one isn't sent to the page
+# again each time it's drawn: make it once and keep the address.
+fn svg_url(code):
+    let blob = js.new("Blob", [[code], {"type": "image/svg+xml"}])
+    let address = js.call("URL.createObjectURL", [blob])
+    js.free(blob)
+    return address
+
+# ---- Pictures made of shapes ----
+#
+# A picture is pieces too: dots, lines and boxes, drawn on a grid of
+# width by height points that stretches to the picture's size.
+#
+#   page.picture(200, 100, [
+#       page.dot(50, 50, 30) <fill: "gold">,
+#       page.line(0, 90, 200, 90) <stroke: "soft", stroke_width: 2>,
+#       page.rect(120, 20, 60, 40) <fill: "accent", opacity: 0.5>,
+#   ])
+#
+# Colours are as in style tags: "tomato", "#1e90ff", or the theme's own.
+# A big picture that doesn't change, like a field of stars, is quicker as
+# page.picture_url: an address to use as a background or a page.image.
+
+fn picture(width, height, shapes):
+    return element("svg", shapes, {"viewBox": "0 0 {short(width)} {short(height)}", "width": short(width), "height": short(height)})
+
+fn dot(x, y, r) <fill: text = "currentColor", opacity: number = 1, stroke: text = "", stroke_width: number = 1>:
+    return shape("circle", {"cx": short(x), "cy": short(y), "r": short(r)}, settings.fill, settings.opacity, settings.stroke, settings.stroke_width)
+
+fn rect(x, y, width, height) <fill: text = "currentColor", opacity: number = 1, stroke: text = "", stroke_width: number = 1, corner: number = 0>:
+    var attrs = {"x": short(x), "y": short(y), "width": short(width), "height": short(height)}
+    if settings.corner > 0:
+        attrs["rx"] = short(settings.corner)
+    return shape("rect", attrs, settings.fill, settings.opacity, settings.stroke, settings.stroke_width)
+
+fn line(x1, y1, x2, y2) <stroke: text = "currentColor", stroke_width: number = 1, opacity: number = 1>:
+    return shape("line", {"x1": short(x1), "y1": short(y1), "x2": short(x2), "y2": short(y2)}, "", settings.opacity, settings.stroke, settings.stroke_width)
+
+fn shape(tag, attrs, fill, opacity, stroke, stroke_width):
+    var all = attrs
+    if fill != "":
+        all["fill"] = colour(fill)
+    if opacity != 1:
+        all["opacity"] = short(opacity)
+    if stroke != "":
+        all["stroke"] = colour(stroke)
+        all["stroke-width"] = short(stroke_width)
+    return element(tag, [], all)
+
+# A picture as an address, for a background or page.image. The browser
+# keeps it, so make it once and keep the address.
+fn picture_url(width, height, shapes):
+    var svg = picture(width, height, shapes)
+    svg["attrs"]["xmlns"] = "http://www.w3.org/2000/svg"
+    return svg_url(svg_text(svg))
+
+# A piece written out as SVG text.
+fn svg_text(node):
+    if kind(node) != "dict":
+        return escaped(text(node))
+    var out = "<{node["tag"]}"
+    for name in node["attrs"].keys():
+        out = "{out} {name}=\"{escaped(text(node["attrs"][name]))}\""
+    if node["kids"].length == 0:
+        return "{out}/>"
+    var inside = ""
+    for kid in node["kids"]:
+        inside = "{inside}{svg_text(kid)}"
+    return "{out}>{inside}</{node["tag"]}>"
+
+# Text made safe to put in HTML or SVG.
+fn escaped(words) = words.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+# A number as short text: 12, 2.5, 0.33.
+fn short(x):
+    let r = round(x) <digits: 2>
+    if r == round(r):
+        return text(round(r))
+    return text(r)
+
+# ---- Pages a server sends ----
+#
+# The same pieces, written out as HTML by a program on a server. The
+# visitor sees the page at once, and the browser has nothing to run. With
+# harbor (`rove add harbor`):
+#
+#   use harbor
+#   use page
+#
+#   fn home(request):
+#       return harbor.html(page.document(page.column([
+#           page.heading("Notes"),
+#           page.bullets(notes),
+#           page.form([page.field("words"), page.button("Add")], "/notes"),
+#       ])) <title: "Notes">)
+#
+# Shorter: give harbor page.reply, and a route can answer with the pieces
+# themselves (see page.reply).
+#
+# There's no Rove running in such a page, so a piece can't call a function
+# when it's clicked or typed in (page.document stops, and says which).
+# Send a form to an address instead, as above, or give a piece harbor's
+# live- attributes: |> page.with(\{"live-post": "/like"\}).
+
+# How a server sends a piece a route gave back. Hand it to harbor, and
+# routes answer with pieces:
+#
+#   fn home(request) = [page.heading("Notes"), page.bullets(notes)]
+#
+#   harbor.serve({"/": home}, page.reply)
+#
+# It's page.document, with the first heading as the title. A live request
+# gets only the piece, to swap into the page.
+fn reply(piece, live = false):
+    if live:
+        return to_html(piece)
+    return document(piece) <title: first_heading(piece)>
+
+# The words of the first heading in a piece, or "".
+fn first_heading(piece):
+    if kind(piece) == "list":
+        for one in piece:
+            let found = first_heading(one)
+            if found != "":
+                return found
+        return ""
+    if not is_piece(piece):
+        return ""
+    if ["h1", "h2", "h3"].contains(piece["tag"]):
+        return words_in(piece["kids"])
+    return first_heading(piece["kids"])
+
+fn words_in(piece):
+    if kind(piece) == "list":
+        return join(map(piece, words_in)) <with: "">
+    if is_piece(piece):
+        return words_in(piece["kids"])
+    if piece == nothing or piece == false:
+        return ""
+    return text(piece)
+
+# A whole web page as HTML text, showing a node (or a list of them) as
+# page.show would, with everything page.theme and page.style set. <title:>
+# is for the browser's tab, <look: none> leaves out the plain built-in
+# look, and <language:> is the one the words are in, like "en" or "hi".
+fn document(node) <title: text = "", look: simple | none = simple, language: text = "en">:
+    # The page is written first, because it says what goes in its head.
+    var body = []
+    for_head = []
+    write_html(if settings.look == "simple": in_column(node) else: node, body)
+    let head = join(for_head) <with: "">
+    for_head = nothing
+    var out = ["<!doctype html>\n<html lang=\"{escaped(settings.language)}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{escaped(settings.title)}</title>\n", head, style_tags(settings.look == "simple")]
+    out.add("</head>\n<body>\n<div id=\"app\">")
+    out.add(join(body) <with: "">)
+    out.add("</div>\n</body>\n</html>\n")
+    return join(out) <with: "">
+
+# What page.head has added to the page being written, or nothing when it
+# isn't a whole page.
+var for_head = nothing
+
+# The <style> tags every page starts with, made once and used again until
+# page.style or page.theme adds more.
+fn style_tags(simple):
+    if made_from != server_styles.length:
+        made_from = server_styles.length
+        made_styles = {}
+    if not made_styles.contains(simple):
+        var styles = [BASE]
+        if simple:
+            styles = [look(), BASE]
+        # One <style> for each, because an @import only works at its start.
+        made_styles[simple] = join(map(styles + server_styles, fn(css) = "<style>{inside_code(css)}</style>\n")) <with: "">
+    return made_styles[simple]
+
+var made_styles = {}
+var made_from = 0
+
+# A node, or a list of them, as HTML text: a part of a page, like the
+# answer to a live- request. Everything in it is made safe, so what a
+# visitor typed shows as they typed it (only page.html is left as it is).
+fn to_html(node):
+    var out = []
+    write_html(node, out)
+    return join(out) <with: "">
+
+# Elements that are only a start tag: they have nothing inside.
+let ONE_TAG = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]
+
+# Attributes that are on or off.
+let ON_OR_OFF = ["checked", "selected", "disabled"]
+
+# Add a node's HTML to the end of out, following the same rules as
+# rove-web.js, so a page looks the same from a server.
+fn write_html(node, out):
+    match node:
+        nothing => return
+        ok(inner) => write_html(inner, out)
+        err(why) => out.add(escaped(text(why)))
+        _ =>
+            if kind(node) == "list":
+                for one in node:
+                    write_html(one, out)
+            else if is_piece(node):
+                write_element(node, out)
+            else if node != false:
+                out.add(escaped(words_of(node)))
+
+# Other dictionaries are shown as text, so data that came from a visitor
+# can't be a piece by having a "tag" in it.
+fn is_piece(node) = kind(node) == "dict" and node.contains("tag") and node.contains("on") and node.contains("kids")
+
+fn write_element(node, out):
+    let tag = safe_name(node["tag"])
+    let events = node["on"].keys()
+    if events.length > 0:
+        stop("this page is sent by a server, so its <{tag}> can't call a function on \"{events[0]}\". Send a form to an address, like page.form([...], \"/notes\"), or show the page in the browser with page.show")
+    if tag == "head":
+        if for_head != nothing:
+            write_html(node["kids"], for_head)
+        return
+    let attrs = node.get("attrs", {})
+    out.add("<{tag}")
+    for name in attrs.keys():
+        write_attribute(tag, safe_name(name), attrs[name], out)
+    out.add(">")
+    if ONE_TAG.contains(tag):
+        return
+    if node.contains("html"):
+        out.add(text(node["html"]))
+    else if tag == "script" or tag == "style":
+        # Browsers read these as code, not as HTML.
+        out.add(inside_code(join(map(node["kids"], words_of)) <with: "">))
+    else:
+        if tag == "textarea":
+            # The browser drops one new line at the start.
+            out.add("\n{escaped(text(attrs.get("value", "")))}")
+        write_html(node["kids"], out)
+    out.add("</{tag}>")
+
+fn write_attribute(tag, name, value, out):
+    if tag == "textarea" and name == "value":
+        return
+    if ON_OR_OFF.contains(name):
+        if value != nothing and value != false and value != 0 and value != "":
+            out.add(" {name}")
+        return
+    if value == nothing or value == false:
+        return
+    if value == true:
+        out.add(" {name}=\"\"")
+        return
+    var shown = text(value)
+    # page.link("About", "/about") leads to a page of the app: here, that's
+    # an address on the server.
+    if tag == "a" and name == "href" and shown.starts_with("#/"):
+        shown = shown.slice(1, shown.length)
+    out.add(" {name}=\"{escaped(shown)}\"")
+
+# What a value that isn't a node shows as.
+fn words_of(value):
+    if ["text", "number", "bool"].contains(kind(value)):
+        return text(value)
+    return json.text(value)
+
+# A tag or attribute name as text, stopping if it has anything in it that
+# could end the tag it's in.
+fn safe_name(name):
+    let shown = text(name)
+    # A page has the same few names over and over.
+    if safe_names.contains(shown):
+        return shown
+    for bad in [" ", "\n", "\r", "\t", "\"", "'", "<", ">", "/", "="]:
+        if shown.contains(bad):
+            stop("\"{shown}\" can't be the name of a tag or an attribute")
+    if shown == "":
+        stop("a tag or an attribute needs a name")
+    if safe_names.length < 1000:
+        safe_names[shown] = true
+    return shown
+
+var safe_names = {}
+
+# CSS or JavaScript, so that nothing in it ends the <style> or <script>
+# it goes in.
+fn inside_code(code) = code.replace("</", "<\\/").replace("<!--", "<\\!--")
+
+# The plain, readable look, the same as LOOK in rove-web.js
+# (tests/on_a_server.js checks that they match).
+fn look():
+    return join([
+        ":root\{--rove-ink:#1f2328;--rove-soft:#59636e;--rove-line:#d1d9e0;--rove-accent:#0b6bcb;--rove-danger:#cf222e;--rove-bg:#fff;--rove-panel:#f6f8fa\}",
+        "@media (prefers-color-scheme:dark)\{:root\{--rove-ink:#e6edf3;--rove-soft:#9198a1;--rove-line:#3d444d;--rove-accent:#4493f8;--rove-danger:#f85149;--rove-bg:#0d1117;--rove-panel:#151b23\}\}",
+        "body\{margin:0;background:var(--rove-bg);color:var(--rove-ink);font:16px/1.5 system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif\}",
+        "#app\{max-width:760px;margin:0 auto;padding:24px 20px\}",
+        "#app h1,#app h2,#app h3\{line-height:1.2;margin:0 0 .5em\}",
+        "#app p\{margin:0 0 .75em\}",
+        "#app a\{color:var(--rove-accent)\}",
+        "#app button,#app .rove-button\{font:inherit;padding:.45em .9em;border-radius:8px;border:1px solid var(--rove-line);background:var(--rove-panel);color:var(--rove-ink);cursor:pointer\}",
+        "#app button:hover,#app .rove-button:hover\{filter:brightness(.96)\}",
+        "#app .rove-button\{position:relative\} #app .rove-button:focus-within\{outline:2px solid var(--rove-accent);outline-offset:2px\}",
+        "#app button.rove-primary\{background:var(--rove-accent);border-color:var(--rove-accent);color:#fff\}",
+        "#app button.rove-danger\{background:var(--rove-danger);border-color:var(--rove-danger);color:#fff\}",
+        "#app button.rove-subtle\{background:none;border-color:transparent;color:var(--rove-accent)\}",
+        "#app button:disabled\{opacity:.5;cursor:default\}",
+        "#app input:not([type=checkbox]):not([type=radio]),#app select,#app textarea\{font:inherit;padding:.45em .6em;border-radius:8px;border:1px solid var(--rove-line);background:var(--rove-bg);color:var(--rove-ink);min-width:0\}",
+        "#app .rove-row\{display:flex;gap:.6em;align-items:center;flex-wrap:wrap\}",
+        "#app .rove-column\{display:flex;flex-direction:column;gap:.6em\}",
+        "#app .rove-row>input:not([type=checkbox])\{flex:1\}",
+        "#app .rove-card\{border:1px solid var(--rove-line);border-radius:12px;padding:16px;background:var(--rove-panel)\}",
+        "#app .rove-muted\{color:var(--rove-soft)\}",
+        "#app .rove-problem\{color:var(--rove-danger);margin:0\}",
+        "#app ul.rove-list\{padding-left:1.2em;margin:0 0 .75em\}",
+        "#app table\{border-collapse:collapse;width:100%\}",
+        "#app th,#app td\{text-align:left;padding:.4em .6em;border-bottom:1px solid var(--rove-line)\}",
+        "#app label\{display:inline-flex;gap:.4em;align-items:center\}",
+        "#app canvas\{align-self:flex-start;max-width:100%\}",
+        "#app form\{display:flex;gap:.6em;align-items:center;flex-wrap:wrap\}",
+        "#app .rove-column>h2,#app .rove-column>h3\{margin:.4em 0 0\}",
+        "#rove-output:empty\{display:none\}",
+        "#rove-output\{max-width:760px;margin:0 auto;padding:12px 20px;font:14px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap\}",
+    ]) <with: "\n">
+
+# ---- And more ----
+
+# Put the typing cursor in an element, by CSS selector, like "#name".
+fn focus(selector):
+    js.call("rove.page.focus", [selector])
+
+# Call handler(key) for keys pressed anywhere but in a box: key is a
+# dictionary with "key" (like "ArrowLeft" or "a"), "shift", "ctrl"...
+fn on_key(handler):
+    js.call("rove.page.on_key", [handler])
+
+# How big the browser window is: {"width": ..., "height": ...}.
+fn size() = js.call("rove.page.size", [])
+
+# Draw on a canvas, by its id, with a list of steps:
+#
+#   page.draw("board", [["clear"], ["fill", "tomato"], ["circle", x, y, 10]])
+#
+# Steps: ["clear"], ["fill", color], ["stroke", color], ["width", n],
+# ["font", "16px sans-serif"], ["rect", x, y, w, h], ["outline", x, y, w, h],
+# ["circle", x, y, r], ["line", x1, y1, x2, y2], ["text", words, x, y].
+fn draw(canvas_id, steps):
+    js.call("rove.page.draw", [canvas_id, steps])
+
+# The pieces are plain values, so they can be checked without a browser.
+# (test_server.rv checks the pages a server sends, and
+# tests/on_a_server.js shows one page both ways in a real browser.)
+
+test "pieces are dictionaries":
+    expect heading("Hi") <level: 2> == {"tag": "h2", "attrs": {}, "on": {}, "kids": ["Hi"], "key": nothing}
+    expect heading("Hi") <level: 9> ["tag"] == "h6"
+    expect link("About", "/about")["attrs"] == {"href": "#/about"}
+    expect link("Rove", "https://example.com")["attrs"] == {"href": "https://example.com"}
+    expect when(false, paragraph("x")) == nothing
+
+test "an address that is code leads nowhere":
+    for bad in ["javascript:alert(1)", " JavaScript:alert(1)", "java\nscript:alert(1)", "\tjavascript\t:alert(1)", "vbscript:x", "data:text/html,<script>alert(1)</script>"]:
+        expect link("x", bad)["attrs"]["href"] == "unsafe:{bad}"
+        expect form([], bad)["attrs"]["action"] == "unsafe:{bad}"
+    for fine in ["https://example.com/javascript:", "mailto:a@example.com", "notes?q=javascript:", "database", ""]:
+        expect link("x", fine)["attrs"]["href"] == fine
+    expect form([], "/notes")["attrs"]["action"] == "/notes"
+
+test "changing a piece makes a copy":
+    let plain = button("Go", nothing)
+    let styled = plain |> with_class("wide") |> with_class("big") |> with_id("go") |> with_key(7)
+    expect plain["attrs"] == {"type": "submit"}
+    expect styled["attrs"] == {"type": "submit", "class": "wide big", "id": "go"}
+    expect styled["key"] == "7"
+    expect button("Delete", nothing) <look: danger> ["attrs"]["class"] == "rove-danger"
+
+test "only a function can be called":
+    match attempt(fn() = button("Go", "add")):
+        ok(made) => expect made == "a stop"
+        err(why) => expect text(why).contains("page.button needs a function")
+    match attempt(fn() = on(paragraph("Hi"), "click", 5)):
+        ok(made) => expect made == "a stop"
+        err(why) => expect text(why).contains("page.on needs a function")
+
+test "boxes tied to a dictionary":
+    var made = {"name": "Mia", "age": 9, "news": true}
+    let name = edit(made, "name") <kind: "email", hint: "Email">
+    expect name["attrs"] == {"type": "email", "value": "Mia", "placeholder": "Email"}
+    let typed = name["on"]["input"]
+    typed({"value": "Leo"})
+    expect made["name"] == "Leo"
+    let age = edit(made, "age", "Age")
+    expect age["tag"] == "label"
+    let aged = age["kids"][1]["on"]["input"]
+    aged({"value": "10.5"})
+    aged({"value": ""})
+    expect made["age"] == 10.5
+    expect edit(made, "news", "News")["kids"][0]["attrs"]["type"] == "checkbox"
+
+test "a list to choose from tied to a dictionary":
+    var order = {"size": "small", "to": 2, "notes": "ring twice"}
+    let people = [[1, "Mia"], [2, "Leo"]]
+    let to = pick(order, "to", people, "For")["kids"][1]
+    expect to["tag"] == "select"
+    expect to["kids"][1]["kids"] == ["Leo"] and to["kids"][1]["attrs"] == {"value": "2", "selected": true}
+    let heard_by = to["on"]["change"]
+    heard_by({"value": "1"})
+    expect order["to"] == 1
+    expect pick(order, "size", ["small", "large"])["kids"][0]["attrs"]["selected"]
+    expect edit(order, "notes") <rows: 3>["tag"] == "textarea"
+
+test "a form's boxes can start with something in them":
+    expect field("name", "", "Mia")["attrs"] == {"type": "text", "name": "name", "value": "Mia"}
+    expect field("price", "", 12.5)["attrs"]["type"] == "number"
+    expect field("day", "", "2026-12-27") <kind: "date">["attrs"]["type"] == "date"
+    expect field("stocked", "In stock", true)["kids"][0]["attrs"]["checked"]
+    expect not field("name")["attrs"].contains("value")
+    expect field("notes", "", "a\nb") <rows: 4>["attrs"]["value"] == "a\nb"
+
+test "the words of a one-box form":
+    expect entered("", fn(words) = words) == nothing
+    expect entered("milk", fn(words) = words) == "milk"
+
+test "what goes in a page's head":
+    let piece = [heading("Mug"), about("A \"good\" mug") <picture: "https://x.example/m.jpg", find: no>, facts({"name": "</script>Mug"})]
+    let whole = document(piece) <title: "Mug">
+    let head = whole.split("</head>")[0]
+    expect head.contains("<meta name=\"description\" content=\"A &quot;good&quot; mug\">")
+    expect head.contains("summary_large_image") and head.contains("noindex") and not head.contains("og:url")
+    # What it says can't end the script it's in.
+    expect head.contains("<\\/script>Mug") and not whole.split("</head>")[1].contains("schema.org")
+    expect to_html(piece) == "<h1>Mug</h1>"
+
+test "style tags":
+    expect paragraph("Hi")["attrs"] == {}
+    expect paragraph("Hi") <size: large, weight: bold> ["attrs"]["style"] == "font-size:1.25rem;font-weight:700;"
+    expect row([1, 2]) <gap: large, align: center> ["attrs"] == {"class": "rove-row", "style": "gap:2rem;justify-content:center;text-align:center;"}
+    expect column([1]) <align: end> ["attrs"]["style"] == "align-items:flex-end;text-align:right;"
+    expect card([]) <color: "accent", round: large> ["attrs"]["style"] == "color:var(--rove-accent);border-radius:18px;"
+    expect heading("Hi") <level: 2, color: "red;x:y"> ["attrs"]["style"] == "color:redxy;"
+    expect heading("Hi") <level: 2, color: "red;x:y"> ["tag"] == "h2"
+    expect button("Go", nothing) <look: primary, width: full> ["attrs"]["class"] == "rove-primary"
+    expect styled(image("a.png")) <shadow: soft> ["attrs"]["style"] == "box-shadow:0 2px 10px rgba(0,0,0,.12);"
+    expect link("About", "/about") <weight: bold> ["attrs"] == {"href": "#/about", "style": "font-weight:700;"}
+
+test "layout and fill tags":
+    expect grid([1, 2, 3]) <columns: 3> ["attrs"] == {"class": "rove-grid", "style": "--rove-columns:3;--rove-narrow:1"}
+    expect grid([1]) <columns: 4, narrow: 2, gap: large> ["attrs"]["style"] == "--rove-columns:4;--rove-narrow:2;gap:2rem;"
+    expect layers([1, 2])["attrs"] == {"class": "rove-layers"}
+    expect group([]) <pin: top> ["attrs"]["style"] == "position:fixed;top:0;left:0;right:0;z-index:20;"
+    expect group([]) <stick: top> ["attrs"]["style"] == "position:sticky;top:0;z-index:10;"
+    expect card([]) <glow: "gold"> ["attrs"]["style"] == "box-shadow:0 0 28px gold;"
+    expect fade(["navy", "black"]) == "linear-gradient(180deg, navy, black)"
+    expect fade(["white", "gold"]) <way: ball> == "radial-gradient(circle at 35% 35%, white, gold)"
+    expect group([]) <background: fade(["red", "blue"]) <way: across>> ["attrs"]["style"] == "background:linear-gradient(90deg, red, blue);"
+
+test "with_style keeps the style already there":
+    let node = element("div", [], {"style": "color:red"})
+    expect with_style(node, "top:0")["attrs"]["style"] == "color:red;top:0;"
+
+test "place and text tags":
+    expect group([]) <place: bottom_left> ["attrs"]["style"] == "align-self:end;justify-self:start;"
+    expect group([]) <place: center> ["attrs"]["style"] == "align-self:center;justify-self:center;"
+    expect group([]) <place: top> ["attrs"]["style"] == "align-self:start;justify-self:center;"
+    expect paragraph("Hi") <caps: yes, spacing: wide> ["attrs"]["style"] == "text-transform:uppercase;letter-spacing:.14em;"
+    expect heading("Hi") <spacing: tight, line: tight> ["attrs"]["style"] == "letter-spacing:-.03em;line-height:1.05;"
+
+test "pictures":
+    expect dot(10, 20, 3) <fill: "gold"> == {"tag": "circle", "attrs": {"cx": "10", "cy": "20", "r": "3", "fill": "gold"}, "on": {}, "kids": [], "key": nothing}
+    expect line(0, 0, 5, 5) <stroke: "red", stroke_width: 2> ["attrs"]["stroke-width"] == "2"
+    expect svg_text(picture(10, 10, [dot(5, 5, 1.234) <opacity: 0.5>])) == "<svg viewBox=\"0 0 10 10\" width=\"10\" height=\"10\"><circle cx=\"5\" cy=\"5\" r=\"1.23\" fill=\"currentColor\" opacity=\"0.5\"/></svg>"
+
+test "fonts":
+    expect font_family("serif") == "Georgia,'Times New Roman',serif"
+    expect font_family("Inter Tight") == "'Inter Tight',system-ui,sans-serif"
+    expect font_name("Inter';x") == "Interx"
+
+test "motion tags":
+    expect group([]) <loop: spin> ["attrs"]["style"] == "animation:rove-spin 20s linear infinite;"
+    expect group([]) <loop: float, seconds: 3> ["attrs"]["style"] == "animation:rove-float 3s ease-in-out infinite alternate;"
+    expect card([]) <hover: lift> ["attrs"]["class"] == "rove-card rove-hover-lift"
+    expect button("Go", nothing) <smooth: 0.4> ["attrs"]["style"] == "transition:all 0.4s cubic-bezier(.2,.7,.2,1);"

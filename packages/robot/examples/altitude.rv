@@ -1,0 +1,30 @@
+# Building your own controller from the robot package's blocks: a drone
+# holding its height, simulated so it runs anywhere.
+#
+# Add the package to your own project first, with:  rove add robot
+use robot
+
+let target = 10.0      # meters
+let dt = 0.05          # seconds per step: a 20 Hz control loop
+let gravity = 9.8
+
+var height = 0.0
+var climb = 0.0        # meters per second, up is positive
+var throttle = 0.0     # 0 to 1; 0.5 just holds the drone up
+
+var hold = robot.pid(0.05, 0.01, 0.12, 0.5)
+var sensor = robot.smoother(0.3)  # the height sensor is noisy
+
+for step in 1...400:
+    # A pretend sensor: the true height plus a little noise.
+    let noise = [0.3, -0.2, 0.1, -0.4, 0.25][step % 5]
+    let measured = robot.smooth(sensor, height + noise)
+    # The PID says how much more or less throttle than hover we need, and
+    # ramp keeps the motors from jumping more than 0.05 per step.
+    let wanted = 0.5 + robot.update(hold, target - measured, dt)
+    throttle = robot.ramp(throttle, wanted, 0.05)
+    # Physics: the motors at full throttle push twice what gravity pulls.
+    climb += (throttle * 2 * gravity - gravity) * dt
+    height = max([height + climb * dt, 0])
+    if step % 50 == 0:
+        print("{step * dt <digits: 2, width: 5, align: right>}s  height {height <digits: 2, width: 5, align: right>}m  throttle {throttle <digits: 2>}")

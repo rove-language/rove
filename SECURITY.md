@@ -13,12 +13,11 @@ update before reporting.
 ## Reporting a problem
 
 **Please don't open a public issue for a security problem.** Report it
-privately instead, in one of these ways:
+privately instead:
 
 - **GitHub:** use "Report a vulnerability" on the
   [Security tab](https://github.com/rove-language/rove/security/advisories/new)
   of the repository.
-- **Email:** security@rove-lang.org
 
 Please include:
 

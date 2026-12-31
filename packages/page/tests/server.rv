@@ -1,0 +1,5 @@
+use page
+use view
+
+view.set_up()
+print(page.document(view.view()) <title: "Both ways">)

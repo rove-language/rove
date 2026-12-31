@@ -6,6 +6,14 @@ change the language.
 
 ## [Unreleased]
 
+### Added
+- **Rove's packages come with the installer.** They're in this repository now,
+  in [`packages/`](packages), and `rove add harbor` copies one into your
+  project without a network. Have Rove already? Run the installer again to get
+  them.
+- **The Rove Book and the docs are in this repository**, in [`book/`](book) and
+  [`docs/`](docs/index.md).
+
 ## [0.6.0] - 2026-12-29
 
 ### Breaking

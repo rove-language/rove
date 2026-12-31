@@ -1,0 +1,8 @@
+[book]
+title = "The Rove Programming Language"
+authors = ["Akshaj Singhal and the Rove contributors"]
+language = "en"
+src = "src"
+
+[output.html]
+default-theme = "light"

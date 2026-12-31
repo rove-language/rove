@@ -1,0 +1,55 @@
+# "Forgot your password?" for a website with accounts: asks for an email
+# address, sends a link that works once, and sets the new password.
+#
+#   rove run forgot.rv
+#
+# then open http://localhost:8000/signup to make an account, and
+# http://localhost:8000/forgot to reset it. It uses a practice box, so
+# the letter is a file in the folder called outbox.
+
+use cellar
+use harbor
+use login
+use mail
+
+let accounts = login.open(cellar.open("accounts.db"))
+let box = mail.practice() <from: "The Club <hello@example.com>", folder: "outbox">
+
+# Never take this from the visitor's request: they could make the link in
+# the letter lead to a website of their own.
+let SITE = "http://localhost:8000"
+
+let ASK = "<h1>Forgot your password?</h1><form method=\"post\"><label>Email <input name=\"email\" type=\"email\" required></label> <button>Send me a link</button></form>"
+let NEW = "<h1>Choose a new password</h1><p>\{problem\}</p><form method=\"post\"><input type=\"hidden\" name=\"code\" value=\"\{code\}\"><label>New password <input name=\"password\" type=\"password\" required></label> <button>Save it</button></form>"
+
+fn ask(request) = harbor.html(ASK)
+
+fn send_link(request):
+    let email = request.form.get("email", "").trim()
+    let code = login.start_reset(accounts, email, request)
+    if code != nothing:
+        let words = "Someone, hopefully you, asked for a new password.\n\nChoose one here within an hour:\n{SITE}/reset?code={code}\n\nIf it wasn't you, do nothing, and your password stays as it is.\n"
+        match mail.send(box, mail.letter(email, "Your new password", words)):
+            ok(_) => print("sent a reset link")
+            err(why) => print("couldn't send a reset link: {why}")
+    # The same answer either way, so it doesn't say who has an account.
+    # Sending takes a moment, though, so somebody who times it can still
+    # tell. If that matters, let another program send the letters.
+    return harbor.html("<p>If that address has an account, a link is on its way.</p>")
+
+fn choose(request) = harbor.html(harbor.fill(NEW, {"code": request.query.get("code", ""), "problem": ""}))
+
+fn save(request):
+    let code = request.form.get("code", "")
+    match login.finish_reset(accounts, code, request.form.get("password", "")):
+        ok(_) => return harbor.html("<p>Saved. <a href=\"/login\">Sign in</a> with it.</p>")
+        err(why) => return harbor.html(harbor.fill(NEW, {"code": code, "problem": why}))
+
+var app = harbor.app()
+login.add_pages(app, accounts)
+harbor.get(app, "/", login.only(accounts, fn(request, person) = "Hello, {person["email"]}"))
+harbor.get(app, "/forgot", ask)
+harbor.post(app, "/forgot", send_link)
+harbor.get(app, "/reset", choose)
+harbor.post(app, "/reset", save)
+harbor.serve(app)

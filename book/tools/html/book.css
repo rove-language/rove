@@ -1,0 +1,52 @@
+:root { --bg:#fdfcf8; --fg:#24292f; --muted:#6a737d; --accent:#b4531f; --side:#f3f0e8; --code:#f6f3ec; --border:#e4dfd3; --out:#eef4f0; --outb:#9cc3a8; }
+@media (prefers-color-scheme: dark) { :root { --bg:#16181c; --fg:#dcdfe4; --muted:#9aa3ad; --accent:#f0915a; --side:#1d2026; --code:#1f232a; --border:#2c313a; --out:#18241d; --outb:#3d6b4d; } }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin:0; background:var(--bg); color:var(--fg); font: 17px/1.65 Georgia, "Iowan Old Style", "Palatino Linotype", serif; }
+#sidebar { position:fixed; top:0; left:0; bottom:0; width:300px; overflow-y:auto; background:var(--side); border-right:1px solid var(--border); padding:1.2rem 1rem 3rem; font: 14.5px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }
+#sidebar .book-title a { font-weight:700; color:var(--fg); text-decoration:none; font-size:1.05rem; }
+#sidebar ul { list-style:none; padding-left:0; margin:.4rem 0; }
+#sidebar ul ul { padding-left:1rem; display:none; }
+#sidebar li:hover > ul, #sidebar li:focus-within > ul { display:block; }
+#sidebar a { color:var(--fg); text-decoration:none; display:block; padding:.18rem .3rem; border-radius:4px; }
+#sidebar a:hover { background:var(--border); }
+#sidebar > ul > li > a { font-weight:600; margin-top:.25rem; }
+main { margin-left:300px; max-width:860px; padding:2rem 3rem 5rem; }
+.menu-button { display:none; }
+@media (max-width: 900px) {
+  #sidebar { display:none; width:85%; z-index:10; box-shadow:0 0 30px rgba(0,0,0,.3); }
+  #menu-toggle:checked ~ #sidebar { display:block; }
+  .menu-button { display:block; position:fixed; top:.6rem; right:.6rem; z-index:11; background:var(--side); border:1px solid var(--border); border-radius:6px; padding:.3rem .7rem; cursor:pointer; font-family:sans-serif; font-size:14px; }
+  main { margin-left:0; padding:1rem 1.2rem 4rem; }
+}
+.cover { padding:3rem 0 1rem; }
+.cover-title { font-size:2.6rem; margin:0; padding-top:0; border-top:none; line-height:1.15; }
+.cover-sub { font-size:1.25rem; color:var(--muted); margin:.4rem 0; }
+.cover-by { color:var(--muted); }
+h1, h2, h3, h4 { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; line-height:1.25; }
+h1 { font-size:2rem; margin-top:4.5rem; padding-top:1rem; border-top:2px solid var(--border); }
+h2 { font-size:1.45rem; margin-top:2.4rem; }
+h3 { font-size:1.15rem; margin-top:1.8rem; }
+a { color:var(--accent); }
+code { font-family: "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace; font-size:.86em; background:var(--code); padding:.08em .3em; border-radius:4px; }
+pre { background:var(--code); border:1px solid var(--border); border-radius:8px; padding:.85rem 1rem; overflow-x:auto; line-height:1.45; }
+pre code { background:none; padding:0; font-size:.84rem; }
+div.sourceCode { margin:1rem 0; }
+pre.output { background:var(--out); border-color:var(--outb); position:relative; margin-top:-.3rem; padding-top:1.5rem; }
+pre.output::before { content:"output"; position:absolute; top:.35rem; right:.7rem; font:10.5px sans-serif; letter-spacing:.06em; text-transform:uppercase; color:var(--outb); font-weight:700; }
+pre.console { border-left:4px solid var(--muted); }
+blockquote { margin:1.2rem 0; padding:.6rem 1rem; border-left:4px solid var(--accent); background:var(--side); border-radius:0 8px 8px 0; }
+blockquote p { margin:.3rem 0; }
+table { border-collapse:collapse; margin:1rem 0; font-size:.93rem; display:block; overflow-x:auto; }
+th, td { border:1px solid var(--border); padding:.35rem .65rem; vertical-align:top; text-align:left; }
+th { background:var(--side); font-family:sans-serif; }
+footer { margin-top:4rem; color:var(--muted); font-size:.9rem; border-top:1px solid var(--border); padding-top:1rem; }
+/* syntax colors */
+code span.kw { color:#a626a4; font-weight:600; } code span.bu { color:#0e7490; } code span.dt { color:#b45309; }
+code span.st { color:#16803c; } code span.ss { color:#c2410c; font-weight:700; } code span.sc { color:#0f766e; }
+code span.co { color:#8b8f96; font-style:italic; } code span.dv, code span.fl { color:#b4531f; }
+code span.at { color:#7c3aed; } code span.an { color:#db2777; font-weight:600; } code span.cn { color:#b4531f; } code span.op { color:#6b7280; }
+@media (prefers-color-scheme: dark) {
+  code span.kw { color:#d19af0; } code span.bu { color:#5fc9e0; } code span.dt { color:#f3b562; } code span.st { color:#8fd694; }
+  code span.ss { color:#ffab70; } code span.co { color:#7d8590; } code span.at { color:#b39cff; } code span.an { color:#ff8ac0; } code span.dv, code span.cn { color:#f0915a; }
+}

@@ -1,0 +1,624 @@
+# login: accounts and members-only pages for a harbor app.
+#
+#   use harbor
+#   use cellar
+#   use login
+#
+#   let accounts = login.open(cellar.open("shop.db"))
+#
+#   fn orders(request, person) = "Your orders, {person["email"]}"
+#
+#   var app = harbor.app()
+#   login.add_pages(app, accounts)
+#   harbor.get(app, "/orders", login.only(accounts, orders))
+#   harbor.serve(app)
+#
+# add_pages makes /signup, /login and /logout. A visitor who isn't signed
+# in and opens /orders is sent to /login, and back to /orders after.
+#
+# What it takes care of:
+#
+#   - Passwords are never saved, only a slow scrypt hash of each one (see
+#     the secrets package).
+#   - Staying signed in uses a long random cookie that scripts can't read,
+#     and the database only has its fingerprint, so a stolen copy of the
+#     database signs nobody in.
+#   - After 10 wrong passwords in 15 minutes, that visitor has to wait,
+#     and so does one who makes 50 accounts.
+#   - A wrong email and a wrong password give the same answer, after the
+#     same time.
+#   - Forms on other websites can't sign a visitor in or out.
+#
+# What is left to you: serve the app over HTTPS (harbor's guide shows how,
+# with <proxy: https>), and send the emails for a forgotten password.
+# The mail package can, and its examples/forgot.rv shows how.
+
+use cellar
+use harbor
+use http
+use secrets
+use time
+
+# The accounts in one database.
+type Accounts:
+    db: any
+    # How many days somebody stays signed in.
+    days: number
+    # "open" lets anyone sign up; "closed" leaves it to login.add_person.
+    joining: text
+    # The fewest characters a password may have.
+    shortest: number
+    # A hash to check when the email is unknown, so that takes as long.
+    decoy: text
+    # Your page for a forgotten password, if there is one: see open.
+    forgot: text = ""
+
+let COOKIE = "login_visit"
+let LONGEST = 200
+let WINDOW = 900
+let TRIES = 10
+let TRIES_FROM_ONE_ADDRESS = 50
+let TRIES_ON_ONE_EMAIL = 100
+let RESET_SECONDS = 3600
+let RESETS = 5
+
+# ---- Opening ----
+
+# Keep accounts in a cellar database. It makes the tables it needs, whose
+# names all start with login_, and leaves your own tables alone.
+#
+# If you have a page for people who forgot their password (see
+# start_reset), <forgot: "/forgot"> puts a link to it on the sign-in page.
+fn open(db) <days: number = 30, joining: open | closed = open, shortest: number = 8, forgot: text = "">:
+    cellar.run(db, "CREATE TABLE IF NOT EXISTS login_people (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL, role TEXT NOT NULL, joined INTEGER NOT NULL)")
+    cellar.run(db, "CREATE TABLE IF NOT EXISTS login_visits (token TEXT PRIMARY KEY, person INTEGER NOT NULL, ends INTEGER NOT NULL)")
+    cellar.run(db, "CREATE TABLE IF NOT EXISTS login_resets (token TEXT PRIMARY KEY, person INTEGER NOT NULL, ends INTEGER NOT NULL)")
+    cellar.run(db, "CREATE TABLE IF NOT EXISTS login_tries (who TEXT NOT NULL, at INTEGER NOT NULL)")
+    cellar.run(db, "CREATE INDEX IF NOT EXISTS login_tries_who ON login_tries (who, at)")
+    return Accounts(db, settings.days, settings.joining, settings.shortest, secrets.hash_password(secrets.token()), settings.forgot)
+
+# ---- People ----
+
+fn tidy(email) = text(email).trim().lower()
+
+fn person_from(row) = {"id": row["id"], "email": row["email"], "role": row["role"]}
+
+# The person with this email, as {"id": 1, "email": "mia@x.com", "role":
+# "member"}, or nothing.
+fn find(accounts, email):
+    let row = cellar.first(accounts.db, "SELECT * FROM login_people WHERE email = ?", [tidy(email)])
+    if row == nothing:
+        return nothing
+    return person_from(row)
+
+# Everyone with an account, oldest first.
+fn everyone(accounts) = map(cellar.query(accounts.db, "SELECT * FROM login_people ORDER BY id"), person_from)
+
+fn problem_with(accounts, password):
+    if password.length < accounts.shortest:
+        return "the password needs at least {accounts.shortest} characters"
+    if password.length > LONGEST:
+        return "the password can have at most {LONGEST} characters"
+    if password.contains("\u{0}"):
+        return "the password has a character in it that can't be used"
+    return ""
+
+# True if no character is one that doesn't show, like a new line.
+fn is_plain(words):
+    for c in words:
+        if c.code() < 32 or c.code() == 127:
+            return false
+    return true
+
+# Add someone: ok(person), or err(why) with a reason to show them.
+fn add_person(accounts, email, password, role = "member"):
+    let address = tidy(email)
+    if address.length > LONGEST or not is_plain(address) or not address.matches("^[^@ \"<>,;]+@([^@ \"<>,;.]+[.])+[^@ \"<>,;.]+$"):
+        return err("that doesn't look like an email address")
+    let problem = problem_with(accounts, password)
+    if problem != "":
+        return err(problem)
+    if find(accounts, address) != nothing:
+        return err("there's already an account with that email")
+    let id = cellar.insert(accounts.db, "login_people", {
+        "email": address,
+        "password": secrets.hash_password(password),
+        "role": role,
+        "joined": time.seconds(),
+    })
+    return ok({"id": id, "email": address, "role": role})
+
+# Give someone another role, like "admin". The names are up to you.
+# false if nobody has that email.
+fn set_role(accounts, email, role) = cellar.update(accounts.db, "login_people", {"role": role}, "email = ?", [tidy(email)]) == 1
+
+# Delete an account and sign it out everywhere. Your own tables keep what
+# they have about that person. false if nobody has that email.
+fn remove(accounts, email):
+    let person = find(accounts, email)
+    if person == nothing:
+        return false
+    sign_out_everywhere(accounts, person)
+    cellar.delete(accounts.db, "login_resets", "person = ?", [person["id"]])
+    cellar.delete(accounts.db, "login_people", "id = ?", [person["id"]])
+    return true
+
+# ---- Signing in ----
+
+fn count_tries(accounts, who) = cellar.value(accounts.db, "SELECT count(*) FROM login_tries WHERE who = ? AND at > ?", [who, time.seconds() - WINDOW])
+
+# Where a visitor is, for counting. With IPv6 one home has more addresses
+# than anybody can count, and they all start with the same four parts.
+fn place(ip):
+    if not ip.contains(":") or ip.contains("."):
+        return ip
+    let start = filter(ip.split("::")[0].split(":"), fn(part) = part != "")
+    return join((start + ["0", "0", "0", "0"]).slice(0, 4)) <with: ":">
+
+fn names_for(email, ip) = ["both {email} {ip}", "address {place(ip)}", "email {email}"]
+
+fn has_to_wait(accounts, email, ip):
+    let who = names_for(email, ip)
+    return count_tries(accounts, who[0]) >= TRIES or count_tries(accounts, who[1]) >= TRIES_FROM_ONE_ADDRESS or count_tries(accounts, who[2]) >= TRIES_ON_ONE_EMAIL
+
+fn remember_wrong_try(accounts, email, ip):
+    remember(accounts, names_for(email, ip))
+
+fn remember(accounts, names):
+    cellar.delete(accounts.db, "login_tries", "at <= ?", [time.seconds() - WINDOW])
+    for who in names:
+        cellar.insert(accounts.db, "login_tries", {"who": who, "at": time.seconds()})
+
+# Check an email and password, and sign this visitor in: ok(person), or
+# err(why) with a reason to show them.
+fn sign_in(accounts, request, email, password):
+    let address = tidy(email).slice(0, min([tidy(email).length, LONGEST]))
+    if has_to_wait(accounts, address, request.ip):
+        return err("too many wrong passwords; wait 15 minutes and try again")
+    let row = cellar.first(accounts.db, "SELECT * FROM login_people WHERE email = ?", [address])
+    var saved = accounts.decoy
+    if row != nothing:
+        saved = row["password"]
+    let right = password.length <= LONGEST and secrets.check_password(password, saved)
+    if row == nothing or not right:
+        remember_wrong_try(accounts, address, request.ip)
+        return err("that email and password don't go together")
+    cellar.delete(accounts.db, "login_tries", "who = ?", [names_for(address, request.ip)[0]])
+    let person = person_from(row)
+    start_visit(accounts, request, person)
+    return ok(person)
+
+# Make an account and sign this visitor in: ok(person) or err(why).
+fn sign_up(accounts, request, email, password):
+    if accounts.joining == "closed":
+        return err("new accounts are closed")
+    # Each one costs a slow hash, and the answer says whether an email has
+    # an account, so a program mustn't be able to go on and on.
+    let from = "joining {place(request.ip)}"
+    if count_tries(accounts, from) >= TRIES_FROM_ONE_ADDRESS:
+        return err("too many new accounts from where you are; wait 15 minutes and try again")
+    remember(accounts, [from])
+    let person = add_person(accounts, email, password)?
+    start_visit(accounts, request, person)
+    return ok(person)
+
+# Sign someone in without a password, after your own check, like a link
+# you emailed them.
+fn start_visit(accounts, request, person):
+    let token = secrets.token()
+    let now = time.seconds()
+    cellar.delete(accounts.db, "login_visits", "ends <= ?", [now])
+    cellar.insert(accounts.db, "login_visits", {"token": secrets.fingerprint(token), "person": person["id"], "ends": now + accounts.days * 86400})
+    harbor.set_cookie(request, COOKIE, token, accounts.days)
+
+fn visit_of(request):
+    let token = request.cookies.get(COOKIE, "")
+    if not token.matches("^[0-9a-f]+$"):
+        return ""
+    return secrets.fingerprint(token)
+
+# Who is asking: {"id": 1, "email": "mia@x.com", "role": "member"}, or
+# nothing for a visitor who isn't signed in.
+fn who(accounts, request):
+    let visit = visit_of(request)
+    if visit == "":
+        return nothing
+    let row = cellar.first(accounts.db, "SELECT p.* FROM login_visits v JOIN login_people p ON p.id = v.person WHERE v.token = ? AND v.ends > ?", [visit, time.seconds()])
+    if row == nothing:
+        return nothing
+    return person_from(row)
+
+# Sign this visitor out.
+fn sign_out(accounts, request):
+    cellar.delete(accounts.db, "login_visits", "token = ?", [visit_of(request)])
+    harbor.delete_cookie(request, COOKIE)
+
+# Sign a person out on every device.
+fn sign_out_everywhere(accounts, person):
+    cellar.delete(accounts.db, "login_visits", "person = ?", [person["id"]])
+
+# ---- Changing a password ----
+
+# Change a password, given the old one: ok(person) or err(why). Every
+# other device is signed out.
+fn change_password(accounts, request, person, old, new):
+    let address = person["email"]
+    if has_to_wait(accounts, address, request.ip):
+        return err("too many wrong passwords; wait 15 minutes and try again")
+    let saved = cellar.value(accounts.db, "SELECT password FROM login_people WHERE id = ?", [person["id"]])
+    if old.length > LONGEST or not secrets.check_password(old, saved):
+        remember_wrong_try(accounts, address, request.ip)
+        return err("that isn't your password now")
+    let problem = problem_with(accounts, new)
+    if problem != "":
+        return err(problem)
+    save_password(accounts, person, new)
+    start_visit(accounts, request, person)
+    return ok(person)
+
+fn save_password(accounts, person, password):
+    cellar.update(accounts.db, "login_people", {"password": secrets.hash_password(password)}, "id = ?", [person["id"]])
+    cellar.delete(accounts.db, "login_resets", "person = ?", [person["id"]])
+    sign_out_everywhere(accounts, person)
+
+# For someone who forgot their password: a code that works once, for an
+# hour, or nothing if there's no such account. Email them a link with it,
+# like https://yourshop.com/reset?code=..., and tell the visitor the same
+# thing either way ("if there's an account, we sent an email").
+#
+# On a page that anybody can open, give the visitor's request too. After 5
+# codes for one email in 15 minutes, or 50 from one place, it then gives
+# nothing, so nobody can fill somebody's mailbox. The last 5 codes work
+# side by side, and using one ends them all.
+fn start_reset(accounts, email, request = nothing):
+    if request != nothing:
+        let names = ["codes for {tidy(email)}", "codes from {place(request.ip)}"]
+        if count_tries(accounts, names[0]) >= RESETS or count_tries(accounts, names[1]) >= TRIES_FROM_ONE_ADDRESS:
+            return nothing
+        remember(accounts, names)
+    let person = find(accounts, email)
+    if person == nothing:
+        return nothing
+    let code = secrets.token()
+    let now = time.seconds()
+    cellar.delete(accounts.db, "login_resets", "ends <= ?", [now])
+    cellar.delete(accounts.db, "login_resets", "person = ? AND rowid NOT IN (SELECT rowid FROM login_resets WHERE person = ? ORDER BY rowid DESC LIMIT ?)", [person["id"], person["id"], RESETS - 1])
+    cellar.insert(accounts.db, "login_resets", {"token": secrets.fingerprint(code), "person": person["id"], "ends": now + RESET_SECONDS})
+    return code
+
+# Set a new password with a code from start_reset: ok(person) or err(why).
+# Signs them out everywhere, so whoever knew the old one is out too.
+fn finish_reset(accounts, code, new):
+    if code.contains("\u{0}"):
+        return err("that link is wrong or too old; ask for a new one")
+    let row = cellar.first(accounts.db, "SELECT p.* FROM login_resets r JOIN login_people p ON p.id = r.person WHERE r.token = ? AND r.ends > ?", [secrets.fingerprint(code), time.seconds()])
+    if row == nothing:
+        return err("that link is wrong or too old; ask for a new one")
+    let problem = problem_with(accounts, new)
+    if problem != "":
+        return err(problem)
+    let person = person_from(row)
+    save_password(accounts, person, new)
+    return ok(person)
+
+# ---- Routes only some people can open ----
+
+# A route for people who are signed in. The function gets the request and
+# the person: harbor.get(app, "/orders", login.only(accounts, orders)).
+# For one role: login.only(accounts, reports) <role: "admin">.
+fn only(accounts, handler) <role: text = "">:
+    let role = settings.role
+    return fn(request) = guarded(accounts, handler, role, request)
+
+fn guarded(accounts, handler, role, request):
+    if from_elsewhere(request):
+        return harbor.status(403, "This came from another website, so it wasn't done.")
+    let person = who(accounts, request)
+    if person == nothing:
+        if request.method == "GET":
+            return harbor.redirect("/login?next={http.encode(address_of(request))}")
+        return harbor.status(401, "Sign in first.")
+    if role != "" and person["role"] != role:
+        return harbor.status(403, "Your account can't open this.")
+    return handler(request, person)
+
+# The page that was asked for, with what came after the ?.
+fn address_of(request):
+    let path = join(map(request.path.split("/"), http.encode)) <with: "/">
+    if request.query.length == 0:
+        return path
+    return "{path}?{http.make_query(request.query)}"
+
+# Did another website's page send this form? Browsers say so in a header
+# that pages can't change. Opening a link from another site is fine.
+fn from_elsewhere(request) = not ["GET", "HEAD"].contains(request.method) and request.headers.get("sec-fetch-site", "") == "cross-site"
+
+# ---- Ready-made pages ----
+
+let PAGE = join([
+    "<!doctype html>",
+    "<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+    "<title>\{title\}</title><style>",
+    ":root \{ color-scheme: light dark; --line: #8886; --accent: #2457c5; \}",
+    "body \{ font: 16px/1.5 system-ui, sans-serif; max-width: 22rem; margin: 12vh auto; padding: 0 1rem; \}",
+    "h1 \{ font-size: 1.5rem; margin: 0 0 1.5rem; \}",
+    "label \{ display: block; margin: 0 0 1rem; \}",
+    "input \{ display: block; box-sizing: border-box; width: 100%; margin-top: .25rem; padding: .6rem .7rem; font: inherit; border: 1px solid var(--line); border-radius: 8px; \}",
+    "button \{ width: 100%; padding: .7rem; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; \}",
+    ":focus-visible \{ outline: 3px solid var(--accent); outline-offset: 2px; \}",
+    ".problem \{ padding: .6rem .7rem; border: 1px solid #c0392b; border-radius: 8px; \}",
+    "</style></head><body><main><h1>\{title\}</h1>",
+    "\{if problem\}<p class=\"problem\" role=\"alert\">\{problem\}.</p>\{end\}",
+    "<form method=\"post\" action=\"\{action\}\">",
+    "<input type=\"hidden\" name=\"next\" value=\"\{next\}\">",
+    "<label>Email<input name=\"email\" type=\"email\" autocomplete=\"username\" required value=\"\{email\}\"></label>",
+    "<label>Password<input name=\"password\" type=\"password\" autocomplete=\"\{password_kind\}\" required></label>",
+    "<button>\{title\}</button></form>",
+    "\{if forgot\}<p><a href=\"\{forgot\}\">Forgot your password?</a></p>\{end\}",
+    "\{if other\}<p>\{question\} <a href=\"\{other\}\">\{answer\}</a></p>\{end\}",
+    "</main></body></html>",
+]) <with: "\n">
+
+# Where to go after signing in. Only a page of this app: an address like
+# //evil.com would take the visitor to another website.
+fn safe_next(next, home):
+    if next.starts_with("/") and not next.starts_with("//") and not next.contains("\\") and is_plain(next):
+        return next
+    return home
+
+fn form_page(accounts, joining, next, email = "", problem = "", status = 200):
+    var values = {
+        "title": "Sign in",
+        "action": "/login",
+        "password_kind": "current-password",
+        "question": "New here?",
+        "answer": "Make an account",
+        "other": "/signup?next={http.encode(next)}",
+        "next": next,
+        "email": email,
+        "problem": problem,
+        "forgot": accounts.forgot,
+    }
+    if joining:
+        values["title"] = "Make an account"
+        values["forgot"] = ""
+        values["action"] = "/signup"
+        values["password_kind"] = "new-password"
+        values["question"] = "Have an account?"
+        values["answer"] = "Sign in"
+        values["other"] = "/login?next={http.encode(next)}"
+    else if accounts.joining == "closed":
+        values["other"] = ""
+    return harbor.html(harbor.fill(PAGE, values), status)
+
+fn show_form(accounts, joining, home, request):
+    let next = safe_next(request.query.get("next", ""), home)
+    if who(accounts, request) != nothing:
+        return harbor.redirect(next)
+    return form_page(accounts, joining, next)
+
+fn capital(words) = words.slice(0, 1).upper() + words.slice(1, words.length)
+
+fn take_form(accounts, joining, home, request):
+    if from_elsewhere(request):
+        return harbor.status(403, "This came from another website, so it wasn't done.")
+    let next = safe_next(request.form.get("next", ""), home)
+    let email = request.form.get("email", "")
+    let password = request.form.get("password", "")
+    var result = nothing
+    if joining:
+        result = sign_up(accounts, request, email, password)
+    else:
+        result = sign_in(accounts, request, email, password)
+    match result:
+        ok(_) => return harbor.redirect(next)
+        err(why) => return form_page(accounts, joining, next, email, capital(why), 400)
+
+fn leave(accounts, home, request):
+    if from_elsewhere(request):
+        return harbor.status(403, "This came from another website, so it wasn't done.")
+    sign_out(accounts, request)
+    return harbor.redirect(home)
+
+# Add /login, /signup and /logout to an app. home is where people go
+# after, unless they came from a page that asked them to sign in.
+#
+# To sign out, a page posts to /logout:
+#   <form method="post" action="/logout"><button>Sign out</button></form>
+fn add_pages(app, accounts) <home: text = "/">:
+    let home = settings.home
+    harbor.get(app, "/login", fn(request) = show_form(accounts, false, home, request))
+    harbor.post(app, "/login", fn(request) = take_form(accounts, false, home, request))
+    if accounts.joining == "open":
+        harbor.get(app, "/signup", fn(request) = show_form(accounts, true, home, request))
+        harbor.post(app, "/signup", fn(request) = take_form(accounts, true, home, request))
+    harbor.post(app, "/logout", fn(request) = leave(accounts, home, request))
+
+# ---- Tests ----
+
+fn why_not(result):
+    match result:
+        ok(_) => return "ok"
+        err(why) => return why
+
+fn asking(method, path, form = {}) = harbor.Request(method, path, form: form, ip: "1.2.3.4")
+
+# A browser's next request, with the cookie the last one was given.
+fn coming_back(last, method, path, form = {}):
+    var next = asking(method, path, form)
+    for cookie in last.new_cookies:
+        let pair = cookie.split(";")[0].split("=")
+        next.cookies[pair[0]] = pair[1]
+    return next
+
+test "making accounts":
+    let a = open(cellar.open(":memory:"))
+    expect why_not(add_person(a, " Mia@Example.com ", "long enough")) == "ok"
+    expect find(a, "mia@example.COM")["email"] == "mia@example.com"
+    expect find(a, "mia@example.com")["role"] == "member"
+    expect why_not(add_person(a, "MIA@example.com", "long enough")).contains("already an account")
+    expect why_not(add_person(a, "mia", "long enough")).contains("email address")
+    expect why_not(add_person(a, "a@b.com", "short")).contains("at least 8")
+    expect why_not(add_person(a, "x@y.com", "a".repeat(201))).contains("at most")
+    expect not cellar.value(a.db, "SELECT password FROM login_people").contains("long enough")
+    expect set_role(a, "mia@example.com", "admin")
+    expect find(a, "mia@example.com")["role"] == "admin"
+    expect not set_role(a, "nobody@example.com", "admin")
+    expect everyone(a).length == 1
+    expect remove(a, "mia@example.com") and find(a, "mia@example.com") == nothing
+
+test "signing in and out":
+    let a = open(cellar.open(":memory:"))
+    var first = asking("POST", "/signup")
+    expect why_not(sign_up(a, first, "mia@example.com", "long enough")) == "ok"
+    var later = coming_back(first, "GET", "/")
+    expect who(a, later)["email"] == "mia@example.com"
+    expect who(a, asking("GET", "/")) == nothing
+    # What the database holds can't be used as a cookie.
+    var made_up = asking("GET", "/")
+    made_up.cookies[COOKIE] = cellar.value(a.db, "SELECT token FROM login_visits")
+    expect who(a, made_up) == nothing
+    sign_out(a, later)
+    expect who(a, coming_back(first, "GET", "/")) == nothing
+    let wrong = why_not(sign_in(a, first, "mia@example.com", "wrong one"))
+    expect wrong.contains("don't go together")
+    expect why_not(sign_in(a, first, "bob@example.com", "wrong one")) == wrong
+    expect why_not(sign_in(a, first, "Mia@example.com", "long enough")) == "ok"
+
+test "a visit ends":
+    let a = open(cellar.open(":memory:"))
+    var first = asking("POST", "/signup")
+    expect why_not(sign_up(a, first, "mia@example.com", "long enough")) == "ok"
+    cellar.run(a.db, "UPDATE login_visits SET ends = ?", [time.seconds() - 1])
+    expect who(a, coming_back(first, "GET", "/")) == nothing
+
+test "too many wrong passwords":
+    let a = open(cellar.open(":memory:"))
+    expect why_not(add_person(a, "mia@example.com", "long enough")) == "ok"
+    for i in 1...TRIES:
+        expect why_not(sign_in(a, asking("POST", "/login"), "mia@example.com", "wrong {i}")).contains("don't go together")
+    expect why_not(sign_in(a, asking("POST", "/login"), "mia@example.com", "long enough")).contains("wait 15 minutes")
+    # Someone at another address can still sign in.
+    var elsewhere = asking("POST", "/login")
+    elsewhere.ip = "5.6.7.8"
+    expect why_not(sign_in(a, elsewhere, "mia@example.com", "long enough")) == "ok"
+    cellar.run(a.db, "UPDATE login_tries SET at = at - ?", [WINDOW + 1])
+    expect why_not(sign_in(a, asking("POST", "/login"), "mia@example.com", "long enough")) == "ok"
+
+test "changing a password signs out the other devices":
+    let a = open(cellar.open(":memory:"))
+    var phone = asking("POST", "/signup")
+    expect why_not(sign_up(a, phone, "mia@example.com", "long enough")) == "ok"
+    var laptop = asking("POST", "/login")
+    expect why_not(sign_in(a, laptop, "mia@example.com", "long enough")) == "ok"
+    let person = who(a, coming_back(laptop, "GET", "/"))
+    expect why_not(change_password(a, laptop, person, "not it at all", "even longer")).contains("isn't your password")
+    expect why_not(change_password(a, laptop, person, "long enough", "even")).contains("at least")
+    expect why_not(change_password(a, laptop, person, "long enough", "even longer")) == "ok"
+    expect who(a, coming_back(laptop, "GET", "/")) != nothing
+    expect who(a, coming_back(phone, "GET", "/")) == nothing
+
+test "a forgotten password":
+    let a = open(cellar.open(":memory:"))
+    var phone = asking("POST", "/signup")
+    expect why_not(sign_up(a, phone, "mia@example.com", "long enough")) == "ok"
+    expect start_reset(a, "bob@example.com") == nothing
+    let old_code = start_reset(a, "mia@example.com")
+    let code = start_reset(a, "mia@example.com")
+    expect why_not(finish_reset(a, code, "x")).contains("at least")
+    expect why_not(finish_reset(a, code, "brand new one")) == "ok"
+    expect why_not(finish_reset(a, code, "brand new two")).contains("too old")
+    expect why_not(finish_reset(a, old_code, "brand new two")).contains("too old")
+    expect who(a, coming_back(phone, "GET", "/")) == nothing
+    expect why_not(sign_in(a, phone, "mia@example.com", "brand new one")) == "ok"
+
+test "asking for codes again and again":
+    let a = open(cellar.open(":memory:"))
+    expect why_not(add_person(a, "mia@example.com", "long enough")) == "ok"
+    let codes = map(1...RESETS, fn(_n) = start_reset(a, "mia@example.com", asking("POST", "/forgot")))
+    expect not codes.contains(nothing)
+    expect start_reset(a, "Mia@example.com", asking("POST", "/forgot")) == nothing
+    # Your own program still gets one, and only the oldest link ended.
+    expect start_reset(a, "mia@example.com") != nothing
+    expect why_not(finish_reset(a, codes[0], "brand new one")).contains("too old")
+    expect why_not(finish_reset(a, codes[1], "brand new one")) == "ok"
+    expect cellar.value(a.db, "SELECT count(*) FROM login_resets") == 0
+
+test "a program that makes accounts":
+    let a = open(cellar.open(":memory:"))
+    for i in 1...TRIES_FROM_ONE_ADDRESS:
+        expect why_not(sign_up(a, asking("POST", "/signup"), "mia {i}", "long enough")).contains("email address")
+    expect why_not(sign_up(a, asking("POST", "/signup"), "mia@example.com", "long enough")).contains("too many")
+    var elsewhere = asking("POST", "/signup")
+    elsewhere.ip = "5.6.7.8"
+    expect why_not(sign_up(a, elsewhere, "mia@example.com", "long enough")) == "ok"
+
+test "where a visitor is":
+    expect place("1.2.3.4") == "1.2.3.4" and place("::ffff:1.2.3.4") == "::ffff:1.2.3.4"
+    expect place("2001:db8:1:2:3:4:5:6") == "2001:db8:1:2" and place("2001:db8:1:2::9") == "2001:db8:1:2"
+    expect place("2001:db8::1") == "2001:db8:0:0" and place("::1") == "0:0:0:0"
+
+test "emails that can't be":
+    let a = open(cellar.open(":memory:"))
+    for email in ["a\u{b}@b.com", "a@b..com", "a@.com", "a@b", "a@b.com.", "a@b@c.com", "a@b.com\nx"]:
+        expect why_not(add_person(a, email, "long enough")).contains("email address")
+    for email in ["a.b+c@d.co.in", "a'b@d.com", "é@bücher.example"]:
+        expect why_not(add_person(a, email, "long enough")) == "ok"
+
+fn orders(request, person) = "orders of {person["email"]}"
+
+test "pages and guarded routes":
+    let a = open(cellar.open(":memory:"))
+    var app = harbor.app()
+    add_pages(app, a)
+    harbor.get(app, "/orders", only(a, orders))
+    harbor.post(app, "/orders", only(a, orders))
+    harbor.get(app, "/reports", only(a, orders) <role: "admin">)
+    let sent = harbor.respond(app, asking("GET", "/orders"), false)
+    expect sent.status == 303 and sent.headers["Location"] == "/login?next=%2Forders"
+    var searching = asking("GET", "/orders")
+    searching.query = {"page": "2", "q": "a&b"}
+    let after = harbor.respond(app, searching, false).headers["Location"].replace("/login?next=", "")
+    expect http.decode(after) == "/orders?page=2&q=a%26b"
+    expect address_of(asking("GET", "/files/a?b#c")) == "/files/a%3Fb%23c"
+    expect harbor.respond(app, asking("POST", "/orders"), false).status == 401
+    let form = harbor.respond(app, asking("GET", "/login"), false)
+    expect form.status == 200 and form.body.contains("Sign in")
+    var joined = asking("POST", "/signup", {"email": "mia@example.com", "password": "long enough", "next": "/orders"})
+    let answer = harbor.respond(app, joined, false)
+    expect answer.status == 303 and answer.headers["Location"] == "/orders"
+    expect harbor.respond(app, coming_back(joined, "GET", "/orders"), false).body == "orders of mia@example.com"
+    expect harbor.respond(app, coming_back(joined, "GET", "/reports"), false).status == 403
+    expect set_role(a, "mia@example.com", "admin")
+    expect harbor.respond(app, coming_back(joined, "GET", "/reports"), false).status == 200
+    var forged = coming_back(joined, "POST", "/orders")
+    forged.headers["sec-fetch-site"] = "cross-site"
+    expect harbor.respond(app, forged, false).status == 403
+    let wrong = harbor.respond(app, asking("POST", "/login", {"email": "<b>@x.com", "password": "no"}), false)
+    expect wrong.status == 400 and wrong.body.contains("&lt;b&gt;") and not wrong.body.contains("<b>")
+    expect harbor.respond(app, coming_back(joined, "POST", "/logout"), false).status == 303
+    expect harbor.respond(app, coming_back(joined, "GET", "/orders"), false).status == 303
+
+test "only this app's own pages come next":
+    expect safe_next("/orders", "/") == "/orders"
+    expect safe_next("//evil.com", "/") == "/"
+    expect safe_next("/\\evil.com", "/") == "/"
+    expect safe_next("https://evil.com", "/") == "/"
+    expect safe_next("/\t/evil.com", "/") == "/"
+    expect safe_next("/orders\u{0}", "/") == "/"
+    expect safe_next("", "/home") == "/home"
+
+test "closed to new people":
+    let a = open(cellar.open(":memory:")) <joining: closed>
+    var app = harbor.app()
+    add_pages(app, a)
+    expect harbor.respond(app, asking("GET", "/signup"), false).status == 404
+    expect not harbor.respond(app, asking("GET", "/login"), false).body.contains("/signup")
+    expect why_not(sign_up(a, asking("POST", "/signup"), "mia@example.com", "long enough")).contains("closed")
+
+test "a link for a forgotten password":
+    let a = open(cellar.open(":memory:")) <forgot: "/forgot">
+    var app = harbor.app()
+    add_pages(app, a)
+    expect harbor.respond(app, asking("GET", "/login"), false).body.contains("href=\"/forgot\"")
+    expect not harbor.respond(app, asking("GET", "/signup"), false).body.contains("/forgot")

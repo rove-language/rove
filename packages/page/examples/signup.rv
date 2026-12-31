@@ -1,0 +1,40 @@
+# A sign-up form that says what's wrong, and boxes that fill in a
+# dictionary, with no function for each of them.
+#
+#   rove web signup.rv
+
+use page
+
+var settings = {"news": true, "people": 2, "search": ""}
+var welcome = ""
+
+let TOWNS = ["Agra", "Delhi", "Goa", "Pune"]
+
+# Giving back err(...) shows the words in the form, and keeps what was typed.
+fn sign_up(fields):
+    if not fields["email"].contains("@"):
+        return err("That email needs an @")
+    if fields["password"].length < 8:
+        return err("Use 8 characters or more")
+    welcome = "Welcome, {fields["email"]}!"
+
+fn matching() = filter(TOWNS, fn(town) = town.lower().contains(settings["search"].lower()))
+
+fn view():
+    if welcome != "":
+        return page.heading(welcome)
+    return [
+        page.heading("Sign up"),
+        page.edit(settings, "people", "How many of you?"),
+        page.edit(settings, "news", "Send me news"),
+        page.edit(settings, "search") <hint: "Find your town">,
+        page.bullets(matching()),
+        page.muted("{settings["people"] * 100} rupees, news {settings["news"]}") |> page.with_id("summary"),
+        page.form([
+            page.field("email", "Email"),
+            page.field("password", "Password") <kind: "password">,
+            page.button("Sign up") <look: primary>,
+        ], sign_up),
+    ]
+
+page.show(view) <title: "Sign up">

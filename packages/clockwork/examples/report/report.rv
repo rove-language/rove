@@ -1,0 +1,37 @@
+# Emails the day's sales every weekday at six. If the email doesn't get
+# out, it's tried again without writing the report again.
+#
+#   rove run report.rv run report     try it now
+#
+# It needs a file called .env next to it:
+#   EMAIL_SERVER=smtps://smtp.gmail.com:465
+#   EMAIL_USER=you@gmail.com
+#   EMAIL_PASSWORD=...        (Gmail calls this an app password)
+#   REPORT_TO=boss@example.com
+
+use clockwork
+use files
+
+# Each line of sales.csv is like: tea,3,2.50
+fn summary(lines):
+    var total = 0
+    var words = []
+    for line in lines:
+        if line.trim() != "":
+            let parts = line.split(",")
+            let earned = number(parts[1]) * number(parts[2])
+            total += earned
+            words.add("{parts[0]}: {earned <digits: 2>}")
+    words.add("Total: {total <digits: 2>}")
+    return join(words) <with: "\n">
+
+fn report(run):
+    let words = clockwork.step(run, "write", fn() = summary(files.lines("sales.csv")))
+    clockwork.email(clockwork.secret("REPORT_TO"), "Today's sales", words)
+    print(words)
+
+test "the summary adds up":
+    expect summary(["tea,3,2.50", "cake,1,4", ""]) == "tea: 7.50\ncake: 4.00\nTotal: 11.50"
+
+clockwork.job("report", report) <every: "weekday", at: "18:00", tries: 5, wait: "2 minutes">
+clockwork.start()

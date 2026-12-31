@@ -1,0 +1,35 @@
+# A year of weather in three towns, from a CSV file.
+#
+#   rove run weather.rv
+
+use data
+
+let weather = data.read_csv("weather.csv")
+data.show(weather) <rows: 5>
+print()
+
+# A quick look at every number column.
+data.show(data.describe(weather) <digits: 1>)
+print()
+
+# The warmest months first, but only the dry ones.
+let dry = weather
+    |> data.where(fn(row) = row["rain"] != nothing and row["rain"] < 60)
+    |> data.sort_by("high") <order: high_first>
+data.show(data.pick(dry, ["city", "month", "high", "rain"]))
+print()
+
+# One row per town: the mean high, and the total rain (a gap is skipped).
+let towns = data.combine(
+    data.group(weather, "city", "high") <how: mean>,
+    data.group(weather, "city", "rain"),
+    "city",
+)
+data.show(towns) <digits: 1>
+print()
+
+# A new column worked out from each row.
+let ranges = data.with_column(weather, "range", fn(row) = row["high"] - row["low"])
+let widest = data.row(data.sort_by(ranges, "range") <order: high_first>, 0)
+print("The biggest gap between day and night: {widest["range"]} degrees, in {widest["city"]} in {widest["month"]}.")
+print("Highs and lows go together: correlation {data.correlation(data.column(weather, "high"), data.column(weather, "low")) <digits: 2>}")

@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE language SYSTEM "language.dtd">
+<language name="Rove" section="Sources" version="1" kateversion="5.0" extensions="*.rv;*.rove" author="The Rove book" license="Apache-2.0">
+  <highlighting>
+    <list name="keywords">
+      <item>let</item><item>var</item><item>fn</item><item>return</item><item>if</item><item>else</item>
+      <item>for</item><item>in</item><item>while</item><item>break</item><item>continue</item>
+      <item>and</item><item>or</item><item>not</item><item>match</item><item>type</item>
+      <item>using</item><item>use</item><item>test</item><item>expect</item><item>pretend</item><item>as</item>
+    </list>
+    <list name="constants">
+      <item>true</item><item>false</item><item>nothing</item><item>it</item><item>settings</item>
+    </list>
+    <list name="builtins">
+      <item>print</item><item>input</item><item>sort</item><item>filter</item><item>map</item><item>take</item>
+      <item>join</item><item>sum</item><item>average</item><item>min</item><item>max</item><item>round</item>
+      <item>text</item><item>number</item><item>character</item><item>kind</item><item>ok</item><item>err</item>
+      <item>attempt</item><item>stop</item>
+    </list>
+    <list name="types">
+      <item>bool</item><item>list</item><item>dict</item><item>function</item>
+      <item>double</item><item>int</item><item>long</item><item>int64</item><item>uint</item><item>uint8</item><item>float</item><item>pointer</item>
+    </list>
+    <contexts>
+      <context attribute="Normal Text" lineEndContext="#stay" name="Normal">
+        <DetectChar attribute="Comment" context="Comment" char="#"/>
+        <DetectChar attribute="String" context="String" char="&quot;"/>
+        <RegExpr attribute="Section" context="#stay" String="&lt;[a-z_][a-z0-9_]*&gt;"/>
+        <RegExpr attribute="Tag" context="Tag" String="&lt;(?=[a-z_][a-z0-9_]*\s*:)"/>
+        <keyword attribute="Keyword" context="#stay" String="keywords"/>
+        <keyword attribute="Constant" context="#stay" String="constants"/>
+        <keyword attribute="Builtin" context="#stay" String="builtins"/>
+        <keyword attribute="DataType" context="#stay" String="types"/>
+        <RegExpr attribute="DataType" context="#stay" String="\b[A-Z][A-Za-z0-9_]*\b"/>
+        <RegExpr attribute="Number" context="#stay" String="\b[0-9]+(\.[0-9]+)?\b"/>
+        <StringDetect attribute="Operator" context="#stay" String="|&gt;"/>
+        <StringDetect attribute="Operator" context="#stay" String="=&gt;"/>
+      </context>
+      <context attribute="Comment" lineEndContext="#pop" name="Comment"/>
+      <context attribute="String" lineEndContext="#pop" name="String">
+        <RegExpr attribute="Escape" context="#stay" String="\\(u\{[0-9a-fA-F]+\}|.)"/>
+        <DetectChar attribute="Slot" context="Slot" char="{"/>
+        <DetectChar attribute="String" context="#pop" char="&quot;"/>
+      </context>
+      <context attribute="Normal Text" lineEndContext="#stay" name="Slot">
+        <DetectChar attribute="Slot" context="#pop" char="}"/>
+        <DetectChar attribute="String" context="String" char="&quot;"/>
+        <RegExpr attribute="Tag" context="Tag" String="&lt;(?=[a-z_][a-z0-9_]*\s*:)"/>
+        <keyword attribute="Keyword" context="#stay" String="keywords"/>
+        <keyword attribute="Builtin" context="#stay" String="builtins"/>
+        <RegExpr attribute="Number" context="#stay" String="\b[0-9]+(\.[0-9]+)?\b"/>
+      </context>
+      <context attribute="Tag" lineEndContext="#pop" name="Tag">
+        <DetectChar attribute="Tag" context="#pop" char="&gt;"/>
+        <DetectChar attribute="String" context="String" char="&quot;"/>
+        <RegExpr attribute="Number" context="#stay" String="\b[0-9]+(\.[0-9]+)?\b"/>
+      </context>
+    </contexts>
+    <itemDatas>
+      <itemData name="Normal Text" defStyleNum="dsNormal"/>
+      <itemData name="Keyword" defStyleNum="dsKeyword"/>
+      <itemData name="Constant" defStyleNum="dsConstant"/>
+      <itemData name="Builtin" defStyleNum="dsBuiltIn"/>
+      <itemData name="DataType" defStyleNum="dsDataType"/>
+      <itemData name="Number" defStyleNum="dsDecVal"/>
+      <itemData name="Operator" defStyleNum="dsOperator"/>
+      <itemData name="Comment" defStyleNum="dsComment"/>
+      <itemData name="String" defStyleNum="dsString"/>
+      <itemData name="Escape" defStyleNum="dsSpecialChar"/>
+      <itemData name="Slot" defStyleNum="dsSpecialString"/>
+      <itemData name="Tag" defStyleNum="dsAttribute"/>
+      <itemData name="Section" defStyleNum="dsAnnotation"/>
+    </itemDatas>
+  </highlighting>
+  <general>
+    <comments><comment name="singleLine" start="#"/></comments>
+    <keywords casesensitive="1"/>
+  </general>
+</language>

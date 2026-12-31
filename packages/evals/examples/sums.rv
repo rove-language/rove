@@ -1,0 +1,23 @@
+# Can a model add? 2,000 questions, asked 100 at a time.
+#
+#   rove run examples/sums.rv                     Claude (needs ANTHROPIC_API_KEY)
+#   rove run examples/sums.rv URL MODEL           any server with the chat API
+use evals
+use grade
+use system
+
+let rows = map(1...2000, fn(i) = {
+    "id": "sum {i}",
+    "prompt": "What is {i * 37} + {i * 91}? Reply with the number and nothing else.",
+    "right": i * 128,
+    "group": if i <= 1000: "smaller" else: "bigger",
+})
+
+fn is_right(row, answer) = grade.one_number(answer)? == row["right"]
+
+let words = system.args()
+var model = evals.claude("claude-opus-5-6", {"output_config": {"effort": "low"}}) <price: "4 20">
+if words.length == 2:
+    model = evals.chat(words[1]) <url: words[0], key: "">
+let run = evals.run("sums-{model.name}", rows, model, is_right) <at_once: 100>
+print(evals.report(run))

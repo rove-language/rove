@@ -25,15 +25,17 @@ feel welcome asking questions, making mistakes and learning.
 
 ## Where this applies
 
-Everywhere the Rove project is: the GitHub repositories, Discussions,
-issues, chat servers, events, and when someone is speaking for Rove in
+Everywhere the Rove project is: the GitHub repositories, issues, chat
+servers, events, and when someone is speaking for Rove in
 public.
 
 ## Reporting
 
-If someone makes you feel unwelcome, please tell us at
-**conduct@rove-lang.org**. Reports are read by the project's Guide and kept
-private. You won't get in trouble for reporting in good faith.
+If someone makes you feel unwelcome, please tell us
+privately, with "Report a vulnerability" on the
+[Security tab](https://github.com/rove-language/rove/security/advisories/new);
+start the title with "Conduct:". Reports are read by the project's Guide and
+kept private. You won't get in trouble for reporting in good faith.
 
 ## What happens next
 

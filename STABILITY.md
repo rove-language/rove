@@ -41,7 +41,7 @@ Rove disagreed with its own docs. Those can come in any release.
 
 ## Settled
 
-These are described in the [reference](https://rove-lang.org/docs/reference/)
+These are described in the [reference](docs/reference/index.md)
 and haven't changed shape since they were built. Build on them.
 
 | Part | What's promised |
@@ -99,12 +99,13 @@ want them different. Use them, but expect to update code that uses them.
 | Packages (`harbor`, `cellar`, `page`, `robot`, ...) | each has its own version and its own changelog |
 
 Things that are planned but **not built** (`spawn` / `await`, `set`, `T!` types, the `memory` setting, Windows) are listed in the
-[status page](https://rove-lang.org/docs/status.html).
+[status page](docs/status.md).
 
 ## How Rove is checked
 
-Rove is checked in all of these ways. There is no automatic build server
-yet, so they are run by hand, before changes are published.
+Rove is checked in all of these ways. The first two run by themselves on
+every change, on Linux and macOS; the others are run by hand, before changes are
+published.
 
 | Check | What it does |
 | --- | --- |

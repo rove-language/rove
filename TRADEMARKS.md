@@ -10,7 +10,7 @@ looked after by the project's Guide.
 - Say your program is "written in Rove" or "works with Rove".
 - Use the name and logo in articles, talks, videos and class material about
   Rove.
-- Use the logo, unchanged, to link to rove-lang.org.
+- Use the logo, unchanged, to link to github.com/rove-language/rove.
 - Name a community group "Rove [city]" or "Rove at [school]" for free,
   non-commercial meetups.
 
@@ -22,4 +22,4 @@ looked after by the project's Guide.
 - Calling a changed copy of Rove (a fork) "Rove". A fork is welcome, but
   needs its own name.
 
-Ask at hello@rove-lang.org. We say yes to most requests.
+Ask in an [issue](https://github.com/rove-language/rove/issues). We say yes to most requests.

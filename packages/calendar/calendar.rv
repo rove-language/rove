@@ -1,0 +1,398 @@
+# calendar: days, weeks and months, for bookings, due dates and rotas.
+#
+#   use calendar
+#
+#   let sent = calendar.day(2026, 12, 27)
+#   let due = calendar.plus_days(sent, 30)
+#
+#   print("Pay by {calendar.show(due)}")
+#   print(calendar.between(calendar.today(), due), "days left")
+#
+# A day here is only a day: no clock and no time zone, so "30 days from
+# now" can't slip by one when the clocks change. For moments, with hours
+# and zones, use Rove's own time library.
+#
+# A day that doesn't exist, like 30 February, stops the program, and
+# calendar.parse gives an err for one that somebody typed.
+#
+# Works everywhere: in a harbor server, in the browser with page, and in
+# a program on your computer.
+
+use time
+
+# One day. Make it with calendar.day, which checks that it exists.
+type Day:
+    year: number
+    month: number
+    day: number
+
+let month_names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+let weekday_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+# ---- Making days ----
+
+# Does the year have a 29 February?
+fn is_leap(year) = (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+
+# How many days a month has: calendar.days_in(2028, 2) is 29.
+fn days_in(year, month):
+    if month == 2:
+        if is_leap(year):
+            return 29
+        return 28
+    if [4, 6, 9, 11].contains(month):
+        return 30
+    return 31
+
+fn exists(year, month, date):
+    if year % 1 != 0 or month % 1 != 0 or date % 1 != 0:
+        return false
+    if year < 1 or year > 9999 or month < 1 or month > 12:
+        return false
+    return date >= 1 and date <= days_in(year, month)
+
+# A day: calendar.day(2026, 12, 27).
+fn day(year, month, date):
+    if not exists(year, month, date):
+        stop("there's no day {year}-{month}-{date}. Give a year, a month from 1 to 12, and a date that month has.")
+    return Day(year, month, date)
+
+# Today, here or in another time zone: calendar.today() <zone: "Asia/Kolkata">.
+# A server is often set to UTC, so give the zone of your customers there.
+fn today() <zone: text = "local">:
+    let now = time.date(time.seconds()) <zone: settings.zone>
+    return Day(now["year"], now["month"], now["day"])
+
+# Read a day written like 2026-12-27, which is what a date box in a web
+# form sends: ok(day) or err(why). For 27/12/2026 say <order: day_first>,
+# and for 12/27/2026 <order: month_first>.
+fn parse(typed) <order: year_first | day_first | month_first = year_first>:
+    let parts = typed.trim().replace("/", "-").replace(".", "-").split("-")
+    var wanted = "2026-12-27"
+    var places = [0, 1, 2]
+    if settings.order == "day_first":
+        wanted = "27/12/2026"
+        places = [2, 1, 0]
+    if settings.order == "month_first":
+        wanted = "12/27/2026"
+        places = [2, 0, 1]
+    if parts.length != 3:
+        return err("\"{typed}\" isn't a date I can read; write it like {wanted}")
+    let year = parts[places[0]]
+    let month = parts[places[1]]
+    let date = parts[places[2]]
+    if not year.matches("^[0-9][0-9][0-9][0-9]$") or not month.matches("^[0-9][0-9]?$") or not date.matches("^[0-9][0-9]?$"):
+        return err("\"{typed}\" isn't a date I can read; write it like {wanted}")
+    if not exists(number(year), number(month), number(date)):
+        return err("\"{typed}\" isn't a real day")
+    return ok(Day(number(year), number(month), number(date)))
+
+# ---- Counting ----
+
+fn whole(a, b) = (a - a % b) / b
+
+# Days since 1 January of year 1, which is 0. It turns questions about
+# days into plain sums.
+fn day_number(d):
+    let before = d.year - 1
+    var count = before * 365 + whole(before, 4) - whole(before, 100) + whole(before, 400)
+    var month = 1
+    while month < d.month:
+        count += days_in(d.year, month)
+        month += 1
+    return count + d.day - 1
+
+# The day with this number: the other way from day_number.
+fn from_number(n):
+    if n % 1 != 0 or n < 0 or n > 3652058:
+        stop("calendar goes from year 1 to year 9999, in whole days, and {n} is outside that.")
+    var year = whole(n, 366) + 1
+    while day_number(Day(year + 1, 1, 1)) <= n:
+        year += 1
+    var left = n - day_number(Day(year, 1, 1))
+    var month = 1
+    while left >= days_in(year, month):
+        left -= days_in(year, month)
+        month += 1
+    return Day(year, month, left + 1)
+
+# The day this many days later, or earlier for a number below 0.
+fn plus_days(d, days) = from_number(day_number(d) + days)
+
+# The same date this many months later. A month that's too short gives
+# its last day: a month after 31 January is 28 February.
+fn plus_months(d, months):
+    if months % 1 != 0:
+        stop("calendar.plus_months needs a whole number of months, but got {months}.")
+    let count = d.year * 12 + d.month - 1 + months
+    let year = whole(count, 12)
+    let month = count % 12 + 1
+    return day(year, month, min([d.day, days_in(year, month)]))
+
+# The same date this many years later (29 February gives the 28th).
+fn plus_years(d, years) = plus_months(d, years * 12)
+
+# How many days from a to b. Below 0 when b is earlier.
+fn between(a, b) = day_number(b) - day_number(a)
+
+# How many whole years from a to b, like an age.
+fn years_between(a, b):
+    if is_before(b, a):
+        return 0 - years_between(b, a)
+    let years = b.year - a.year
+    if b.month < a.month or (b.month == a.month and b.day < a.day):
+        return years - 1
+    return years
+
+# ---- Comparing ----
+
+# Is a earlier than b?
+fn is_before(a, b) = day_number(a) < day_number(b)
+
+# Is a later than b?
+fn is_after(a, b) = day_number(a) > day_number(b)
+
+# Is d one of the days from first to last, both included?
+fn is_within(d, first, last) = not is_before(d, first) and not is_after(d, last)
+
+# ---- Weeks ----
+
+fn place_in_week(d) = day_number(d) % 7
+
+# The name of the weekday: "Sunday".
+fn weekday(d) = weekday_names[place_in_week(d)]
+
+# Is it a Saturday or a Sunday? For other days off, say which:
+# calendar.is_weekend(d, ["Friday", "Saturday"]).
+fn is_weekend(d, days_off = ["Saturday", "Sunday"]) = days_off.contains(weekday(d))
+
+# The day this many working days later, leaving out Saturdays, Sundays
+# and the holidays you give: calendar.plus_workdays(sent, 5, holidays).
+fn plus_workdays(d, days, holidays = []):
+    if days < 0 or days % 1 != 0:
+        stop("calendar.plus_workdays needs a whole number of days, 0 or more, but got {days}.")
+    var at = d
+    var left = days
+    while left > 0:
+        at = plus_days(at, 1)
+        if not is_weekend(at) and not holidays.contains(at):
+            left -= 1
+    return at
+
+# ---- Lists of days ----
+
+# Every day from first to last, both included.
+fn days_from(first, last):
+    var days = []
+    var n = day_number(first)
+    let end = day_number(last)
+    while n <= end:
+        days.add(from_number(n))
+        n += 1
+    return days
+
+# The first `count` days of something that repeats, starting with d:
+# calendar.repeats(lesson, 10) is every week. A monthly one that starts
+# on the 31st uses the last day of shorter months.
+fn repeats(d, count) <every: day | week | month | year = week, step: number = 1>:
+    var days = []
+    var i = 0
+    while i < count:
+        let n = i * settings.step
+        match settings.every:
+            "day" => days.add(plus_days(d, n))
+            "week" => days.add(plus_days(d, n * 7))
+            "month" => days.add(plus_months(d, n))
+            _ => days.add(plus_years(d, n))
+        i += 1
+    return days
+
+# A month as rows of 7 days, for drawing a calendar. The rows are filled
+# up with days of the months next to it; check day.month to grey them.
+fn month_weeks(year, month) <starts: monday | sunday | saturday = monday>:
+    var first_place = 0
+    if settings.starts == "sunday":
+        first_place = 6
+    if settings.starts == "saturday":
+        first_place = 5
+    let first = day(year, month, 1)
+    let last = day(year, month, days_in(year, month))
+    var at = plus_days(first, 0 - (place_in_week(first) - first_place) % 7)
+    var weeks = []
+    while not is_after(at, last):
+        weeks.add(days_from(at, plus_days(at, 6)))
+        at = plus_days(at, 7)
+    return weeks
+
+# ---- Times of day, for bookings ----
+
+# "9:30" as minutes since midnight, 570. The end of the day is "24:00".
+fn minutes(clock):
+    if not clock.matches("^[0-9][0-9]?:[0-9][0-9]$"):
+        stop("\"{clock}\" isn't a time I can read; write it like 14:30.")
+    let parts = clock.split(":")
+    let total = number(parts[0]) * 60 + number(parts[1])
+    if number(parts[1]) > 59 or total > 1440:
+        stop("\"{clock}\" isn't a time of day; use 0:00 to 24:00.")
+    return total
+
+# 570 as "09:30".
+fn clock(total) = "{two(whole(total, 60))}:{two(total % 60)}"
+
+# The times you can still book: start times from opening to closing,
+# without the ones that run into something taken. taken is a list of
+# [from, to] pairs, like [["10:00", "11:30"]].
+fn slots(opens, closes, length, taken = []) <step: number = 0>:
+    if length <= 0 or length % 1 != 0:
+        stop("calendar.slots needs a length in whole minutes, above 0, but got {length}.")
+    var step = settings.step
+    if step == 0:
+        step = length
+    if step < 0 or step % 1 != 0:
+        stop("calendar.slots needs a step in whole minutes, above 0, but got {step}.")
+    var free = []
+    var at = minutes(opens)
+    while at + length <= minutes(closes):
+        if not filter(taken, fn(t) = at < minutes(t[1]) and minutes(t[0]) < at + length):
+            free.add(clock(at))
+        at += step
+    return free
+
+# ---- Showing ----
+
+fn two(n):
+    if n < 10:
+        return "0{n}"
+    return text(n)
+
+# A day as text. <style: long> is "Sunday 27 December 2026", medium (the
+# default) is "27 December 2026", short is "27 Dec", and iso is
+# "2026-12-27", for files, databases and date boxes.
+fn show(d) <style: medium | long | short | iso = medium>:
+    match settings.style:
+        "long" => return "{weekday(d)} {d.day} {month_names[d.month - 1]} {d.year}"
+        "short" => return "{d.day} {month_names[d.month - 1].slice(0, 3)}"
+        "iso" => return "{"0".repeat(4 - text(d.year).length)}{d.year}-{two(d.month)}-{two(d.day)}"
+        _ => return "{d.day} {month_names[d.month - 1]} {d.year}"
+
+# How far a day is from another in words: "today", "tomorrow", "in 5
+# days", "3 days ago".
+fn away(d, from):
+    let days = between(from, d)
+    match days:
+        0 => return "today"
+        1 => return "tomorrow"
+        -1 => return "yesterday"
+        _ => return away_in_days(days)
+
+fn away_in_days(days):
+    if days > 0:
+        return "in {days} days"
+    return "{0 - days} days ago"
+
+# ---- Tests ----
+
+fn why_not(result):
+    match result:
+        ok(_) => return "ok"
+        err(why) => return why
+
+fn iso(d) = show(d) <style: iso>
+
+test "days that exist":
+    expect is_leap(2028) and is_leap(2000)
+    expect not is_leap(2100) and not is_leap(2026)
+    expect day(2028, 2, 29).day == 29
+    expect why_not(attempt(fn() = day(2026, 2, 29))).contains("there's no day")
+    expect why_not(attempt(fn() = day(2026, 13, 1))).contains("there's no day")
+
+test "numbers and back":
+    expect day_number(day(1, 1, 1)) == 0
+    expect day_number(day(1970, 1, 1)) == 719162
+    expect from_number(3652058) == day(9999, 12, 31)
+    for n in 0...1500:
+        expect day_number(from_number(n * 2434)) == n * 2434
+    for n in 737000...738500:
+        expect day_number(from_number(n)) == n
+
+test "adding":
+    expect iso(plus_days(day(2026, 12, 27), 30)) == "2027-01-26"
+    expect iso(plus_days(day(2028, 3, 1), -1)) == "2028-02-29"
+    expect iso(plus_months(day(2027, 1, 31), 1)) == "2027-02-28"
+    expect iso(plus_months(day(2026, 12, 15), 1)) == "2027-01-15"
+    expect iso(plus_months(day(2027, 1, 15), -1)) == "2026-12-15"
+    expect iso(plus_years(day(2028, 2, 29), 1)) == "2029-02-28"
+    expect between(day(2026, 12, 25), day(2027, 1, 1)) == 7
+    expect between(day(2027, 1, 1), day(2026, 12, 25)) == -7
+
+test "ages":
+    expect years_between(day(2010, 6, 15), day(2026, 6, 14)) == 15
+    expect years_between(day(2010, 6, 15), day(2026, 6, 15)) == 16
+
+test "comparing":
+    expect is_before(day(2026, 12, 31), day(2027, 1, 1))
+    expect is_after(day(2027, 1, 1), day(2026, 12, 31))
+    expect is_within(day(2026, 5, 5), day(2026, 5, 5), day(2026, 5, 6))
+    expect not is_within(day(2026, 5, 7), day(2026, 5, 5), day(2026, 5, 6))
+
+test "weekdays":
+    expect weekday(day(2026, 12, 27)) == "Sunday"
+    expect weekday(day(1970, 1, 1)) == "Thursday"
+    expect is_weekend(day(2026, 12, 27))
+    expect not is_weekend(day(2026, 12, 27), ["Friday", "Saturday"])
+    expect iso(plus_workdays(day(2026, 12, 24), 2, [day(2026, 12, 25)])) == "2026-12-29"
+
+test "reading what people type":
+    expect parse("2026-12-27") == ok(day(2026, 12, 27))
+    expect parse(" 7/2/2026 ") <order: day_first> == ok(day(2026, 2, 7))
+    expect parse("7/2/2026") <order: month_first> == ok(day(2026, 7, 2))
+    expect why_not(parse("27/12/2026")).contains("write it like 2026-12-27")
+    expect why_not(parse("2026-02-30")).contains("isn't a real day")
+    expect why_not(parse("soon")).contains("isn't a date")
+    expect why_not(parse("")).contains("isn't a date")
+
+test "repeating":
+    expect map(repeats(day(2026, 12, 27), 3), iso) == ["2026-12-27", "2027-01-03", "2027-01-10"]
+    let monthly = repeats(day(2027, 1, 31), 3) <every: month>
+    expect map(monthly, iso) == ["2027-01-31", "2027-02-28", "2027-03-31"]
+    let fortnights = repeats(day(2027, 1, 1), 2) <step: 2>
+    expect map(fortnights, iso) == ["2027-01-01", "2027-01-15"]
+
+test "a month to draw":
+    let weeks = month_weeks(2026, 12)
+    expect weeks.length == 5
+    expect iso(weeks[0][0]) == "2026-11-30"
+    expect iso(weeks[4][6]) == "2027-01-03"
+    let american = month_weeks(2026, 12) <starts: sunday>
+    expect iso(american[0][0]) == "2026-11-29"
+    expect weekday(american[4][6]) == "Saturday"
+    expect (month_weeks(2027, 2)).length == 4
+    for m in 1...12:
+        for start in [month_weeks(2026, m), month_weeks(2026, m) <starts: sunday>, month_weeks(2026, m) <starts: saturday>]:
+            expect start[0].contains(day(2026, m, 1))
+            expect start[start.length - 1].contains(day(2026, m, days_in(2026, m)))
+
+test "times you can book":
+    expect slots("9:00", "12:00", 60) == ["09:00", "10:00", "11:00"]
+    expect slots("9:00", "12:00", 60, [["10:00", "11:00"]]) == ["09:00", "11:00"]
+    expect slots("9:00", "12:00", 60, [["10:15", "10:30"]]) == ["09:00", "11:00"]
+    expect slots("9:00", "11:00", 60) <step: 30> == ["09:00", "09:30", "10:00"]
+    expect slots("9:00", "9:30", 60) == []
+    expect why_not(attempt(fn() = minutes("9.30"))).contains("isn't a time")
+    expect why_not(attempt(fn() = minutes("25:00"))).contains("isn't a time of day")
+
+test "showing":
+    let d = day(2026, 12, 7)
+    expect show(d) == "7 December 2026"
+    expect show(d) <style: long> == "Monday 7 December 2026"
+    expect show(d) <style: short> == "7 Dec"
+    expect show(d) <style: iso> == "2026-12-07"
+    expect away(d, d) == "today"
+    expect away(day(2026, 12, 8), d) == "tomorrow"
+    expect away(day(2026, 12, 6), d) == "yesterday"
+    expect away(day(2027, 1, 7), d) == "in 31 days"
+    expect away(day(2026, 12, 1), d) == "6 days ago"
+
+test "today is a real day":
+    let t = today() <zone: "UTC">
+    expect exists(t.year, t.month, t.day) and t.year >= 2026

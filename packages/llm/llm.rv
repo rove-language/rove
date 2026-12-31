@@ -1,0 +1,1205 @@
+# llm: small language models, made and trained in Rove.
+#
+# A language model reads text and learns what tends to come next. Then it
+# can write more, one piece at a time. This package makes the same kind of
+# model as GPT-2, small enough to train on an ordinary computer:
+#
+#   use llm
+#   use files
+#
+#   let text = files.read("stories.txt")
+#   let model = llm.new(text)
+#   llm.train(model, text) <steps: 500>
+#   print(llm.write(model, "Once upon a time"))
+#   llm.save(model, "stories.safetensors")
+#
+# Every choice has a usual value, and a settings tag changes it. The maths
+# comes from the tensor package.
+
+use c "bytes.h"
+use files
+use json
+use math
+use random
+use tensor
+use time
+
+c fn llm_bytes_start()
+c fn llm_bytes_add(b: int64) -> bool
+c fn llm_bytes_text() -> text
+c fn llm_sort(c: int64) -> int64
+
+# ---- Tokens: text as numbers ----
+#
+# A model works with numbers, so text is cut into tokens from a fixed list,
+# and each token is its place in the list. Token 0 stands for anything the
+# list doesn't have.
+
+type Tokenizer:
+    tokens: list          # the text of each token
+    numbers: dict         # and the other way round
+    joins: dict = {}      # pairs of tokens that join into a bigger one: which comes first
+    kind: text = "rove"   # "rove", or "bytes" for byte-level BPE from tokenizer.json (GPT-2, Llama 3, Qwen)
+    split: text = "gpt2"  # how "bytes" cuts text into words first: "gpt2", "llama3" or "qwen2"
+    specials: dict = {}   # tokens like <|endoftext|> that are matched whole, before anything else
+    whole_words: bool = false  # a word that is a token as it is skips the joins
+    spaced: bool = false  # text gets a space in front if it has none
+    begin: list = []      # the tokens that every text starts with, for the model
+
+let unknown = "\u{FFFD}"
+
+# Learn a list of tokens from some text. <by: characters> makes every
+# character a token: simple, and good for small texts. <by: pieces> starts
+# there and joins the pairs seen most, up to <count:> tokens, so common
+# words become one token (byte pair encoding, as GPT-2 does, but starting
+# from characters).
+fn tokenizer(source) <by: characters | pieces = characters, count: number = 512>:
+    var seen = {}
+    for c in source:
+        seen[c] = seen.get(c, 0) + 1
+    var tokens = [unknown]
+    for c in sort(seen.keys()):
+        if c != unknown:
+            tokens.add(c)
+    var joins = {}
+    if settings.by == "pieces":
+        joins = learn_joins(source, tokens, settings.count)
+    return tokenizer_from(tokens, joins)
+
+fn tokenizer_from(tokens, joins):
+    var numbers = {}
+    for i in 0...tokens.length - 1:
+        numbers[tokens[i]] = i
+    return Tokenizer(tokens, numbers, joins)
+
+# Text as a list of numbers.
+fn encode(t, source):
+    if t.kind == "bytes":
+        return encode_bytes(t, source)
+    var ids = []
+    if t.joins.length == 0:
+        for c in source:
+            ids.add(t.numbers.get(c, 0))
+        return ids
+    var known = {}
+    for word in words_of(source):
+        if not known.contains(word):
+            var its = []
+            for piece in join_pieces(t.joins, word):
+                its.add(t.numbers.get(piece, 0))
+            known[word] = its
+        for id in known[word]:
+            ids.add(id)
+    return ids
+
+# A list of numbers as text again.
+fn decode(t, ids):
+    if t.kind == "bytes":
+        return decode_bytes(t, ids)
+    return join(map(ids, fn(id) = t.tokens[id])) <with: "">
+
+# Words with the space before them, numbers, and runs of anything else.
+# Tokens never reach across two of these.
+fn words_of(source) = source.find_all(" ?[A-Za-z']+| ?[0-9]+|\n+| ?[^A-Za-z0-9' \n]+| +")
+
+# The pieces of one word, after every join that fits, earliest-learned first.
+fn join_pieces(joins, word):
+    var pieces = []
+    for c in word:
+        pieces.add(c)
+    while pieces.length > 1:
+        var best = nothing
+        var at = 0
+        for i in 0...pieces.length - 2:
+            let order = joins.get(pair_name(pieces[i], pieces[i + 1]), nothing)
+            if order != nothing and (best == nothing or order < best):
+                best = order
+                at = i
+        if best == nothing:
+            return pieces
+        pieces = with_join(pieces, pieces[at], pieces[at + 1])
+    return pieces
+
+# The pieces with a and b joined wherever they are next to each other.
+fn with_join(pieces, a, b):
+    var out = []
+    var i = 0
+    while i < pieces.length:
+        if i + 1 < pieces.length and pieces[i] == a and pieces[i + 1] == b:
+            out.add(a + b)
+            i += 2
+        else:
+            out.add(pieces[i])
+            i += 1
+    return out
+
+# "3:the" can't be mistaken for any other pair, whatever is in the text.
+fn pair_name(a, b) = "{a.length}:{a}{b}"
+
+# Joins the most common pair, again and again, adding to `tokens`. Only the
+# words a join changes are counted again, so long texts stay quick.
+fn learn_joins(source, tokens, count):
+    var times_seen = {}
+    for word in words_of(source):
+        times_seen[word] = times_seen.get(word, 0) + 1
+    var words = []
+    var times = []
+    for word in times_seen:
+        var pieces = []
+        for c in word:
+            pieces.add(c)
+        words.add(pieces)
+        times.add(times_seen[word])
+
+    var totals = {}
+    var where = {}
+    fn note(at, sign):
+        let pieces = words[at]
+        for i in 0...pieces.length - 2:
+            let name = pair_name(pieces[i], pieces[i + 1])
+            totals[name] = totals.get(name, 0) + sign * times[at]
+            if sign > 0:
+                if not where.contains(name):
+                    where[name] = {}
+                where[name][at] = [pieces[i], pieces[i + 1]]
+    for at in 0...words.length - 1:
+        note(at, 1)
+
+    var joins = {}
+    var made = {}
+    while tokens.length < count:
+        var best = nothing
+        var most = 1
+        for name in totals:
+            if totals[name] > most:
+                most = totals[name]
+                best = name
+        if best == nothing:
+            break
+        let places = where[best]
+        let pair = places.values()[0]
+        for at in places.keys():
+            note(at, -1)
+            words[at] = with_join(words[at], pair[0], pair[1])
+            note(at, 1)
+        totals.remove(best)
+        where.remove(best)
+        joins[best] = joins.length
+        # Two different pairs can join into the same text.
+        if not made.contains(pair[0] + pair[1]):
+            made[pair[0] + pair[1]] = true
+            tokens.add(pair[0] + pair[1])
+    return joins
+
+# ---- Byte-level tokens, as GPT-2, Llama 3 and Qwen use ----
+#
+# These tokenizers work on the bytes of the text. Each byte has a stand-in
+# character, so a token's text is a run of those, and the joins are learned
+# pairs of them. Text is first cut into words, by a rule each family of
+# models has its own version of; tokens never reach across two words.
+
+# The stand-in for each byte, from 0 to 255.
+let byte_letters = "\u{100}\u{101}\u{102}\u{103}\u{104}\u{105}\u{106}\u{107}\u{108}\u{109}\u{10A}\u{10B}\u{10C}\u{10D}\u{10E}\u{10F}\u{110}\u{111}\u{112}\u{113}\u{114}\u{115}\u{116}\u{117}\u{118}\u{119}\u{11A}\u{11B}\u{11C}\u{11D}\u{11E}\u{11F}\u{120}\u{21}\u{22}\u{23}\u{24}\u{25}\u{26}\u{27}\u{28}\u{29}\u{2A}\u{2B}\u{2C}\u{2D}\u{2E}\u{2F}\u{30}\u{31}\u{32}\u{33}\u{34}\u{35}\u{36}\u{37}\u{38}\u{39}\u{3A}\u{3B}\u{3C}\u{3D}\u{3E}\u{3F}\u{40}\u{41}\u{42}\u{43}\u{44}\u{45}\u{46}\u{47}\u{48}\u{49}\u{4A}\u{4B}\u{4C}\u{4D}\u{4E}\u{4F}\u{50}\u{51}\u{52}\u{53}\u{54}\u{55}\u{56}\u{57}\u{58}\u{59}\u{5A}\u{5B}\u{5C}\u{5D}\u{5E}\u{5F}\u{60}\u{61}\u{62}\u{63}\u{64}\u{65}\u{66}\u{67}\u{68}\u{69}\u{6A}\u{6B}\u{6C}\u{6D}\u{6E}\u{6F}\u{70}\u{71}\u{72}\u{73}\u{74}\u{75}\u{76}\u{77}\u{78}\u{79}\u{7A}\u{7B}\u{7C}\u{7D}\u{7E}\u{121}\u{122}\u{123}\u{124}\u{125}\u{126}\u{127}\u{128}\u{129}\u{12A}\u{12B}\u{12C}\u{12D}\u{12E}\u{12F}\u{130}\u{131}\u{132}\u{133}\u{134}\u{135}\u{136}\u{137}\u{138}\u{139}\u{13A}\u{13B}\u{13C}\u{13D}\u{13E}\u{13F}\u{140}\u{141}\u{142}\u{A1}\u{A2}\u{A3}\u{A4}\u{A5}\u{A6}\u{A7}\u{A8}\u{A9}\u{AA}\u{AB}\u{AC}\u{143}\u{AE}\u{AF}\u{B0}\u{B1}\u{B2}\u{B3}\u{B4}\u{B5}\u{B6}\u{B7}\u{B8}\u{B9}\u{BA}\u{BB}\u{BC}\u{BD}\u{BE}\u{BF}\u{C0}\u{C1}\u{C2}\u{C3}\u{C4}\u{C5}\u{C6}\u{C7}\u{C8}\u{C9}\u{CA}\u{CB}\u{CC}\u{CD}\u{CE}\u{CF}\u{D0}\u{D1}\u{D2}\u{D3}\u{D4}\u{D5}\u{D6}\u{D7}\u{D8}\u{D9}\u{DA}\u{DB}\u{DC}\u{DD}\u{DE}\u{DF}\u{E0}\u{E1}\u{E2}\u{E3}\u{E4}\u{E5}\u{E6}\u{E7}\u{E8}\u{E9}\u{EA}\u{EB}\u{EC}\u{ED}\u{EE}\u{EF}\u{F0}\u{F1}\u{F2}\u{F3}\u{F4}\u{F5}\u{F6}\u{F7}\u{F8}\u{F9}\u{FA}\u{FB}\u{FC}\u{FD}\u{FE}\u{FF}"
+
+var byte_tables = nothing
+
+fn tables():
+    if byte_tables != nothing:
+        return byte_tables
+    var letters = []
+    var byte_of = {}
+    for c in byte_letters:
+        byte_of[c] = letters.length
+        letters.add(c)
+    byte_tables = {"letters": letters, "byte_of": byte_of}
+    return byte_tables
+
+# The UTF-8 bytes of one character.
+fn utf8_of(c):
+    let n = c.code()
+    if n < 128:
+        return [n]
+    if n < 2048:
+        return [192 + math.floor(n / 64), 128 + n % 64]
+    if n < 65536:
+        return [224 + math.floor(n / 4096), 128 + math.floor(n / 64) % 64, 128 + n % 64]
+    return [240 + math.floor(n / 262144), 128 + math.floor(n / 4096) % 64, 128 + math.floor(n / 64) % 64, 128 + n % 64]
+
+# A tokenizer from a tokenizer.json file, as Hugging Face models have.
+fn tokenizer_file(path):
+    let about = json.parse(files.read(path))
+    let model = about["model"]
+    if model.get("type", "") != "BPE":
+        stop("llm: {path} is a {model.get("type", "unknown")} tokenizer, and llm reads byte-level BPE ones (GPT-2, Llama 3, Qwen, SmolLM).")
+    let pre = about.get("pre_tokenizer", nothing)
+    let split = split_rule(pre, path)
+    check_normalizer(about.get("normalizer", nothing), path)
+    let vocab = model["vocab"]
+    var tokens = []
+    for name in vocab:
+        while tokens.length <= vocab[name]:
+            tokens.add("")
+        tokens[vocab[name]] = name
+    var specials = {}
+    for added in about.get("added_tokens", []):
+        while tokens.length <= added["id"]:
+            tokens.add("")
+        tokens[added["id"]] = added["content"]
+        specials[added["content"]] = added["id"]
+    var numbers = {}
+    for name in vocab:
+        numbers[name] = vocab[name]
+    var joins = {}
+    for merge in model["merges"]:
+        var pair = merge
+        if kind(merge) == "text":
+            pair = merge.split(" ")
+        joins[pair_name(pair[0], pair[1])] = joins.length
+    var t = Tokenizer(tokens, numbers, joins)
+    t.kind = "bytes"
+    t.split = split
+    t.specials = specials
+    t.whole_words = model.get("ignore_merges", false) == true
+    t.spaced = pre.get("add_prefix_space", false) == true
+    t.begin = begin_tokens(about.get("post_processor", nothing), specials)
+    return t
+
+# Changes to the text before it's cut. NFC only matters for letters typed as
+# a letter and an accent apart, which llm leaves as they are.
+fn check_normalizer(rule, path):
+    if rule == nothing or rule["type"] == "NFC":
+        return
+    if rule["type"] == "Sequence":
+        for one in rule["normalizers"]:
+            check_normalizer(one, path)
+        return
+    stop("llm: {path} changes the text before cutting it ({rule["type"]}), in a way llm doesn't know, so its tokens would be wrong.")
+
+# The special tokens a model expects before every text, like Llama 3's
+# <|begin_of_text|>.
+fn begin_tokens(rule, specials):
+    var begin = []
+    if rule == nothing:
+        return begin
+    if rule["type"] == "Sequence":
+        for one in rule["processors"]:
+            begin = begin + begin_tokens(one, specials)
+    if rule["type"] == "TemplateProcessing":
+        for piece in rule["single"]:
+            if not piece.contains("SpecialToken"):
+                break
+            begin.add(specials[piece["SpecialToken"]["id"]])
+    return begin
+
+fn split_rule(pre, path):
+    if pre == nothing:
+        stop("llm: {path} has no pre_tokenizer, so llm can't tell how it cuts text into words.")
+    if pre["type"] == "ByteLevel":
+        return "gpt2"
+    if pre["type"] == "Sequence":
+        for one in pre["pretokenizers"]:
+            if one["type"] == "ByteLevel" and one.get("add_prefix_space", false) == true:
+                break
+            if one["type"] == "Split":
+                let pattern = one["pattern"].get("Regex", "")
+                if pattern.contains("\\p\{N\}\{1,3\}"):
+                    return "llama3"
+                if pattern.contains("[^\\r\\n\\p\{L\}\\p\{N\}]?"):
+                    return "qwen2"
+            if one["type"] == "ByteLevel" and one.get("use_regex", false) == true:
+                return "gpt2"
+    stop("llm: {path} cuts text into words in a way llm doesn't know yet ({pre["type"]}). It knows GPT-2's, Llama 3's and Qwen's.")
+
+fn encode_bytes(t, source):
+    var ids = []
+    var known = {}
+    for piece in special_split(t, source):
+        if t.specials.contains(piece):
+            ids.add(t.specials[piece])
+            continue
+        var cut = piece
+        if t.spaced and not piece.starts_with(" "):
+            cut = " " + piece
+        for word in words_by_rule(cut, t.split):
+            if not known.contains(word):
+                known[word] = word_ids(t, word)
+            for id in known[word]:
+                ids.add(id)
+    return ids
+
+# The text cut at each special token, which stay as pieces of their own. Long
+# ones first, since one can be the start of another.
+fn special_split(t, source):
+    var pieces = [source]
+    for special in sort(t.specials.keys()) <by: fn(name) = -name.length>:
+        if not source.contains(special):
+            continue
+        var next = []
+        for piece in pieces:
+            if t.specials.contains(piece):
+                next.add(piece)
+                continue
+            let parts = piece.split(special)
+            for i in 0...parts.length - 1:
+                if i > 0:
+                    next.add(special)
+                if parts[i] != "":
+                    next.add(parts[i])
+        pieces = next
+    return pieces
+
+fn word_ids(t, word):
+    let letters = tables()["letters"]
+    var mapped = ""
+    for c in word:
+        for b in utf8_of(c):
+            mapped += letters[b]
+    if t.whole_words and t.numbers.contains(mapped):
+        return [t.numbers[mapped]]
+    var ids = []
+    for piece in join_pieces(t.joins, mapped):
+        ids.add(t.numbers.get(piece, 0))
+    return ids
+
+fn decode_bytes(t, ids):
+    let byte_of = tables()["byte_of"]
+    llm_bytes_start()
+    for id in ids:
+        var name = unknown
+        if id >= 0 and id < t.tokens.length:
+            name = t.tokens[id]
+        if t.specials.contains(name):
+            for c in name:
+                for b in utf8_of(c):
+                    llm_bytes_add(b)
+            continue
+        for c in name:
+            let b = byte_of.get(c, nothing)
+            if b == nothing:
+                for each in utf8_of(c):
+                    llm_bytes_add(each)
+            else:
+                llm_bytes_add(b)
+    return llm_bytes_text()
+
+# What kind of character: "space", "letter", "number" or "other", as the
+# Unicode classes \s, \p{L} and \p{N} sort them.
+let sorts_of_character = ["space", "letter", "number", "other"]
+
+fn sort_of(c) = sorts_of_character[llm_sort(c.code())]
+
+# The words of a text, by one family's rule.
+fn words_by_rule(source, rule):
+    var cs = []
+    var sorts = []
+    for c in source:
+        cs.add(c)
+        sorts.add(sort_of(c))
+    let n = cs.length
+    var words = []
+    var i = 0
+    fn run_of(from, kind):
+        var j = from
+        while j < n and sorts[j] == kind:
+            j += 1
+        return j
+    fn newline(j) = cs[j] == "\n" or cs[j] == "\r"
+    while i < n:
+        var end = i
+        # 's 't 're 've 'm 'll 'd
+        if cs[i] == "'" and i + 1 < n:
+            var two = cs[i + 1]
+            if rule != "gpt2":
+                two = two.lower()
+            if two == "s" or two == "t" or two == "m" or two == "d":
+                end = i + 2
+            else if i + 2 < n:
+                var three = two + cs[i + 2]
+                if rule != "gpt2":
+                    three = three.lower()
+                if three == "re" or three == "ve" or three == "ll":
+                    end = i + 3
+        if end == i and rule == "gpt2":
+            # an optional space, then letters, or numbers, or other things
+            var at = i
+            if cs[i] == " " and i + 1 < n and sorts[i + 1] != "space":
+                at = i + 1
+            if sorts[at] != "space":
+                end = run_of(at, sorts[at])
+        if end == i and rule != "gpt2":
+            # one optional character that isn't a line end, letter or number, then letters
+            var at = i
+            if sorts[i] != "letter" and sorts[i] != "number" and not newline(i) and i + 1 < n and sorts[i + 1] == "letter":
+                at = i + 1
+            if sorts[at] == "letter":
+                end = run_of(at, "letter")
+            else if sorts[i] == "number":
+                end = run_of(i, "number")
+                var most = 3
+                if rule == "qwen2":
+                    most = 1
+                end = min([end, i + most])
+            else:
+                at = i
+                if cs[i] == " " and i + 1 < n and sorts[i + 1] == "other":
+                    at = i + 1
+                if sorts[at] == "other":
+                    end = run_of(at, "other")
+                    while end < n and newline(end):
+                        end += 1
+        if end == i:
+            # spaces: up to the last line end in them (not GPT-2), else all
+            # but the last one when something follows, else all of them
+            let last = run_of(i, "space")
+            if rule != "gpt2":
+                var j = last - 1
+                while j >= i and not newline(j):
+                    j -= 1
+                if j >= i:
+                    end = j + 1
+            if end == i:
+                if last == n or last - i == 1:
+                    end = last
+                else:
+                    end = last - 1
+        words.add(join(cs.slice(i, end)) <with: "">)
+        i = end
+    return words
+
+# ---- The model ----
+
+type Model:
+    shape: dict           # layers, heads, width, memory and tokens
+    weights: dict         # every weight, by the name GPT-2 gives it
+    tokenizer: Tokenizer
+
+let sizes = {
+    "tiny": {"layers": 2, "heads": 2, "width": 64, "memory": 64},
+    "small": {"layers": 4, "heads": 4, "width": 128, "memory": 128},
+    "medium": {"layers": 6, "heads": 6, "width": 384, "memory": 256},
+}
+
+# A new model for text like this, which hasn't learned anything yet. Pick a
+# <size:>, or set its parts yourself: how many <layers:>, how many <heads:>
+# look back over the text in each, how many numbers <width:> it thinks in,
+# and how many tokens back its <memory:> goes. <tokens: pieces> gives it
+# word pieces rather than characters, <count:> of them.
+fn new(source) <size: tiny | small | medium = small, layers: number = 0, heads: number = 0, width: number = 0, memory: number = 0, tokens: characters | pieces = characters, count: number = 512>:
+    let usual = sizes[settings.size]
+    var names = nothing
+    if settings.tokens == "pieces":
+        names = tokenizer(source) <by: pieces, count: settings.count>
+    else:
+        names = tokenizer(source)
+    return blank({
+        "layers": pick(settings.layers, usual["layers"]),
+        "heads": pick(settings.heads, usual["heads"]),
+        "width": pick(settings.width, usual["width"]),
+        "memory": pick(settings.memory, usual["memory"]),
+        "tokens": names.tokens.length,
+    }, names)
+
+fn pick(given, usual):
+    if given == 0:
+        return usual
+    return given
+
+fn blank(shape, names):
+    let width = shape["width"]
+    if width % shape["heads"] != 0:
+        stop("llm.new: the width ({width}) must divide evenly between the heads ({shape["heads"]}).")
+    var w = {}
+    w["wte.weight"] = tensor.weights([shape["tokens"], width])
+    w["wpe.weight"] = tensor.weights([shape["memory"], width])
+    # What each layer adds starts smaller the more layers there are.
+    let small = 0.02 / math.sqrt(2 * shape["layers"])
+    for layer in 0...shape["layers"] - 1:
+        let at = "h.{layer}."
+        add_norm(w, at + "ln_1", width)
+        add_line(w, at + "attn.c_attn", width, 3 * width, 0.02)
+        add_line(w, at + "attn.c_proj", width, width, small)
+        add_norm(w, at + "ln_2", width)
+        add_line(w, at + "mlp.c_fc", width, 4 * width, 0.02)
+        add_line(w, at + "mlp.c_proj", 4 * width, width, small)
+    add_norm(w, "ln_f", width)
+    return Model(shape, w, names)
+
+fn add_line(w, name, size_in, size_out, spread):
+    w[name + ".weight"] = tensor.weights([size_in, size_out]) <spread: spread>
+    w[name + ".bias"] = tensor.weights([size_out]) <start: zeros>
+
+fn add_norm(w, name, width):
+    w[name + ".weight"] = tensor.weights([width]) <start: ones>
+    w[name + ".bias"] = tensor.weights([width]) <start: zeros>
+
+# How many numbers the model learns.
+fn weight_count(model):
+    var n = 0
+    for w in model.weights.values():
+        n += tensor.count_of(w.shape)
+    return n
+
+fn line(w, name, x) = tensor.layer(x, w[name + ".weight"], w[name + ".bias"])
+fn norm(w, name, x) = tensor.normalize(x, w[name + ".weight"], w[name + ".bias"])
+
+# ---- Models from Hugging Face: Llama, Qwen, Mistral, SmolLM ----
+
+# A config's value, or `usual` if it's missing or null.
+fn setting(config, name, usual):
+    let value = config.get(name, nothing)
+    if value == nothing:
+        return usual
+    return value
+
+# Open a model folder from Hugging Face (config.json, model.safetensors or
+# its pieces, and tokenizer.json), for the Llama family: Llama, Qwen2,
+# Mistral and SmolLM, and others built the same way. It can write, go on
+# learning, and be saved with llm.save. <memory:> limits how many tokens
+# back it looks, to save time and memory (0 for all the model can).
+fn open(folder) <memory: number = 0>:
+    let config = json.parse(files.read(folder + "/config.json"))
+    let family = config.get("model_type", "unknown")
+    if not ["llama", "qwen2", "mistral", "smollm3"].contains(family):
+        stop("llm.open: {folder} holds a {family} model, and llm opens the Llama family: llama, qwen2, mistral, smollm3 (and its own models with llm.load).")
+    if setting(config, "quantization_config", nothing) != nothing:
+        stop("llm.open: {folder} holds squeezed (quantized) weights, which llm can't read. Get the model's ordinary weights.")
+    let bend = setting(config, "hidden_act", "silu")
+    if bend != "silu" and bend != "swish":
+        stop("llm.open: {folder} bends its numbers with {bend}, and llm knows only silu for this family.")
+    let smol = family == "smollm3"
+    var rope = setting(config, "rope_parameters", setting(config, "rope_scaling", nothing))
+    var base = setting(config, "rope_theta", if smol: 2000000 else: 10000)
+    if rope != nothing:
+        base = rope.get("rope_theta", base)
+        let how = rope.get("rope_type", rope.get("type", "default"))
+        if how != "default":
+            stop("llm.open: {folder} stretches its rotary positions ({how}), which llm can't do yet.")
+    let heads = config["num_attention_heads"]
+    let width = config["hidden_size"]
+    let layers = config["num_hidden_layers"]
+    var memory = setting(config, "max_position_embeddings", 2048)
+    # Sliding-window attention sees only the last window of tokens, so
+    # llm never looks further back than that.
+    let window = config.get("sliding_window", nothing)
+    if window != nothing and config.get("use_sliding_window", true) == true:
+        memory = min([memory, window])
+    # SmolLM 3 leaves rotary positions out of some layers: 1 has them, 0 not.
+    var rope_layers = []
+    if family == "smollm3":
+        rope_layers = setting(config, "no_rope_layers", nothing)
+        if rope_layers == nothing:
+            let every = config.get("no_rope_layer_interval", 4)
+            rope_layers = []
+            for i in 0...layers - 1:
+                if (i + 1) % every == 0:
+                    rope_layers.add(0)
+                else:
+                    rope_layers.add(1)
+    if settings.memory > 0:
+        memory = min([memory, settings.memory])
+    let shape = {
+        "kind": "llama",
+        "layers": layers,
+        "rope_layers": rope_layers,
+        "heads": heads,
+        "key_heads": setting(config, "num_key_value_heads", heads),
+        "width": width,
+        "head": setting(config, "head_dim", width / heads),
+        "inner": config["intermediate_size"],
+        "memory": memory,
+        "tokens": config["vocab_size"],
+        "base": base,
+        "tiny": setting(config, "rms_norm_eps", 0.000001),
+        "tied": setting(config, "tie_word_embeddings", smol) == true,
+        "ends": end_tokens(folder, config),
+    }
+    let tokens = tokenizer_file(folder + "/tokenizer.json")
+    var weights = {}
+    for path in weight_files(folder):
+        let found = tensor.load(path)["tensors"]
+        for name in found:
+            weights[name] = tensor.learn(found[name])
+    var model = Model(shape, weights, tokens)
+    for name in llama_names(model):
+        if not weights.contains(name):
+            stop("llm.open: {folder} has no weight called {name}.")
+    return model
+
+# The tokens that mean the text is finished. A folder can say so twice, and
+# generation_config.json often knows more of them.
+fn end_tokens(folder, config):
+    var ends = []
+    var says = [setting(config, "eos_token_id", [])]
+    let more = folder + "/generation_config.json"
+    if files.exists(more):
+        says.add(setting(json.parse(files.read(more)), "eos_token_id", []))
+    for said in says:
+        if kind(said) == "number":
+            ends.add(said)
+        else:
+            ends = ends + said
+    return ends
+
+fn weight_files(folder):
+    if files.exists(folder + "/model.safetensors"):
+        return [folder + "/model.safetensors"]
+    let index = folder + "/model.safetensors.index.json"
+    if not files.exists(index):
+        stop("llm.open: {folder} has no model.safetensors (nor model.safetensors.index.json). Download the safetensors files too.")
+    var seen = {}
+    for name in json.parse(files.read(index))["weight_map"].values():
+        seen[folder + "/" + name] = true
+    return sort(seen.keys())
+
+# The weights a Llama-family model needs, by their Hugging Face names.
+fn llama_names(model):
+    var names = ["model.embed_tokens.weight", "model.norm.weight"]
+    if not model.shape["tied"]:
+        names.add("lm_head.weight")
+    for layer in 0...model.shape["layers"] - 1:
+        let at = "model.layers.{layer}."
+        for part in ["input_layernorm", "post_attention_layernorm", "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"]:
+            names.add(at + part + ".weight")
+    return names
+
+# A line of a Llama model: its weight, and its bias if it has one (Qwen does).
+fn llama_line(w, name, x) = tensor.linear(x, w[name + ".weight"], w.get(name + ".bias", nothing))
+
+fn llama_scores(model, ids, off) = llama_go(model, ids, [], 0) <dropout: off>
+
+# The scores for `ids`, which come after `start` tokens whose keys and
+# values are in `kept` (one {"keys", "values"} for each layer, or an empty
+# list), and which get these ones added.
+fn llama_go(model, ids, kept, start) <dropout: number = 0>:
+    let w = model.weights
+    let s = model.shape
+    let tiny = s["tiny"]
+    let off = settings.dropout
+    var x = maybe_drop(tensor.lookup(w["model.embed_tokens.weight"], ids), off)
+    for layer in 0...s["layers"] - 1:
+        let at = "model.layers.{layer}."
+        let h = tensor.rms_normalize(x, w[at + "input_layernorm.weight"]) <tiny: tiny>
+        var q = llama_line(w, at + "self_attn.q_proj", h)
+        var k = llama_line(w, at + "self_attn.k_proj", h)
+        let rope = s.get("rope_layers", [])
+        if rope.length <= layer or rope[layer] != 0:
+            q = tensor.rotary(q) <heads: s["heads"], base: s["base"], start: start>
+            k = tensor.rotary(k) <heads: s["key_heads"], base: s["base"], start: start>
+        var v = llama_line(w, at + "self_attn.v_proj", h)
+        if kept.length > layer:
+            k = tensor.stack(kept[layer]["keys"], k) <along: 1>
+            v = tensor.stack(kept[layer]["values"], v) <along: 1>
+            kept[layer] = {"keys": k, "values": v}
+        else if kept.length == layer and start == 0 and ids.shape[0] == 1:
+            kept.add({"keys": k, "values": v})
+        let seen = tensor.attend(q, k, v) <heads: s["heads"], key_heads: s["key_heads"]>
+        x += maybe_drop(llama_line(w, at + "self_attn.o_proj", seen), off)
+        let h2 = tensor.rms_normalize(x, w[at + "post_attention_layernorm.weight"]) <tiny: tiny>
+        let gate = tensor.silu(llama_line(w, at + "mlp.gate_proj", h2))
+        x += maybe_drop(llama_line(w, at + "mlp.down_proj", gate * llama_line(w, at + "mlp.up_proj", h2)), off)
+    x = tensor.rms_normalize(x, w["model.norm.weight"]) <tiny: tiny>
+    if s["tied"]:
+        return tensor.linear(x, w["model.embed_tokens.weight"])
+    return tensor.linear(x, w["lm_head.weight"])
+
+# The model itself. `ids` is a tensor of token numbers, [texts, places].
+# For every place it gives a score to every token: how likely it is to come
+# next. The shape is [texts, places, tokens].
+fn scores(model, ids) <dropout: number = 0>:
+    if model.shape.get("kind", "gpt2") == "llama":
+        if ids.shape[1] > model.shape["memory"]:
+            stop("llm.scores: this model's memory is {model.shape["memory"]} tokens, but got {ids.shape[1]}.")
+        return llama_scores(model, ids, settings.dropout)
+    let w = model.weights
+    let off = settings.dropout
+    let places = ids.shape[1]
+    if places > model.shape["memory"]:
+        stop("llm.scores: this model's memory is {model.shape["memory"]} tokens, but got {places}.")
+    # What each token is, plus where it is.
+    var x = tensor.lookup(w["wte.weight"], ids) + tensor.part(w["wpe.weight"], 0, places)
+    x = maybe_drop(x, off)
+    for layer in 0...model.shape["layers"] - 1:
+        let at = "h.{layer}."
+        # Look back over the text...
+        x += maybe_drop(look_back(model, at, norm(w, at + "ln_1", x)), off)
+        # ...then think about each place on its own.
+        let wide = tensor.gelu(line(w, at + "mlp.c_fc", norm(w, at + "ln_2", x)))
+        x += maybe_drop(line(w, at + "mlp.c_proj", wide), off)
+    return tensor.multiply(norm(w, "ln_f", x), tensor.transpose(w["wte.weight"]))
+
+fn look_back(model, at, x):
+    let w = model.weights
+    let heads = model.shape["heads"]
+    let width = model.shape["width"]
+    let all = line(w, at + "attn.c_attn", x)
+    fn part(which) = tensor.part(all, which * width, (which + 1) * width) <along: -1>
+    let seen = tensor.attend(part(0), part(1), part(2)) <heads: heads>
+    return line(w, at + "attn.c_proj", seen)
+
+fn maybe_drop(x, chance):
+    if chance == 0:
+        return x
+    return tensor.dropout(x, chance)
+
+# ---- Learning ----
+
+# Teach the model some text, for <steps:> steps. Each step reads <batch:>
+# random pieces of it and changes every weight a little: by about <rate:>,
+# building up at first and easing off towards the end. The last tenth of
+# the text is kept back, to check on text the model hasn't seen; change that
+# with <keep_back:>. <dropout:> (try 0.1 or 0.2) helps when the text is
+# small. Prints how it's going every <report:> steps (0 for never). Gives
+# back the loss on the text kept back: lower is better.
+fn train(model, source) <steps: number = 1000, batch: number = 16, rate: number = 0.002, dropout: number = 0, keep_back: number = 0.1, report: number = 100, length: number = 0>:
+    var memory = model.shape["memory"]
+    if settings.length > 0:
+        memory = min([memory, settings.length])
+    let ids = encode(model.tokenizer, source)
+    if settings.keep_back < 0 or settings.keep_back >= 1:
+        stop("llm.train: <keep_back:> is a share of the text, from 0 up to (not including) 1, but got {settings.keep_back}.")
+    let cut = ids.length - math.floor(ids.length * settings.keep_back)
+    if cut < memory + 1:
+        stop("llm.train: this text is {ids.length} tokens, which is too short for pieces of {memory} tokens. Use more text, or shorter pieces with <length:>.")
+    let lessons = tensor.from(ids.slice(0, cut))
+    # Too little kept back to check on? Then check on the lessons.
+    var kept = lessons
+    if ids.length - cut > memory:
+        kept = tensor.from(ids.slice(cut, ids.length))
+    let weights = model.weights.values()
+    let batch = settings.batch
+    let off = settings.dropout
+    var rate = settings.rate
+
+    fn step():
+        let some = tensor.examples(lessons, batch, memory)
+        let miss = tensor.loss(scores(model, some[0]) <dropout: off>, some[1])
+        tensor.backward(miss)
+        tensor.improve(weights) <rate: rate, decay: 0.1>
+        return tensor.number_in(miss)
+
+    let steps = settings.steps
+    let report = settings.report
+    let start = time.now()
+    if report > 0:
+        print("{weight_count(model)} weights, {ids.length} tokens of text, {steps} steps")
+    var recent = 0
+    var counted = 0
+    for n in 1...steps:
+        rate = rate_at(n, steps, settings.rate)
+        recent += step()
+        counted += 1
+        if report > 0 and (n % report == 0 or n == steps):
+            let each = (time.now() - start) / n
+            print("step {n <width: 6>} loss {recent / counted <digits: 3>}   on unseen text {loss_of(model, kept, memory) <digits: 3>}   {each * 1000 <digits: 0>} ms a step")
+            recent = 0
+            counted = 0
+    return loss_of(model, kept, memory)
+
+# Up in a straight line for the first steps, then down along half a wave,
+# to a tenth.
+fn rate_at(n, steps, top):
+    let warm = min([100, steps / 10])
+    if n < warm:
+        return top * n / warm
+    let along = (n - warm) / max([1, steps - warm])
+    return top * (0.1 + 0.9 * (1 + math.cos(math.pi * along)) / 2)
+
+# The average loss over pieces of a long tensor of tokens, spread evenly,
+# so every check is on the same ones.
+fn loss_of(model, ids, memory):
+    let room = ids.shape[0] - memory - 1
+    let pieces = min([64, math.floor(room / memory) + 1])
+    fn one(i):
+        var at = 0
+        if pieces > 1:
+            at = math.floor(room * i / (pieces - 1))
+        let asked = tensor.reshape(tensor.part(ids, at, at + memory), [1, memory])
+        return tensor.number_in(tensor.loss(scores(model, asked), tensor.part(ids, at + 1, at + memory + 1)))
+    var sum = 0
+    for i in 0...pieces - 1:
+        sum += tensor.fixed(fn() = one(i))
+    return sum / pieces
+
+# How surprised the model is by a text, on average for each token: lower
+# means the text is more like what it learned.
+fn surprise(model, source):
+    let ids = encode(model.tokenizer, source)
+    if ids.length < 2:
+        stop("llm.surprise needs a text of at least 2 tokens.")
+    let memory = model.shape["memory"]
+    fn piece(at, end):
+        let asked = tensor.from([ids.slice(at, end)])
+        return tensor.number_in(tensor.loss(scores(model, asked), ids.slice(at + 1, end + 1))) * (end - at)
+    var sum = 0
+    var at = 0
+    while at < ids.length - 1:
+        let from_here = at
+        let end = min([at + memory, ids.length - 1])
+        sum += tensor.fixed(fn() = piece(from_here, end))
+        at = end
+    return sum / (ids.length - 1)
+
+# ---- Writing ----
+
+# Go on from `start`, for <length:> more tokens, and give back all of it.
+# <heat:> is how daring to be: 0 always takes the likeliest token, 1 follows
+# the model's own chances, and more is wilder. <best_of:> picks only among
+# that many of the likeliest (0 for all). <live: yes> also prints the text
+# as it's written. random.seed(n) first makes it the same every run. A model
+# from Hugging Face stops sooner if it says the text is finished.
+fn write(model, start) <length: number = 200, heat: number = 0.8, best_of: number = 40, live: no | yes = no>:
+    var ids = encode(model.tokenizer, start)
+    let begin = model.tokenizer.begin
+    if ids.slice(0, begin.length) != begin:
+        ids = begin + ids
+    if ids.length == 0:
+        ids = encode(model.tokenizer, "\n")
+    let memory = model.shape["memory"]
+    let heat = settings.heat
+    var best_of = settings.best_of
+    if heat <= 0:
+        best_of = 1
+    if settings.live == "yes":
+        print(start) <end: nothing>
+    var written = []
+    var unprinted = []
+    let ends = model.shape.get("ends", [])
+    let llama = model.shape.get("kind", "gpt2") == "llama"
+    var kept = []
+    var done = 0
+    for n in 1...settings.length:
+        var chances = []
+        if llama:
+            # Keys and values of the tokens before are kept, so each new
+            # token is one step, not the whole text again.
+            if done + 1 > memory or kept.length == 0:
+                kept = []
+                let recent = ids.slice(max([0, ids.length - max([1, math.floor(memory / 2)])]), ids.length)
+                done = 0
+                chances = tensor.fixed(fn() = chances_from(llama_go(model, tensor.from([recent]), kept, 0), heat))
+                done = recent.length
+            else:
+                let last = ids[ids.length - 1]
+                chances = tensor.fixed(fn() = chances_from(llama_go(model, tensor.from([[last]]), kept, done), heat))
+                done += 1
+        else:
+            let recent = ids.slice(max([0, ids.length - memory]), ids.length)
+            chances = tensor.fixed(fn() = chances_after(model, recent, heat))
+        let id = choose(chances, best_of, model.tokenizer.kind == "rove")
+        if ends.contains(id):
+            break
+        ids.add(id)
+        written.add(id)
+        if settings.live == "yes":
+            # A token can end in the middle of a character. The next ones
+            # finish it, and a character is never more than 4 of them.
+            unprinted.add(id)
+            let piece = decode(model.tokenizer, unprinted)
+            if not piece.ends_with(unknown) or unprinted.length >= 4:
+                print(piece) <end: nothing>
+                unprinted = []
+    if settings.live == "yes":
+        print(decode(model.tokenizer, unprinted))
+    return start + decode(model.tokenizer, written)
+
+# How likely each token is to come after these, as a plain list.
+fn chances_after(model, ids, heat) = chances_from(scores(model, tensor.from([ids])), heat)
+
+# From the scores for one text, the chances for the token after its last.
+fn chances_from(all, heat):
+    let places = all.shape[1]
+    var last = tensor.reshape(tensor.part(all, places - 1, places) <along: 1>, [-1])
+    if heat > 0:
+        last /= heat
+    return tensor.softmax(last)
+
+# Pick a token by its chance, among the likeliest. Never 0 in llm's own
+# tokens, where it stands for unknown text.
+fn choose(chances, best_of, skip_first):
+    let count = chances.shape[0]
+    var want = count
+    if best_of > 0:
+        want = min([count, best_of + 1])
+    let where = tensor.top(chances, want)
+    let ids = tensor.to_list(where)
+    let numbers = tensor.to_list(tensor.lookup(tensor.reshape(chances, [-1, 1]), where))
+    # Only "not a number" isn't equal to itself; comparing it with <= says true.
+    if numbers.length > 0 and numbers[0][0] != numbers[0][0]:
+        stop("llm.write: the model's scores aren't numbers any more, so there's nothing to choose from. Its weights were probably spoiled while it learned.")
+    var options = []
+    for i in 0...ids.length - 1:
+        if not (skip_first and ids[i] == 0):
+            options.add([numbers[i][0], ids[i]])
+    if options.length == 0:
+        return 0
+    if best_of > 0:
+        options = take(options, best_of)
+    var at = random.number(0, sum(map(options, fn(o) = o[0])))
+    for o in options:
+        at -= o[0]
+        if at < 0:
+            return o[1]
+    return options[0][1]
+
+# ---- Files ----
+
+# Save the whole model, its tokens too, in one safetensors file. The
+# weights have the names and shapes GPT-2's have, so other tools can use them.
+fn save(model, path):
+    let t = model.tokenizer
+    tensor.save(path, model.weights, {
+        "format": "pt",
+        "rove_llm": "1",
+        "shape": json.text(model.shape),
+        "tokens": json.text(t.tokens),
+        "joins": json.text(t.joins.keys()),
+        "tokenizer": json.text({"kind": t.kind, "split": t.split, "specials": t.specials, "whole_words": t.whole_words, "spaced": t.spaced, "begin": t.begin}),
+    })
+
+# Load a model that llm.save made. It can write, or go on learning.
+fn load(path):
+    let file = tensor.load(path)
+    let notes = file["notes"]
+    if notes.get("rove_llm", "") != "1":
+        stop("llm.load: {path} wasn't saved by llm.save, so its tokens aren't in it. tensor.load can read just its weights.")
+    let shape = json.parse(notes["shape"])
+    var joins = {}
+    for name in json.parse(notes["joins"]):
+        joins[name] = joins.length
+    var t = tokenizer_from(json.parse(notes["tokens"]), joins)
+    if notes.contains("tokenizer"):
+        let about = json.parse(notes["tokenizer"])
+        t.kind = about["kind"]
+        t.split = about["split"]
+        t.specials = about["specials"]
+        t.whole_words = about["whole_words"]
+        t.spaced = about.get("spaced", false)
+        t.begin = about.get("begin", [])
+    let found = file["tensors"]
+    if shape.get("kind", "gpt2") == "llama":
+        var weights = {}
+        for name in found:
+            weights[name] = tensor.learn(found[name])
+        let opened = Model(shape, weights, t)
+        for name in llama_names(opened):
+            if not weights.contains(name):
+                stop("llm.load: {path} has no {name}.")
+        return opened
+    var model = blank(shape, t)
+    for name in model.weights.keys():
+        let new = found.get(name, nothing)
+        if new == nothing or new.shape != model.weights[name].shape:
+            stop("llm.load: {path} has no {name} of the shape {model.weights[name].shape}.")
+        model.weights[name] = tensor.learn(new)
+    return model
+
+# ---- Tests ----
+
+test "characters as tokens":
+    let t = tokenizer("banana")
+    expect t.tokens == [unknown, "a", "b", "n"]
+    expect encode(t, "nab") == [3, 1, 2]
+    expect decode(t, encode(t, "banana")) == "banana"
+    expect decode(t, encode(t, "bat")) == "ba" + unknown
+
+test "word pieces as tokens":
+    let source = "the cat and the hat, the bat and the rat.\n\nIt's 42 o'clock at the café! "
+    let t = tokenizer(source) <by: pieces, count: 30>
+    expect t.tokens.length == 30
+    expect t.tokens.contains(" the")
+    expect decode(t, encode(t, source)) == source
+    expect encode(t, source).length < source.length / 1.3
+    expect decode(t, encode(t, "that hen")) == "that hen"
+    # It stops by itself when no pair is seen twice.
+    expect tokenizer("abc") <by: pieces, count: 100>.tokens.length == 4
+
+test "a model learns, writes, saves and loads":
+    random.seed(2)
+    let source = "one two three four five six seven eight nine ten. ".repeat(40)
+    let model = new(source) <layers: 1, heads: 2, width: 32, memory: 24>
+    let before = surprise(model, source)
+    let unseen = train(model, source) <steps: 250, batch: 8, rate: 0.01, report: 0>
+    expect before > 2
+    expect unseen < 0.2
+    expect write(model, "one two") <length: 30, heat: 0> == "one two three four five six seven eig"
+
+    random.seed(9)
+    let wild = write(model, "six") <length: 40, heat: 1.5>
+    random.seed(9)
+    expect write(model, "six") <length: 40, heat: 1.5> == wild
+
+    let folder = files.temp_folder()
+    save(model, folder + "/m.safetensors")
+    let back = load(folder + "/m.safetensors")
+    expect write(back, "one two") <length: 30, heat: 0> == write(model, "one two") <length: 30, heat: 0>
+    expect surprise(back, source) == surprise(model, source)
+    # A loaded model can go on learning.
+    expect train(back, source) <steps: 5, batch: 4, report: 0> < 0.5
+    files.delete_folder(folder)
+
+# A tiny Hugging Face folder, as a Llama model would come: byte-level
+# tokens with a few joins, and random weights.
+fn tiny_folder(folder, kind):
+    var vocab = {}
+    for c in tables()["letters"]:
+        vocab[c] = vocab.length
+    let merges = [["t", "h"], ["th", "e"], ["\u{120}", "the"], ["a", "n"]]
+    for m in merges:
+        vocab[m[0] + m[1]] = vocab.length
+    let tokens = {
+        "model": {"type": "BPE", "vocab": vocab, "merges": merges},
+        "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "use_regex": true},
+        "added_tokens": [{"id": vocab.length, "content": "<|end|>", "special": true}],
+    }
+    files.write(folder + "/tokenizer.json", json.text(tokens))
+    let config = {"model_type": kind, "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
+        "hidden_size": 32, "intermediate_size": 48, "max_position_embeddings": 64, "vocab_size": vocab.length + 1,
+        "rope_theta": 10000, "rms_norm_eps": 0.00001, "tie_word_embeddings": kind == "qwen2"}
+    files.write(folder + "/config.json", json.text(config))
+    var w = {"model.embed_tokens.weight": tensor.weights([vocab.length + 1, 32]), "model.norm.weight": tensor.weights([32]) <start: ones>}
+    if kind == "llama":
+        w["lm_head.weight"] = tensor.weights([vocab.length + 1, 32])
+    for layer in 0...1:
+        let at = "model.layers.{layer}."
+        w[at + "input_layernorm.weight"] = tensor.weights([32]) <start: ones>
+        w[at + "post_attention_layernorm.weight"] = tensor.weights([32]) <start: ones>
+        w[at + "self_attn.q_proj.weight"] = tensor.weights([32, 32]) <spread: 0.2>
+        w[at + "self_attn.k_proj.weight"] = tensor.weights([16, 32]) <spread: 0.2>
+        w[at + "self_attn.v_proj.weight"] = tensor.weights([16, 32]) <spread: 0.2>
+        w[at + "self_attn.o_proj.weight"] = tensor.weights([32, 32]) <spread: 0.2>
+        w[at + "mlp.gate_proj.weight"] = tensor.weights([48, 32]) <spread: 0.2>
+        w[at + "mlp.up_proj.weight"] = tensor.weights([48, 32]) <spread: 0.2>
+        w[at + "mlp.down_proj.weight"] = tensor.weights([32, 48]) <spread: 0.2>
+        if kind == "qwen2":
+            w[at + "self_attn.q_proj.bias"] = tensor.weights([32])
+            w[at + "self_attn.k_proj.bias"] = tensor.weights([16])
+            w[at + "self_attn.v_proj.bias"] = tensor.weights([16])
+    tensor.save(folder + "/model.safetensors", w)
+
+test "byte-level tokens from tokenizer.json":
+    let folder = files.temp_folder()
+    tiny_folder(folder, "llama")
+    let t = tokenizer_file(folder + "/tokenizer.json")
+    let text = "the cat and the hat<|end|> नमस्ते 😀\n\n  ok"
+    expect decode(t, encode(t, text)) == text
+    # " the" is one token, the special token is one too
+    expect encode(t, " the") == [258]
+    expect encode(t, "<|end|>") == [260]
+    expect words_by_rule("It's  ok\n", "gpt2") == ["It", "'s", " ", " ok", "\n"]
+    # Marks on letters are a sort of their own in Arabic, Hebrew and Thai too.
+    expect words_by_rule("مُحَ ½ab", "gpt2") == ["م", "ُ", "ح", "َ", " ½", "ab"]
+    expect words_by_rule("I'LL 1234 go\n\n x", "llama3") == ["I", "'LL", " ", "123", "4", " go", "\n\n", " x"]
+    files.delete_folder(folder)
+
+test "Llama and Qwen models open, learn, save and load":
+    random.seed(5)
+    let folder = files.temp_folder()
+    for kind in ["llama", "qwen2"]:
+        tiny_folder(folder, kind)
+        let model = open(folder)
+        let source = "the man and the hat and the cat and the van. ".repeat(30)
+        let ids = tensor.from([encode(model.tokenizer, "the cat")])
+        expect scores(model, ids).shape == [1, ids.shape[1], 261]
+        let before = surprise(model, source)
+        train(model, source) <steps: 40, batch: 4, rate: 0.01, report: 0, length: 32>
+        expect surprise(model, source) < before / 2
+        save(model, folder + "/again.safetensors")
+        let back = load(folder + "/again.safetensors")
+        expect surprise(back, source) == surprise(model, source)
+        expect write(back, "the") <length: 10, heat: 0> == write(model, "the") <length: 10, heat: 0>
+        # Kept keys and values give the same scores as the whole text again.
+        let all = encode(model.tokenizer, "the cat and the hat")
+        let whole = tensor.to_list(scores(model, tensor.from([all])))[0]
+        var kept = []
+        let first = tensor.to_list(llama_go(model, tensor.from([all.slice(0, 3)]), kept, 0))[0]
+        expect math.abs(first[2][7] - whole[2][7]) < 0.0001
+        for at in 3...all.length - 1:
+            let one = tensor.to_list(llama_go(model, tensor.from([[all[at]]]), kept, at))[0][0]
+            for j in [0, 7, 100, 260]:
+                expect math.abs(one[j] - whole[at][j]) < 0.0001
+    files.write(folder + "/config.json", json.text({"model_type": "bert"}))
+    match attempt(fn() = open(folder)):
+        ok(_) => expect false
+        err(why) => expect why.contains("bert model")
+    files.delete_folder(folder)
+
+# The tiny folder with some of its JSON changed.
+fn changed(folder, file, name, value):
+    var about = json.parse(files.read(folder + "/" + file))
+    about[name] = value
+    files.write(folder + "/" + file, json.text(about))
+
+fn why(f):
+    match attempt(f):
+        ok(_) => return "fine"
+        err(why) => return why
+
+test "how a text begins and ends":
+    random.seed(6)
+    let folder = files.temp_folder()
+    tiny_folder(folder, "llama")
+    changed(folder, "tokenizer.json", "post_processor", {"type": "TemplateProcessing", "single": [{"SpecialToken": {"id": "<|end|>", "type_id": 0}}, {"Sequence": {"id": "A", "type_id": 0}}]})
+    changed(folder, "tokenizer.json", "added_tokens", [{"id": 260, "content": "<|end|>"}, {"id": 261, "content": "<|end|>x"}])
+    let model = open(folder)
+    expect model.tokenizer.begin == [260]
+    expect encode(model.tokenizer, "<|end|>x<|end|>") == [261, 260]
+    # Whatever it would say first is made the end, so it says nothing.
+    let first = write(model, "the") <length: 1, heat: 0>
+    expect first.length > 3
+    var ending = model
+    ending.shape["ends"] = encode(model.tokenizer, first.slice(3, first.length))
+    if ending.shape["ends"].length == 1:
+        expect write(ending, "the") <length: 5, heat: 0> == "the"
+    changed(folder, "config.json", "eos_token_id", 7)
+    files.write(folder + "/generation_config.json", json.text({"eos_token_id": [8, 9]}))
+    let both = open(folder)
+    expect both.shape["ends"] == [7, 8, 9]
+    save(both, folder + "/again.safetensors")
+    expect load(folder + "/again.safetensors").tokenizer.begin == [260]
+    expect write(open(folder) <memory: 1>, "the") <length: 3>.length >= 3
+    files.delete_folder(folder)
+
+test "a folder llm can't read right says so":
+    let folder = files.temp_folder()
+    tiny_folder(folder, "llama")
+    changed(folder, "config.json", "hidden_act", "gelu")
+    expect why(fn() = open(folder)).contains("only silu")
+    changed(folder, "config.json", "hidden_act", nothing)
+    changed(folder, "config.json", "quantization_config", {"bits": 4})
+    expect why(fn() = open(folder)).contains("quantized")
+    changed(folder, "tokenizer.json", "normalizer", {"type": "Sequence", "normalizers": [{"type": "NFC"}, {"type": "Lowercase"}]})
+    expect why(fn() = tokenizer_file(folder + "/tokenizer.json")).contains("Lowercase")
+    files.delete_folder(folder)
+
+test "dropout reaches Llama models":
+    random.seed(7)
+    let folder = files.temp_folder()
+    tiny_folder(folder, "llama")
+    let model = open(folder)
+    let ids = tensor.from([encode(model.tokenizer, "the cat")])
+    expect tensor.to_list(scores(model, ids)) == tensor.to_list(scores(model, ids) <dropout: 0>)
+    expect tensor.to_list(scores(model, ids)) != tensor.to_list(scores(model, ids) <dropout: 0.5>)
+    files.delete_folder(folder)
+
+# This size once wrote past the end of its memory on the first step.
+test "the medium size learns":
+    random.seed(3)
+    let source = "one two three four five six seven eight nine ten. ".repeat(20)
+    let model = new(source) <size: medium, layers: 1>
+    let before = surprise(model, source)
+    expect train(model, source) <steps: 12, batch: 2, rate: 0.0005, report: 0> < before
+
+test "clear messages":
+    match attempt(fn() = new("abc") <width: 30, heads: 4>):
+        ok(_) => expect false
+        err(why) => expect why.contains("must divide evenly")
+    let model = new("abc") <size: tiny>
+    match attempt(fn() = train(model, "abc")):
+        ok(_) => expect false
+        err(why) => expect why.contains("too short")
+    expect why(fn() = train(model, "abc") <keep_back: 1>).contains("a share of the text")
+    # A model whose weights are spoiled doesn't write nonsense.
+    let zero = tensor.from(0)
+    var spoiled = model
+    spoiled.weights["ln_f.bias"] = tensor.filled([64], 0) + zero / zero
+    expect why(fn() = write(spoiled, "abc")).contains("aren't numbers any more")

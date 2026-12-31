@@ -1,0 +1,25 @@
+# Checking what someone sent, before trusting it.
+#
+#   rove run signup.rv
+
+use shape
+
+let signup = shape.dict({
+    "name": shape.string() |> shape.between(1, 40),
+    "email": shape.email(),
+    "age": shape.numeric() <whole: yes> |> shape.at_least(13),
+    "plan": shape.one_of(["free", "pro"]),
+    "tags": shape.list(shape.string()) |> shape.at_most(3),
+    "news": shape.optional(shape.bool(), false),
+})
+
+let good = {"name": "  Mia ", "email": "mia@example.com", "age": 31, "plan": "pro", "tags": ["rove"], "admin": true}
+let bad = {"name": "", "email": "mia.example.com", "age": 12.5, "plan": "gold", "tags": ["a", 7, "c", "d"]}
+
+for data in [good, bad]:
+    match shape.check(data, signup):
+        ok(clean) => print("Welcome, {clean["name"]}! Saved: {clean}")
+        err(problems) => print("Not yet:\n{shape.explain(problems)}")
+
+# A web form sends text, so shape.form reads "31" as a number and "on" as true.
+print(shape.form({"name": "Zed", "email": "zed@example.com", "age": "31", "plan": "free", "tags": [], "news": "on"}, signup))

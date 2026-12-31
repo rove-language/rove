@@ -1,0 +1,13 @@
+# The same grader as test_answer.py and careful.py, with the grade package.
+use grade
+
+var task = grade.task("answer.json")
+
+fn is_right(work):
+    let found = grade.read_json(work, "answer.json")?
+    return grade.close(found["answer"], 0.75)
+
+grade.check(task, "the answer is 0.75", is_right)
+grade.good(task, "right", {"answer.json": "\{\"answer\": 0.75\}"})
+grade.bad(task, "wrong", {"answer.json": "\{\"answer\": 0.5\}"})
+grade.main(task)

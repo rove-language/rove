@@ -10,12 +10,11 @@ By taking part you agree to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 - **Try Rove and tell us what confused you.** Open an issue. "I expected X
   and got Y" is the most useful bug report there is.
-- **Answer questions** in [Discussions](https://github.com/rove-language/rove/discussions).
-- **Fix docs and examples.** The book and docs live in `book/` and `docs/`.
-- **Pick up a `good first issue`.** These are small, well-described tasks
-  with a mentor ready to help.
-- **Build something in Rove** and share it in the "Show and tell"
-  discussion. Real projects are the best way to find what's missing.
+- **Answer questions** in the [issues](https://github.com/rove-language/rove/issues).
+- **Fix docs and examples.** The book is in `book/`, the docs in `docs/`, and
+  the examples in `examples/`.
+- **Build something in Rove** and share it in an
+  issue. Real projects are the best way to find what's missing.
 
 ## Setting up
 
@@ -61,8 +60,8 @@ normal to be asked for changes; it isn't a judgement on you.
 ## Proposing a language change
 
 New syntax, new settings, new libraries and anything that breaks existing
-code need a short proposal first. Open a Discussion in the **Proposals**
-category with:
+code need a short proposal first. Open an issue whose title starts with
+"Proposal:", with:
 
 ```markdown
 ## Summary

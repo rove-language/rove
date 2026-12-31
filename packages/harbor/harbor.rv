@@ -1,0 +1,1645 @@
+# harbor: web apps in Rove, from a few routes to a whole site.
+#
+#   use harbor
+#
+#   fn home(request) = harbor.page("pages/home.html", {"name": "Mia"})
+#   fn note(request) = {"id": request.params["id"], "text": "Buy milk"}
+#
+#   harbor.serve({
+#       "/": home,
+#       "/notes/:id": note,
+#       "POST /notes": add,
+#       "/static": "public",
+#   })
+#
+# Then open http://localhost:8000 in a browser.
+#
+# A route is a method (GET, if you don't say), a path and a function. A
+# folder's name in place of the function serves the files in it. Or make
+# the app first and add to it one route at a time, which is the same:
+#
+#   var app = harbor.app()
+#   harbor.get(app, "/", home)
+#   harbor.folder(app, "/static", "public")
+#   harbor.serve(app)
+#
+# A route's function gets a Request and gives back what to answer with:
+#
+#   text                  plain text, shown as it is (harbor.html() or
+#                         harbor.page() for a page: see "Safe by default")
+#   a dictionary or list  JSON, for apps and other programs
+#   a record              JSON too, with its fields as names
+#   nothing               204 No Content: done, nothing to show
+#   ok(value)             the value, answered as above
+#   err(why)              400 Bad Request, with why as the message
+#   harbor.page(...)      a template filled in with your values
+#   pieces of a page      a web page, with the page package: hand
+#                         harbor.serve its page.reply (see harbor.app)
+#   harbor.redirect(...), harbor.not_found(...), harbor.status(...),
+#   harbor.as_json(...), harbor.file(...)  for anything else
+#
+# If a route stops with an error, the app keeps running: that request gets
+# 500 Internal Server Error, and the error is printed.
+#
+# Safe by default: text a route gives back is sent as plain text, never
+# as HTML. So "Hello, {request.query["name"]}" can't be turned into a page
+# that runs someone's script. For HTML, use a template with harbor.page(),
+# which makes every value safe, or harbor.html() for HTML you put
+# together yourself (with harbor.escape() around anything a visitor sent).
+#
+# A socket route keeps a connection open both ways (a WebSocket), for
+# chats and anything else the server tells the page as it happens:
+#
+#   fn chat(event):
+#       if event.kind == "message":
+#           harbor.send_all(event.socket, harbor.escape(event.text))
+#   harbor.socket(app, "/chat", chat)
+#
+# Inside the package:
+#   harbor.rv     this file: apps, routes, requests, answers, serving
+#   template.rv   the template language for pages
+#   live.rv       live pages: parts that update without JavaScript
+#
+# Built on the standard library's http and net. harbor reads many
+# requests at once, so a slow visitor doesn't hold up the others, and
+# runs routes one at a time, so they never trip over each other's data.
+# That means a route that waits keeps everyone waiting: to ask another
+# server for something, use harbor.later or harbor.follow.
+
+use cli
+use files
+use http
+use json
+use net
+use random
+use time
+use template
+use live
+
+# ---- Apps and routes ----
+
+type Route:
+    method: text
+    # The path split at /, like ["notes", ":id"].
+    parts: list
+    handler: any
+    path: text
+    # For a socket route: the connections open on it now.
+    connections: list = []
+
+type App:
+    routes: list = []
+    # Folders served as they are: [address prefix, folder] pairs.
+    folders: list = []
+    # Each visitor's session, by the id in their harbor_session cookie,
+    # and when each was last used.
+    sessions: dict = {}
+    session_used: dict = {}
+    # Shown for a page nobody has a route for.
+    missing: any = nothing
+    # Asked before every route (see harbor.before).
+    before: any = nothing
+    # Sockets open now (see harbor.socket).
+    sockets: list = []
+    # Visitors reach the app through an HTTPS proxy (see harbor.serve).
+    https: bool = false
+    # Makes the HTML for pieces of a page (see harbor.app).
+    show: any = nothing
+    # Connected visitors, by their connection.
+    waiting: dict = {}
+
+# A new app: empty, or with routes, written "METHOD /path": function. Leave
+# out the method for GET, write SOCKET for a socket route, and give a
+# folder's name in place of a function to serve the files in it.
+#
+#   var app = harbor.app({"/": home, "POST /notes": add, "/static": "public"})
+#
+# show makes the HTML for a route that gives back pieces of a page. With
+# the page package that's page.reply:
+#
+#   use harbor
+#   use page
+#
+#   fn home(request) = [page.heading("Notes"), page.bullets(notes)]
+#
+#   harbor.serve({"/": home}, page.reply)
+#
+# It gets the piece, and whether this is a live request, which wants a
+# part of a page and not a whole one.
+fn app(routes: dict = {}, show = nothing):
+    var made = App(show: show)
+    for written in routes.keys():
+        let words = written.words()
+        let handler = routes[written]
+        var method = "GET"
+        if words.length == 2:
+            method = words[0]
+        if words.length > 2 or words.length == 0:
+            stop("a route is written like \"/notes\" or \"POST /notes\", not \"{written}\"")
+        let path = words[words.length - 1]
+        if kind(handler) == "text":
+            if method != "GET":
+                stop("\"{written}\" has a folder's name, so it can't have a method: write \"{path}\": \"{handler}\"")
+            folder(made, path, handler)
+        else:
+            route(made, method, path, handler)
+    return made
+
+# (Inside serve, `app` is a variable, so it can't call the function.)
+fn made_app(routes, show) = app(routes, show)
+
+# Add a route: when a request with this method asks for this path, call
+# handler with it. A part of the path starting with : matches anything, and
+# shows up in request.params: "/notes/:id" matches "/notes/7", with
+# params {"id": "7"}. A last part starting with * matches the rest of the
+# path, slashes and all: "/docs/*page".
+fn route(app: App, method: text, path: text, handler: function):
+    if not path.starts_with("/"):
+        stop("a route's path starts with /, like \"/{path}\"")
+    app.routes.add(Route(method.upper(), split_path(path), handler, path))
+
+# Add a route for GET requests to `path`: `harbor.get(app, "/notes/:id", show_note)`.
+fn get(app: App, path: text, handler: function) = route(app, "GET", path, handler)
+
+# Add a route for POST requests, which forms send.
+fn post(app: App, path: text, handler: function) = route(app, "POST", path, handler)
+
+# Add a route for PUT requests.
+fn put(app: App, path: text, handler: function) = route(app, "PUT", path, handler)
+
+# Add a route for PATCH requests.
+fn patch(app: App, path: text, handler: function) = route(app, "PATCH", path, handler)
+
+# Add a route for DELETE requests.
+fn delete(app: App, path: text, handler: function) = route(app, "DELETE", path, handler)
+
+# Add a socket route: a browser that opens a WebSocket to this path
+# (`live-socket="/chat"` in a page, or `new WebSocket(...)` in a script)
+# stays connected, and handler gets a SocketEvent each time something
+# happens: "open" when it connects, "message" for each message it sends,
+# and "close" when it goes away. Answer with harbor.send_to (just that
+# browser) or harbor.send_all (every browser on this route), and hang up
+# on a browser with harbor.close.
+fn socket(app: App, path: text, handler: function) = route(app, "SOCKET", path, handler)
+
+# Serve the files in a folder as they are, for pictures, CSS and the like:
+# folder(app, "/static", "public") answers /static/logo.png with
+# public/logo.png.
+fn folder(app: App, prefix: text, path: text):
+    if path.trim() == "":
+        # "" and a file's name after it would be the whole computer.
+        stop("harbor.folder needs a folder to serve at {prefix}, but got \"\". For the one the program runs in, write \".\"")
+    app.folders.add(["/" + join(split_path(prefix.trim())) <with: "/">, path])
+
+# Choose what to show when no route matches: a function like any route's.
+fn when_missing(app: App, handler: function):
+    app.missing = handler
+
+# Ask something before every route. ask gets the request, and gives back
+# nothing to go on to the route, or an answer to send instead:
+#
+#   fn closed(request) = if open: nothing else: harbor.redirect("/closed")
+#
+#   harbor.before(app, closed)
+#
+# It's asked for addresses with no route too, but not for files in a folder
+# or for sockets.
+fn before(app: App, ask: function):
+    app.before = ask
+
+# handler, with the app's question from harbor.before in front of it.
+fn asked_first(app, handler):
+    if app.before == nothing:
+        return handler
+    let ask = app.before
+    return fn(request) = first_answer(ask(request), handler, request)
+
+# err is an answer too: it must never open the way to the route.
+fn first_answer(early, handler, request) = if early == nothing: handler(request) else: early
+
+fn split_path(path) = filter(path.split("/"), fn(part) = part != "")
+
+# ---- Requests ----
+
+# What a visitor asked for.
+type Request:
+    method: text
+    # Like "/notes/7".
+    path: text
+    # The : parts of the route's path: {"id": "7"}.
+    params: dict = {}
+    # After the ? in the address: ?q=rove gives {"q": "rove"}.
+    query: dict = {}
+    # What a form sent, by each field's name.
+    form: dict = {}
+    # Files a form sent, by each field's name: an Upload, or a list of them
+    # if one field sent several. See Upload.
+    files: dict = {}
+    # Header names are lowercase, like "user-agent".
+    headers: dict = {}
+    # The body as it came, for JSON and the like: see harbor.json_body.
+    body: text = ""
+    # The browser's cookies, by name.
+    cookies: dict = {}
+    # Values kept between this visitor's requests, until they close the
+    # browser: request.session["user"] = "mia". Kept in memory.
+    session: dict = {}
+    # The visitor's address, like "127.0.0.1". Behind an HTTPS proxy on
+    # this computer (see harbor.serve), the one the proxy says they have.
+    ip: text = ""
+    # True if visitors use https:// (harbor.serve(app) <proxy: https>).
+    # Cookies are then only ever sent over HTTPS.
+    secure: bool = false
+    # True for a request from a live- attribute (see live.rv).
+    live: bool = false
+    # Cookies to send back, made by set_cookie.
+    new_cookies: list = []
+
+# A file somebody sent with a form. The form needs a file box, and has to
+# say it sends files:
+#
+#   <form method="post" action="/photos" enctype="multipart/form-data">
+#     <input type="file" name="photo"> <button>Send</button>
+#   </form>
+#
+#   fn add(request):
+#       let photo = request.files.get("photo", nothing)
+#       if photo == nothing or photo.kind != "image/png":
+#           return err("choose a PNG picture")
+#       files.write("photos/{random.token(16)}.png", photo.content)
+#
+# The name and kind are what the visitor's browser says, and anyone can
+# say anything: pick your own name for the file you keep, and serve only
+# the kinds you mean to. A whole request can be 10 MB at most.
+type Upload:
+    # What it was called on the visitor's computer, without folders.
+    name: text
+    # Like "image/png", or "" if the browser didn't say.
+    kind: text
+    # What's in it, ready for files.write. It can be any bytes.
+    content: text
+    # In bytes.
+    size: number
+
+# A browser connected to a socket route.
+type Socket:
+    # The net connection it travels on.
+    connection: number
+    # The request that opened it: its params, query, cookies and session.
+    request: any
+    # The route's function.
+    handler: any
+    # The connections open on the same route, this one too.
+    everyone: list = []
+
+# What happened on a socket, as its route's function gets it.
+type SocketEvent:
+    # "open" (a browser connected), "message" (it sent one) or "close"
+    # (it went away; sending to it does nothing now).
+    kind: text
+    # Which browser: give it to harbor.send_to or harbor.send_all.
+    socket: any
+    # The message, as it came.
+    text: text = ""
+    # A message that is a JSON object, like the fields a live-socket form
+    # sends ({"text": "Hi"}), read into a dictionary.
+    form: dict = {}
+
+# Send a message to one browser on a socket: text as it is, and a
+# dictionary or list as JSON, for a page that uses wire.connect. Text a
+# page puts in as HTML (live-socket does) should be made safe first:
+# harbor.escape or harbor.fill. False if that browser has gone.
+fn send_to(socket, message) = net.send_message(socket.connection, as_message(message))
+
+# Text goes as it is, and anything else as JSON.
+fn as_message(message) = if kind(message) == "text": message else: json.text(message)
+
+# Send a message to every browser connected to the same socket route,
+# the one that sent the message too.
+fn send_all(socket, message):
+    let t = as_message(message)
+    for connection in socket.everyone:
+        net.send_message(connection, t)
+
+# Hang up on one browser, politely: it is told the conversation is over
+# (a WebSocket close, code 1000), so a page using wire.connect hears
+# "closed" and live-socket doesn't try to reconnect. The route then gets
+# its "close" event as usual. Closing a socket twice does nothing.
+fn close(socket):
+    if not socket.everyone.contains(socket.connection):
+        return
+    socket.everyone.remove(socket.connection)
+    net.close(socket.connection)
+
+# ---- Asking other servers ----
+
+# An answer on its way from another server, and who wants to hear it.
+type Follower:
+    going: any
+    hear: any
+    told: bool = false
+
+# Everything harbor is listening to besides visitors. It isn't part of an
+# app, so that any function can follow something.
+var followers = []
+
+# Hear another server's answer piece by piece, as it arrives, while
+# everyone else is still being served. going is from http.start, and hear
+# gets it with each new piece of the answer's body:
+#
+#   var going = http.start("POST", "https://api.example.com/write", question)?
+#   harbor.follow(going, fn(going, piece) = harbor.send_all(room, piece))
+#
+# hear is called one last time when there is no more, with going.ended
+# true and why it broke off in going.problem ("" if it didn't). Look at
+# going.response.status too: a server can also answer that it won't.
+# http.stop_waiting(going) hangs up before the end. A piece can stop in
+# the middle of a word, or of a letter: http.more says more.
+fn follow(going: http.Going, hear: function):
+    going.ended = going.ended       # stops here if it was made with let
+    followers.add(Follower(going, hear))
+
+# A route's answer that needs another server's answer first. The visitor
+# waits, and nobody else does. then gets ok(response) or err(why), as from
+# http.request, and gives back what a route would:
+#
+#   fn weather(request):
+#       let going = http.start("GET", "https://api.example.com/pune")?
+#       return harbor.later(going, fn(answer) = shown(answer))
+#
+# <seconds: ...> of http.start says how long it may take.
+fn later(going: http.Going, then: function):
+    var own = going     # a copy, so that it may be made with let
+    return Later(own, then)
+
+type Later:
+    going: any
+    then: any
+
+# The most another server may send for one harbor.later, in bytes.
+let MOST_LATER = 50000000
+
+# Listen to everything followed that has something to say, or has ended.
+fn followers_turn(ready):
+    # (hear can follow something new, so this goes through a copy.)
+    for f in followers.slice(0):
+        if f.told:
+            continue
+        var piece = ""
+        if not f.going.ended:
+            if not ready.contains(f.going.connection):
+                continue
+            piece = http.more(f.going)
+            if piece == "" and not f.going.ended:
+                continue            # only its headers have come
+        f.told = f.going.ended
+        match attempt(fn() = f.hear(f.going, piece)):
+            ok(_) => f.told = f.told
+            err(why) =>
+                cli.show("[red]  error while following {readable(f.going.url)}:[/] {readable(why)}")
+                if not f.told:
+                    f.told = true
+                    http.stop_waiting(f.going)
+    followers = filter(followers, fn(f) = not f.told)
+
+# What to watch for them. One stopped by somebody is told at once.
+fn followed():
+    return map(filter(followers, fn(f) = not f.going.ended), fn(f) = f.going.connection)
+
+fn some_have_ended():
+    for f in followers:
+        if f.going.ended:
+            return true
+    return false
+
+# Collect a whole answer, then hand it on.
+fn collect(going, then):
+    var got = []
+    var size = 0
+    fn hear(going, piece):
+        got.add(piece)
+        size += piece.length
+        if not going.ended:
+            if size > MOST_LATER:
+                http.stop_waiting(going)
+                going.problem = "{going.url} sent more than {MOST_LATER} bytes"
+        else if going.problem != "":
+            then(err(going.problem))
+        else:
+            going.response.body = join(got) <with: "">
+            then(ok(going.response))
+    follow(going, hear)
+
+# The body read as JSON: ok(value), or err(why) if it isn't JSON.
+#
+# JSON made to look like a piece of a page is refused too. Without that, a
+# visitor could send one for you to keep, and it would be shown to the next
+# visitor as part of your page, scripts and all.
+fn json_body(request: Request):
+    let sent = attempt(fn() = json.parse(request.body))?
+    if hides_piece(sent):
+        return err("that JSON looks like a piece of a page")
+    return ok(sent)
+
+fn hides_piece(value):
+    if kind(value) == "dict":
+        return is_piece(value) or hides_piece(value.values())
+    if kind(value) == "list":
+        for one in value:
+            if hides_piece(one):
+                return true
+    return false
+
+# What a form or a JSON request sent, for the names you ask for:
+# ok(dictionary), with each one's words without the spaces around them, or
+# err("name is missing") if one isn't there or is empty. With ?, a route
+# answers 400 Bad Request with that message by itself:
+#
+#   fn sign(request):
+#       let sent = harbor.fields(request, ["name", "words"])?
+#       messages.add(Message(sent["name"], sent["words"]))
+#       return messages
+fn fields(request: Request, names: list):
+    var given = request.form
+    if request.headers.get("content-type", "").starts_with("application/json"):
+        given = json_body(request)?
+        if kind(given) != "dict":
+            return err("send a JSON object, like \{\"{names[0]}\": ...\}")
+    var found = {}
+    for name in names:
+        let words = text(given.get(name, "")).trim()
+        if words == "" or given[name] == nothing:
+            return err("{name} is missing")
+        found[name] = words
+    return ok(found)
+
+# Ask the browser to keep a cookie, sent back with each later request.
+# days is how long to keep it (0: until the browser closes).
+fn set_cookie(request: Request, name: text, value, days = 0):
+    var cookie = "{http.encode(name)}={http.encode(text(value))}; Path=/; HttpOnly; SameSite=Lax{only_https(request)}"
+    if days > 0:
+        cookie += "; Max-Age={round(days * 86400)}"
+    request.new_cookies.add(cookie)
+
+# Ask the browser to forget a cookie.
+fn delete_cookie(request, name):
+    request.new_cookies.add("{http.encode(name)}=; Path=/; Max-Age=0{only_https(request)}")
+
+# The end of a cookie's line: with HTTPS, Secure tells the browser never
+# to send the cookie over plain HTTP, where others could read it.
+fn only_https(request):
+    if request.secure:
+        return "; Secure"
+    return ""
+
+fn read_cookies(header):
+    var cookies = {}
+    for pair in header.split(";"):
+        let at = pair.find("=")
+        if at != nothing:
+            cookies[http.decode(pair.slice(0, at).trim(), false)] = http.decode(pair.slice(at + 1, pair.length).trim(), false)
+    return cookies
+
+# ---- Answers ----
+
+# What harbor sends back. Routes make these with the functions below, or
+# give back plain values (see the top of this file).
+type Reply:
+    status: number = 200
+    headers: dict = {}
+    body: text = ""
+    # A file to send as the body, straight from the disk.
+    file: text = ""
+
+# A page made from a template file and your values (see template.rv):
+#   harbor.page("pages/note.html", {"note": note})
+fn page(path: text, values = {}) = html(template.fill_file(path, values))
+
+# Fill in a template written as text, not in a file.
+fn fill(source: text, values = {}) = template.fill(source, values)
+
+# Make text safe to put in HTML yourself.
+fn escape(t) = template.escape(text(t))
+
+# A web page, with a status (200 unless you say).
+fn html(body: text, status: number = 200) = Reply(status, {"Content-Type": "text/html; charset=utf-8"}, body)
+
+# Plain text, with a status.
+fn plain(body: text, status: number = 200) = Reply(status, {"Content-Type": "text/plain; charset=utf-8"}, body)
+
+# Any value as JSON, with a status: `harbor.as_json(note, 201)`.
+fn as_json(value, status: number = 200) = Reply(status, {"Content-Type": "application/json"}, json.text(value))
+
+# Send the browser to another address. With live pages, the whole page
+# moves there.
+fn redirect(to: text, status: number = 303) = Reply(status, {"Location": to}, "")
+
+# A 404 Not Found answer with a message.
+fn not_found(message = "Not found") = plain(message, 404)
+
+# Any status with a message, like harbor.status(403, "Members only").
+fn status(code: number, message: text = "") = plain(message, code)
+
+# A file from the disk, with its type worked out from its name. Browsers
+# keep a copy, and ask each time whether it's still the newest, which
+# costs them almost nothing when it is.
+#
+# <days: 365> says not to even ask for that long. Only do that for a file
+# that never changes, like a photo with a new name for each new photo.
+fn file(path: text) <days: number = 0>:
+    if not files.exists(path) or files.is_folder(path):
+        return not_found()
+    var keep = "no-cache"
+    if settings.days > 0:
+        keep = "public, max-age={round(settings.days * 86400)}, immutable"
+    return Reply(200, {"Content-Type": type_of_file(path), "Cache-Control": keep}, "", path)
+
+# Something to save instead of show, like a spreadsheet made just now:
+#   return harbor.download("orders.csv", rows_as_csv)
+# The name is what the browser saves it as, and its end gives the type.
+fn download(name: text, body: text):
+    # Old browsers read only plain letters; the rest read the second name.
+    var safe = ""
+    for ch in name:
+        if ch.matches("[A-Za-z0-9 ._-]"):
+            safe += ch
+        else:
+            safe += "_"
+    return Reply(200, {"Content-Type": type_of_file(name), "Content-Disposition": "attachment; filename=\"{safe}\"; filename*=UTF-8''{http.encode(name)}", "Cache-Control": "no-store"}, body)
+
+# The kind of content a file holds, from the end of its name.
+let TYPES = {"html": "text/html; charset=utf-8", "htm": "text/html; charset=utf-8", "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "json": "application/json", "txt": "text/plain; charset=utf-8", "md": "text/markdown; charset=utf-8", "csv": "text/csv; charset=utf-8", "xml": "application/xml", "svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "ico": "image/x-icon", "pdf": "application/pdf", "zip": "application/zip", "wasm": "application/wasm", "mp3": "audio/mpeg", "mp4": "video/mp4", "woff": "font/woff", "woff2": "font/woff2"}
+
+fn type_of_file(path):
+    let parts = path.split(".")
+    return TYPES.get(parts[parts.length - 1].lower(), "application/octet-stream")
+
+# Turn whatever a route gave back into a Reply. show and live are for
+# pieces of a page (see harbor.app).
+fn reply_for(value, show = nothing, live = false):
+    match value:
+        Reply(status: _) => return value
+        Later(then: _) => return value
+        ok(inner) => return reply_for(inner, show, live)
+        err(why) => return plain(text(why), 400)
+        nothing => return Reply(204)
+        _ =>
+            if kind(value) == "text":
+                return plain(value)
+            if show != nothing and is_piece(value):
+                return html(show(value, live))
+            return as_json(value)
+
+# Is it a piece of a page, from the page package, or a list with one?
+fn is_piece(value):
+    if kind(value) == "list":
+        for one in value:
+            if is_piece(one):
+                return true
+        return false
+    return kind(value) == "dict" and value.contains("tag") and value.contains("on") and value.contains("kids")
+
+# ---- Serving ----
+
+# Start answering requests, until the program is stopped (Ctrl+C). Give it
+# an app, or the routes to make one from, with show if you like, as for
+# harbor.app: harbor.serve({"/": home}, page.reply).
+# Its settings:
+#   port      where to listen: 8000 means http://localhost:8000
+#   host      "localhost" lets only this computer visit; "" lets any
+#             computer on the network visit
+#   mode      production keeps error pages from showing what went wrong
+#             inside, only that something did
+#   log       quiet stops the line printed for each request
+#   proxy     https says visitors come through a program in front that
+#             does HTTPS, like Caddy or nginx: cookies are then kept to
+#             HTTPS, and request.ip is the visitor's address, not the
+#             proxy's
+#
+#   harbor.serve(app) <port: 3000, mode: production>
+#
+# harbor speaks plain HTTP. To put an app online with HTTPS, run a proxy
+# in front of it: GUIDE.md, "Putting it online", has the whole setup.
+fn serve(routes, show = nothing) <port: number = 8000, host: text = "localhost", mode: develop | production = develop, log: requests | quiet = requests, proxy: none | https = none>:
+    if kind(show) == "number":
+        stop("the port goes in a setting: harbor.serve(app) <port: {show}>")
+    var app = routes
+    if kind(routes) == "dict":
+        app = made_app(routes, show)
+    app.https = settings.proxy == "https"
+    let server = net.listen(settings.host, settings.port)
+    var shown_host = settings.host
+    if shown_host == "":
+        shown_host = "localhost"
+    var note = "(Ctrl+C stops it)"
+    if app.https:
+        note = "for your HTTPS proxy  " + note
+    cli.show("[bold]harbor[/] is serving at [cyan]http://{shown_host}:{net.port(server)}[/]  {note}")
+    let production = settings.mode == "production"
+    let log = settings.log == "requests"
+    var last_look = time.now()
+    var last_tidy = time.now()
+    while true:
+        # Wait until a new visitor connects, or one already connected has
+        # sent something.
+        var watch = [server] + app.waiting.keys() + followed()
+        for s in app.sockets:
+            watch.add(s.connection)
+        let ready = net.ready(watch, if some_have_ended(): 0.001 else: 1)
+        followers_turn(ready)
+        for s in app.sockets:
+            if ready.contains(s.connection):
+                socket_turn(app, s)
+        forget_closed(app)
+        for connection in ready:
+            if app.waiting.contains(connection):
+                let next = visitor_turn(app, app.waiting[connection], app.waiting.length < MOST_KEPT, production, log)
+                if next != "stay":
+                    app.waiting.remove(connection)
+                if next == "close":
+                    net.close(connection)
+        if ready.contains(server):
+            match attempt(fn() = net.accept(server, 0.01)):
+                ok(connection) =>
+                    if connection != nothing:
+                        app.waiting[connection] = Waiting(connection, since: time.now())
+                err(why) => cli.show("[red]  couldn't let a visitor in:[/] {readable(why)}")
+        if time.now() - last_look > 1:
+            last_look = time.now()
+            for w in app.waiting.values():
+                if took_too_long(w):
+                    app.waiting.remove(w.connection)
+                    net.close(w.connection)
+        if time.now() - last_tidy > 600:
+            forget_old_sessions(app)
+            last_tidy = time.now()
+
+# How long a visitor has to send a whole request, and how many bytes a
+# second earn them more time: a photo from a phone can take a minute, but
+# sending a letter now and then can't hold a place for long.
+let READ_SECONDS = 10
+let SLOWEST = 5000
+
+# A browser asks for a page, then its pictures, then the next page, so its
+# connection stays open for this long after an answer. That saves
+# connecting again each time.
+let KEEP_SECONDS = 60
+
+# With this many visitors connected, answers end their connection, to make
+# room for new ones.
+let MOST_KEPT = 500
+
+# A connected visitor, whose request is still arriving or yet to come.
+type Waiting:
+    connection: number
+    # What has arrived so far, and its size in bytes.
+    got: text = ""
+    bytes: number = 0
+    # When they connected, or this request started to arrive, or the last
+    # answer went out.
+    since: number = 0
+    # Have they had an answer already?
+    answered: bool = false
+
+# A connected visitor has sent something. Whatever goes wrong with it, the
+# server carries on: nothing a visitor sends may stop it for the others.
+# Gives back what happens to the connection: "stay", "close", "socket" if
+# it's a WebSocket now, or "later" if its answer waits for another server.
+fn visitor_turn(app, w, may_keep, production, log):
+    match attempt(fn() = read_more(app, w, may_keep, production, log)):
+        ok(next) => return next
+        err(why) =>
+            cli.show("[red]  couldn't answer a request:[/] {readable(why)}")
+            return "close"
+
+# Read what has arrived from a visitor, and answer once their request is
+# all here.
+fn read_more(app, w, may_keep, production, log):
+    let more = net.receive(w.connection, 1)
+    if more == nothing:
+        return "stay"
+    if more == "":
+        return "close"
+    # Browsers open spare connections, so the time starts with the request.
+    if w.got == "":
+        w.since = time.now()
+    w.got += more
+    w.bytes += http.byte_size(more)
+    let read = http.parse_request(w.got, w.bytes)
+    if read == nothing:
+        return "stay"
+    let next = reply_to(app, w.connection, read, w.since, production, log, may_keep and may_ask_again(read))
+    w.got = ""
+    w.bytes = 0
+    w.since = time.now()
+    w.answered = true
+    return next
+
+# Can this connection carry another request after this one? Not if the
+# visitor doesn't want to, and not if they sent more than this request:
+# where the next one starts must never be a guess.
+fn may_ask_again(read):
+    match read:
+        err(why) => return false
+        ok(asked) =>
+            if asked.version != "HTTP/1.1" or asked.headers.get("connection", "").lower().contains("close"):
+                return false
+            return http.byte_size(asked.body) == number(asked.headers.get("content-length", "0"))
+
+fn took_too_long(w):
+    let waited = time.now() - w.since
+    if w.got != "":
+        if waited <= READ_SECONDS + w.bytes / SLOWEST:
+            return false
+        send(w.connection, plain("You took too long to send your request.", 408), "", false)
+        return true
+    if w.answered:
+        return waited > KEEP_SECONDS
+    return waited > READ_SECONDS
+
+# Read one request from a connection and answer it, waiting for it alone.
+# Tests use this; serve reads many at once instead.
+fn answer(app, connection, production, log):
+    let started = time.now()
+    let read = http.read_request(connection, READ_SECONDS)
+    if read == nothing:
+        return "close"
+    let next = reply_to(app, connection, read, started, production, log, false)
+    while next == "later" and followers.length > 0:
+        followers_turn(net.ready(followed(), if some_have_ended(): 0.001 else: 1))
+    return if next == "later": next else: "close"
+
+# Answer a request that has been read. keep says whether the
+# connection may stay open for another. Gives back what happens to it: see
+# visitor_turn.
+fn reply_to(app, connection, read, started, production, log, keep):
+    match read:
+        err(why) => send(connection, plain("Bad request: {why}", 400), "", false)
+        ok(asked) =>
+            if asked.headers.contains("transfer-encoding"):
+                send(connection, plain("harbor can't read a body sent in chunks yet: send it with a Content-Length.", 501), "", false)
+                return "close"
+            if not asked.path.starts_with("/"):
+                send(connection, plain("Bad request: its address has to start with /", 400), "", false)
+                return "close"
+            var request = request_from(app, asked, net.peer(connection))
+            if asked.headers.get("upgrade", "").lower() == "websocket":
+                return open_socket(app, connection, request, log)
+            return send_off(app, connection, request, respond(app, request, production), started, production, log, keep)
+    return "close"
+
+# Send a route's reply, or wait for the server it needs first.
+fn send_off(app, connection, request, reply, started, production, log, keep):
+    match reply:
+        Later(going: going, then: then) =>
+            fn answered(result):
+                var next = call(fn(_) = then(result), request, production, app.show)
+                match send_off(app, connection, request, next, started, production, log, keep):
+                    "stay" => app.waiting[connection] = Waiting(connection, since: time.now(), answered: true)
+                    "close" => net.close(connection)
+                    _ => return
+            collect(going, answered)
+            return "later"
+        _ => return send_reply(app, connection, request, reply, started, log, keep)
+
+fn send_reply(app, connection, request, given, started, log, keep):
+    var reply = given
+    still_new(request, reply)
+    add_session_cookie(app, request, reply)
+    for cookie in request.new_cookies:
+        add_header(reply, "Set-Cookie", cookie)
+    let kept = send(connection, reply, request.method, keep, safe_lines(app, reply))
+    if log:
+        log_line(request, reply, time.now() - started)
+    return if kept: "stay" else: "close"
+
+# A browser asks to open a WebSocket: if a socket route has its path,
+# say yes and tell the route. "socket" if the socket is open.
+fn open_socket(app, connection, request, log):
+    let parts = split_path(request.path)
+    for r in app.routes:
+        let params = match_path(r.parts, parts)
+        if r.method == "SOCKET" and params != nothing:
+            let key = request.headers.get("sec-websocket-key", "")
+            if key == "":
+                send(connection, plain("A WebSocket request needs a Sec-WebSocket-Key header.", 400), "", false)
+                return "close"
+            if not net.websocket(connection, key):
+                return "close"
+            request.params = params
+            r.connections.add(connection)
+            var s = Socket(connection, request, r.handler, everyone: r.connections)
+            app.sockets.add(s)
+            if log:
+                cli.show("  [cyan]101[/] {readable("SOCKET {request.path}".replace("\n", "?"))} [dim]open[/]")
+            tell_socket(SocketEvent("open", s))
+            forget_closed(app)
+            return "socket"
+    send(connection, not_found("No socket here: {request.path}"), "", false)
+    return "close"
+
+# A socket has something to read: a message, or the browser going away.
+fn socket_turn(app, s):
+    let message = net.receive_message(s.connection, 1)
+    if message == nothing:
+        return
+    if message == "":
+        close_socket(app, s)
+        return
+    var event = SocketEvent("message", s, text: message)
+    if message.starts_with("\{"):
+        match attempt(fn() = json.parse(message)):
+            ok(value) =>
+                if kind(value) == "dict":
+                    event.form = value
+            err(why) => event.form = {}
+    tell_socket(event)
+
+# Forget the sockets a route hung up with harbor.close, and tell their
+# routes. (harbor.close only has the socket, so the app notices here.)
+fn forget_closed(app):
+    let closed = filter(app.sockets, fn(s) = not s.everyone.contains(s.connection))
+    if closed.length == 0:
+        return
+    app.sockets = filter(app.sockets, fn(s) = s.everyone.contains(s.connection))
+    for s in closed:
+        tell_socket(SocketEvent("close", s))
+
+# Forget a socket whose browser has gone, and tell its route.
+fn close_socket(app, s):
+    net.close(s.connection)
+    s.everyone.remove(s.connection)
+    app.sockets = filter(app.sockets, fn(other) = other.connection != s.connection)
+    tell_socket(SocketEvent("close", s))
+
+# Call a socket route's function. A stop inside it is printed, and the
+# server carries on.
+fn tell_socket(event):
+    match attempt(fn() = event.socket.handler(event)) <place: shown>:
+        ok(done) => return
+        err(why) => cli.show("[red]  error in {readable("SOCKET {event.socket.request.path}".replace("\n", "?"))} ({event.kind}):[/] {readable(why)}")
+
+# A harbor Request from what http read.
+fn request_from(app, asked, ip):
+    # //admin and /admin/ find the same route as /admin, so they have to look
+    # the same to whoever asks about the path first, like harbor.before.
+    let path = if asked.path.contains("//") or asked.path.ends_with("/"): "/" + join(split_path(asked.path)) <with: "/"> else: asked.path
+    var request = Request(asked.method, path, query: asked.query, headers: asked.headers, body: asked.body, ip: text(ip), secure: app.https)
+    if app.https:
+        request.ip = visitor_address(request.ip, asked.headers.get("x-forwarded-for", ""))
+    if asked.headers.contains("cookie"):
+        request.cookies = read_cookies(asked.headers["cookie"])
+    request.live = asked.headers.get("live-request", "") == "true"
+    let kind_of_body = asked.headers.get("content-type", "").trim()
+    if kind_of_body.lower().starts_with("application/x-www-form-urlencoded"):
+        request.form = http.parse_query(asked.body)
+    else if kind_of_body.lower().starts_with("multipart/form-data"):
+        read_parts(request, kind_of_body, asked.body)
+    request.session = session_for(app, request)
+    return request
+
+# A form with files comes in parts, each with a few header lines and then
+# its content, with a line of the browser's choosing (the boundary) between
+# them. Words go in request.form and files in request.files. A part that
+# can't be read is left out.
+fn read_parts(request, about, body):
+    let boundary = after_mark(about, "boundary")
+    if boundary == "":
+        return
+    let parts = "\r\n{body}".split("\r\n--{boundary}")
+    for part in parts.slice(1, parts.length):
+        # The header lines end at the first empty line. This is split and
+        # joined, not sliced: slice counts characters, and a photo's bytes
+        # aren't characters (a PNG's first byte would be lost).
+        let halves = part.split("\r\n\r\n")
+        # After the last part comes "--", and no header lines.
+        if part.starts_with("--") or halves.length == 1:
+            continue
+        var says = ""
+        var part_kind = ""
+        for line in halves[0].split("\r\n"):
+            let at = line.find(":")
+            if at != nothing:
+                let header = line.slice(0, at).trim().lower()
+                if header == "content-disposition":
+                    says = line.slice(at + 1, line.length)
+                if header == "content-type":
+                    part_kind = line.slice(at + 1, line.length).trim().lower()
+        let name = after_mark(says, "name")
+        let content = join(halves.slice(1, halves.length)) <with: "\r\n\r\n">
+        if name == "":
+            continue
+        if not says.contains("; filename="):
+            request.form[name] = content
+            continue
+        # A file box left empty sends a file with no name and nothing in it.
+        let called = last_part(after_mark(says, "filename"))
+        if called == "" and content == "":
+            continue
+        let upload = Upload(called, part_kind, content, http.byte_size(content))
+        if not request.files.contains(name):
+            request.files[name] = upload
+        else if kind(request.files[name]) == "list":
+            request.files[name].add(upload)
+        else:
+            request.files[name] = [request.files[name], upload]
+
+# The value of name="..." in a header line. Browsers write a " inside it
+# as %22.
+fn after_mark(line, name):
+    let whole = "; {line.trim()}"
+    let at = whole.find("; {name}=")
+    if at == nothing:
+        return ""
+    let rest = whole.slice(at + name.length + 3, whole.length)
+    if not rest.starts_with("\""):
+        return rest.split(";")[0].trim()
+    return rest.split("\"")[1].replace("%22", "\"")
+
+# "photo.png" from "C:\\pictures\\photo.png".
+fn last_part(path):
+    let parts = path.replace("\\", "/").split("/")
+    return parts[parts.length - 1]
+
+# A visitor's address, when a proxy is in front. The proxy writes it at
+# the end of X-Forwarded-For; anything before that, the visitor could have
+# made up. The header only counts from a proxy on this computer: anyone
+# else who reaches the port could claim any address.
+fn visitor_address(from, forwarded):
+    if not ["127.0.0.1", "::1", "::ffff:127.0.0.1"].contains(from):
+        return from
+    let parts = forwarded.split(",")
+    let last = parts[parts.length - 1].trim()
+    if last == "":
+        return from
+    return last
+
+# Find the route for a request, and call it.
+fn respond(app, request, production):
+    if request.path == "/_harbor/live.js":
+        return Reply(200, {"Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "max-age=3600"}, live.SCRIPT)
+    var method = request.method
+    if method == "HEAD":
+        method = "GET"
+    let parts = split_path(request.path)
+    var wrong_method = false
+    for r in app.routes:
+        let params = match_path(r.parts, parts)
+        if params != nothing:
+            if r.method == "SOCKET":
+                return status(426, "{request.path} is a socket: open it with a WebSocket, like live-socket=\"{request.path}\"")
+            if r.method != method:
+                wrong_method = true
+                continue
+            request.params = params
+            return call(asked_first(app, r.handler), request, production, app.show)
+    let from_folder = served_file(app, request.path)
+    if from_folder != nothing:
+        return from_folder
+    if wrong_method:
+        return status(405, "{request.path} doesn't take {request.method} requests")
+    if app.missing != nothing:
+        return call(asked_first(app, app.missing), request, production, app.show)
+    return call(asked_first(app, fn(request) = not_found("Nothing here: {request.path}")), request, production, app.show)
+
+# Call a route's function. A stop inside it becomes a 500 answer, and the
+# server carries on.
+fn call(handler, request, production, show):
+    match attempt(fn() = reply_for(handler(request), show, request.live)) <place: shown>:
+        ok(reply) => return finish(reply, request)
+        err(why) =>
+            cli.show("[red]  error in {readable(asked_for(request))}:[/] {readable(why)}")
+            if production:
+                return status(500, "Something went wrong on our side.")
+            return status(500, "Something went wrong in this route:\n\n{why}")
+
+# Last touches: live pages get their script, and redirects for live
+# requests become an instruction for the script.
+fn finish(reply, request):
+    if kind(reply) == "Later":
+        return reply
+    if reply.headers.get("Content-Type", "").starts_with("text/html"):
+        reply.body = live.add_to(reply.body)
+    if request.live and reply.status >= 300 and reply.status < 400:
+        return Reply(200, {"Live-Redirect": reply.headers["Location"]}, "")
+    return reply
+
+# What every answer tells the browser, to keep visitors safe: don't guess
+# that a file is a script, don't show this page inside somebody else's
+# site, and don't tell other sites which page a visitor came from. A route
+# that wants one another way sets it itself, or to "" to leave it out.
+let SAFE = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+}
+
+# Behind an HTTPS proxy: come back over HTTPS only, for a year.
+let ONLY_HTTPS = {"Strict-Transport-Security": "max-age=31536000"}
+
+# The lines that say so. Most answers want all of them, so those are
+# written once, here.
+let SAFE_LINES = header_lines(SAFE)
+let ONLY_HTTPS_LINES = header_lines(ONLY_HTTPS)
+
+fn header_lines(headers) = join(map(headers.items(), fn(pair) = "{pair[0]}: {pair[1]}\r\n")) <with: "">
+
+fn safe_lines(app, reply):
+    var lines = lines_unless_set(SAFE, SAFE_LINES, reply)
+    if app.https:
+        lines += lines_unless_set(ONLY_HTTPS, ONLY_HTTPS_LINES, reply)
+    return lines
+
+fn lines_unless_set(headers, all_of_them, reply):
+    var any_set = false
+    for name in headers:
+        if reply.headers.contains(name):
+            any_set = true
+    if not any_set:
+        return all_of_them
+    var lines = ""
+    for name in headers:
+        if not reply.headers.contains(name):
+            lines += "{name}: {headers[name]}\r\n"
+        else if reply.headers[name] == "":
+            reply.headers.remove(name)
+    return lines
+
+# A file has a mark that changes when it does. A browser that sends back
+# the mark of the copy it has gets a 304, "yours is the newest", and no
+# file.
+fn still_new(request, reply):
+    if reply.file == "" or reply.status != 200:
+        return
+    let mark = "\"{files.size(reply.file)}-{round(files.modified(reply.file) * 1000)}\""
+    reply.headers["ETag"] = mark
+    let has = map(request.headers.get("if-none-match", "").split(","), fn(one) = one.trim().replace("W/", ""))
+    if has.contains(mark) or has.contains("*"):
+        reply.status = 304
+
+# Do a route's parts fit a path's parts? The :params if they do, nothing
+# if they don't.
+fn match_path(pattern, parts):
+    # Most routes don't fit from their first part on: say so right away.
+    if pattern.length > 0 and parts.length > 0 and pattern[0] != parts[0] and not pattern[0].starts_with(":") and not pattern[0].starts_with("*"):
+        return nothing
+    var params = {}
+    var i = 0
+    for want in pattern:
+        if want.starts_with("*"):
+            params[want.slice(1, want.length)] = join(parts.slice(i, parts.length)) <with: "/">
+            return params
+        if i >= parts.length:
+            return nothing
+        if want.starts_with(":"):
+            params[want.slice(1, want.length)] = parts[i]
+        else if want != parts[i]:
+            return nothing
+        i += 1
+    if i != parts.length:
+        return nothing
+    return params
+
+# A file from one of the app's folders, or nothing. Paths with .. are
+# refused, so nobody can reach files outside the folder.
+fn served_file(app, path):
+    for pair in app.folders:
+        let prefix = pair[0]
+        if path == prefix or path.starts_with(prefix + "/") or prefix == "/":
+            var rest = path.slice(prefix.length, path.length)
+            # A zero character ends a file's name for the system, so
+            # "/notes.txt%00.png" would send notes.txt as a picture.
+            if rest.split("/").contains("..") or rest.contains("\u{0}"):
+                return not_found()
+            var full = pair[1] + "/" + rest
+            if files.is_folder(full):
+                full = full + "/index.html"
+            if files.exists(full):
+                return file(full)
+    return nothing
+
+# Add a header to a reply, keeping any it has already with that name (a
+# reply can set several cookies, each on its own Set-Cookie line).
+fn add_header(reply, name, value):
+    var values = []
+    if reply.headers.contains(name):
+        let old = reply.headers[name]
+        if kind(old) == "list":
+            for one in old:
+                values.add(one)
+        else:
+            values.add(old)
+    values.add(value)
+    reply.headers[name] = values
+
+# Send a reply. A HEAD request gets the headers without the body. If the
+# reply's headers can't be sent (one has a new line in it, which could
+# let a visitor add headers of their own), a 500 goes instead. True if
+# the connection can carry another request, which keep asks for. more is
+# header lines to add, each ending with "\r\n".
+fn send(connection, reply, method, keep, more = ""):
+    var size = http.byte_size(reply.body)
+    if reply.file != "":
+        size = files.size(reply.file)
+    let head = attempt(fn() = http.response_head(http.Response(reply.status, reply.headers), size))
+    match head:
+        err(why) =>
+            cli.show("[red]  refused to send a reply:[/] {readable(why)}")
+            let safe = plain("Something went wrong on our side.", 500)
+            net.send(connection, http.response_head(http.Response(500, safe.headers), http.byte_size(safe.body)) + safe.body)
+            return false
+        ok(start) =>
+            let kept = keep and start.ends_with(LAST_LINE)
+            var top = more + LAST_LINE
+            if kept:
+                top = more + "Connection: keep-alive\r\n\r\n"
+            top = start.slice(0, start.length - LAST_LINE.length) + top
+            if method == "HEAD" or reply.status == 304:
+                return net.send(connection, top) and kept
+            if reply.file != "":
+                net.send(connection, top)
+                # If the file changed on the way, its size was wrong, and the
+                # browser can only tell where it ends by the connection ending.
+                return net.send_file(connection, reply.file) and files.size(reply.file) == size and kept
+            return net.send(connection, top + reply.body) and kept
+
+# How http.response_head ends.
+let LAST_LINE = "Connection: close\r\n\r\n"
+
+# Words from a visitor or an error, as they can go in cli.show: [ means a
+# color there, and a new line or an invisible character could make the log
+# say something that didn't happen.
+fn readable(words):
+    var out = ""
+    for ch in text(words):
+        if ch == "[":
+            out += "[["
+        else:
+            out += seen(ch)
+    return out
+
+# A character as it can go in a log.
+fn seen(ch):
+    let code = ch.code()
+    if ch != "\n" and (code < 32 or code >= 127 and code < 160):
+        return "?"
+    return ch
+
+# What a request asked for, on one line: "GET /notes".
+fn asked_for(request) = one_line("{request.method} {request.path}")
+
+fn one_line(words):
+    var out = ""
+    for ch in words.replace("\n", "?"):
+        out += seen(ch)
+    return out
+
+# One line for each request. This runs every time, so the colors are
+# worked out once and kept.
+fn log_line(request, reply, seconds):
+    if not log_colors.contains(reply.status):
+        var color = "green"
+        if reply.status >= 500:
+            color = "red"
+        else if reply.status >= 400:
+            color = "yellow"
+        else if reply.status >= 300:
+            color = "cyan"
+        log_colors[reply.status] = cli.render("  [{color}]{reply.status}[/]")
+        log_colors["time"] = cli.render("[dim]#[/]")
+    let tenths = round(seconds * 10000)
+    let took = log_colors["time"].replace("#", "{(tenths - tenths % 10) / 10}.{tenths % 10}ms")
+    print("{log_colors[reply.status]} {asked_for(request)} {took}")
+
+var log_colors = {}
+
+# ---- Sessions ----
+#
+# Each visitor gets a random id in a cookie called harbor_session. Their
+# session dictionary is kept here, under that id, and handed to each of
+# their requests. It's in memory, so it's gone when the server restarts.
+
+fn session_for(app, request):
+    let id = request.cookies.get("harbor_session", "")
+    if id != "" and app.sessions.contains(id):
+        app.session_used[id] = time.now()
+        return app.sessions[id]
+    return {}
+
+# Sessions nobody has used for a day are forgotten, so they don't pile up.
+let SESSION_SECONDS = 86400
+
+fn forget_old_sessions(app):
+    let now = time.now()
+    for id in app.session_used.keys():
+        if now - app.session_used[id] > SESSION_SECONDS:
+            app.sessions.remove(id)
+            app.session_used.remove(id)
+
+# A session that has something in it, and no id yet, gets one.
+fn add_session_cookie(app, request, reply):
+    let id = request.cookies.get("harbor_session", "")
+    if id != "" and app.sessions.contains(id):
+        return
+    if request.session.length == 0:
+        return
+    let new_id = random.token(24)
+    app.sessions[new_id] = request.session
+    app.session_used[new_id] = time.now()
+    request.new_cookies.add("harbor_session={new_id}; Path=/; HttpOnly; SameSite=Lax{only_https(request)}")
+
+# Forget everything in this visitor's session, like when they log out.
+fn end_session(request):
+    for key in request.session.keys():
+        request.session.remove(key)
+
+test "paths match routes":
+    expect match_path(split_path("/notes/:id"), split_path("/notes/7")) == {"id": "7"}
+    expect match_path(split_path("/notes/:id"), split_path("/notes")) == nothing
+    expect match_path(split_path("/"), split_path("/")) == {}
+    expect match_path(split_path("/docs/*page"), split_path("/docs/a/b")) == {"page": "a/b"}
+    expect match_path(split_path("/a"), split_path("/a/b")) == nothing
+
+test "values become replies":
+    expect reply_for("<h1>Hi</h1>").headers["Content-Type"] == "text/plain; charset=utf-8"
+    expect html("<h1>Hi</h1>").headers["Content-Type"] == "text/html; charset=utf-8"
+    expect reply_for({"a": 1}).body == "\{\"a\":1\}"
+    expect reply_for(nothing).status == 204
+    expect reply_for(err("no name")).status == 400
+    expect reply_for(ok([1, 2])).body == "[1,2]"
+
+fn pieces_page(request) = [{"tag": "p", "attrs": {}, "on": {}, "kids": ["Hi"], "key": nothing}]
+fn shown_as(piece, live) = "<{piece[0]["tag"]}> {live}"
+fn signed(request):
+    let sent = fields(request, ["name", "words"])?
+    return [sent["name"], sent["words"]]
+fn kept(request) = json_body(request)
+
+fn body_of(answer):
+    match answer:
+        ok(r) => return "{r.status} {r.body}"
+        err(why) => return why
+
+fn sent_as(kind, body) = "POST /sign HTTP/1.1\r\nContent-Type: {kind}\r\nContent-Length: {body.length}\r\n\r\n{body}"
+
+test "an app made from a dictionary of routes":
+    var app = app({"/": hello, "GET /hi/:name": hello, "post /sign": signed, "/files": "."})
+    expect body_of(try_request(app, "GET /hi/Mia HTTP/1.1\r\n\r\n")) == "200 <p>Hi Mia</p>"
+    expect app.folders.length == 1
+    expect status_of(try_request(app, "GET /sign HTTP/1.1\r\n\r\n")) == 405
+
+test "fields from a form or from JSON":
+    let app = app({"POST /sign": signed})
+    let form = "application/x-www-form-urlencoded"
+    let data = "application/json"
+    expect body_of(try_request(app, sent_as(form, "name=+Mia&words=Hi+all"))) == "200 [\"Mia\",\"Hi all\"]"
+    expect body_of(try_request(app, sent_as(data, "\{\"name\": \"Mia\", \"words\": 7\}"))) == "200 [\"Mia\",\"7\"]"
+    expect body_of(try_request(app, sent_as(form, "name=Mia&words=+"))) == "400 words is missing"
+    expect body_of(try_request(app, sent_as(data, "\{\"name\": null\}"))) == "400 name is missing"
+    expect body_of(try_request(app, sent_as(data, "[1]"))).starts_with("400 send a JSON object")
+    expect status_of(try_request(app, sent_as(data, "\{oops"))) == 400
+
+test "pieces of a page are shown, and data stays data":
+    let app = app({"/": pieces_page, "/data": tags, "POST /sign": kept}, shown_as)
+    expect body_of(try_request(app, "GET / HTTP/1.1\r\n\r\n")) == "200 <p> false"
+    expect body_of(try_request(app, "GET / HTTP/1.1\r\nLive-Request: true\r\n\r\n")) == "200 <p> true"
+    expect body_of(try_request(app, "GET /data HTTP/1.1\r\n\r\n")) == "200 [\{\"tag\":\"work\"\}]"
+    # A visitor can't send a piece for the app to show later.
+    let sneaky = "[\{\"tag\": \"script\", \"on\": \{\}, \"kids\": [\"alert(1)\"]\}]"
+    expect status_of(try_request(app, sent_as("application/json", sneaky))) == 400
+    expect status_of(try_request(app, sent_as("application/json", "\{\"deep\": {sneaky}\}"))) == 400
+    expect body_of(try_request(app, sent_as("application/json", "\{\"tag\": \"work\"\}"))) == "200 \{\"tag\":\"work\"\}"
+
+fn tags(request) = [{"tag": "work"}]
+
+test "a route's answer can wait for another server":
+    # A page that asks this app itself would wait for itself, so curl is
+    # sent to a port where nobody listens, and that is the answer.
+    fn ask(request):
+        let going = http.start("GET", "http://127.0.0.1:9/")?
+        return later(going, fn(answer) = said(answer))
+    var app = app({"/ask": ask})
+    expect body_of(try_request(app, "GET /ask HTTP/1.1\r\n\r\n")) == "200 no answer from there"
+    expect followers.length == 0
+
+fn said(answer):
+    match answer:
+        ok(response) => return response.body
+        err(_) => return "no answer from there"
+
+test "following an answer from its first piece to its end":
+    let server = net.listen("localhost", 0)
+    var going = http.start("GET", "http://localhost:{net.port(server)}/") or else stop("curl didn't start")
+    var heard = []
+    follow(going, fn(going, piece) = heard.add([piece, going.ended, going.problem]))
+    let visitor = net.accept(server, 10)
+    let _question = net.receive(visitor, 10)
+    net.send(visitor, "HTTP/1.1 200 OK\r\n\r\none")
+    while heard.length < 1:
+        followers_turn(net.ready(followed(), 1))
+    expect heard == [["one", false, ""]]
+    net.send(visitor, "two")
+    net.close(visitor)
+    while heard.length < 3:
+        followers_turn(net.ready(followed(), 1))
+    expect heard == [["one", false, ""], ["two", false, ""], ["", true, ""]]
+    expect going.response.status == 200
+    # One that is stopped is told so.
+    var stopped = http.start("GET", "http://localhost:{net.port(server)}/") or else stop("curl didn't start")
+    follow(stopped, fn(going, piece) = heard.add([piece, going.ended, going.problem]))
+    http.stop_waiting(stopped)
+    followers_turn([])
+    expect heard[3] == ["", true, "stopped"]
+    expect followers.length == 0
+    net.close(server)
+
+test "cookies are read":
+    expect read_cookies("a=1; theme=dark%20blue") == {"a": "1", "theme": "dark blue"}
+
+# Send one request to an app over a real connection, and read the answer.
+fn try_request(app, raw):
+    let server = net.listen("localhost", 0)
+    let client = net.connect("localhost", net.port(server), 5)
+    net.send(client, raw)
+    let connection = net.accept(server, 5)
+    if answer(app, connection, false, false) == "close":
+        net.close(connection)
+    var got = ""
+    while true:
+        let more = net.receive(client, 5)
+        if more == nothing or more == "":
+            break
+        got += more
+    net.close(client)
+    net.close(server)
+    return http.read_response(got)
+
+fn hello(request) = html("<p>Hi {escape(request.params["name"])}</p>")
+fn go(request) = redirect(request.query["to"])
+fn two_cookies(request):
+    set_cookie(request, "a", "1")
+    set_cookie(request, "b", "2")
+    request.session["user"] = "mia"
+    return "ok"
+fn broken(request) = stop("oh no")
+fn remember(request):
+    request.session["seen"] = true
+    return nothing
+
+test "an app answers over a real connection":
+    var app = app()
+    get(app, "/hi/:name", hello)
+    get(app, "/broken", broken)
+    post(app, "/remember", remember)
+    get(app, "/go", go)
+    get(app, "/cookies", two_cookies)
+    folder(app, "/files", ".")
+    match try_request(app, "GET /hi/Mia HTTP/1.1\r\nHost: x\r\n\r\n"):
+        ok(r) =>
+            expect r.status == 200
+            expect r.body == "<p>Hi Mia</p>"
+        err(why) => expect why == ""
+    expect status_of(try_request(app, "GET /nowhere HTTP/1.1\r\n\r\n")) == 404
+    expect status_of(try_request(app, "DELETE /hi/x HTTP/1.1\r\n\r\n")) == 405
+    expect status_of(try_request(app, "GET /broken HTTP/1.1\r\n\r\n")) == 500
+    match try_request(app, "POST /remember HTTP/1.1\r\nContent-Length: 0\r\n\r\n"):
+        ok(r) =>
+            expect r.status == 204
+            expect r.headers["set-cookie"].starts_with("harbor_session=")
+        err(why) => expect why == ""
+    # Every cookie is sent, the session's too.
+    match try_request(app, "GET /cookies HTTP/1.1\r\n\r\n"):
+        ok(r) => expect r.headers["set-cookie"].split(", ").length == 3
+        err(why) => expect why == ""
+    # A new line can't sneak into a header from the address.
+    match try_request(app, "GET /go?to=/x%0d%0aSet-Cookie:%20evil=1 HTTP/1.1\r\n\r\n"):
+        ok(r) =>
+            expect r.status == 500
+            expect not r.headers.contains("set-cookie")
+        err(why) => expect why == ""
+    expect status_of(try_request(app, "GET /hi/%3Cb%3E HTTP/1.1\r\n\r\n")) == 200
+    expect status_of(try_request(app, "POST /remember HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n")) == 501
+    expect status_of(try_request(app, "GET /files/../x HTTP/1.1\r\n\r\n")) == 404
+    expect status_of(try_request(app, "GET /files/harbor.rv%00.png HTTP/1.1\r\n\r\n")) == 404
+
+fn asked_again(request) = file("harbor.rv") <days: 30>
+fn framed(request) = Reply(200, {"X-Frame-Options": "", "Referrer-Policy": "no-referrer"}, "ok")
+fn only_open(request) = if request.path == "/open": nothing else: redirect("/open")
+fn trouble_first(request) = err("not today")
+fn orders_file(request) = download("orders \"é\".csv", "a,b")
+
+fn headers_of(result):
+    match result:
+        ok(r) => return r.headers
+        err(why) => stop(why)
+
+test "every answer keeps visitors safe, unless a route says otherwise":
+    var app = app({"/hi/:name": hello, "/framed": framed})
+    let usual = headers_of(try_request(app, "GET /hi/Mia HTTP/1.1\r\n\r\n"))
+    expect usual["x-content-type-options"] == "nosniff" and usual["x-frame-options"] == "SAMEORIGIN"
+    expect not usual.contains("strict-transport-security")
+    let other = headers_of(try_request(app, "GET /framed HTTP/1.1\r\n\r\n"))
+    expect not other.contains("x-frame-options") and other["referrer-policy"] == "no-referrer"
+    app.https = true
+    expect headers_of(try_request(app, "GET /nowhere HTTP/1.1\r\n\r\n")).contains("strict-transport-security")
+
+test "a browser with the newest copy of a file isn't sent it again":
+    let app = app({"/files": ".", "/kept": asked_again})
+    let first = headers_of(try_request(app, "GET /files/harbor.rv HTTP/1.1\r\n\r\n"))
+    expect first["cache-control"] == "no-cache"
+    fn again(path, mark) = try_request(app, "GET {path} HTTP/1.1\r\nIf-None-Match: {mark}\r\n\r\n")
+    match again("/files/harbor.rv", "\"other\", W/{first["etag"]}"):
+        ok(r) => expect r.status == 304 and r.body == ""
+        err(why) => expect why == ""
+    expect status_of(again("/files/harbor.rv", "\"other\"")) == 200
+    expect headers_of(again("/kept", "x"))["cache-control"] == "public, max-age=2592000, immutable"
+
+test "something to save":
+    let sent = headers_of(try_request(app({"/orders": orders_file}), "GET /orders HTTP/1.1\r\n\r\n"))
+    expect sent["content-type"] == "text/csv; charset=utf-8"
+    expect sent["content-disposition"] == "attachment; filename=\"orders ___.csv\"; filename*=UTF-8''orders%20%22%C3%A9%22.csv"
+
+fn status_of(result):
+    match result:
+        ok(r) => return r.status
+        err(why) => return why
+
+fn ignore(event) = nothing
+
+test "a socket route opens with a WebSocket and only with one":
+    var app = app()
+    socket(app, "/chat", ignore)
+    match try_request(app, "GET /chat HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"):
+        ok(r) =>
+            expect r.status == 101
+            expect r.headers["sec-websocket-accept"] == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        err(why) => expect why == ""
+    expect app.sockets.length == 1
+    expect status_of(try_request(app, "GET /chat HTTP/1.1\r\n\r\n")) == 426
+    expect status_of(try_request(app, "GET /other HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: x\r\n\r\n")) == 404
+    expect status_of(try_request(app, "GET /chat HTTP/1.1\r\nUpgrade: websocket\r\n\r\n")) == 400
+
+# A visitor sends raw, and app has turns at reading it until it wants the
+# connection gone. Gives back what it said each time, and what came back.
+fn visit(app, sent):
+    let server = net.listen("localhost", 0)
+    let client = net.connect("localhost", net.port(server), 5)
+    var w = Waiting(net.accept(server, 5), since: time.now())
+    var said = []
+    for raw in sent:
+        net.send(client, raw)
+        said.add(visitor_turn(app, w, true, false, false))
+    net.close(w.connection)
+    var got = ""
+    while true:
+        let more = net.receive(client, 5)
+        if more == nothing or more == "":
+            break
+        got += more
+    net.close(client)
+    net.close(server)
+    return [said, got]
+
+test "a connection carries one request after another":
+    let app = app({"/hi/:name": hello, "POST /sign": signed, "/broken": broken})
+    let ask = "GET /hi/Mia HTTP/1.1\r\n\r\n"
+    let two = visit(app, [ask, ask])
+    expect two[0] == ["stay", "stay"]
+    expect two[1].split("<p>Hi Mia</p>").length == 3
+    expect two[1].contains("Connection: keep-alive")
+    # A request in pieces, and a route that stops, don't end it either.
+    expect visit(app, [ask.slice(0, 10), ask.slice(10, ask.length), "GET /broken HTTP/1.1\r\n\r\n", ask])[0] == ["stay", "stay", "stay", "stay"]
+
+test "a connection ends when it should":
+    let app = app({"/hi/:name": hello, "POST /sign": signed})
+    let ask = "GET /hi/Mia HTTP/1.1\r\n"
+    expect visit(app, [ask + "Connection: close\r\n\r\n"])[0] == ["close"]
+    expect visit(app, ["GET /hi/Mia HTTP/1.0\r\n\r\n"])[0] == ["close"]
+    expect visit(app, ["hello\r\n\r\n"])[0] == ["close"]
+    # Two at once, or more than Content-Length says: only the first is
+    # answered, so nothing can be slipped in as another request.
+    let both = visit(app, [ask + "\r\n" + ask + "\r\n"])
+    expect both[0] == ["close"]
+    expect both[1].split("<p>Hi Mia</p>").length == 2
+    expect visit(app, ["POST /sign HTTP/1.1\r\nContent-Length: 1\r\n\r\nabcdef"])[0] == ["close"]
+    expect visit(app, ["POST /sign HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"])[0] == ["close"]
+
+test "what a visitor sends can't stop the server or fake its log":
+    let ask = Request("GET", "/[x\n  200 GET /\u{1b}[31m", query: {}, headers: {}, body: "", ip: "")
+    expect asked_for(ask) == "GET /[x?  200 GET /?[31m"
+    expect readable("a [b] c") == "a [[b] c"
+    log_line(ask, plain("no", 404), 0.0123)
+    expect visitor_turn(app({}), Waiting(0 - 1, since: time.now()), true, false, false) == "close"
+
+test "a visitor's address comes from the proxy, and only from it":
+    expect visitor_address("127.0.0.1", "203.0.113.7") == "203.0.113.7"
+    expect visitor_address("::1", "2001:db8::7") == "2001:db8::7"
+    # What a visitor made up comes before what the proxy added.
+    expect visitor_address("127.0.0.1", "1.2.3.4, 203.0.113.7") == "203.0.113.7"
+    expect visitor_address("127.0.0.1", "") == "127.0.0.1"
+    expect visitor_address("198.51.100.9", "1.2.3.4") == "198.51.100.9"
+
+fn where_from(request):
+    set_cookie(request, "a", "1")
+    delete_cookie(request, "b")
+    request.session["user"] = "mia"
+    return {"ip": request.ip, "secure": request.secure}
+
+test "behind an HTTPS proxy, cookies are kept to HTTPS":
+    let asked = "GET / HTTP/1.1\r\nX-Forwarded-For: 203.0.113.7\r\n\r\n"
+    var app = app()
+    get(app, "/", where_from)
+    # No proxy: the header is only something the visitor said.
+    match try_request(app, asked):
+        ok(r) =>
+            expect json.parse(r.body) == {"ip": "127.0.0.1", "secure": false}
+            expect not r.headers["set-cookie"].contains("Secure")
+        err(why) => expect why == ""
+    app.https = true
+    match try_request(app, asked):
+        ok(r) =>
+            expect json.parse(r.body) == {"ip": "203.0.113.7", "secure": true}
+            let cookies = r.headers["set-cookie"].split(", ")
+            expect cookies.length == 3
+            expect filter(cookies, fn(c) = c.ends_with("; Secure")).length == 3
+        err(why) => expect why == ""
+
+var heard = []
+fn hang_up(event):
+    heard.add(event.kind)
+    if event.kind == "open":
+        close(event.socket)
+        close(event.socket)
+
+test "a route can hang up a socket":
+    var app = app()
+    socket(app, "/bye", hang_up)
+    match try_request(app, "GET /bye HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"):
+        ok(r) => expect r.status == 101
+        err(why) => expect why == ""
+    expect app.sockets.length == 0
+    expect heard == ["open", "close"]
+
+test "a form with files":
+    # A PNG starts with a byte that no text can start with.
+    let binary = http.decode("%89PNG") + "\r\n\r\n--not the line\u{0}" + http.decode("%FF%80")
+    let body = join([
+        "--XX", "Content-Disposition: form-data; name=\"title\"", "", "My photo",
+        "--XX", "Content-Disposition: form-data; name=\"photo\"; filename=\"C:\\a\\cat %22x%22.png\"", "Content-Type: image/png", "", binary,
+        "--XX", "Content-Disposition: form-data; name=\"more\"; filename=\"a.txt\"", "Content-Type: text/plain", "", "one",
+        "--XX", "Content-Disposition: form-data; name=\"more\"; filename=\"b.txt\"", "Content-Type: text/plain", "", "two",
+        "--XX", "Content-Disposition: form-data; name=\"empty\"; filename=\"\"", "Content-Type: application/octet-stream", "", "",
+        "--XX--", "",
+    ]) <with: "\r\n">
+    var request = Request("POST", "/")
+    read_parts(request, "multipart/form-data; boundary=XX", body)
+    expect request.form == {"title": "My photo"}
+    expect request.files.keys() == ["photo", "more"]
+    let photo = request.files["photo"]
+    expect photo.name == "cat \"x\".png" and photo.kind == "image/png" and photo.content == binary
+    expect map(request.files["more"], fn(f) = f.content) == ["one", "two"]
+
+test "a form with files that is broken stops nothing":
+    for body in ["", "--XX", "--XX\r\n\r\n", "--XX\r\nContent-Disposition: form-data\r\n\r\nx\r\n--XX--", "hello"]:
+        var request = Request("POST", "/")
+        read_parts(request, "multipart/form-data; boundary=\"XX\"", body)
+        expect request.form.length == 0 and request.files.length == 0
+    var no_boundary = Request("POST", "/")
+    read_parts(no_boundary, "multipart/form-data", "x")
+    expect no_boundary.files.length == 0
+
+test "a route's path looks the same however it's asked for":
+    var app = app({"/admin": fn(request) = "secret", "/echo": fn(request) = request.path})
+    fn guard(request) = if request.path == "/admin": status(403, "no") else: nothing
+    before(app, guard)
+    for path in ["/admin", "//admin", "/admin/", "///admin//", "/%61dmin", "/%2Fadmin"]:
+        expect body_of(try_request(app, "GET {path} HTTP/1.1\r\n\r\n")).contains("403")
+    expect body_of(try_request(app, "GET admin HTTP/1.1\r\n\r\n")).contains("400")
+    expect body_of(try_request(app, "GET //echo/ HTTP/1.1\r\n\r\n")).contains("/echo")
+
+test "a folder's address can end with a /":
+    var app = app({"/files/": "."})
+    expect body_of(try_request(app, "GET /files/harbor.rv HTTP/1.1\r\n\r\n")).contains("200")
+    expect body_of(try_request(app, "GET /files/nothing.here HTTP/1.1\r\n\r\n")).contains("404")
+    match attempt(fn() = folder(app, "/all", "")):
+        ok(_) => expect false
+        err(why) => expect why.contains("needs a folder")
+
+test "a big file on a slow line gets its time":
+    expect not took_too_long(Waiting(0, got: "x", bytes: 1000000, since: time.now() - 100))
+    expect not took_too_long(Waiting(0, got: "x", bytes: 1000000, since: time.now() - 100, answered: true))
+
+test "a question before every route":
+    var app = app({"/": hello_all, "/open": hello_all})
+    before(app, only_open)
+    expect status_of(try_request(app, "GET / HTTP/1.1\r\n\r\n")) == 303
+    expect status_of(try_request(app, "GET /nowhere HTTP/1.1\r\n\r\n")) == 303
+    expect status_of(try_request(app, "GET /open HTTP/1.1\r\n\r\n")) == 200
+    before(app, trouble_first)
+    expect body_of(try_request(app, "GET / HTTP/1.1\r\n\r\n")) == "400 not today"
+
+fn hello_all(request) = html("<p>Hi</p>")
+
+test "a socket's messages are JSON, unless they're text":
+    expect as_message("<b>hi</b>") == "<b>hi</b>"
+    expect as_message({"to": nothing, "n": [1, "a"]}) |> json.parse() == {"to": nothing, "n": [1, "a"]}

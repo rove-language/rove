@@ -3,8 +3,8 @@
 #
 #     curl -fsSL https://raw.githubusercontent.com/rove-language/rove/main/install.sh | sh
 #
-# It puts one program, `rove`, in ~/.rove/bin and makes sure your shell
-# finds it. Nothing needs sudo. It downloads the newest release for this
+# It puts one program, `rove`, in ~/.rove/bin, and Rove's packages in
+# ~/.rove/packages for `rove add`, and makes sure your shell finds it. Nothing needs sudo. It downloads the newest release for this
 # computer, or, when there is none, builds it with Rust's cargo.
 #
 #   ROVE_HOME          where to put it, instead of ~/.rove
@@ -47,6 +47,17 @@ build() {
     git clone --quiet --depth 1 "$source" "$work/source"
     (cd "$work/source" && cargo build --release --quiet -p rove --bin rove)
     cp "$work/source/target/release/rove" "$work/rove"
+    cp -R "$work/source/packages" "$work/packages"
+}
+
+# Get Rove's packages into $work/packages, for `rove add`.
+packages() {
+    [ ! -d "$work/packages" ] || return 0
+    file="packages.tar.gz"
+    curl -fsSL --retry 2 "$from/$file" -o "$work/$file" 2> /dev/null &&
+        curl -fsSL --retry 2 "$from/$file.sha256" -o "$work/$file.sha256" 2> /dev/null &&
+        [ "$(checksum "$work/$file")" = "$(cut -d ' ' -f 1 "$work/$file.sha256")" ] &&
+        tar -xzf "$work/$file" -C "$work" packages
 }
 
 # Make sure new terminals find rove. Changes the shell's settings file
@@ -75,7 +86,8 @@ main() {
     have curl || fail "I need curl to download Rove." "install curl, then run this again."
     from="${ROVE_INSTALL_FROM:-https://github.com/rove-language/rove/releases/latest/download}"
     source="${ROVE_SOURCE:-https://github.com/rove-language/rove}"
-    bin="${ROVE_HOME:-$HOME/.rove}/bin"
+    home="${ROVE_HOME:-$HOME/.rove}"
+    bin="$home/bin"
 
     system="$(uname -s)"
     case "$system" in
@@ -101,6 +113,18 @@ main() {
     mv -f "$work/rove" "$bin/rove.new"
     mv -f "$bin/rove.new" "$bin/rove"
     say "Installed $version in $bin."
+    if packages; then
+        # Only Rove's own are replaced, so packages you keep there stay.
+        mkdir -p "$home/packages"
+        for package in "$work"/packages/*/; do
+            name="$(basename "$package")"
+            rm -rf "${home:?}/packages/$name"
+            mv "$package" "$home/packages/$name"
+        done
+        say "Rove's packages are in $home/packages: rove add lists them."
+    else
+        say "I couldn't download Rove's packages, so rove add will look for them on GitHub. Run this again to retry."
+    fi
     add_to_path
 
     if ! have cc && ! have gcc && ! have clang; then

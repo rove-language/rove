@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} — {site}</title>
+<link rel="stylesheet" href="{root}static/site.css"></head>
+<body data-root="{root}">
+<header class="top"><a class="brand" href="{root}index.html">{site}</a>
+<div class="crumbs">{raw crumbs}</div>
+{if search}<input id="search" type="search" placeholder="Search ( / )" autocomplete="off"><div id="results"></div>{end}</header>
+<div class="wrap"><nav class="side">{raw sidebar}</nav>
+<main>{raw page}
+<div class="pager"><span>{raw previous}</span><span>{raw next}</span></div>
+{if footer}<footer>{footer}</footer>{end}
+</main></div>
+{if search}<script src="{root}static/search-index.js"></script><script src="{root}static/search.js"></script>{end}
+</body></html>

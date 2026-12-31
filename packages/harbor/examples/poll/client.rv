@@ -1,0 +1,49 @@
+# The page half of the live poll: it keeps a socket open to the server
+# with wire, shows the count, and sends a vote when a button is pressed.
+#
+#   rove build client.rv --web -o site
+#   rove run server.rv
+
+use page
+use wire
+
+var votes = {}
+var open = true
+var line = "Connecting..."
+
+# Every message from the server is the whole count, as JSON, which wire
+# turns back into a dictionary.
+fn heard(news):
+    votes = news["votes"]
+    open = news["open"]
+
+fn changed(state):
+    if state == "open":
+        line = "Connected: votes show up as they happen."
+    else if open:
+        line = "The connection dropped. Reload the page to come back."
+    else:
+        line = "The poll has ended. These are the final votes."
+
+let socket = wire.connect("/poll", heard, changed)
+
+fn vote(choice):
+    wire.say(socket, {"vote": choice})
+
+fn end():
+    wire.say(socket, {"end": true})
+
+fn choice(name):
+    let count = votes.get(name, 0)
+    if open:
+        return page.button("{name}: {count}", fn() = vote(name)) <look: primary>
+    return page.bold("{name}: {count}")
+
+fn view() = page.column([
+    page.heading("Tea, coffee or water?"),
+    page.row(map(["tea", "coffee", "water"], choice)),
+    page.muted(line),
+    page.when(open, page.button("End the poll", end) <look: danger>),
+])
+
+page.show(view)

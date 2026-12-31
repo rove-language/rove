@@ -1,0 +1,493 @@
+# times: turns words like "10 minutes", "weekday" and "9:30 pm" into
+# moments. Part of the clockwork package; programs use clockwork.rv.
+#
+# Everything here that can't make sense of its words stops, with a Fix
+# line, so a schedule nobody can keep is found when the program starts
+# and not on the night it should have run.
+
+use math
+use time
+
+let UNITS = {"second": 1, "seconds": 1, "s": 1, "minute": 60, "minutes": 60, "m": 60, "hour": 3600, "hours": 3600, "h": 3600, "day": 86400, "days": 86400, "d": 86400, "week": 604800, "weeks": 604800}
+let WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+let MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+# Marks "the last day of the month" in a list of days.
+let LAST_DAY = 99
+
+# When a job runs.
+type When:
+    # "never" (only by hand or after something else), "steps" (every so
+    # many seconds) or "calendar" (at set times on set days).
+    shape: text = "never"
+    seconds: number = 0
+    # Minutes since midnight, in order.
+    times: list = []
+    # nothing means any.
+    days: any = nothing
+    months: any = nothing
+    weekdays: any = nothing
+    # Cron's odd rule: with both days and weekdays given, either will do.
+    either: bool = false
+    # A cron line with * for the hour: it goes on through a clock change.
+    every_hour: bool = false
+    zone: text = "local"
+    # How to say it to a person. Also tells an old schedule from a new one.
+    words: text = "only when asked"
+
+# ---- Lengths of time ----
+
+# "10 minutes" as seconds: 600. A plain number of seconds works too, and
+# "none" is 0.
+fn seconds_in(words):
+    let asked = text(words).trim().lower()
+    if asked == "none":
+        return 0
+    let found = length_of(asked)
+    if found == nothing:
+        stop("I can't read \"{words}\" as a length of time. Fix: write it like \"30 seconds\", \"10 minutes\" or \"2 hours\".")
+    return found
+
+# The same, or nothing if the words aren't a length.
+fn length_of(asked):
+    if asked.matches("[0-9]+([.][0-9]+)?"):
+        return number(asked)
+    let amount = asked.find_all("^[0-9]+([.][0-9]+)?")
+    if amount.length == 0:
+        if UNITS.contains(asked) and asked.length > 1:
+            return UNITS[asked]
+        return nothing
+    let unit = asked.slice(amount[0].length, asked.length).trim()
+    if not UNITS.contains(unit):
+        return nothing
+    return number(amount[0]) * UNITS[unit]
+
+# Seconds as words: 90 is "1 minute 30 seconds".
+fn spell(seconds):
+    if seconds < 60:
+        if seconds > 0 and seconds < 0.1:
+            return "under 0.1 seconds"
+        if seconds == math.floor(seconds):
+            return counted(seconds, "second")
+        return "{seconds <digits: 1>} seconds"
+    let whole = round(seconds)
+    if whole < 3600:
+        return two_parts(math.floor(whole / 60), "minute", whole % 60, "second")
+    if whole < 86400:
+        return two_parts(math.floor(whole / 3600), "hour", math.floor(whole % 3600 / 60), "minute")
+    return two_parts(math.floor(whole / 86400), "day", math.floor(whole % 86400 / 3600), "hour")
+
+fn two_parts(big, big_name, small, small_name):
+    if small == 0:
+        return counted(big, big_name)
+    return "{counted(big, big_name)} {counted(small, small_name)}"
+
+fn counted(n, thing):
+    if n == 1:
+        return "1 {thing}"
+    return "{n} {thing}s"
+
+# ---- Times of day ----
+
+# "09:30", "9am", "9:30 pm", "noon" or "midnight" as minutes since
+# midnight.
+fn minute_of_day(words):
+    let asked = words.trim().lower().replace(" ", "")
+    if asked == "noon":
+        return 720
+    if asked == "midnight":
+        return 0
+    if not asked.matches("[0-9][0-9]?(:[0-9][0-9])?(am|pm)?") or asked.matches("[0-9]+"):
+        bad_time(words)
+    let digits = asked.replace("am", "").replace("pm", "").split(":")
+    var hour = number(digits[0])
+    var minute = 0
+    if digits.length > 1:
+        minute = number(digits[1])
+    if asked.ends_with("m"):
+        if hour < 1 or hour > 12:
+            bad_time(words)
+        hour = hour % 12
+        if asked.ends_with("pm"):
+            hour += 12
+    if hour > 23 or minute > 59:
+        bad_time(words)
+    return hour * 60 + minute
+
+fn bad_time(words):
+    stop("I can't read \"{words}\" as a time of day. Fix: write it like \"09:30\", \"9am\" or \"9:30 pm\".")
+
+fn clock(minutes) = "{two(math.floor(minutes / 60))}:{two(minutes % 60)}"
+
+fn two(n):
+    if n < 10:
+        return "0{n}"
+    return text(n)
+
+# "9am, 5pm" as a list of minutes since midnight, in order.
+fn times_in(words):
+    var times = []
+    for part in list_of(words):
+        let minute = minute_of_day(part)
+        if not times.contains(minute):
+            times.add(minute)
+    return sort(times)
+
+# "a, b and c" as ["a", "b", "c"].
+fn list_of(words) = filter(map(words.replace(" and ", ",").split(","), fn(part) = part.trim()), fn(part) = part != "")
+
+# ---- Schedules ----
+
+# A schedule from the settings of clockwork.job.
+fn schedule(every, at, cron, zone):
+    # An unknown zone stops here, with a Fix line.
+    let _ = time.date(0) <zone: zone>
+    if cron != "":
+        if every != "" or at != "":
+            stop("a job takes either cron or every and at, not both. Fix: leave one of them out.")
+        return possible(from_cron(cron, zone))
+    if every == "" and at == "":
+        return When()
+    let asked = every.trim().lower()
+    var when = When(shape: "calendar", zone: zone)
+    if not days_in(when, asked):
+        let length = length_of(asked)
+        if length == nothing:
+            stop("I can't read every: \"{every}\". Fix: write it like \"10 minutes\", \"hour\", \"day\", \"weekday\", \"monday\", \"monday, thursday\", \"month\", \"15th\" or \"last day\".")
+        if length >= 86400:
+            stop("every: \"{every}\" is longer than a day, so it needs a calendar. Fix: name the day, like every: \"monday\", every: \"15th\" or every: \"month\".")
+        if length < 1:
+            stop("every: \"{every}\" is too short: a job can run once a second at most.")
+        if at != "":
+            stop("every: \"{every}\" already says when, so at: \"{at}\" has no meaning. Fix: use at with days, like every: \"day\", at: \"{at}\".")
+        return When(shape: "steps", seconds: length, zone: zone, words: "every {asked}")
+    when.times = [0]
+    if at != "":
+        when.times = times_in(at)
+        if when.times.length == 0:
+            bad_time(at)
+    var spoken = asked
+    if asked == "":
+        spoken = "day"
+    when.words = "every {spoken} at {join(map(when.times, clock))}"
+    if zone != "local":
+        when.words += " ({zone})"
+    return possible(when)
+
+# Fill in the days that words like "weekday" or "monday, 15th" name.
+# false if they aren't days.
+fn days_in(when, asked):
+    if asked == "" or asked == "day":
+        return true
+    if asked == "month":
+        when.days = [1]
+        return true
+    if asked == "weekday":
+        when.weekdays = [1, 2, 3, 4, 5]
+        return true
+    if asked == "weekend":
+        when.weekdays = [0, 6]
+        return true
+    if asked == "week":
+        when.weekdays = [1]
+        return true
+    var weekdays = []
+    var days = []
+    for part in list_of(asked):
+        let weekday = weekday_named(part)
+        if weekday != nothing:
+            weekdays.add(weekday)
+        else if part == "last day":
+            days.add(LAST_DAY)
+        else if part.matches("[0-9][0-9]?(st|nd|rd|th)"):
+            days.add(number(part.slice(0, -2)))
+        else:
+            return false
+    if weekdays.length > 0:
+        when.weekdays = weekdays
+    if days.length > 0:
+        when.days = days
+    when.either = weekdays.length > 0 and days.length > 0
+    return weekdays.length + days.length > 0
+
+# "mon" or "monday" (or "mondays") as 1; Sunday is 0. nothing if it's no day.
+fn weekday_named(word):
+    for i in 0...6:
+        let name = WEEKDAYS[i]
+        if word == name or word == name + "s" or word == name.slice(0, 3):
+            return i
+    return nothing
+
+# A schedule that never comes (31 February) is a mistake.
+fn possible(when):
+    if next_time(when, 0) == nothing:
+        stop("{when.words} never comes. Fix: check the day and the month.")
+    return when
+
+# ---- Cron lines ----
+
+# "30 2 * * *": minute, hour, day of the month, month, day of the week.
+fn from_cron(line, zone):
+    let parts = line.words()
+    if parts.length != 5:
+        stop("a cron line has 5 parts (minute, hour, day, month, weekday), but \"{line}\" has {parts.length}. Fix: 2:30 every night is \"30 2 * * *\".")
+    let minutes = cron_part(line, parts[0], 0, 59, [])
+    let hours = cron_part(line, parts[1], 0, 23, [])
+    var times = []
+    for hour in hours:
+        for minute in minutes:
+            times.add(hour * 60 + minute)
+    var when = When(shape: "calendar", times: times, zone: zone, words: "cron {line}", every_hour: parts[1].starts_with("*"))
+    if parts[2] != "*":
+        when.days = cron_part(line, parts[2], 1, 31, [])
+    if parts[3] != "*":
+        when.months = cron_part(line, parts[3], 1, 12, MONTHS)
+    if parts[4] != "*":
+        when.weekdays = map(cron_part(line, parts[4], 0, 7, WEEKDAYS), fn(day) = day % 7)
+    when.either = not parts[2].starts_with("*") and not parts[4].starts_with("*")
+    if zone != "local":
+        when.words += " ({zone})"
+    return when
+
+# One part of a cron line as the numbers it allows: "*", "5", "1-5",
+# "*/10", "1,15" and names like "mon".
+fn cron_part(line, part, low, high, names):
+    var allowed = []
+    for piece in part.split(","):
+        let halves = piece.split("/")
+        var step = 1
+        if halves.length == 2 and halves[1].matches("[0-9]+"):
+            step = number(halves[1])
+        else if halves.length != 1:
+            bad_cron(line, part)
+        if step < 1:
+            bad_cron(line, part)
+        var from = low
+        var to = high
+        if halves[0] != "*":
+            let ends = halves[0].split("-")
+            if ends.length > 2:
+                bad_cron(line, part)
+            from = cron_number(line, part, ends[0], low, high, names)
+            if ends.length == 2:
+                to = cron_number(line, part, ends[1], low, high, names)
+            else if halves.length == 1:
+                to = from
+            if to < from:
+                bad_cron(line, part)
+        var n = from
+        while n <= to:
+            if not allowed.contains(n):
+                allowed.add(n)
+            n += step
+    return sort(allowed)
+
+fn cron_number(line, part, word, low, high, names):
+    let asked = word.lower()
+    for i in 0...names.length - 1:
+        if asked == names[i].slice(0, 3):
+            return low + i
+    if not asked.matches("[0-9]+"):
+        bad_cron(line, part)
+    let n = number(asked)
+    if n < low or n > high:
+        bad_cron(line, part)
+    return n
+
+fn bad_cron(line, part):
+    stop("I can't read \"{part}\" in the cron line \"{line}\". Fix: the parts are minute (0-59), hour (0-23), day (1-31), month (1-12) and weekday (0-7), each a number, a list like 1,15, a range like 1-5, or a step like */10.")
+
+# ---- The next time ----
+
+# The first moment after `after` that a schedule names, in seconds since
+# 1970, or nothing if there's none in the next 9 years.
+fn next_time(when, after):
+    match when.shape:
+        "never" => return nothing
+        "steps" => return next_step(when, after)
+        _ => return next_on_calendar(when, after)
+
+# Steps are counted from midnight on the local clock, so "every hour" is
+# on the hour in India too.
+fn next_step(when, after):
+    let shift = (time.date(after) <zone: when.zone>)["offset_minutes"] * 60
+    return (math.floor((after + shift) / when.seconds) + 1) * when.seconds - shift
+
+fn next_on_calendar(when, after):
+    var t = math.floor(after / 60) * 60 + 60
+    for _ in 1...3300:
+        let now = time.date(t) <zone: when.zone>
+        let minute = now["hour"] * 60 + now["minute"]
+        if day_fits(when, now):
+            for wanted in when.times:
+                if wanted >= minute:
+                    let found = moment(when, now, t, wanted - minute)
+                    if found != nothing:
+                        return found
+        t = next_midnight(when, now, t, minute)
+    return nothing
+
+# The moment `ahead` minutes further on the clock on the wall. When the
+# clocks change in between, that isn't `ahead` minutes from now.
+fn moment(when, now, t, ahead):
+    let straight = t + ahead * 60
+    if when.every_hour:
+        return straight
+    let there = time.date(straight) <zone: when.zone>
+    let slip = there["offset_minutes"] - now["offset_minutes"]
+    if slip == 0:
+        return straight
+    let fixed = straight - slip * 60
+    if (time.date(fixed) <zone: when.zone>)["offset_minutes"] == there["offset_minutes"]:
+        return fixed
+    # The clocks jump over this time today, so it runs that much later
+    # rather than not at all.
+    return straight
+
+fn next_midnight(when, now, t, minute):
+    var there = t + (1440 - minute) * 60
+    let date = time.date(there) <zone: when.zone>
+    if date["day"] == now["day"]:
+        # A day of 25 hours: still the same day.
+        return there + (1440 - date["hour"] * 60 - date["minute"]) * 60
+    let past = date["hour"] * 60 + date["minute"]
+    if past > 0:
+        # A day of 23 hours: go back to where the day starts.
+        let start = there - past * 60
+        if (time.date(start) <zone: when.zone>)["day"] == date["day"]:
+            return start
+    return there
+
+fn day_fits(when, now):
+    if when.months != nothing and not when.months.contains(now["month"]):
+        return false
+    let weekday_fits = when.weekdays == nothing or when.weekdays.contains(WEEKDAYS.find(now["weekday"].lower()))
+    if when.days == nothing:
+        return weekday_fits
+    var date_fits = when.days.contains(now["day"])
+    if not date_fits and when.days.contains(LAST_DAY):
+        date_fits = now["day"] == days_in_month(now["year"], now["month"])
+    if when.either:
+        return date_fits or weekday_fits
+    return date_fits and weekday_fits
+
+fn days_in_month(year, month):
+    if month == 2:
+        if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0):
+            return 29
+        return 28
+    if [4, 6, 9, 11].contains(month):
+        return 30
+    return 31
+
+# ---- Moments as text ----
+
+# "09:30:05" on this computer's clock.
+fn clock_time(t):
+    let d = time.date(t)
+    return "{two(d["hour"])}:{two(d["minute"])}:{two(d["second"])}"
+
+# "Mon 5 Jan, 09:30".
+fn day_and_time(t):
+    let d = time.date(t)
+    return "{d["weekday"].slice(0, 3)} {d["day"]} {d["month_name"].slice(0, 3)}, {two(d["hour"])}:{two(d["minute"])}"
+
+# "2027-01-05-093005", for names that sort by time.
+fn stamp(t):
+    let d = time.date(t)
+    return "{d["year"]}-{two(d["month"])}-{two(d["day"])}-{two(d["hour"])}{two(d["minute"])}{two(d["second"])}"
+
+# ---- Tests ----
+
+# The schedule's next few moments, written as on the wall there.
+fn coming(when, after, count):
+    var seen = []
+    var t = after
+    for _ in 1...count:
+        t = next_time(when, t)
+        let d = time.date(t) <zone: when.zone>
+        seen.add("{d["month"]}/{d["day"]} {two(d["hour"])}:{two(d["minute"])}")
+    return seen
+
+fn stops_with(words, action):
+    match attempt(action):
+        ok(_) => return false
+        err(why) => return why.contains(words)
+
+# 2027-01-01 00:00 UTC, a Friday.
+let NEW_YEAR = 1798761600
+
+test "lengths of time":
+    expect seconds_in("10 minutes") == 600
+    expect seconds_in("1.5 hours") == 5400
+    expect seconds_in("2h") == 7200
+    expect seconds_in("minute") == 60
+    expect seconds_in(45) == 45
+    expect seconds_in("none") == 0
+    expect stops_with("\"soon\"", fn() = seconds_in("soon"))
+    expect spell(90) == "1 minute 30 seconds"
+    expect spell(3600) == "1 hour"
+    expect spell(0.25) == "0.3 seconds"
+    expect spell(90000) == "1 day 1 hour"
+
+test "times of day":
+    expect minute_of_day("09:30") == 570
+    expect minute_of_day("9am") == 540
+    expect minute_of_day("12am") == 0
+    expect minute_of_day("12 pm") == 720
+    expect minute_of_day("9:30 PM") == 1290
+    expect minute_of_day("noon") == 720
+    for bad in ["25:00", "9", "13pm", "9:75", "half past", ""]:
+        expect stops_with("time of day", fn() = minute_of_day(bad))
+
+test "days and times":
+    expect coming(schedule("day", "02:30", "", "UTC"), NEW_YEAR, 2) == ["1/1 02:30", "1/2 02:30"]
+    expect coming(schedule("", "9am, 5pm", "", "UTC"), NEW_YEAR, 3) == ["1/1 09:00", "1/1 17:00", "1/2 09:00"]
+    expect coming(schedule("weekday", "09:00", "", "UTC"), NEW_YEAR, 2) == ["1/1 09:00", "1/4 09:00"]
+    expect coming(schedule("monday and thursday", "8am", "", "UTC"), NEW_YEAR, 3) == ["1/4 08:00", "1/7 08:00", "1/11 08:00"]
+    expect coming(schedule("month", "", "", "UTC"), NEW_YEAR, 2) == ["2/1 00:00", "3/1 00:00"]
+    expect coming(schedule("15th", "noon", "", "UTC"), NEW_YEAR, 2) == ["1/15 12:00", "2/15 12:00"]
+    expect coming(schedule("last day", "18:00", "", "UTC"), NEW_YEAR, 3) == ["1/31 18:00", "2/28 18:00", "3/31 18:00"]
+
+test "a time is after, never at, the moment given":
+    let when = schedule("day", "00:00", "", "UTC")
+    expect next_time(when, NEW_YEAR) == NEW_YEAR + 86400
+    expect next_time(when, NEW_YEAR - 1) == NEW_YEAR
+
+test "steps start from the local clock":
+    let when = schedule("hour", "", "", "Asia/Kolkata")
+    expect coming(when, NEW_YEAR, 2) == ["1/1 06:00", "1/1 07:00"]
+    expect coming(schedule("10 minutes", "", "", "UTC"), NEW_YEAR + 61, 2) == ["1/1 00:10", "1/1 00:20"]
+
+test "cron lines":
+    expect coming(schedule("", "", "30 2 * * *", "UTC"), NEW_YEAR, 1) == ["1/1 02:30"]
+    expect coming(schedule("", "", "*/20 9-10 * * mon-fri", "UTC"), NEW_YEAR + 36000, 4) == ["1/1 10:20", "1/1 10:40", "1/4 09:00", "1/4 09:20"]
+    expect coming(schedule("", "", "0 0 29 feb *", "UTC"), NEW_YEAR, 1) == ["2/29 00:00"]
+    # Both a day and a weekday: either will do. 7 is Sunday too.
+    expect coming(schedule("", "", "0 0 13 * 7", "UTC"), NEW_YEAR, 3) == ["1/3 00:00", "1/10 00:00", "1/13 00:00"]
+    expect coming(schedule("", "", "0 5/6 * * *", "UTC"), NEW_YEAR, 4) == ["1/1 05:00", "1/1 11:00", "1/1 17:00", "1/1 23:00"]
+    for bad in ["* * * *", "60 * * * *", "a * * * *", "*/0 * * * *", "5-1 * * * *", "1/2/3 * * * *", "* * 0 * *"]:
+        expect stops_with("cron line", fn() = schedule("", "", bad, "UTC"))
+
+test "when the clocks change":
+    # New York jumps from 2:00 to 3:00 on 14 March 2027, and goes from
+    # 2:00 back to 1:00 on 7 November.
+    let night = schedule("day", "02:30", "", "America/New_York")
+    expect coming(night, 1804914000, 3) == ["3/13 02:30", "3/14 03:30", "3/15 02:30"]
+    let early = schedule("day", "01:30", "", "America/New_York")
+    expect coming(early, 1825473600, 3) == ["11/6 01:30", "11/7 01:30", "11/8 01:30"]
+    # Every half hour keeps going through both hours called 1.
+    let often = schedule("", "", "*/30 * * * *", "America/New_York")
+    var t = 1825516800
+    for _ in 1...60:
+        let after = next_time(often, t)
+        expect after - t == 1800
+        t = after
+
+test "schedules that make no sense stop":
+    expect stops_with("can't read every", fn() = schedule("sometimes", "", "", "UTC"))
+    expect stops_with("already says when", fn() = schedule("10 minutes", "9am", "", "UTC"))
+    expect stops_with("needs a calendar", fn() = schedule("3 days", "", "", "UTC"))
+    expect stops_with("not both", fn() = schedule("day", "", "* * * * *", "UTC"))
+    expect stops_with("never comes", fn() = schedule("", "", "0 0 31 2 *", "UTC"))
+    expect stops_with("time zone", fn() = schedule("day", "", "", "Moon/Base"))

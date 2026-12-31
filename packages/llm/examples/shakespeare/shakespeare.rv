@@ -1,0 +1,24 @@
+# A small language model learns to write like Shakespeare.
+#
+#   rove add tensor and llm to your project, then, in this folder:
+#   rove run shakespeare.rv              learn, then write (a few minutes)
+#   rove run shakespeare.rv 200          a quick try, with 200 steps
+#
+# plays.txt is the first third of "tiny Shakespeare", the text Andrej
+# Karpathy collected from the plays, which are in the public domain.
+
+use llm
+use files
+use system
+
+var steps = 1500
+if system.args().length > 0:
+    steps = number(system.args()[0])
+
+let plays = files.read("plays.txt")
+let model = llm.new(plays)
+llm.train(model, plays) <steps: steps, dropout: 0.1>
+llm.save(model, "shakespeare.safetensors")
+
+print()
+llm.write(model, "ROMEO:\n") <length: 400, live: yes>

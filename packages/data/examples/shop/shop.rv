@@ -1,0 +1,41 @@
+# A week of sales at a small shop, from CSV text (like a file a visitor
+# picked in a web page), with no files needed, so it runs in a browser too.
+#
+#   rove run shop.rv
+#   rove web shop.rv
+
+use data
+
+let sales = data.parse_csv(join([
+    "day,item,count,price",
+    "Mon,tea,12,1.5",
+    "Mon,cake,5,2.25",
+    "Tue,tea,9,1.5",
+    "Tue,cake,7,2.25",
+    "Wed,tea,15,1.5",
+    "Wed,soup,4,3",
+    "Thu,cake,6,2.25",
+    "Thu,soup,8,3",
+    "Fri,tea,20,1.5",
+    "Fri,cake,11,2.25",
+]) <with: "\n">)
+
+let priced = data.with_column(sales, "takings", fn(row) = row["count"] * row["price"])
+
+print("Takings per item, best first:")
+data.show(priced |> data.group("item", ["count", "takings"]) |> data.sort_by("takings") <order: high_first>)
+print()
+
+let days = data.group(priced, "day", "takings")
+print("Each day: {data.column(days, "takings")}")
+print("Running total: {data.cumulative(data.column(days, "takings"))}")
+print("Best day: {data.column(days, "day")[data.position_of_max(data.column(days, "takings"))]}")
+print("Two-day average: {data.rolling(data.column(days, "takings"), 2)}")
+print()
+
+# Is the shop busier as the week goes on? A line through the daily takings.
+let trend = data.fit_line(data.numbers(1, 5), data.column(days, "takings"))
+print("Takings go up by about {trend.slope <digits: 2>} a day.")
+print()
+
+print(data.csv(data.first(priced) <rows: 3>))

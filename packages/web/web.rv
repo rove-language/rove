@@ -1,0 +1,615 @@
+# web: everything for the web, in one package.
+#
+# This is its first part: websites made from folders of Markdown, like
+# Rove's own docs. (page, wire, kit and harbor join it next.)
+#
+#   use web
+#
+#   var docs = web.site("Rove docs")
+#   web.pages(docs, "src") <contents: "SUMMARY.md">
+#   web.search(docs)
+#   web.build(docs, "site")
+#
+# Every .md file becomes an .html page in the same place, inside one
+# layout: a bar at the top, a sidebar of every page, and links to the
+# previous and next page. Links between .md files are fixed to point at
+# the .html pages, and ```rove code is coloured.
+#
+# The look is in this package's look/ folder: layout.html (a harbor
+# template) and site.css. To change it, give your own with
+# web.look(site, "my_layout.html", "my.css").
+#
+# Built from what Rove already has: files for the folders, markdown for
+# the pages, harbor's templates for the layout and json for the search.
+
+use files
+use json
+use harbor
+use markdown
+use process
+
+# ---- What a site is ----
+
+# One page of the site.
+type Page:
+    title: text            # its name in the sidebar, like "Files"
+    source: text           # where its Markdown is, like "src/library/files.md"
+    path: text             # where its HTML goes, like "library/files.html"
+    depth: number = 0      # how far in it sits in the sidebar: 0 is the top
+
+# A whole website, filled in step by step.
+type Site:
+    name: text
+    footer: text = ""
+    pages: list = []       # every Page, in order
+    extras: list = []      # other files to copy in: [from, to]
+    searchable: bool = false
+    layout: text = ""      # "" for the one in look/
+    style: text = ""
+
+# A new, empty website. <footer:> is a line at the bottom of every page.
+fn site(name) <footer: text = "">:
+    return Site(name, settings.footer)
+
+# ---- Filling it in ----
+
+# Add every Markdown file in a folder as a page. <contents:> names a file
+# in that folder that lists the pages in order, one link a line, indented
+# to nest them, like
+#
+#   - [Using Rove](using/index.md)
+#       - [Installing Rove](using/install.md)
+#
+# Without it, every .md file is a page, A to Z.
+fn pages(site, folder) <contents: text = "">:
+    if settings.contents == "":
+        for name in files.list(folder) <deep: yes>:
+            if name.ends_with(".md"):
+                let source = "{folder}/{name}"
+                site.pages.add(Page(first_heading(source, name), source, html_name(name), name.split("/").length - 1))
+        return
+    for line in files.lines("{folder}/{settings.contents}"):
+        let t = line.trim()
+        if t.starts_with("[") or t.starts_with("- ["):
+            let title = t.split("[")[1].split("]")[0]       # the words between [ ]
+            let name = t.split("](")[1].split(")")[0]       # the file between ( )
+            site.pages.add(Page(title, "{folder}/{name}", html_name(name), spaces_before(line) / 4))
+
+# Add a search box to every page.
+fn search(site):
+    site.searchable = true
+
+# Copy another file into the site as it is, like a PDF or a page made
+# some other way: web.file(docs, "../book/book.html", "book.html").
+fn file(site, from, to):
+    site.extras.add([from, to])
+
+# Use your own layout (a harbor template) and stylesheet in place of the
+# ones in look/. The layout gets title, site, root, crumbs, sidebar,
+# page, previous, next, footer and search.
+fn look(site, layout, style):
+    site.layout = layout
+    site.style = style
+
+# ---- Building ----
+
+# Write every page into a folder, ready for any web host.
+fn build(site, folder):
+    let layout = files.read(own_or(site.layout, "layout.html"))     # the frame around every page
+    var index = []                                                  # what the search box looks through
+    var n = 0
+    for page in site.pages:
+        let source = files.read(page.source)
+        let words = fix_links(markdown.html(source) <ids: yes>)     # Markdown to HTML, with ids on headings
+        let root = "../".repeat(page.path.split("/").length - 1)    # the way back to the top folder
+        let html = harbor.fill(layout, {
+            "title": title_of(words, page.title),
+            "site": site.name,
+            "root": root,
+            "crumbs": crumbs(site, n, root),
+            "sidebar": sidebar(site, n, root),
+            "page": words,
+            "previous": neighbour(site, n - 1, root, "« ", ""),
+            "next": neighbour(site, n + 1, root, "", " »"),
+            "footer": site.footer,
+            "search": site.searchable,
+        })
+        save("{folder}/{page.path}", html)
+        index = index + search_entries(page, words, source)
+        n += 1
+    save("{folder}/static/site.css", files.read(own_or(site.style, "site.css")))
+    if site.searchable:
+        save("{folder}/static/search.js", files.read(own_or("", "search.js")))
+        save("{folder}/static/search-index.js", "var SITE_INDEX = {json.text(index)};\n")
+    for extra in site.extras:
+        files.copy(extra[0], "{folder}/{extra[1]}")
+    print("Wrote {site.pages.length} pages to {folder}")
+
+# ---- The parts of each page ----
+
+# The sidebar: every page, nested by depth, with this one marked.
+fn sidebar(site, here, root):
+    var out = ["<ul>"]
+    var depth = 0
+    var n = 0
+    for page in site.pages:
+        while page.depth > depth:
+            out[out.length - 1] = out[out.length - 1].replace("</li>", "")
+            out.add("<ul>")
+            depth += 1
+        while page.depth < depth:
+            out.add("</ul></li>")
+            depth -= 1
+        var mark = ""
+        if n == here:
+            mark = " class=\"here\""
+        out.add("<li><a{mark} href=\"{root}{page.path}\">{harbor.escape(page.title)}</a></li>")
+        n += 1
+    while depth > 0:
+        out.add("</ul></li>")
+        depth -= 1
+    out.add("</ul>")
+    return join(out) <with: "\n">
+
+# The trail at the top: the site, then each page this one sits under.
+fn crumbs(site, here, root):
+    var chain = []
+    var depth = site.pages[here].depth
+    var n = here - 1
+    while n >= 0 and depth > 0:
+        if site.pages[n].depth < depth:
+            chain = [link_to(site.pages[n], root, "", "")] + chain
+            depth = site.pages[n].depth
+        n -= 1
+    var out = ["<a href=\"{root}index.html\">{harbor.escape(site.name)}</a>"] + chain
+    out.add(harbor.escape(site.pages[here].title))
+    return join(out) <with: " » ">
+
+# A link to the page before or after, or nothing at the ends.
+fn neighbour(site, n, root, before, after):
+    if n < 0 or n >= site.pages.length:
+        return ""
+    return link_to(site.pages[n], root, before, after)
+
+fn link_to(page, root, before, after):
+    return "<a href=\"{root}{page.path}\">{before}{harbor.escape(page.title)}{after}</a>"
+
+# What the search box can find: the page, and each section in it.
+fn search_entries(page, words, source):
+    var out = [{"t": title_of(words, page.title), "p": page.title, "u": page.path, "x": markdown.plain(source).slice(0, 4000)}]
+    for heading in words.find_all("<h[23] id=\"[^\"]*\">[^\n]*</h[23]>"):
+        let id = heading.split("id=\"")[1].split("\"")[0]
+        let inside = heading.slice(heading.find(">") + 1, heading.length - 5)
+        out.add({"t": without_tags(inside), "p": page.title, "u": "{page.path}#{id}", "x": ""})
+    return out
+
+# ---- Pages made of pieces ----
+#
+# A page like a product's home page, written as a list of pieces, top to
+# bottom, and saved as one HTML file:
+#
+#   web.write_page("index.html", [
+#       web.top_bar("Rove", "logo.svg", [["Docs", "docs/"], ["Blog", "blog/"]]),
+#       web.hero("Reads like Python.", "Runs like C.", "A **free** language...", [], ""),
+#       web.section("Why Rove", "", [web.cards([web.card("Simple", "Short, clean code.")])]),
+#   ]) <title: "Rove", style: "home.css">
+#
+# Words in a piece are Markdown, so **bold**, `code` and [links](...) work.
+# A piece is a plain dictionary (its tag, its attributes and what's inside
+# it), so web.element makes any other one.
+
+# Any HTML element: web.element("div", [kids], {"class": "intro"}).
+# Text in kids is shown as text; pieces are put in as they are.
+fn element(tag, kids = [], attrs = {}):
+    return {"tag": tag, "attrs": attrs, "kids": kids}
+
+# HTML you wrote yourself, put in as it is.
+fn raw(html):
+    return {"html": html}
+
+# Markdown words, for inside a line: **bold**, `code`, [links](...).
+fn words(md):
+    return raw(markdown.inline(md))
+
+# A strip across the top of the page, for news: Markdown words.
+fn notice(md):
+    return element("div", [words(md)], {"class": "notice"})
+
+# The bar at the top: the name, with a logo (an .svg file, or "" for
+# none), then links, each [words, address].
+fn top_bar(name, logo, links):
+    var brand = [name]
+    if logo != "":
+        brand = [raw(files.read(logo).trim()), name]
+    let nav = map(links, fn(l) = element("a", [l[0]], {"href": l[1]}))
+    return element("header", [wrap([element("a", brand, {"class": "brand", "href": "./"}), element("nav", nav)])])
+
+# The big opening: a title in two parts (the second in the accent color),
+# a line or two of Markdown, buttons, and on the right whatever you like,
+# such as web.example("hello.rv").
+fn hero(title, accent, lead, buttons, beside):
+    let left = element("div", [
+        element("h1", [title, raw("<br>"), element("span", [accent])]),
+        element("p", [words(lead)], {"class": "lead"}),
+        element("div", buttons, {"class": "btns"}),
+    ])
+    return wrap([element("div", [left, element("div", [beside])], {"class": "hero"})])
+
+# A link that looks like a button. <look: primary> is the filled one.
+fn button(label, to) <look: plain | primary = plain>:
+    var class = "btn"
+    if settings.look == "primary":
+        class = "btn primary"
+    return element("a", [label], {"class": class, "href": to})
+
+# A part of the page with a heading, a line under it (Markdown, or "" for
+# none) and pieces. <shade: yes> gives it a shaded background.
+fn section(title, sub, kids) <shade: no | yes = no, id: text = "">:
+    var attrs = {}
+    if settings.shade == "yes":
+        attrs["class"] = "alt"
+    if settings.id != "":
+        attrs["id"] = settings.id
+    return element("section", [wrap(heading_and(title, sub) + kids)], attrs)
+
+# Two columns side by side, each a list of pieces. Give a heading to
+# either with web.heading_and. <id:> names it, for links like #install.
+fn columns(left, right) <id: text = "", shade: no | yes = no>:
+    var attrs = {}
+    if settings.shade == "yes":
+        attrs["class"] = "alt"
+    if settings.id != "":
+        attrs["id"] = settings.id
+    return element("section", [element("div", [element("div", left), element("div", right)], {"class": "wrap two"})], attrs)
+
+# A heading and the line under it, as a list of pieces.
+fn heading_and(title, sub):
+    var out = [element("h2", [title])]
+    if sub != "":
+        out.add(element("p", [words(sub)], {"class": "sub"}))
+    return out
+
+# Boxes in a grid, three across (<across: 1> for a single column).
+fn cards(list) <across: number = 3>:
+    if settings.across == 1:
+        return element("div", list, {"class": "stack"})
+    return element("div", list, {"class": "grid3"})
+
+# A box with a title and Markdown words. With `to`, the whole box is a link.
+fn card(title, md, to = ""):
+    let kids = [element("h3", [title]), element("p", [words(md)])]
+    if to == "":
+        return element("div", kids, {"class": "card"})
+    return element("a", kids, {"class": "card", "href": to})
+
+# Numbered steps: each is [Markdown words, a piece under them, or ""].
+fn steps(list):
+    return element("ol", map(list, fn(s) = element("li", [words(s[0]), s[1]])), {"class": "steps"})
+
+# Lines to type in a terminal.
+fn shell(lines):
+    return element("pre", [lines])
+
+# A paragraph of Markdown.
+fn paragraph(md):
+    return element("p", [words(md)])
+
+# A Rove file's code, coloured. <output: yes> runs it with the real
+# compiler and shows what it printed under it, so an example can never
+# be out of date.
+fn example(path) <output: no | yes = yes>:
+    let code = raw("<pre>{markdown.colour_rove(files.read(path).trim())}</pre>")
+    if settings.output == "no":
+        return code
+    return element("div", [code, output(path)])
+
+# What a Rove file prints when it runs (or the error it reports), shown
+# as output.
+fn output(path):
+    let parts = path.split("/")
+    var folder = "."
+    if parts.length > 1:
+        folder = join(parts.slice(0, parts.length - 1)) <with: "/">
+    let ran = process.run(["rove", "run", parts[parts.length - 1]], "", 60, {"folder": folder})
+    return element("pre", [(ran.output + ran.errors).trim()], {"class": "out"})
+
+# The bottom of the page: Markdown on the left (\n for a new line), links
+# on the right, each [words, address].
+fn footer(md, links):
+    var right = []
+    for l in links:
+        if right.length > 0:
+            right.add(" · ")
+        right.add(element("a", [l[0]], {"href": l[1]}))
+    var left = []
+    for line in md.split("\n"):
+        if left.length > 0:
+            left.add(raw("<br>"))
+        left.add(words(line))
+    return element("footer", [wrap([element("div", left), element("div", right)])])
+
+fn wrap(kids):
+    return element("div", kids, {"class": "wrap"})
+
+# Save pieces as a whole HTML page. <style:> is a CSS file put into the
+# page, <icon:> an .svg file for the browser tab, and <description:> what
+# search engines show.
+fn write_page(path, pieces) <title: text = "", description: text = "", style: text = "", icon: text = "">:
+    var head = ["<meta charset=\"utf-8\">", "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+        "<title>{harbor.escape(settings.title)}</title>"]
+    if settings.description != "":
+        head.add("<meta name=\"description\" content=\"{harbor.escape(settings.description)}\">")
+    if settings.icon != "":
+        head.add("<link rel=\"icon\" href=\"data:image/svg+xml,{svg_address(files.read(settings.icon).trim())}\">")
+    if settings.style != "":
+        head.add("<style>\n{files.read(settings.style).trim()}\n</style>")
+    let body = join(map(pieces, fn(p) = html_of(p))) <with: "\n">
+    save(path, "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n{join(head) <with: "\n">}\n</head>\n<body>\n{body}\n</body>\n</html>\n")
+    print("Wrote {path}")
+
+# A piece as HTML.
+fn html_of(piece):
+    if kind(piece) == "text" or kind(piece) == "number":
+        return harbor.escape(piece)
+    if kind(piece) == "list":
+        return join(map(piece, fn(p) = html_of(p))) <with: "">
+    if kind(piece) != "dict":
+        return ""
+    if piece.contains("html"):
+        return piece["html"]
+    var attrs = ""
+    for name in piece["attrs"]:
+        attrs += " {name}=\"{harbor.escape(piece["attrs"][name])}\""
+    let inside = join(map(piece["kids"], fn(p) = html_of(p))) <with: "">
+    return "<{piece["tag"]}{attrs}>{inside}</{piece["tag"]}>"
+
+# An .svg file written so it fits in a data: address.
+fn svg_address(svg):
+    return svg.replace("%", "%25").replace("\"", "'").replace("<", "%3C").replace(">", "%3E").replace("#", "%23").replace("\n", " ")
+
+# ---- Reference pages, made from a library's comments ----
+
+# A reference page, as Markdown, for a library written in Rove: the
+# comment at the top of the file is the introduction, then every type and
+# fn with a comment just above it, in the order the file has them. A fn
+# without a comment is a helper, and is left out (the rule rove settings
+# uses too).
+#
+#   files.write("src/packages/harbor.md", web.reference("harbor", "rove_packages/harbor/harbor.rv", "web apps"))
+#
+# Give `only`, a list of names, to choose which types and functions the
+# page shows, and in what order.
+#
+# <kind: library> is for a library that comes with Rove, and changes the
+# line at the bottom of the page.
+fn reference(name, path, title, only = []) <kind: package | library = package>:
+    let lines = files.lines(path)
+    var out = ["# `{name}`: {title}\n", prose(header_of(lines))]
+    var found = {}
+    var order = []
+    var k = 0
+    for line in lines:
+        let about = comment_above(lines, k)
+        if line.starts_with("type ") and (about.length > 0 or only.length > 0):
+            let type_name = line.slice(5, line.length).trim().replace(":", "")
+            if not found.contains(type_name):
+                found[type_name] = ["type", type_section(name, line, about, lines, k)]
+                order.add(type_name)
+        else if line.starts_with("fn ") and (about.length > 0 or only.length > 0):
+            let sig = signature(line)
+            let fn_name = sig.split("(")[0]
+            if not found.contains(fn_name):
+                found[fn_name] = ["fn", "### `{name}.{sig}`\n\n{prose(about)}\n"]
+                order.add(fn_name)
+        k += 1
+    if only.length > 0:
+        for wanted in only:
+            if not found.contains(wanted):
+                stop("{wanted} isn't a type or fn in {path}")
+        order = only
+    let types = map(filter(order, fn(n) = found[n][0] == "type"), fn(n) = found[n][1])
+    let functions = map(filter(order, fn(n) = found[n][0] == "fn"), fn(n) = found[n][1])
+    if types.length > 0:
+        out.add("\n## Types\n")
+        out = out + types
+    out.add("\n## Functions\n")
+    out = out + functions
+    var source = "`{name}.rv`, in [its folder](https://github.com/rove-language/rove/tree/main/packages/{name}). Add it with `rove add {name}`"
+    if settings.kind == "library":
+        source = "`library/std/{name}.rv`"
+    out.add("\n---\n\n*This page is made from the comments in {source}. Read the file itself for every detail.*")
+    return join(out) <with: "\n">
+
+# The comment lines at the top of a file, without their first line (the
+# one that says the library's name).
+fn header_of(lines):
+    var out = []
+    for line in lines:
+        if not line.starts_with("#"):
+            break
+        out.add(uncomment(line))
+    if out.length == 0:
+        return []
+    return out.slice(1, out.length)
+
+# The comment lines just above line k, or [] if there are none.
+fn comment_above(lines, k):
+    var out = []
+    var j = k - 1
+    while j >= 0 and lines[j].starts_with("#"):
+        out = [uncomment(lines[j])] + out
+        j -= 1
+    return out
+
+fn uncomment(line):
+    if line.starts_with("# "):
+        return line.slice(2, line.length)
+    return line.slice(1, line.length)
+
+# A type, with a table of its fields and the comment above each one.
+fn type_section(name, line, about, lines, k):
+    var out = ["### `{name}.{line.slice(5, line.length).trim().replace(":", "")}`\n", prose(about), ""]
+    var fields = []
+    var pending = []
+    var m = k + 1
+    while m < lines.length and (lines[m].starts_with("    ") or lines[m].trim() == ""):
+        let t = lines[m].trim()
+        if t.starts_with("#"):
+            pending.add(t.slice(1, t.length).trim())
+        else if t != "":
+            fields.add([t, join(pending) <with: " ">])
+            pending = []
+        m += 1
+    if fields.length > 0 and filter(fields, fn(f) = f[1] != "").length == 0:
+        out.add("```text\n" + join(map(fields, fn(f) = f[0])) <with: "\n"> + "\n```\n")
+    else if fields.length > 0:
+        out.add("| Field | About |\n| --- | --- |")
+        for f in fields:
+            out.add("| `{f[0].replace("|", "\\|")}` | {f[1].replace("|", "\\|")} |")
+        out.add("")
+    return join(out) <with: "\n">
+
+# The words after "fn" up to the end of its ( ) and its < > settings:
+# "fn html(source) <links: same> = ..." gives "html(source) <links: same>".
+fn signature(line):
+    let s = line.slice(3, line.length)
+    let end = closing(s, "(", ")", 0)
+    var sig = s.slice(0, end)
+    let rest = s.slice(end, s.length).trim()
+    if rest.starts_with("<"):
+        sig = sig + " " + rest.slice(0, closing(rest, "<", ">", 0))
+    return sig.replace("`", "")
+
+# Where the bracket opened at or after `from` closes, counting nested ones,
+# plus one: the end of the slice that holds it.
+fn closing(s, open, close, from):
+    var depth = 0
+    var i = 0
+    for c in s:
+        if i >= from:
+            if c == open:
+                depth += 1
+            else if c == close:
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+        i += 1
+    return s.length
+
+# Comment lines into Markdown: lines indented by two spaces or more become
+# code blocks, the rest are joined into paragraphs.
+fn prose(comment):
+    var out = []
+    var code = []
+    var para = []
+    for line in comment:
+        if line.starts_with("  ") and line.trim() != "":
+            if para.length > 0:
+                out.add(join(para) <with: " ">)
+                para = []
+            code.add(line.slice(2, line.length))
+        else if line.trim() == "":
+            if para.length > 0:
+                out.add(join(para) <with: " ">)
+                para = []
+            if code.length > 0:
+                code.add("")
+        else:
+            if code.length > 0:
+                out.add(code_block(code))
+                code = []
+            para.add(line.trim())
+    if para.length > 0:
+        out.add(join(para) <with: " ">)
+    if code.length > 0:
+        out.add(code_block(code))
+    return join(out) <with: "\n\n">
+
+fn code_block(code):
+    var lines = code
+    while lines.length > 0 and lines[lines.length - 1].trim() == "":
+        lines = lines.slice(0, lines.length - 1)
+    return "```text\n" + join(lines) <with: "\n"> + "\n```"
+
+# ---- Small helpers ----
+
+# "library/files.md" becomes "library/files.html".
+fn html_name(name):
+    if name.ends_with(".md"):
+        return name.slice(0, name.length - 3) + ".html"
+    return name
+
+# Links to other .md pages, made to point at their .html pages. Links to
+# other sites (with a ":") are left alone.
+fn fix_links(html):
+    var parts = html.split("href=\"")
+    var k = 0
+    while k + 1 < parts.length:
+        k += 1
+        let end = parts[k].find("\"")
+        let address = parts[k].slice(0, end)
+        if not address.contains(":"):
+            let file_and_place = address.split("#")
+            if file_and_place[0].ends_with(".md"):
+                var fixed = html_name(file_and_place[0])
+                if file_and_place.length > 1:
+                    fixed = fixed + "#" + file_and_place[1]
+                parts[k] = fixed + parts[k].slice(end, parts[k].length)
+    return join(parts) <with: "href=\"">
+
+# The page's own title: its first heading, or the name it was given.
+fn title_of(words, otherwise):
+    let start = words.find("<h1")
+    if start == nothing:
+        return otherwise
+    let rest = words.slice(start, words.length)
+    return without_tags(rest.slice(rest.find(">") + 1, rest.find("</h1>")))
+
+fn first_heading(path, otherwise):
+    for line in files.lines(path):
+        if line.starts_with("# "):
+            return markdown.plain(line)
+    return otherwise
+
+# HTML with its tags taken out and &lt; &gt; &amp; turned back.
+fn without_tags(html):
+    var out = []
+    var in_tag = false
+    for c in html:
+        if c == "<":
+            in_tag = true
+        else if c == ">" and in_tag:
+            in_tag = false
+        else if not in_tag:
+            out.add(c)
+    return plain_text(join(out) <with: "">)
+
+fn plain_text(t) = t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+
+fn spaces_before(line):
+    var n = 0
+    for c in line:
+        if c != " ":
+            return n
+        n += 1
+    return n
+
+# Write a file, making its folder first if needed.
+fn save(path, words):
+    let parts = path.split("/")
+    if parts.length > 1:
+        files.make_folder(join(parts.slice(0, parts.length - 1)) <with: "/">)
+    files.write(path, words)
+
+# A file of this package's look/ folder, unless one of your own was given.
+# The package is in rove_packages/web in your project, or in a folder above.
+fn own_or(mine, name):
+    if mine != "":
+        return mine
+    var up = ""
+    for k in 0...6:
+        for place in ["{up}rove_packages/web/look/{name}", "{up}look/{name}"]:
+            if files.exists(place):
+                return place
+        up = up + "../"
+    stop("I couldn't find web's {name}. Add the package with: rove add web")

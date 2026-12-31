@@ -1,0 +1,8 @@
+price = 2.78 x size + 30.5   (fit 0.997)
+A 100 m² home: about 308 thousand
+
+Each m² adds 2.30, each room 12.4   (fit 1.000)
+size  rooms  guess
+----  -----  -----
+ 100      2    289
+ 100      4    313

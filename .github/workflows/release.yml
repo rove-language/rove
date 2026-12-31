@@ -31,6 +31,21 @@ jobs:
           if gh release view "$version" > /dev/null 2>&1; then new=no; else new=yes; fi
           echo "new=$new" >> "$GITHUB_OUTPUT"
 
+  # Rove's packages, for `rove add`. They go with the newest release, and a
+  # push that changes them later replaces them there. A new release makes its
+  # own in the last job.
+  packages:
+    needs: version
+    if: needs.version.outputs.new == 'no'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh tools/pack-packages.sh out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: gh release upload "$VERSION" out/* --clobber
+
   build:
     needs: version
     if: needs.version.outputs.new == 'yes'
@@ -70,6 +85,7 @@ jobs:
         with:
           path: out
           merge-multiple: true
+      - run: sh tools/pack-packages.sh out
       - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}

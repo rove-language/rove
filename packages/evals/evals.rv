@@ -1,0 +1,436 @@
+# evals: ask a model many questions, and get a score you can trust.
+#
+#   use evals
+#   use grade
+#
+#   let rows = grade.read_rows("sums.jsonl")
+#
+#   fn is_right(row, answer) = grade.one_number(answer)? == row["right"]
+#
+#   let run = evals.run("sums", rows, evals.claude("claude-opus-5-6"), is_right)
+#   print(evals.report(run))
+#
+# Every answer is saved in runs/sums.jsonl the moment it arrives. Run the
+# program again and it asks only what's missing, so a crash or a full disk
+# never costs you the answers you paid for, and a changed scorer costs nothing.
+#
+# If any answer is missing there is no score, only the range it must be in.
+# A run that lost 5% of its answers doesn't look like a finished one.
+
+use files
+use grade
+use json
+use process
+use system
+use time
+
+# A model to ask. Make one with claude, chat or program.
+type Model:
+    name: text
+    kind: text
+    url: text
+    key: text
+    options: dict
+    command: any
+    price: any
+
+# One answer. `ended` is why the model stopped, and `score` is nothing if
+# there's no answer or the scorer failed; `why` says what went wrong.
+type Answer:
+    id: text
+    attempt: number
+    row: any
+    answer: any
+    ended: text
+    tokens_in: number
+    tokens_out: number
+    seconds: number
+    score: any
+    why: text
+
+# A finished run: every answer, and how many were already saved.
+type Run:
+    name: text
+    model: Model
+    answers: list
+    saved: number
+
+# ---- Models ----
+
+# A Claude model, with the key in ANTHROPIC_API_KEY. `options` goes in every
+# request, like {"output_config": {"effort": "high"}}. <price:> is dollars for
+# a million tokens in and out, like "4 20", to show what a run cost.
+fn claude(name, options = {}) <url: text = "https://api.anthropic.com", price: text = "">:
+    let all = {"max_tokens": 16000} + options
+    return Model(name, "claude", settings.url + "/v1/messages", "ANTHROPIC_API_KEY", all, nothing, read_price(settings.price))
+
+# A model behind the chat completions API: OpenAI, or with <url:> and <key:>
+# xAI, vLLM, Ollama and others. <key:> names the environment variable that
+# holds the key; "" sends none.
+fn chat(name, options = {}) <url: text = "https://api.openai.com/v1", key: text = "OPENAI_API_KEY", price: text = "">:
+    return Model(name, "chat", settings.url + "/chat/completions", settings.key, options, nothing, read_price(settings.price))
+
+# Any program that reads the prompt and prints the answer, such as an agent.
+fn program(name, command) = Model(name, "program", "", "", {}, command, nothing)
+
+fn read_price(words):
+    if words == "":
+        return nothing
+    let parts = map(words.words(), number)
+    if parts.length != 2:
+        stop("a price is two numbers, for tokens in and out, like \"4 20\".")
+    return parts
+
+# ---- Running ----
+
+# Ask the model every row's "prompt" (text, or a list of messages) and score
+# the answers. `score` gets the row and the answer, and gives back true or
+# false, a number from 0 to 1, or err(why) for a wrong answer. A row can have
+# an "id" (its place in the list otherwise) and a "group" for the report.
+#
+# <tries:> asks each question many times. <at_once:> is how many requests are
+# open together, <seconds:> how long one may take, and <retries:> how many
+# times to go back for answers that didn't arrive.
+fn run(name, rows, model, score) <tries: number = 1, at_once: number = 20, seconds: number = 600, retries: number = 3, folder: text = "runs">:
+    if rows.length == 0:
+        stop("there are no rows to ask.")
+    files.make_folder(settings.folder)
+    let path = "{settings.folder}/{name}.jsonl"
+    let asks = all_asks(rows, model, settings.tries)
+    var have = saved_answers(path)
+    let before = filter(asks, fn(a) = have.contains(a["key"])).length
+    var problems = {}
+    var round = 0
+    while round <= settings.retries:
+        let missing = filter(asks, fn(a) = not have.contains(a["key"]) and not is_final(problems.get(a["key"], "")))
+        if missing.length == 0:
+            break
+        if round > 0:
+            time.sleep(min([60, 2 * round * round]))
+        if model.kind == "program":
+            ask_program(model, missing, path, have, problems, settings.at_once, settings.seconds)
+        else:
+            ask_api(model, missing, path, have, problems, settings.at_once, settings.seconds)
+        round += 1
+    let answers = map(asks, fn(a) = judged(a, have.get(a["key"], nothing), problems.get(a["key"], "it was never asked"), score))
+    return Run(name, model, answers, before)
+
+fn all_asks(rows, model, tries):
+    var asks = []
+    var seen = {}
+    for i in 0...rows.length - 1:
+        let row = rows[i]
+        if not row.contains("prompt"):
+            stop("a row has no \"prompt\": {json.text(row)}")
+        let id = "{row.get("id", i + 1)}"
+        if seen.contains(id):
+            stop("two rows have the id \"{id}\".")
+        seen[id] = true
+        let body = request(model, row["prompt"])
+        for k in 1...tries:
+            asks.add({"id": id, "attempt": k, "row": row, "body": body, "key": "{k} {body}"})
+    # The same question twice would share one saved answer.
+    var keys = {}
+    for ask in asks:
+        if keys.contains(ask["key"]):
+            stop("\"{keys[ask["key"]]}\" and \"{ask["id"]}\" ask exactly the same thing. Keep one, and use <tries:> to ask more than once.")
+        keys[ask["key"]] = ask["id"]
+    return asks
+
+# What is sent, as text. It's saved with the answer, so an answer is only
+# used again for exactly the same request.
+fn request(model, prompt):
+    if model.kind == "program":
+        return json.text({"program": model.command, "prompt": prompt})
+    var messages = prompt
+    if kind(prompt) == "text":
+        messages = [{"role": "user", "content": prompt}]
+    return json.text({"model": model.name, "messages": messages} + model.options)
+
+# Answers saved earlier, by key. The last line may have been cut short when
+# a run was killed; that answer is asked for again.
+fn saved_answers(path):
+    var have = {}
+    if not files.exists(path):
+        return have
+    var words = files.read(path)
+    if words != "" and not words.ends_with("\n"):
+        # The half line is taken off through a new file, so being stopped
+        # here loses nothing either.
+        let lines = words.split("\n")
+        words = join(map(lines.slice(0, lines.length - 1), fn(l) = l + "\n")) <with: "">
+        files.write(path + ".new", words)
+        files.move(path + ".new", path)
+    let lines = words.split("\n")
+    for i in 0...lines.length - 1:
+        if lines[i] == "":
+            continue
+        match attempt(fn() = json.parse(lines[i])):
+            ok(line) => have["{line["attempt"]} {line["request"]}"] = line
+            err(_) => stop("line {i + 1} of {path} isn't a saved answer.")
+    return have
+
+fn keep(path, have, ask, got):
+    let line = {"id": ask["id"], "attempt": ask["attempt"], "request": ask["body"]} + got
+    files.append(path, json.text(line) + "\n")
+    have[ask["key"]] = line
+
+# Asking again won't change these.
+fn is_final(problem) = problem.starts_with("refused by the server")
+
+fn ask_program(model, asks, path, have, problems, at_once, seconds):
+    # A few at a time, so answers are saved along the way.
+    var from = 0
+    while from < asks.length:
+        let part = asks.slice(from, min([asks.length, from + at_once]))
+        let jobs = map(part, fn(a) = {"command": model.command, "input": as_words(a["row"]["prompt"]), "seconds": seconds})
+        let runs = process.run_all(jobs, at_once)
+        for i in 0...part.length - 1:
+            let ended = runs[i]
+            if ended.ok:
+                keep(path, have, part[i], {"answer": ended.output.trim(), "ended": "end", "tokens_in": 0, "tokens_out": 0, "seconds": ended.seconds})
+            else:
+                problems[part[i]["key"]] = process.summary(ended)
+        from += at_once
+
+fn as_words(prompt) = if kind(prompt) == "text": prompt else: json.text(prompt)
+
+# All the requests go to one curl, which keeps `at_once` of them open. It
+# says when each is done, and that answer is saved right then.
+fn ask_api(model, asks, path, have, problems, at_once, seconds):
+    var headers = ["content-type: application/json"]
+    if model.key != "":
+        let key = system.env(model.key)
+        if key == nothing or key == "":
+            stop("{model.name} needs a key: set {model.key}.")
+        if key.contains("\"") or key.contains("\\") or key.contains("\n"):
+            stop("the key in {model.key} has a quote, a backslash or a new line in it.")
+        headers.add(if model.kind == "claude": "x-api-key: {key}" else: "authorization: Bearer {key}")
+    if model.kind == "claude":
+        headers.add("anthropic-version: 2026-10-21")
+    let folder = files.temp_folder()
+    let result = attempt(fn() = run_curl(model, asks, path, have, problems, at_once, seconds, headers, folder))
+    files.delete_folder(folder)
+    match result:
+        ok(_) => return
+        err(why) => stop(why)
+
+# Runs curl, and stops it if this program is gone: questions nobody is
+# waiting for shouldn't be paid for.
+let WATCH = "p=$PPID; curl --parallel --parallel-max \"$2\" --config \"$1/config\" & c=$!; while kill -0 $c 2>/dev/null; do if ! kill -0 $p 2>/dev/null; then kill $c; rm -rf \"$1\"; exit 1; fi; sleep 0.3; done; wait $c"
+
+fn run_curl(model, asks, path, have, problems, at_once, seconds, headers, folder):
+    var parts = []
+    for i in 0...asks.length - 1:
+        files.write("{folder}/{i}.json", asks[i]["body"])
+        var lines = ["url = \"{model.url}\"", "data-binary = \"@{folder}/{i}.json\"", "output = \"{folder}/{i}.out\"",
+            "max-time = {seconds}", "connect-timeout = 30", "retry = 2", "silent",
+            "write-out = \"%\{stderr\}%\{http_code\} {i} %\{time_total\} %\{exitcode\}\\n\""]
+        for header in headers:
+            lines.add("header = \"{header}\"")
+        parts.add(join(lines) <with: "\n">)
+    # The key is in this file, not in the command, where other people on the
+    # computer could see it. It goes once curl has read it.
+    files.write("{folder}/config", join(parts) <with: "\nnext\n"> + "\n")
+    # What curl says goes to its errors: those are written at once, while its
+    # output waits until there's a lot of it.
+    files.write("{folder}/done", "")
+    let job = system.start(["sh", "-c", WATCH, "evals", folder, text(at_once)], {"to": "/dev/null", "errors_to": "{folder}/done"})
+    var read = 0
+    var ended = nothing
+    while true:
+        ended = system.wait(job, 0.2)
+        let lines = files.read("{folder}/done").split("\n")
+        # What's after the last new line is still being written.
+        while read < lines.length - 1:
+            if read == 0:
+                files.write("{folder}/config", "")
+            if not lines[read].matches("[0-9]+ [0-9]+ [0-9.]+ [0-9]+"):
+                let _ = system.end(job)
+                stop("curl couldn't run: {lines[read]}")
+            take_answer(model, lines[read].words(), asks, path, have, problems, folder)
+            read += 1
+        if ended != nothing or read == asks.length:
+            break
+    if ended == nothing:
+        let _ = system.wait(job, 0)
+    for ask in asks:
+        if not have.contains(ask["key"]) and not problems.contains(ask["key"]):
+            problems[ask["key"]] = "curl ended before it was asked"
+
+fn take_answer(model, words, asks, path, have, problems, folder):
+    let code = number(words[0])
+    let i = number(words[1])
+    let ask = asks[i]
+    let out = "{folder}/{i}.out"
+    if code == 0 or words[3] != "0":
+        problems[ask["key"]] = if words[3] == "28": "no answer in time" else: "the connection failed (curl error {words[3]})"
+        return
+    let body = attempt(fn() = files.read(out)) or else ""
+    files.delete("{folder}/{i}.json")
+    if files.exists(out):
+        files.delete(out)
+    if code != 200:
+        let said = body.slice(0, min([300, body.length])).trim()
+        # 4xx means the request is wrong, apart from "too slow" and "too many".
+        let final = code >= 400 and code < 500 and code != 408 and code != 409 and code != 429
+        problems[ask["key"]] = (if final: "refused by the server" else: "the server failed") + " ({code}): {said}"
+        return
+    match attempt(fn() = read_reply(model, json.parse(body))):
+        ok(got) => keep(path, have, ask, got + {"seconds": number(words[2])})
+        err(why) => problems[ask["key"]] = "the reply couldn't be read: {why}"
+
+fn read_reply(model, reply):
+    let usage = reply.get("usage", nothing) or else {}
+    if model.kind == "claude":
+        var words = ""
+        for block in reply["content"]:
+            if block["type"] == "text":
+                words += block["text"]
+        let tokens_in = usage.get("input_tokens", 0) + (usage.get("cache_read_input_tokens", 0) or else 0) + (usage.get("cache_creation_input_tokens", 0) or else 0)
+        return {"answer": words, "ended": "{reply["stop_reason"]}", "tokens_in": tokens_in, "tokens_out": usage.get("output_tokens", 0)}
+    let choice = reply["choices"][0]
+    let said = choice["message"].get("content", nothing) or else ""
+    return {"answer": said, "ended": "{choice.get("finish_reason", "")}", "tokens_in": usage.get("prompt_tokens", 0), "tokens_out": usage.get("completion_tokens", 0)}
+
+# ---- Scoring ----
+
+fn judged(ask, got, problem, score):
+    if got == nothing:
+        return Answer(ask["id"], ask["attempt"], ask["row"], nothing, "", 0, 0, 0, nothing, problem)
+    var out = Answer(ask["id"], ask["attempt"], ask["row"], got["answer"], got["ended"], got["tokens_in"], got["tokens_out"], got["seconds"], nothing, "")
+    let row = ask["row"]
+    let words = got["answer"]
+    match attempt(fn() = score(row, words)):
+        err(why) => out.why = "the scorer stopped: {why}"
+        ok(said) =>
+            var value = said
+            if kind(said) == "result":
+                match said:
+                    ok(inner) => value = inner
+                    err(why) =>
+                        value = 0
+                        out.why = "{why}"
+            if kind(value) == "bool":
+                value = if value: 1 else: 0
+            if kind(value) == "number" and value >= 0 and value <= 1:
+                out.score = value
+            else:
+                out.why = "the scorer gave {value}, not true, false or a number from 0 to 1"
+    return out
+
+# ---- Reading the results ----
+
+# The answers that have no score.
+fn missing(run) = filter(run.answers, fn(a) = a.score == nothing)
+
+# Scores by row id, a list for each. This is what grade.versus takes.
+fn scores(run):
+    var all = {}
+    for a in run.answers:
+        if a.score != nothing:
+            if not all.contains(a.id):
+                all[a.id] = []
+            all[a.id].add(a.score)
+    return all
+
+# The average score with its error margin (a grade.Rate), or err(why) if any
+# answer has no score.
+fn result(run):
+    let gone = missing(run)
+    if gone.length > 0:
+        let got = sum(map(run.answers, fn(a) = a.score or else 0))
+        let all = run.answers.length
+        return err("no score: {gone.length} of {all} answers are missing. It would be between {got / all <digits: 3>} and {(got + gone.length) / all <digits: 3>}.")
+    return ok(grade.rate(scores(run).values()))
+
+# Is the second run better? One sentence, or err(why) if either run has
+# answers missing.
+fn compare(first, second):
+    let _ = result(first)?
+    let _ = result(second)?
+    return ok(grade.verdict(grade.versus(scores(first), scores(second))))
+
+# What a run cost in dollars, or nothing if the model has no price.
+fn cost(run):
+    let price = run.model.price
+    if price == nothing:
+        return nothing
+    return (sum(map(run.answers, fn(a) = a.tokens_in)) * price[0] + sum(map(run.answers, fn(a) = a.tokens_out)) * price[1]) / 1000000
+
+# The whole result as text (Markdown): the score, each group, what went
+# wrong, and the first <show:> answers that didn't get full marks. Read those:
+# it's where broken questions and scorers show up.
+fn report(run) <show: number = 5>:
+    var out = ["# {run.name}: {run.model.name}", ""]
+    match result(run):
+        ok(r) => out.add("Score: {r.average <digits: 3>} (95% range {r.low <digits: 3>} to {r.high <digits: 3>}), {r.count} questions")
+        err(why) => out.add("{why.slice(0, 1).upper()}{why.slice(1, why.length)}")
+    let tries = max(map(run.answers, fn(a) = a.attempt))
+    if tries > 1:
+        out.add("Each question was asked {tries} times.")
+
+    let groups = by(run.answers, fn(a) = a.row.get("group", ""))
+    if groups.length > 1:
+        out.add("")
+        for name in sort(groups.keys()):
+            let known = filter(groups[name], fn(a) = a.score != nothing)
+            let label = if name == "": "(no group)" else: name
+            if known.length < groups[name].length:
+                out.add("- {label}: no score, {groups[name].length - known.length} of {groups[name].length} missing")
+            else:
+                out.add("- {label}: {average(map(known, fn(a) = a.score)) <digits: 3>} ({known.length} answers)")
+
+    var notes = []
+    let whys = by(missing(run), fn(a) = a.why)
+    for why in whys:
+        notes.add("- {whys[why].length} missing: {why}")
+    let cut = filter(run.answers, fn(a) = a.ended == "max_tokens" or a.ended == "length").length
+    if cut > 0:
+        notes.add("- {cut} answers were cut off at the token limit, so their scores say little. Allow more tokens.")
+    let refused = filter(run.answers, fn(a) = a.ended == "refusal" or a.ended == "content_filter").length
+    if refused > 0:
+        notes.add("- {refused} answers were refusals.")
+    let blank = filter(run.answers, fn(a) = a.answer != nothing and a.answer.trim() == "").length
+    if blank > 0:
+        notes.add("- {blank} answers were empty.")
+    if notes.length > 0:
+        out.add("")
+        for note in notes:
+            out.add(note)
+
+    let used_in = sum(map(run.answers, fn(a) = a.tokens_in))
+    let used_out = sum(map(run.answers, fn(a) = a.tokens_out))
+    out.add("")
+    if used_in + used_out > 0:
+        let money = cost(run)
+        let paid = if money == nothing: "" else: ", ${money <digits: 2>} in all"
+        out.add("Tokens: {used_in} in, {used_out} out{paid}. {run.saved} of {run.answers.length} answers were saved earlier.")
+    else:
+        out.add("{run.saved} of {run.answers.length} answers were saved earlier.")
+
+    let low = filter(run.answers, fn(a) = a.score != nothing and a.score < 1)
+    if low.length > 0 and settings.show > 0:
+        out.add("")
+        out.add("## Read these")
+        for a in low.slice(0, min([settings.show, low.length])):
+            out.add("")
+            out.add("{a.id}, try {a.attempt}, scored {a.score}" + (if a.why == "": "" else: ": {a.why}"))
+            out.add("    asked:    {short(as_words(a.row["prompt"]))}")
+            out.add("    answered: {short(a.answer)}")
+    return join(out) <with: "\n">
+
+fn by(items, group):
+    var all = {}
+    for item in items:
+        let name = "{group(item)}"
+        if not all.contains(name):
+            all[name] = []
+        all[name].add(item)
+    return all
+
+fn short(words):
+    let one = json.text(words)
+    if one.length > 160:
+        return one.slice(0, 157) + "..."
+    return one

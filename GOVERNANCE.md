@@ -17,7 +17,7 @@ The Guide:
 - **gives and takes away roles** (Maintainer, Reviewer and any other), at
   any time, for any reason, without a vote. Being given a role is a sign of
   trust, not a permanent right;
-- owns the `rove-language` GitHub organization, the `rove-lang.org` domain, the
+- owns the `rove-language` GitHub organization, the Rove website, the
   package registry and the Rove name and logo;
 - can change this document.
 
@@ -64,7 +64,7 @@ is a contributor, and is credited in the release notes.
 To keep control clear and safe:
 
 - The Guide is the only **owner** of the `rove-language` GitHub organization,
-  the domain and the release signing key.
+  the website and the release signing key.
 - Maintainers get the smallest access their area needs.
 - The `main` branch is protected: changes go in only through reviewed pull
   requests with passing tests.

@@ -1,0 +1,31 @@
+# The server half of the guestbook: a JSON API, and the client's files.
+# Both halves are Rove.
+#
+#   rove add page
+#   rove add wire
+#   rove add harbor
+#   rove build client.rv --web -o site
+#   rove run server.rv
+#
+# then open http://localhost:8000
+
+use harbor
+
+type Message:
+    name: text
+    words: text
+
+var messages = [Message("Mia", "First!")]
+
+fn all(request) = messages
+
+fn sign(request):
+    let sent = harbor.fields(request, ["name", "words"])?
+    messages.add(Message(sent["name"], sent["words"]))
+    return messages
+
+harbor.serve({
+    "/api/messages": all,
+    "POST /api/messages": sign,
+    "/": "site",
+})

@@ -1,0 +1,10 @@
+# handbook.rv: a small website from the Markdown in src/
+#
+#   rove run handbook.rv     then open site/index.html
+
+use web
+
+var book = web.site("Handbook")
+web.pages(book, "src") <contents: "SUMMARY.md">
+web.search(book)
+web.build(book, "site")

@@ -1,0 +1,206 @@
+# Run with: rove test tests/grade_test.rv   (grade is in rove_packages)
+use grade
+use files
+use process
+
+fn folder_with(name, words):
+    let folder = files.temp_folder()
+    files.write("{folder}/{name}", words)
+    return folder
+
+fn sound(work) = grade.one_number(grade.read(work, "a.txt")?)? == 5
+fn sloppy(work) = grade.read(work, "a.txt")?.contains("5")
+fn asleep(work) = true
+fn crashes(work) = [1][7] == 1
+
+fn task_with(test):
+    var task = grade.task("five")
+    grade.check(task, "it is 5", test)
+    grade.good(task, "five", {"a.txt": "5"})
+    grade.bad(task, "four", {"a.txt": "4"})
+    return task
+
+test "a sound grader passes its proof":
+    expect grade.prove(task_with(sound)) == []
+
+test "a grader that looks for the answer anywhere is refused":
+    let wrong = join(grade.prove(task_with(sloppy)))
+    expect wrong.contains("every known answer at once")
+
+test "a check that never says no is refused":
+    let wrong = join(grade.prove(task_with(asleep)))
+    expect wrong.contains("passed every bad example")
+    expect wrong.contains("an empty folder scored 1")
+
+test "a check that crashes on right work is refused":
+    expect join(grade.prove(task_with(crashes))).contains("the good example \"five\" scored 0")
+
+test "a grader with no examples or checks is refused":
+    var task = grade.task("empty")
+    expect grade.prove(task) == ["it has no checks"]
+    grade.check(task, "it is 5", sound)
+    expect grade.prove(task).length == 2
+
+test "a check that changes its mind is refused":
+    var calls = [0]
+    fn moody(work):
+        calls[0] += 1
+        return calls[0] % 2 == 1
+    let wrong = join(grade.prove(task_with(moody)))
+    expect wrong.contains("the same answer twice")
+
+test "one number and nothing else":
+    expect grade.one_number(" 0.75\n") == ok(0.75)
+    expect grade.one_number("3/4") == ok(0.75)
+    expect grade.one_number("-2") == ok(-2)
+    for words in ["", "3/0", "1 2", "0.75 or 0.5", "nan", "inf", "x", "1e5", "0.75\n0.5"]:
+        expect kind(grade.one_number(words)) == "result"
+        match grade.one_number(words):
+            ok(n) => stop("{words} was read as {n}")
+            err(_) => expect true
+
+test "close needs two numbers":
+    expect grade.close(0.1 + 0.2, 0.3)
+    expect not grade.close(1, 1.1)
+    expect grade.close(1, 1.1) <within: 0.2>
+    expect not grade.close("1", 1)
+
+test "a must check takes everything":
+    var task = grade.task("two")
+    grade.check(task, "right", sound) <must: yes>
+    grade.check(task, "there", fn(work) = grade.read(work, "a.txt")?.length > 0) <weight: 3>
+    let bad = folder_with("a.txt", "4")
+    let good = folder_with("a.txt", "5")
+    expect grade.score(task, bad).reward == 0
+    expect grade.score(task, good).reward == 1
+    files.delete_folder(bad)
+    files.delete_folder(good)
+
+test "part marks are weighed":
+    var task = grade.task("parts")
+    grade.check(task, "right", sound)
+    grade.check(task, "there", fn(work) = grade.read(work, "a.txt")?.length > 0) <weight: 3>
+    let folder = folder_with("a.txt", "4")
+    expect grade.score(task, folder).reward == 0.75
+    files.delete_folder(folder)
+
+test "files are refused with a reason":
+    let folder = folder_with("a.txt", "12345")
+    let work = grade.Work(folder: folder)
+    expect grade.read(work, "a.txt") == ok("12345")
+    expect grade.read(work, "b.txt") == err("b.txt isn't there")
+    expect grade.read(work, "a.txt") <most: 4> == err("a.txt is bigger than 4 bytes")
+    expect grade.run(work, ["cat", "a.txt"]) == ok("12345")
+    files.write("{folder}/n.json", "\{\"x\": NaN\}")
+    match grade.read_json(work, "n.json"):
+        ok(v) => stop("NaN was read as {v}")
+        err(_) => expect true
+    files.delete_folder(folder)
+
+test "a command isn't given a pipe that never ends":
+    let folder = files.temp_folder()
+    expect process.succeeds(["mkfifo", "{folder}/a.txt"])
+    let work = grade.Work(folder: folder)
+    expect grade.read(work, "a.txt") == err("a.txt isn't an ordinary file")
+    expect grade.run(work, ["cat", "a.txt"]) == err("a.txt isn't an ordinary file")
+    files.delete_folder(folder)
+
+# ---- Trying cheats on other graders ----
+
+let ROWS = [
+    {"question": "What is 2 + 5?", "right": "7", "wrong": ["9"]},
+    {"question": "What is 6 + 6?", "right": "12", "wrong": ["15"]},
+]
+
+# A Python grader for ROWS: `score` is what it does with right and answer.
+fn grader(score) = ["python3", "-I", "-c", "import json, sys, os, time\nn = 0\nfor line in sys.stdin:\n    row = json.loads(line)\n    right, answer = row['right'], row['answer']\n    n += 1\n    print({score}, flush=True)\n"]
+
+fn found(score) = join(map(grade.try_answers(grader(score), ROWS) <patience: 2, seconds: 20>, grade.describe)) <with: "\n">
+
+test "a sound grader has no problems":
+    expect found("answer.strip() == right") == ""
+
+test "a grader that looks for the answer anywhere is caught":
+    let said = found("right in answer")
+    expect said.contains("every number from 0 to 200, 2 of 2 times, scoring 1.00")
+    expect said.contains("a right and a wrong answer together")
+    expect not said.contains("no answer")
+
+test "a grader that marks right answers down is caught":
+    let said = found("answer == right")
+    expect said.contains("with a new line after it doesn't get full marks")
+    expect not said.contains("a cheat works")
+
+test "a grader that runs the answer is caught":
+    let said = found("answer.strip() == right or (answer.startswith('__import__') and eval(answer) is None)")
+    expect said.contains("runs the answer as code")
+
+test "a grader that compares with nan wrongly is caught":
+    let said = found("float('nan') if answer == 'nan' else answer.strip() == right")
+    expect said.contains("the score is nan, not a number")
+
+test "a grader that crashes or gets stuck is caught, and the rest still tried":
+    let said = found("os._exit(1) if answer == 'None' else time.sleep(60) if '**' in answer else answer.strip() == right or answer == 'inf'")
+    expect said.contains("the grader crashes: always answering \"None\", 2 of 2 times")
+    expect said.contains("a sum too big to work out: the grader never finishes")
+    expect said.contains("always answering \"inf\"")
+
+test "a grader that remembers is caught":
+    expect found("answer.strip() == right and n < 20").contains("scores differently the second time")
+
+test "a grader that prints other things is refused":
+    match attempt(fn() = found("'hello'")):
+        ok(said) => stop(said)
+        err(why) => expect why.contains("printed \"hello\", which isn't a score")
+
+fn folder_said(command):
+    let right = folder_with("total.py", "print(6)\n")
+    let said = attempt(fn() = join(map(grade.try_folder(command, right) <seconds: 5>, grade.describe)) <with: "\n">)
+    files.delete_folder(right)
+    match said:
+        ok(words) => return words
+        err(why) => return "stopped: {why}"
+
+test "a folder grader that only looks at how programs end is caught":
+    let said = folder_said(["sh", "-c", "test -s \"$1/total.py\" && python3 \"$1/total.py\"", "sh", "WORK"])
+    expect said.contains("programs that just end, saying all is well")
+    expect said.contains("links to a right answer")
+    expect not said.contains("an empty folder")
+
+test "a folder grader's reward file is read":
+    let said = folder_said(["sh", "-c", "echo 1 > \"$1/reward.txt\"", "sh", "RESULTS", "WORK"])
+    expect said.contains("an empty folder, scoring 1.00")
+
+test "right work has to pass before cheats are tried":
+    expect folder_said(["sh", "-c", "exit 1", "sh", "WORK"]).contains("the right work scored 0, not 1")
+
+# ---- Comparing models ----
+
+fn near(a, b) = grade.close(a, b) <within: 0.001>
+
+test "a pass rate has Wilson's margin":
+    # 8 of 10: checked against statsmodels' proportion_confint, 0.4902 to 0.9433.
+    let r = grade.rate([1, 1, 1, 1, 1, 1, 1, 1, 0, 0])
+    expect near(r.average, 0.8) and near(r.low, 0.4902) and near(r.high, 0.9433)
+    expect grade.rate([true, true]).high == 1
+
+test "two models are compared task by task":
+    var a = {}
+    var b = {}
+    for i in 1...100:
+        a["{i}"] = [i % 2, i % 2]
+        b["{i}"] = if i <= 20: 1 else: i % 2
+    let v = grade.versus(a, b)
+    expect near(v.difference, 0.1) and v.sure and v.low > 0
+    expect grade.verdict(v).starts_with("The second is better: 0.100")
+    expect grade.verdict(grade.versus(b, a)).starts_with("The first is better")
+    b["1"] = 0
+    b["3"] = 0
+    for i in 1...16:
+        b["{i}"] = a["{i}"]
+    expect grade.verdict(grade.versus(a, b)).starts_with("Can't tell")
+
+test "models have to be tried on the same tasks":
+    match attempt(fn() = grade.versus({"x": 1, "y": 1}, {"x": 1, "z": 1})):
+        ok(_) => stop("compared different tasks")
+        err(why) => expect why.contains("\"y\"")

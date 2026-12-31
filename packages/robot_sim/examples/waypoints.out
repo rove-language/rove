@@ -1,0 +1,52 @@
+smooth: 22.0s, 15.37m driven
+fast: 13.7s, 15.36m driven
+precise: 32.6s, 15.27m driven
+
+  reached (4, 1) at 3.4s
+  reached (6, 4) at 6.6s
+  reached (2, 5) at 10.4s
+  reached (0, 2) at 13.7s
+|       .o.....           
+|     ..       .........  
+|    ..                 .o
+|   ..                 .. 
+|  ..                 ..  
+| .                  ..   
+|o.                 ..    
+|                 ...     
+|             ...o.       
+|      .......            
+|S.....                   
+
+  0.1s  x 0.01  y 0.03  heading 76
+  0.2s  x 0.02  y 0.08  heading 74
+  0.3s  x 0.04  y 0.11  heading 66
+  0.4s  x 0.06  y 0.16  heading 63
+  0.5s  x 0.08  y 0.19  heading 58
+  0.6s  x 0.11  y 0.23  heading 56
+  0.7s  x 0.14  y 0.27  heading 52
+  0.8s  x 0.17  y 0.31  heading 50
+  0.9s  x 0.20  y 0.35  heading 48
+  1.0s  x 0.24  y 0.38  heading 46
+  1.1s  x 0.27  y 0.42  heading 44
+  1.2s  x 0.31  y 0.45  heading 43
+  1.3s  x 0.35  y 0.48  heading 42
+  1.4s  x 0.38  y 0.52  heading 41
+  1.5s  x 0.42  y 0.55  heading 41
+  1.6s  x 0.46  y 0.58  heading 40
+  1.7s  x 0.50  y 0.61  heading 39
+  1.8s  x 0.54  y 0.64  heading 39
+  1.9s  x 0.58  y 0.68  heading 38
+  2.0s  x 0.62  y 0.71  heading 38
+  2.1s  x 0.66  y 0.74  heading 38
+  2.2s  x 0.70  y 0.77  heading 38
+  2.3s  x 0.74  y 0.80  heading 37
+  2.4s  x 0.78  y 0.83  heading 37
+  2.5s  x 0.81  y 0.85  heading 37
+  2.6s  x 0.84  y 0.88  heading 37
+  2.7s  x 0.86  y 0.89  heading 37
+  2.8s  x 0.88  y 0.91  heading 37
+  2.9s  x 0.90  y 0.92  heading 37
+  3.0s  x 0.92  y 0.93  heading 37
+  3.1s  x 0.93  y 0.94  heading 37
+  reached (1, 1) at 3.1s

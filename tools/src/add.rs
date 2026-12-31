@@ -1,18 +1,19 @@
 //! `rove add`: put a package into this project's rove_packages folder.
 //!
 //! ```text
-//! rove add harbor           one of Rove's packages, from its repository
+//! rove add harbor           one of Rove's packages
 //! rove add ../my_lib        a package folder (or one .rv file) on this computer
 //! rove add harbor --update  replace it with a fresh copy
 //! rove add                  list Rove's packages
 //! ```
 //!
 //! Rove itself is only the language. Everything for one kind of program
-//! (web apps, databases, robots) is a package, each in its own repository
-//! at github.com/rove-language/NAME, so it can change at its own pace.
-//! `rove add NAME` downloads it with git. ROVE_PACKAGES_URL sets where
-//! from, for a mirror; a `packages` folder in ROVE_HOME is used instead,
-//! when it has the package, for working without a network.
+//! (web apps, databases, robots) is a package, each in its own folder in
+//! `packages/` of Rove's repository. install.sh puts them all in the
+//! `packages` folder of ROVE_HOME, and `rove add NAME` copies from there,
+//! without a network. When the package isn't there, it's downloaded with
+//! git. ROVE_PACKAGES_URL sets where from, for a mirror with a repository
+//! for each package.
 
 use std::env;
 use std::fs;
@@ -131,7 +132,7 @@ fn locate(what: &str) -> Result<(String, PathBuf, bool), Failure> {
     Ok((what.to_string(), download(what)?, true))
 }
 
-/// Rove's packages, each in its own repository, with what it's for.
+/// Rove's packages, with what each is for.
 const PACKAGES: &[(&str, &str)] = &[
     ("calendar", "days and dates: due dates, bookings, rotas and ages"),
     ("cellar", "keep data in a database file, with SQLite"),
@@ -165,17 +166,21 @@ pub fn is_known(name: &str) -> bool {
     PACKAGES.iter().any(|(n, _)| *n == name) || available().iter().any(|(n, _)| n == name)
 }
 
-/// Where Rove's packages are downloaded from.
-fn packages_url() -> String {
-    env::var("ROVE_PACKAGES_URL")
-        .ok()
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| "https://github.com/rove-language".to_string())
+/// Rove's own repository, which has every package in `packages/`.
+const ROVE: &str = "https://github.com/rove-language/rove";
+
+/// A mirror to download packages from, with a repository for each.
+fn mirror() -> Option<String> {
+    env::var("ROVE_PACKAGES_URL").ok().filter(|u| !u.is_empty())
 }
 
-/// Download a package's repository into a new folder, with git.
+/// Download a package into a new folder, with git: its own repository from
+/// a mirror, or its folder out of Rove's.
 fn download(name: &str) -> Result<PathBuf, Failure> {
-    let url = format!("{}/{name}", packages_url().trim_end_matches('/'));
+    let url = match mirror() {
+        Some(mirror) => format!("{}/{name}", mirror.trim_end_matches('/')),
+        None => ROVE.to_string(),
+    };
     let into = env::temp_dir().join(format!("rove-add-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&into);
     println!("Getting {name} from {url}...");
@@ -202,6 +207,16 @@ fn download(name: &str) -> Result<PathBuf, Failure> {
                 "Error: downloading {name} needs git, and I can't find it.\n\n  \
                  Fix: install git (git-scm.com), or download {url} yourself and run: rove add path/to/{name}"
             )));
+        }
+    }
+    if mirror().is_none() {
+        // Keep only the package's own folder.
+        let all = into.with_extension("all");
+        let _ = fs::remove_dir_all(&all);
+        let moved = fs::rename(&into, &all).and_then(|_| fs::rename(all.join("packages").join(name), &into));
+        let _ = fs::remove_dir_all(&all);
+        if moved.is_err() {
+            return Err(Failure::Other(format!("Error: {url} has no packages/{name} in it.")));
         }
     }
     if rove_file_in(&into, name).is_none() {
@@ -253,7 +268,10 @@ fn list() {
             println!("  {name:<10} {}", about(&file));
         }
     }
-    println!("\nEach is at {}/NAME.", packages_url());
+    match mirror() {
+        Some(mirror) => println!("\nEach is at {mirror}/NAME."),
+        None => println!("\nEach is a folder in {ROVE}/tree/main/packages."),
+    }
 }
 
 /// The first comment line of a package's main file.

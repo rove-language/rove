@@ -1,0 +1,25 @@
+# Learning from examples: guess a home's price from its size, then from
+# its size and number of rooms.
+#
+#   rove run homes.rv
+
+use data
+
+let homes = data.table({
+    "size":  [45, 60, 72, 80, 95, 110, 120, 150],
+    "rooms": [1, 2, 3, 3, 3, 4, 5, 5],
+    "price": [150, 196, 238, 252, 291, 338, 372, 440],
+})
+
+# One input: a straight line through the points.
+let line = data.fit_line(data.column(homes, "size"), data.column(homes, "price"))
+print("price = {line.slope <digits: 2>} x size + {line.start <digits: 1>}   (fit {line.fit <digits: 3>})")
+print("A 100 m² home: about {data.predict(line, 100) <digits: 0>} thousand")
+print()
+
+# Two inputs, with linear regression.
+let model = data.fit_linear(homes, ["size", "rooms"], "price")
+print("Each m² adds {model.weights["size"] <digits: 2>}, each room {model.weights["rooms"] <digits: 1>}   (fit {model.fit <digits: 3>})")
+let wanted = data.table({"size": [100, 100], "rooms": [2, 4]})
+let guesses = data.with_column(wanted, "guess", data.rounded(data.predict(model, wanted)))
+data.show(guesses)

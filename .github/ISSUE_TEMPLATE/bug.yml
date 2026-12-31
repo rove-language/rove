@@ -1,0 +1,25 @@
+name: Something went wrong
+description: Rove did something you didn't expect
+labels: [bug]
+body:
+  - type: textarea
+    id: program
+    attributes:
+      label: The smallest Rove program that shows it
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what you got
+      description: Paste the whole report if there was one.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Rove version (or commit) and your computer
+      placeholder: 0.6.0, Ubuntu 24.04
+    validations:
+      required: true

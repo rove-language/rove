@@ -1,0 +1,1273 @@
+# clockwork: jobs that run by themselves, in Rove.
+#
+#   use clockwork
+#   use http
+#
+#   fn check_site(run):
+#       let page = http.get("https://example.com")?
+#       if page.status != 200:
+#           return err("the site answered {page.status}")
+#
+#   fn tell_me(failure):
+#       clockwork.phone("{failure.job} failed: {failure.why}")
+#
+#   clockwork.job("check the site", check_site) <every: "10 minutes", tries: 3>
+#   clockwork.when_fails(tell_me)
+#   clockwork.start()
+#
+# A job is a name, a function, and what sets it off:
+#
+#   clockwork.job(name, action) <every: "weekday", at: "09:00">   the clock
+#   clockwork.watch(name, "inbox", action)       new or changed files
+#   clockwork.hook(name, "/paid", action) <token: ...>   a web request
+#   clockwork.after(name, "backup", action)      another job going well
+#
+# The function gets one value, a Run, which says what set it off. The run
+# fails if the function gives back err(why), or if it stops. A failed run
+# is tried again as often as <tries: ...> says. When the last try fails,
+# the function given to clockwork.when_fails is called, so a failure
+# reaches someone.
+#
+# The program is its own command line: `rove run jobs.rv` starts it, and
+# `rove run jobs.rv list`, `run NAME`, `history`, `again NAME` and `once`
+# look at it and drive it by hand (`help` shows them all).
+#
+# Each run is a program of its own (this program, started again for one
+# job). So jobs run side by side, a job that hangs is ended at its limit,
+# and one that crashes takes nothing else with it. It also means that a
+# variable changed in one run is back to its start in the next: keep what
+# should last with clockwork.remember and clockwork.recall.
+#
+# What happened is kept in a folder called .clockwork, next to where the
+# program runs: when each job is next due, the last runs and everything
+# they printed. A program that is stopped and started again carries on
+# from there.
+#
+# Inside the package:
+#   clockwork.rv  this file: jobs, running them, and the command line
+#   times.rv      schedules: words like "weekday" and "9am", and cron lines
+#   messages.rv   Slack, Discord, Telegram, phones, email, and secrets
+#
+# Made for Linux and macOS, and so far tested on Linux.
+
+use cli
+use files
+use http
+use json
+use math
+use net
+use system
+use time
+use times
+use messages
+
+# ---- What you work with ----
+
+# One run of a job: what its function is given.
+type Run:
+    job: text
+    # 1 the first time, 2 when trying again, and so on.
+    try_number: number = 1
+    # How many runs in a row failed before this one, so a job can say
+    # "it works again".
+    failed_before: number = 0
+    # For clockwork.watch: the files that are new or changed.
+    files: list = []
+    # For clockwork.hook: what was sent, and the ?name=value parts of the
+    # address. The body is text: json.parse(run.body) reads JSON.
+    body: text = ""
+    query: dict = {}
+    # Where this run keeps its things, for step, remember and recall.
+    folder: text = ""
+    memory: text = ""
+
+# A job that failed its last try: what clockwork.when_fails is given.
+type Failure:
+    job: text
+    # Why, in one line.
+    why: text
+    tries: number
+    # How many runs of this job have failed since one last went well. To
+    # hear about a broken job once and not each time: if failure.in_a_row == 1.
+    in_a_row: number
+    # The end of what the run printed.
+    output: text
+    # The file that has all of it.
+    log: text
+
+type Job:
+    name: text
+    action: any
+    when: any
+    tries: number
+    # Seconds before the second try; each later wait is twice as long.
+    wait: number
+    # Seconds a try may take; 0 is no limit.
+    limit: number
+    keep: number
+    missed: text = "run"
+    # Files or folders to watch.
+    paths: list = []
+    already_there: text = "skip"
+    # The web address that sets it off, and the word a request must bring.
+    path: text = ""
+    token: text = ""
+    # The job this one comes after.
+    follows: text = ""
+
+var jobs = []
+var failed_action = nothing
+# Where everything is kept; start's <folder: ...> can change it.
+var home = ".clockwork"
+
+# ---- Making jobs ----
+
+# A job set off by the clock. `every` is a length of time ("10 minutes",
+# "hour") or days ("day", "weekday", "weekend", "monday",
+# "monday, thursday", "month", "15th", "last day"), with `at` for the time
+# of day ("09:00", "9am", "9am, 5pm"; midnight unless you say). `cron`
+# takes a cron line instead. `zone` is a time zone like "Asia/Kolkata";
+# "local" is this computer's. With none of these, it runs only by hand.
+#
+# `tries` is how often to try before giving up, `wait` how long before the
+# second try (each wait after that is twice as long), `limit` the longest
+# a try may take ("none" for no limit). `missed` is what to do about a
+# time that passed while the program or the computer was off: run it once,
+# late, or skip it. `keep` is how many past runs to remember.
+fn job(name, action) <every: text = "", at: text = "", cron: text = "", zone: text = "local", tries: number = 1, wait: text = "1 minute", limit: text = "1 hour", missed: run | skip = run, keep: number = 30>:
+    var made = new_job(name, action, settings.tries, settings.wait, settings.limit, settings.keep)
+    made.when = times.schedule(settings.every, settings.at, settings.cron, settings.zone)
+    made.missed = settings.missed
+    jobs.add(made)
+
+# A job set off by files: when one is added to a folder, or changed, the
+# job runs with its path in run.files. `paths` is a file, a folder
+# (watched all the way down) or a list of them. A file counts once it has
+# stopped growing. Hidden files and half-finished downloads don't count,
+# and neither do files being deleted. Files that arrive while the program
+# is off are found when it starts. `already_there` is what to do with the
+# files that are there the very first time.
+fn watch(name, paths, action) <already_there: skip | run = skip, tries: number = 1, wait: text = "1 minute", limit: text = "1 hour", keep: number = 30>:
+    var made = new_job(name, action, settings.tries, settings.wait, settings.limit, settings.keep)
+    made.paths = as_list(paths)
+    made.already_there = settings.already_there
+    made.when.words = "when {join(made.paths)} changes"
+    jobs.add(made)
+
+# A job set off from the web: a POST to this path on the port that
+# clockwork.start listens on. The answer goes out at once (202 Accepted)
+# and the job runs after. A request must bring the token, as ?token=... in
+# the address or in an "Authorization: Bearer ..." header, so strangers
+# can't set it off. `<token: "none">` lets anyone.
+fn hook(name, path, action) <token: text = "", tries: number = 1, wait: text = "1 minute", limit: text = "1 hour", keep: number = 30>:
+    if not path.starts_with("/"):
+        stop("a hook's path starts with /, like \"/{path}\".")
+    if settings.token == "":
+        stop("the hook \"{name}\" has no token, so anyone who finds its address could set it off. Fix: say <token: clockwork.secret(\"HOOK_TOKEN\")>, or <token: \"none\"> if that's fine.")
+    if filter(jobs, fn(other) = other.path == path).length > 0:
+        stop("two hooks have the path {path}.")
+    var made = new_job(name, action, settings.tries, settings.wait, settings.limit, settings.keep)
+    made.path = path
+    made.token = settings.token
+    made.when.words = "when asked at {path}"
+    jobs.add(made)
+
+# A job set off by another one going well.
+fn after(name, other, action) <tries: number = 1, wait: text = "1 minute", limit: text = "1 hour", keep: number = 30>:
+    # Only a job already made can be named, so jobs can't go in a circle.
+    let first = job_named(other)
+    if first == nothing:
+        stop("\"{name}\" comes after \"{other}\", but there's no job called that yet. Fix: make \"{other}\" first, and check the spelling.")
+    var made = new_job(name, action, settings.tries, settings.wait, settings.limit, settings.keep)
+    made.follows = first.name
+    made.when.words = "after {first.name}"
+    jobs.add(made)
+
+# What to do when a job has failed its last try: a function that gets a
+# Failure. Usually it sends a message.
+fn when_fails(action):
+    failed_action = action
+
+fn new_job(name, action, tries, wait, limit, keep):
+    if not name.matches("[A-Za-z0-9][A-Za-z0-9 _-]*"):
+        stop("a job's name is letters, digits, spaces, - and _, but got \"{name}\".")
+    if filter(jobs, fn(other) = slug(other.name) == slug(name)).length > 0:
+        stop("there are two jobs called \"{name}\". Fix: give one of them another name.")
+    if kind(action) != "function":
+        stop("the job \"{name}\" needs a function to run, but got {kind(action)}. Fix: write its name without ( ), like clockwork.job(\"{name}\", tidy_up).")
+    if tries < 1 or tries != math.floor(tries):
+        stop("tries is a whole number from 1, but got {tries}.")
+    if keep < 1:
+        stop("keep is 1 or more, but got {keep}.")
+    return Job(name, action, times.When(), tries, times.seconds_in(wait), times.seconds_in(limit), keep)
+
+fn slug(name) = name.lower().replace(" ", "-")
+
+fn as_list(value):
+    if kind(value) == "list":
+        return value
+    return [value]
+
+fn job_named(name):
+    for one in jobs:
+        if slug(one.name) == slug(name):
+            return one
+    return nothing
+
+# ---- Inside a job ----
+
+# The steps this process has done, to notice two with one name.
+var steps_used = []
+
+# Do part of a job once. If the run fails later on and is tried again, a
+# step that already went well isn't done again: its value comes from the
+# first time. So an order isn't charged twice because the email after it
+# failed. The value has to be something JSON can hold. A step whose action
+# gives back err(why) fails the run.
+fn step(run, name, action):
+    let used = "{run.folder} {run.try_number} {name}"
+    if steps_used.contains(used):
+        stop("this run has two steps called \"{name}\", and the second would be skipped. Fix: give each its own name, like \"send \{order\}\".")
+    steps_used.add(used)
+    let path = "{run.folder}/steps.json"
+    var done = load(path, {})
+    if done.contains(name):
+        return done[name]
+    done[name] = json.parse(json.text(value_of(action())))
+    save(path, done)
+    return done[name]
+
+# The value in an ok; an err stops.
+fn value_of(given):
+    if kind(given) == "result":
+        match given:
+            ok(value) => return value
+            err(why) => stop(text(why))
+    return given
+
+# Keep a value for this job's later runs, even after a restart.
+fn remember(run, name, value):
+    var kept = load(run.memory, {})
+    kept[name] = value
+    save(run.memory, kept)
+
+# A value kept with remember, or `default` if there's none yet.
+fn recall(run, name, default = nothing) = load(run.memory, {}).get(name, default)
+
+# Do something that can fail, up to `tries` times, and give back its
+# value. For one shaky part of a job; <tries: ...> on the job itself tries
+# the whole of it again.
+fn retry(action) <tries: number = 3, wait: text = "1 second">:
+    var pause = times.seconds_in(settings.wait)
+    var reason = ""
+    for turn in 1...settings.tries:
+        match attempt(fn() = value_of(action())):
+            ok(value) => return value
+            err(why) => reason = why
+        if turn < settings.tries:
+            time.sleep(pause)
+            pause = pause * 2
+    stop("it failed {times.counted(settings.tries, "time")}: {reason}")
+
+# Wait until check() gives back true, looking every so often. Stops if
+# the limit passes first.
+fn wait_until(check) <limit: text = "1 minute", look: text = "1 second">:
+    let until = time.now() + times.seconds_in(settings.limit)
+    while not check():
+        if time.now() >= until:
+            stop("it waited {settings.limit}, and what it was waiting for didn't happen.")
+        time.sleep(times.seconds_in(settings.look))
+
+# A Run to try a job's function with, in a test:
+# `expect tidy(clockwork.practice(["a.txt"])) == ok(1)`.
+fn practice(files_given = [], body = "", query = {}):
+    let folder = files.temp_folder()
+    return Run("practice", 1, 0, files_given, body, query, folder, "{folder}/memory.json")
+
+# ---- Secrets and messages ----
+
+# A secret, like a password, by name: from the environment, or from a
+# file called .env with lines like NAME=value. Stops if it isn't there.
+fn secret(name) = messages.secret(name)
+
+# Send a message to a Slack channel. The address is the secret
+# SLACK_WEBHOOK (Slack calls it an incoming webhook) unless you say.
+fn slack(words) <to: text = "">:
+    messages.slack(words, chosen(settings.to, "SLACK_WEBHOOK"))
+
+# Send a message to a Discord channel, whose webhook address is the secret
+# DISCORD_WEBHOOK unless you say.
+fn discord(words) <to: text = "">:
+    messages.discord(words, chosen(settings.to, "DISCORD_WEBHOOK"))
+
+# Send a Telegram message from your bot. The secrets are TELEGRAM_TOKEN
+# (from @BotFather) and TELEGRAM_CHAT (who it goes to).
+fn telegram(words) <to: text = "", server: text = "https://api.telegram.org">:
+    messages.telegram(words, secret("TELEGRAM_TOKEN"), chosen(settings.to, "TELEGRAM_CHAT"), settings.server)
+
+# Send a notification to your phone with the free ntfy app. The topic you
+# follow in the app is the secret NTFY_TOPIC. Anyone who knows a topic can
+# read it, so choose one nobody would guess.
+fn phone(words) <to: text = "", server: text = "https://ntfy.sh">:
+    messages.phone(words, chosen(settings.to, "NTFY_TOPIC"), settings.server)
+
+# Show a message on this computer's screen.
+fn notify(words) <title: text = "Clockwork">:
+    messages.notify(words, settings.title)
+
+# Send an email. `to` is an address, or several with commas. The mail
+# server and account are the secrets EMAIL_SERVER (like
+# smtps://smtp.gmail.com:465), EMAIL_USER, EMAIL_PASSWORD, and EMAIL_FROM
+# if it isn't the same as the user.
+fn email(to, subject, words):
+    let user = messages.secret_or("EMAIL_USER", "")
+    var password = ""
+    var from = user
+    if user != "":
+        password = secret("EMAIL_PASSWORD")
+        from = messages.secret_or("EMAIL_FROM", user)
+    else:
+        from = secret("EMAIL_FROM")
+    messages.email(to, subject, words, secret("EMAIL_SERVER"), user, password, from)
+
+fn chosen(given, name):
+    if given != "":
+        return given
+    return secret(name)
+
+# ---- Starting ----
+
+# Run the jobs, until the program is stopped. This comes last, after every
+# job is made. The words after the program's name choose something else to
+# do: see `help`.
+#
+# `folder` is where to keep what happened. `at_once` is how many jobs may
+# run side by side. `port` and `host` are where hooks are listened for:
+# "localhost" hears only this computer, "" any computer.
+fn start() <folder: text = ".clockwork", at_once: number = 4, port: number = 8700, host: text = "localhost">:
+    # `rove test jobs.rv` runs the file too, for its tests: the jobs stay off.
+    if system.env("ROVE_TESTING") != nothing:
+        return nothing
+    home = settings.folder
+    let words = system.args()
+    if words.length == 0:
+        return serve(settings.at_once, settings.port, settings.host)
+    let name = join(words.slice(1, words.length)) <with: " ">
+    match words[0]:
+        "start" => return serve(settings.at_once, settings.port, settings.host)
+        "list" => return show_list()
+        "run" => return run_by_hand(name)
+        "again" => return run_again(name)
+        "history" => return show_history(name)
+        "log" => return show_log(name)
+        "once" => return run_once(settings.at_once)
+        "service" => return show_service()
+        "--clockwork-run" => return be_one_run(words)
+        "--clockwork-failed" => return be_the_failure(words)
+        "help" => return show_help()
+        _ =>
+            show_help()
+            print("I don't know \"{words[0]}\".") <to: errors>
+            system.exit(2)
+
+fn show_help():
+    print("(nothing)      run the jobs until stopped (Ctrl-C)")
+    print("list           the jobs, when each is next due, and how it last went")
+    print("run NAME       run one job now, once, and show what it prints")
+    print("again NAME     go on with a job's last failed run, keeping the steps that went well")
+    print("history [NAME] the last runs")
+    print("log NAME       everything the last run printed")
+    print("once           run what is due now and end (for cron and the like)")
+    print("service        how to have this start with the computer")
+
+# ---- The process of one run ----
+#
+# The program starts itself again with --clockwork-run for each try. That
+# copy does the job, writes result-1.json (for try 1), and ends. If it
+# can't get that far (it stopped, crashed or was ended), the exit code and
+# what it printed say why.
+
+let BUSY = 75
+
+fn be_one_run(words):
+    let job = known(words[1])
+    let folder = words[2]
+    let turn = number(words[3])
+    let claim = "{home}/busy/{slug(job.name)}"
+    if not claimed(claim):
+        system.exit(BUSY)
+    save("{folder}/who.json", me())
+    let event = load("{folder}/event.json", {})
+    let run = Run(job.name, turn, event.get("failed_before", 0), event.get("files", []), event.get("body", ""), event.get("query", {}), folder, "{home}/memory/{slug(job.name)}.json")
+    var result = {"ok": true}
+    let action = job.action
+    let given = action(run)
+    if kind(given) == "result":
+        match given:
+            ok(_) => result = {"ok": true}
+            err(why) =>
+                result = {"ok": false, "why": without_stop(text(why))}
+                print("Failed: {why}") <to: errors>
+    save("{folder}/result-{turn}.json", result)
+    let_go(claim)
+    if not result["ok"]:
+        system.exit(1)
+    system.exit(0)
+
+fn be_the_failure(words):
+    let folder = words[1]
+    let about = load("{folder}/run.json", {})
+    let log = "{folder}/output.txt"
+    let failure = Failure(about["job"], about["why"], about["tries"], about["in_a_row"], tail(log, 1500), log)
+    let action = failed_action
+    match action(failure):
+        err(why) => stop(text(why))
+        _ => system.exit(0)
+
+fn known(name):
+    let found = job_named(name)
+    if found == nothing:
+        print("There's no job called \"{name}\". The jobs are: {join(map(jobs, fn(one) = one.name))}.") <to: errors>
+        system.exit(2)
+    return found
+
+# ---- Trying a job ----
+
+# The program file each run is started from: a copy, so that building the
+# program again (or the system tidying /tmp) can't pull it away.
+var program = ""
+
+# The number system.start gave each try that this process started.
+var numbers = {}
+
+fn get_ready():
+    if jobs.length == 0:
+        stop("there are no jobs. Fix: make them with clockwork.job(...) before clockwork.start().")
+    for folder in [home, "{home}/busy", "{home}/memory", "{home}/runs"]:
+        files.make_folder(folder)
+    # Runs can print private things, so only this user may look.
+    let shut = system.run(["chmod", "700", home], {})
+    if shut["code"] != 0:
+        stop("couldn't make {home} private: {shut["errors"].trim()}")
+    home = files.full_path(home)
+    program = "{home}/program-{own_pid()}"
+    for name in files.list(home):
+        if name.starts_with("program-") and not alive(load("{home}/{name}.json", {})):
+            for old in ["{home}/{name}", "{home}/{name}.json"]:
+                if files.exists(old) and not name.ends_with(".json"):
+                    files.delete(old)
+    save("{program}.json", me())
+    files.copy(own_file(), program)
+
+# Start a new run: its folder, with what set it off.
+fn new_run(job, event):
+    let base = "{home}/runs/{slug(job.name)}/{times.stamp(time.seconds())}"
+    var folder = base
+    var n = 2
+    while files.exists(folder):
+        folder = "{base}-{n}"
+        n += 1
+    files.make_folder(folder)
+    save("{folder}/event.json", event)
+    return {"folder": folder, "try": 0, "event": event, "started": time.seconds(), "began": 0, "retry_at": 0}
+
+# Start the next try of a run.
+fn launch(job, run):
+    run["try"] = run["try"] + 1
+    run["began"] = time.seconds()
+    run["retry_at"] = nothing
+    let command = [program, "--clockwork-run", job.name, run["folder"], text(run["try"])]
+    numbers[run["folder"]] = system.start(command, {"to": "{run["folder"]}/output.txt", "append": true, "errors_to": "output"})
+
+# How a try ended: {"ok": ..., "why": ..., "busy": ...}, or nothing if it's
+# still going.
+fn outcome(job, run):
+    let folder = run["folder"]
+    let too_long = job.limit > 0 and time.seconds() - run["began"] > job.limit
+    if not numbers.contains(folder):
+        # Started by a process that has since ended: it can only be found
+        # by the note it left.
+        let who = load("{folder}/who.json", {})
+        if alive(who):
+            if not too_long:
+                return nothing
+            end_group(who["pid"])
+            return late(job)
+        return judge(run, nothing)
+    let ended = system.wait(numbers[folder], 0.001)
+    if ended == nothing:
+        if not too_long:
+            return nothing
+        let forced = system.end(numbers[folder])
+        # It may have finished in that very moment.
+        if forced["signal"] == nothing:
+            return judge(run, forced)
+        return late(job)
+    return judge(run, ended)
+
+fn late(job) = {"ok": false, "why": "it took longer than its limit of {times.spell(job.limit)}, so it was ended"}
+
+fn judge(run, ended):
+    let result = load("{run["folder"]}/result-{run["try"]}.json", nothing)
+    if result != nothing:
+        return result
+    if ended == nothing:
+        return {"ok": false, "why": "it was cut off: the computer or the program stopped while it ran"}
+    if ended["signal"] != nothing:
+        return {"ok": false, "why": "it crashed ({ended["signal"]})"}
+    if ended["code"] == BUSY:
+        return {"ok": false, "busy": true}
+    if ended["code"] == 0:
+        return {"ok": true}
+    let said = stopped_because("{run["folder"]}/output.txt")
+    if said != nothing:
+        return {"ok": false, "why": said}
+    return {"ok": false, "why": "it ended with exit code {ended["code"]}"}
+
+# The words after the last "Stopped:" in what a run printed.
+fn stopped_because(path):
+    var found = nothing
+    for line in tail(path, 8000).lines():
+        if line.starts_with("Stopped: "):
+            found = without_stop(line.slice(9, line.length))
+    return found
+
+# Without the full stop at the end, because more words come after it.
+fn without_stop(words):
+    if words.ends_with("."):
+        return words.slice(0, -1)
+    return words
+
+fn tail(path, most):
+    if not files.exists(path):
+        return ""
+    let all = files.read(path)
+    if all.length <= most:
+        return all
+    return all.slice(-most, all.length)
+
+# Write down how a run ended.
+fn record(job, run, result, in_a_row, by):
+    var about = {"job": job.name, "started": run["started"], "seconds": time.seconds() - run["started"], "tries": run["try"], "ok": result["ok"], "why": result.get("why", ""), "in_a_row": in_a_row, "by": by}
+    save("{run["folder"]}/run.json", about)
+    prune(job, run["folder"])
+
+# Keep only a job's last runs.
+fn prune(job, current):
+    let folder = "{home}/runs/{slug(job.name)}"
+    let names = files.list(folder)
+    for i in 0...names.length - job.keep - 1:
+        let old = "{folder}/{names[i]}"
+        # One with no run.json hasn't ended yet.
+        if old != current and files.exists("{old}/run.json"):
+            files.delete_folder(old)
+
+# ---- Processes ----
+
+# This process: its number, and when it began, because numbers are used
+# again later.
+fn me():
+    let pid = own_pid()
+    return {"pid": pid, "began": began(pid)}
+
+fn own_pid():
+    if files.exists("/proc/self/stat"):
+        return number(files.read("/proc/self/stat").words()[0])
+    return number(system.run(["sh", "-c", "echo $PPID"], {})["output"].trim())
+
+# When a process began, in the system's own words, or nothing if it has
+# ended.
+fn began(pid):
+    if files.exists("/proc/self/stat"):
+        match attempt(fn() = files.read("/proc/{pid}/stat")):
+            err(_) => return nothing
+            ok(line) =>
+                # The name, in ( ), can hold anything, so start after it.
+                let parts = line.split(")")
+                let rest = parts[parts.length - 1].words()
+                if rest.length < 20 or rest[0] == "Z":
+                    return nothing
+                return rest[19]
+    let found = system.run(["ps", "-o", "lstart=", "-p", text(pid)], {})
+    if found["code"] != 0 or found["output"].trim() == "":
+        return nothing
+    return found["output"].trim()
+
+fn alive(who):
+    if not who.contains("pid") or who.get("began", nothing) == nothing:
+        return false
+    return began(who["pid"]) == who["began"]
+
+fn own_file():
+    let linked = files.full_path("/proc/self/exe")
+    if linked != nothing:
+        return linked
+    let found = system.run(["ps", "-o", "comm=", "-p", text(own_pid())], {})["output"].trim()
+    if not files.exists(found):
+        stop("couldn't find this program's own file. clockwork works on Linux and macOS.")
+    return found
+
+fn end_group(pid):
+    for signal in ["-TERM", "-KILL"]:
+        let sent = system.run(["kill", signal, "--", "-{pid}"], {})
+        if sent["code"] != 0:
+            return nothing
+        time.sleep(1)
+
+# Take something only one process may have at a time. Making a folder
+# either works or doesn't, so two can't both get it.
+fn claimed(path):
+    for _ in 1...2:
+        if system.run(["mkdir", path], {})["code"] == 0:
+            save("{path}/who.json", me())
+            return true
+        if not files.exists("{path}/who.json"):
+            # Taken this very moment, or left by a crash long ago.
+            match attempt(fn() = time.seconds() - files.modified(path) < 10):
+                ok(true) => return false
+                _ => clear(path)
+        else if alive(load("{path}/who.json", {})):
+            return false
+        else:
+            clear(path)
+    return false
+
+fn clear(path):
+    if files.exists(path):
+        files.delete_folder(path)
+
+fn let_go(path) = clear(path)
+
+# ---- Files that hold values ----
+
+# Written whole under another name and then moved into place, so a power
+# cut leaves the old one or the new one and never half of one.
+fn save(path, value):
+    let folder = join(path.split("/").slice(0, -1)) <with: "/">
+    if folder != "" and not files.exists(folder):
+        files.make_folder(folder)
+    files.write("{path}.new", json.text(value))
+    files.move("{path}.new", path)
+
+fn load(path, default):
+    if not files.exists(path):
+        return default
+    match attempt(fn() = json.parse(files.read(path))):
+        ok(value) => return value
+        err(why) => stop("{path} can't be read: {why} Fix: delete that file to start it afresh.")
+
+# ---- The clock ----
+
+# Everything that has to outlast this process: for each job when it's
+# next due, what is waiting and what is running; and the failures nobody
+# has been told about yet.
+var state = {}
+# True when that has changed since it was last written to disk.
+var changed = false
+# True once a job has failed its last try, for once's exit code.
+var anything_failed = false
+
+fn say(name, words):
+    print("{times.clock_time(time.seconds())}  {name}  {words}")
+
+fn load_state():
+    state = load("{home}/state.json", {"jobs": {}, "telling": []})
+    var now = {}
+    for job in jobs:
+        now[slug(job.name)] = state["jobs"].get(slug(job.name), {"schedule": "", "next": nothing, "waiting": [], "run": nothing, "in_a_row": 0})
+    # Jobs that are no longer in the program are forgotten.
+    state["jobs"] = now
+    for job in jobs:
+        var about = state["jobs"][slug(job.name)]
+        if about["schedule"] != job.when.words:
+            about["schedule"] = job.when.words
+            about["next"] = times.next_time(job.when, time.seconds())
+    save_state()
+
+fn save_state():
+    save("{home}/state.json", state)
+    changed = false
+
+fn enqueue(job, event):
+    var about = state["jobs"][slug(job.name)]
+    about["waiting"].add(event)
+    changed = true
+
+# Put jobs whose time has come in line.
+fn look_at_clock(job, about, now):
+    if about["next"] == nothing or now < about["next"]:
+        return nothing
+    let late_by = now - about["next"]
+    about["next"] = times.next_time(job.when, now)
+    changed = true
+    if late_by > 90 and job.missed == "skip":
+        say(job.name, "missed its time by {times.spell(late_by)}, so it waits for the next one")
+    else if about["run"] != nothing or about["waiting"].length > 0:
+        say(job.name, "is still busy with the last run, so this one is skipped")
+    else:
+        enqueue(job, {})
+
+# Start, follow and finish runs.
+fn look_after(job, about, now, at_once):
+    if about["run"] == nothing and about["waiting"].length > 0 and running() < at_once:
+        var event = about["waiting"][0]
+        event["failed_before"] = about["in_a_row"]
+        about["run"] = new_run(job, event)
+        about["waiting"] = about["waiting"].slice(1, about["waiting"].length)
+        about["run"]["retry_at"] = now
+        changed = true
+    var run = about["run"]
+    if run == nothing:
+        return nothing
+    if run["retry_at"] != nothing:
+        if now >= run["retry_at"]:
+            launch(job, run)
+            changed = true
+            # Written at once, so that a run is never started twice.
+            save_state()
+            if run["try"] == 1:
+                say(job.name, "started")
+            else:
+                say(job.name, "try {run["try"]} of {job.tries}")
+        return nothing
+    let result = outcome(job, run)
+    if result == nothing:
+        return nothing
+    changed = true
+    if result.get("busy", false):
+        # Someone is running it by hand: wait for them.
+        run["try"] = run["try"] - 1
+        run["retry_at"] = now + 3
+        return nothing
+    if result["ok"]:
+        went_well(job, about, run, result)
+    else if run["try"] < job.tries:
+        let pause = min([job.wait * power(2, run["try"] - 1), max([job.wait, 3600])])
+        run["retry_at"] = now + pause
+        say(job.name, "failed: {result["why"]}. Trying again in {times.spell(pause)}")
+    else:
+        went_wrong(job, about, run, result)
+
+fn went_well(job, about, run, result):
+    about["in_a_row"] = 0
+    record(job, run, result, 0, "itself")
+    forget_own_changes(job, run)
+    about["run"] = nothing
+    say(job.name, "done in {times.spell(time.seconds() - run["started"])}")
+    for other in jobs:
+        if other.follows == job.name:
+            enqueue(other, {})
+
+fn went_wrong(job, about, run, result):
+    about["in_a_row"] = about["in_a_row"] + 1
+    anything_failed = true
+    record(job, run, result, about["in_a_row"], "itself")
+    forget_own_changes(job, run)
+    about["run"] = nothing
+    say(job.name, "FAILED after {times.counted(run["try"], "try").replace("trys", "tries")}: {result["why"]}")
+    if failed_action != nothing:
+        state["telling"].add({"folder": run["folder"], "job": job.name, "tries": 0, "retry_at": 0})
+
+fn power(base, n):
+    var product = 1
+    for _ in 1...n:
+        product = product * base
+    return product
+
+fn running():
+    var count = 0
+    for name in state["jobs"]:
+        if state["jobs"][name]["run"] != nothing and state["jobs"][name]["run"]["retry_at"] == nothing:
+            count += 1
+    return count
+
+# Tell when_fails about failures. If that fails too, it's tried three
+# times, and then said as loudly as this can.
+fn look_at_telling(now):
+    var left = []
+    for telling in state["telling"]:
+        if still_telling(telling, now):
+            left.add(telling)
+        else:
+            changed = true
+    state["telling"] = left
+
+fn still_telling(telling, now):
+    let key = "telling {telling["folder"]}"
+    if not numbers.contains(key):
+        if now < telling["retry_at"]:
+            return true
+        if not files.exists("{telling["folder"]}/run.json"):
+            return false
+        telling["tries"] = telling["tries"] + 1
+        telling["began"] = now
+        changed = true
+        numbers[key] = system.start([program, "--clockwork-failed", telling["folder"]], {"to": "{telling["folder"]}/telling.txt", "append": true, "errors_to": "output"})
+        return true
+    var ended = system.wait(numbers[key], 0.001)
+    if ended == nothing:
+        if now - telling["began"] < 120:
+            return true
+        ended = system.end(numbers[key])
+    let _ = numbers.remove(key)
+    if ended["code"] == 0:
+        return false
+    var why = stopped_because("{telling["folder"]}/telling.txt")
+    if why == nothing:
+        why = "it ended with exit code {ended["code"]}"
+    if telling["tries"] >= 3:
+        print("{times.clock_time(now)}  {telling["job"]}  FAILED, AND NOBODY WAS TOLD: {why}") <to: errors>
+        return false
+    print("{times.clock_time(now)}  {telling["job"]}  couldn't tell anyone it failed ({why}). Trying again in a minute") <to: errors>
+    telling["retry_at"] = now + 60
+    changed = true
+    return true
+
+# One look at everything.
+fn tick(at_once):
+    let now = time.seconds()
+    for job in jobs:
+        var about = state["jobs"][slug(job.name)]
+        look_at_clock(job, about, now)
+        if job.paths.length > 0:
+            look_at_files(job)
+        look_after(job, about, now, at_once)
+    look_at_telling(now)
+    if changed:
+        save_state()
+
+# Is anything running, waiting or left to tell?
+fn idle():
+    for name in state["jobs"]:
+        let about = state["jobs"][name]
+        if about["run"] != nothing or about["waiting"].length > 0:
+            return false
+    return state["telling"].length == 0
+
+fn pause_length():
+    if not idle():
+        return 0.2
+    var pause = 1
+    let now = time.seconds()
+    for name in state["jobs"]:
+        let next = state["jobs"][name]["next"]
+        if next != nothing:
+            pause = min([pause, max([next - now, 0.01])])
+    return pause
+
+fn begin():
+    get_ready()
+    if not claimed("{home}/busy/the clock"):
+        stop("these jobs are already running in another window or service. Fix: stop that one first, or use list, run and history, which work next to it.")
+    load_state()
+
+fn serve(at_once, port, host):
+    begin()
+    var server = nothing
+    if filter(jobs, fn(job) = job.path != "").length > 0:
+        server = net.listen(host, port)
+        print("Listening for hooks on port {net.port(server)}.")
+    print("Running {times.counted(jobs.length, "job")}. Ctrl-C stops.")
+    for job in jobs:
+        let next = state["jobs"][slug(job.name)]["next"]
+        if next == nothing:
+            print("  {job.name}: {job.when.words}")
+        else:
+            print("  {job.name}: {job.when.words}, next {times.day_and_time(next)}")
+    if failed_action == nothing:
+        print("Failures are only shown here and in list: clockwork.when_fails(...) can tell you about them.")
+    while true:
+        tick(at_once)
+        if server == nothing:
+            time.sleep(pause_length())
+        else:
+            listen(server, pause_length())
+
+fn run_once(at_once):
+    begin()
+    # Twice, because a file counts once it has stayed the same between two looks.
+    tick(at_once)
+    if filter(jobs, fn(job) = job.paths.length > 0).length > 0:
+        time.sleep(1.1)
+        tick(at_once)
+    while not idle():
+        time.sleep(0.1)
+        tick(at_once)
+    let_go("{home}/busy/the clock")
+    if anything_failed:
+        system.exit(1)
+
+# ---- Files ----
+
+# For each watching job: the files it knows ({path: mark}), and the marks
+# of those seen changing in the last look.
+var seen = {}
+var growing = {}
+var looked = {}
+
+fn look_at_files(job):
+    let name = slug(job.name)
+    let now = time.now()
+    if looked.contains(name) and now - looked[name] < 1:
+        return nothing
+    looked[name] = now
+    let there = marks(job.paths)
+    let path = "{home}/seen/{name}.json"
+    if not seen.contains(name):
+        seen[name] = load(path, nothing)
+        growing[name] = {}
+        if seen[name] == nothing:
+            seen[name] = {}
+            if job.already_there == "skip":
+                seen[name] = there
+                save(path, there)
+    var known = seen[name]
+    var fresh = []
+    var still_growing = {}
+    for file in there:
+        if known.get(file, nothing) != there[file]:
+            if growing[name].get(file, nothing) == there[file]:
+                fresh.add(file)
+            else:
+                still_growing[file] = there[file]
+    growing[name] = still_growing
+    var gone = false
+    for file in known.keys():
+        if not there.contains(file):
+            known.remove(file)
+            gone = true
+    if fresh.length > 0:
+        for file in fresh:
+            known[file] = there[file]
+        enqueue(job, {"files": sort(fresh)})
+        # In this order, so that a crash in between can only bring a file
+        # up twice and never lose it.
+        save_state()
+    if fresh.length > 0 or gone:
+        save(path, known)
+
+# A job may change the very files it was given; that isn't news to it.
+fn forget_own_changes(job, run):
+    let name = slug(job.name)
+    if not seen.contains(name):
+        return nothing
+    let there = marks(run["event"].get("files", []))
+    for file in there:
+        seen[name][file] = there[file]
+    save("{home}/seen/{name}.json", seen[name])
+
+# Each file under these paths, with its size and when it changed.
+fn marks(paths):
+    var found = {}
+    for path in paths:
+        add_marks(found, path, [])
+    return found
+
+# inside: the real names of the folders this is in. A link can lead back to
+# one of them, and following it would never end.
+fn add_marks(found, path, inside):
+    # A file can go away between being listed and being looked at.
+    match attempt(fn() = mark_of(path)):
+        err(_) => return nothing
+        ok(mark) =>
+            if kind(mark) == "text":
+                found[path] = mark
+            else:
+                let real = files.full_path(path)
+                if inside.contains(real):
+                    return nothing
+                for name in mark:
+                    if not unfinished(name):
+                        add_marks(found, "{path}/{name}", inside + [real])
+
+# A folder's names, or a file's mark.
+fn mark_of(path):
+    if files.is_folder(path):
+        return files.list(path)
+    return "{files.size(path)} {files.modified(path) <digits: 3>}"
+
+fn unfinished(name):
+    if name.starts_with(".") or name.ends_with("~"):
+        return true
+    for ending in [".part", ".crdownload", ".download", ".tmp"]:
+        if name.ends_with(ending):
+            return true
+    return false
+
+# ---- Hooks ----
+
+# Requests still arriving: {"connection", "got", "bytes", "until"}.
+var callers = []
+
+# Wait up to `pause` seconds for the web, and answer what has arrived
+# whole. Nobody is waited for, so someone who connects and says nothing
+# holds up neither the jobs nor the other callers.
+fn listen(server, pause):
+    let ready = net.ready([server] + map(callers, fn(caller) = caller["connection"]), pause)
+    if ready.contains(server) and callers.length < 100:
+        let connection = net.accept(server, 0.01)
+        if connection != nothing:
+            callers.add({"connection": connection, "got": "", "bytes": 0, "until": time.now() + 10})
+    var left = []
+    for caller in callers:
+        match attempt(fn() = still_talking(caller, ready)):
+            ok(true) => left.add(caller)
+            ok(_) => net.close(caller["connection"])
+            err(why) =>
+                say("hooks", "a request went wrong: {why}")
+                net.close(caller["connection"])
+    callers = left
+
+fn still_talking(caller, ready):
+    if not ready.contains(caller["connection"]):
+        return time.now() < caller["until"]
+    let more = net.receive(caller["connection"], 0.01)
+    if more == nothing:
+        return true
+    if more == "":
+        return false
+    caller["got"] = caller["got"] + more
+    caller["bytes"] = caller["bytes"] + http.byte_size(more)
+    let asked = http.parse_request(caller["got"], caller["bytes"], 1000000)
+    if asked == nothing:
+        return true
+    answer(caller["connection"], asked)
+    return false
+
+fn answer(connection, asked):
+    match asked:
+        err(why) => return reply(connection, 400, text(why))
+        ok(request) =>
+            let found = filter(jobs, fn(job) = job.path != "" and job.path == request.path)
+            if found.length == 0:
+                return reply(connection, 404, "there's no hook here")
+            if request.method != "POST":
+                return reply(connection, 405, "send a POST")
+            let job = found[0]
+            if job.token != "none" and not same(job.token, token_in(request)):
+                say(job.name, "turned away a request without the right token")
+                return reply(connection, 401, "the token is missing or wrong")
+            var query = request.query
+            if query.contains("token"):
+                query.remove("token")
+            enqueue(job, {"body": request.body, "query": query})
+            # On disk before it's promised.
+            save_state()
+            return reply(connection, 202, "ok")
+
+fn token_in(request):
+    let header = request.headers.get("authorization", "")
+    if header.starts_with("Bearer "):
+        return header.slice(7, header.length).trim()
+    return request.query.get("token", "")
+
+# Compare every letter, so the time it takes doesn't tell how many were
+# right.
+fn same(a, b):
+    var differ = a.length != b.length
+    for i in 0...min([a.length, b.length]) - 1:
+        if a[i] != b[i]:
+            differ = true
+    return not differ
+
+fn reply(connection, status, words):
+    let _ = http.write_response(connection, http.Response(status, {"Content-Type": "text/plain; charset=utf-8"}, words + "\n"))
+    return nothing
+
+# ---- By hand ----
+
+fn run_by_hand(name):
+    let job = known(name)
+    get_ready()
+    follow(job, new_run(job, {}))
+
+fn run_again(name):
+    let job = known(name)
+    get_ready()
+    let past = past_runs(job)
+    if past.length == 0 or past[-1]["ok"]:
+        print("{job.name}'s last run didn't fail, so there's nothing to go on with.")
+        system.exit(2)
+    let last = past[-1]
+    follow(job, {"folder": last["folder"], "try": last["tries"], "event": load("{last["folder"]}/event.json", {}), "started": time.seconds(), "began": 0, "retry_at": nothing})
+
+# One try, showing what it prints as it goes.
+fn follow(job, run):
+    let log = "{run["folder"]}/output.txt"
+    var shown = 0
+    if files.exists(log):
+        shown = files.read(log).length
+    launch(job, run)
+    var result = nothing
+    while result == nothing:
+        time.sleep(0.05)
+        result = outcome(job, run)
+        let all = files.read(log)
+        if all.length > shown:
+            print(all.slice(shown, all.length)) <end: nothing>
+            shown = all.length
+    if result.get("busy", false):
+        print("{job.name} is running already.") <to: errors>
+        system.exit(BUSY)
+    record(job, run, result, 0, "hand")
+    if result["ok"]:
+        cli.success("{job.name} went well in {times.spell(time.seconds() - run["started"])}")
+        system.exit(0)
+    cli.failure("{job.name} failed: {result["why"]}")
+    system.exit(1)
+
+# ---- Looking ----
+
+# A job's runs that have ended, oldest first.
+fn past_runs(job):
+    var found = []
+    let folder = "{home}/runs/{slug(job.name)}"
+    if not files.exists(folder):
+        return found
+    for name in files.list(folder):
+        var about = load("{folder}/{name}/run.json", nothing)
+        if about != nothing:
+            about["folder"] = "{folder}/{name}"
+            found.add(about)
+    return found
+
+fn show_list():
+    let saved = load("{home}/state.json", {"jobs": {}})["jobs"]
+    var rows = [["Job", "Runs", "Next", "Last run"]]
+    for job in jobs:
+        let about = saved.get(slug(job.name), {})
+        var next = times.next_time(job.when, time.seconds())
+        if about.get("schedule", "") == job.when.words:
+            next = about["next"]
+        var next_words = "-"
+        if next != nothing:
+            next_words = times.day_and_time(next)
+        if about.get("run", nothing) != nothing:
+            next_words = "running now"
+        let past = past_runs(job)
+        var last = "never"
+        if past.length > 0:
+            last = "{how_it_went(past[-1])}, {times.day_and_time(past[-1]["started"])}"
+        rows.add([job.name, job.when.words, next_words, last])
+    cli.table(rows)
+    if not alive(load("{home}/busy/the clock/who.json", {})):
+        print("Not running: start the program with no words after its name to run these.")
+
+fn how_it_went(about):
+    if about["ok"]:
+        return "ok"
+    return "FAILED"
+
+fn show_history(name):
+    var chosen_jobs = jobs
+    if name != "":
+        chosen_jobs = [known(name)]
+    var all = []
+    for job in chosen_jobs:
+        all = all + past_runs(job)
+    if all.length == 0:
+        print("Nothing has run yet.")
+        return nothing
+    let ordered = sort(all) <by: fn(about) = about["started"]>
+    var rows = [["When", "Job", "How it went", "Took", "Tries", "Why"]]
+    for about in take(ordered, min([ordered.length, 40])) <from: end>:
+        rows.add([times.day_and_time(about["started"]), about["job"], how_it_went(about), times.spell(about["seconds"]), text(about["tries"]), messages.shortened(about["why"], 60)])
+    cli.table(rows)
+
+fn show_log(name):
+    let past = past_runs(known(name))
+    if past.length == 0:
+        print("{name} hasn't run yet.")
+        return nothing
+    print(files.read("{past[-1]["folder"]}/output.txt")) <end: nothing>
+
+# What to put where so the system starts this program and keeps it going.
+fn show_service():
+    let file = own_file()
+    if file.contains("rove-cache"):
+        print("First build the program, so there's a file to start: rove build jobs.rv")
+        print("Then ask again with that one: ./jobs service")
+        system.exit(2)
+    let parts = file.split("/")
+    let name = parts[parts.length - 1]
+    if files.exists("/System/Library"):
+        print("Put this in ~/Library/LaunchAgents/rove.{name}.plist, then run:")
+        print("  launchctl load ~/Library/LaunchAgents/rove.{name}.plist\n")
+        print(mac_service(name, file, system.folder()))
+        return nothing
+    print("Put this in ~/.config/systemd/user/{name}.service, then run:")
+    print("  systemctl --user enable --now {name}")
+    print("  loginctl enable-linger      # keeps it going when you're logged out\n")
+    print(linux_service(name, file, system.folder()))
+
+# KillMode=process: a restart leaves a job that's running to finish, and
+# the new start picks it up. % means something to systemd, so it's doubled.
+fn linux_service(name, file, folder) = join(["[Unit]", "Description=Rove jobs: {name}", "", "[Service]", "ExecStart=\"{file.replace("%", "%%")}\"", "WorkingDirectory={folder.replace("%", "%%")}", "KillMode=process", "Restart=always", "RestartSec=5", "", "[Install]", "WantedBy=default.target"]) <with: "\n">
+
+fn mac_service(name, file, folder):
+    var lines = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<plist version=\"1.0\"><dict>"]
+    lines.add("  <key>Label</key><string>rove.{safe(name)}</string>")
+    lines.add("  <key>ProgramArguments</key><array><string>{safe(file)}</string></array>")
+    lines.add("  <key>WorkingDirectory</key><string>{safe(folder)}</string>")
+    lines.add("  <key>RunAtLoad</key><true/>")
+    lines.add("  <key>KeepAlive</key><true/>")
+    lines.add("</dict></plist>")
+    return join(lines) <with: "\n">
+
+fn safe(words) = words.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+# ---- Tests ----
+
+fn echo(run) = run.files
+
+test "a job's function can be tried without the clock":
+    expect echo(practice(["a.txt"])) == ["a.txt"]
+    let run = practice()
+    expect recall(run, "n", 0) == 0
+    remember(run, "n", 5)
+    expect recall(run, "n", 0) == 5
+
+var charges = 0
+fn charge():
+    charges += 1
+    return ok({"id": 7})
+
+test "a step is done once, and two steps can't share a name":
+    var run = practice()
+    expect step(run, "charge", charge) == {"id": 7}
+    expect kind(attempt(fn() = step(run, "charge", charge))) == "result"
+    expect charges == 1
+    run.try_number = 2
+    expect step(run, "charge", charge) == {"id": 7}
+    expect charges == 1
+
+fn refused(action):
+    match attempt(action):
+        ok(_) => return "it was allowed"
+        err(why) => return why
+
+test "jobs that can't be right are refused":
+    expect refused(fn() = job("a/b", echo)).contains("a job's name")
+    expect refused(fn() = job("x", 5)).contains("needs a function")
+    expect refused(fn() = hook("x", "/x", echo)).contains("no token")
+    expect refused(fn() = after("x", "nobody", echo)).contains("no job called that")
+    job("twin", echo)
+    expect refused(fn() = job("Twin", echo)).contains("two jobs")
+    jobs = []
+
+test "links that lead back to where they are":
+    let folder = files.temp_folder()
+    files.make_folder("{folder}/a")
+    files.make_folder("{folder}/b")
+    files.write("{folder}/b/note.txt", "x")
+    for inner in ["a", "b"]:
+        expect system.run(["ln", "-s", "..", "{folder}/{inner}/up"], {})["code"] == 0
+    let found = marks([folder]).keys()
+    files.delete_folder(folder)
+    expect found == ["{folder}/b/note.txt"]
+
+test "tokens":
+    expect same("abc", "abc")
+    expect not same("abc", "abd")
+    expect not same("abc", "ab")
+    expect not same("", "x")

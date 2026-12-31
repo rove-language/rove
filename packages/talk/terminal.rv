@@ -1,0 +1,44 @@
+# Talk with a model in the terminal. It can read the text files in the
+# folder you start it in, and nothing else.
+#
+#   ANTHROPIC_API_KEY=... rove run terminal.rv
+#
+# Without a key, a practice model answers. An empty line ends it.
+
+use files
+use system
+use talk
+
+fn names() = filter(files.list("."), fn(name) = not name.starts_with(".") and not files.is_folder(name))
+
+# Only a name from the list: a model that is talked into asking for
+# ../secrets.txt, by something it read, gets nothing.
+fn read(asked):
+    let name = asked.get("name", "")
+    if not names().contains(name):
+        return err("there's no file called {name} in this folder")
+    let words = files.read(name)
+    return if words.is_text(): take(words, 50000) else: err("{name} isn't text")
+
+fn show(_answer, piece):
+    print(piece) <end: nothing>
+
+let key = system.env("ANTHROPIC_API_KEY") or ""
+let model = if key == "": talk.practice() else: talk.anthropic(key)
+let tools = [
+    talk.tool("list_files", "The names of the files in this folder", {}, fn(_asked) = join(names()) <with: "\n">),
+    talk.tool("read_file", "What a text file in this folder says", {"name": "One of the names from list_files"}, read),
+]
+
+var said = []
+var question = input("> ")
+while question.trim() != "":
+    said.add({"role": "user", "content": question})
+    match talk.ask(model, said, "You're in a terminal, so write plain text, not Markdown.", tools, show):
+        ok(answer) =>
+            print("\n")
+            said.add({"role": "assistant", "content": answer.words})
+        err(why) =>
+            print("({why})\n")
+            let _ = said.pop()
+    question = input("> ")

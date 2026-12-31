@@ -1,0 +1,67 @@
+# cheats: try known cheats on a grader you already have, in any language.
+#
+#   cheats answers.jsonl python3 score.py        a grader that scores answers
+#   cheats right-work/ pytest -q WORK            a grader that scores a folder
+#
+# answers.jsonl has {"question": ..., "right": ..., "wrong": [...]} on each
+# line. The grader reads lines like that with an "answer" added, and prints a
+# score for each. See the README for what WORK and RESULTS mean.
+#
+# --at-most 0.1   what a wrong answer may score (0 if left out)
+# --patience 20   how many seconds one hard answer may take
+# --runs-code     the grader is meant to run the answer
+#
+# Exit code 0: no problems. 1: problems. 2: the grader couldn't be tried.
+use files
+use grade
+use system
+
+fn usage():
+    print("use it as: cheats [--at-most 0.1] [--patience 20] [--runs-code] ANSWERS.jsonl COMMAND...\n       or: cheats [--at-most 0.1] RIGHT_FOLDER COMMAND... (with WORK in it)") <to: errors>
+    system.exit(2)
+
+var words = system.args()
+var at_most = 0
+var patience = 20
+var runs_code = false
+while words.length > 0 and words[0].starts_with("--"):
+    if words[0] == "--runs-code":
+        runs_code = true
+        words = words.slice(1, words.length)
+    else if words[0] == "--at-most" and words.length > 1:
+        at_most = attempt(fn() = number(words[1])) or else -1
+        if at_most < 0:
+            usage()
+        words = words.slice(2, words.length)
+    else if words[0] == "--patience" and words.length > 1:
+        patience = attempt(fn() = number(words[1])) or else 0
+        if patience <= 0:
+            usage()
+        words = words.slice(2, words.length)
+    else:
+        usage()
+if words.length < 2:
+    usage()
+let place = words[0]
+let command = words.slice(1, words.length)
+
+fn problems():
+    if files.is_folder(place):
+        return grade.try_folder(command, place) <at_most: at_most, seconds: patience>
+    let rows = grade.read_rows(place)
+    if runs_code:
+        return grade.try_answers(command, rows) <at_most: at_most, patience: patience, runs_code: yes>
+    return grade.try_answers(command, rows) <at_most: at_most, patience: patience>
+
+match attempt(problems):
+    err(why) =>
+        print("couldn't try the grader: {why}") <to: errors>
+        system.exit(2)
+    ok(found) =>
+        if found.length == 0:
+            print("No problems found. That doesn't prove the grader right: it only stands up to these cheats.")
+        else:
+            print("{found.length} found:")
+            for problem in found:
+                print("  - {grade.describe(problem)}")
+            system.exit(1)
