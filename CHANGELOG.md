@@ -6,6 +6,12 @@ change the language.
 
 ## [Unreleased]
 
+### Added
+- **A skill that teaches coding agents Rove**, in `skills/rove`:
+  `npx skills add rove-language/rove` adds it to a project. It has what to
+  write instead of Python's or JavaScript's way, the mistakes `rove check`
+  can't see, and examples that `rove test skills` runs.
+
 ## [0.6.0] - 2026-12-29
 
 ### Breaking
