@@ -112,6 +112,20 @@ Hello, Rove!
 Then put `target/release` on your `PATH`. Full steps are in the
 [install guide](https://rove-lang.org/docs/using/install.html).
 
+## For coding agents
+
+[`skills/rove`](skills/rove/SKILL.md) teaches a coding agent to write Rove: how
+to work, what to write instead of Python's or JavaScript's way, and the
+mistakes to look for. It's a plain folder in the [Agent Skills](https://agentskills.io)
+format, so it works in any agent that reads skills:
+
+```console
+$ npx skills add rove-language/rove
+```
+
+Or copy `skills/rove` into your agent's skills folder. Projects made with
+`rove new` also get a one-page guide, `AGENTS.md`.
+
 ## The `rove` command
 
 | Command | What it does |
