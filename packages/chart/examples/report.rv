@@ -1,0 +1,16 @@
+# Charts as SVG files, to open in a browser or put in a web page.
+#
+#   rove run report.rv
+
+use chart
+use files
+
+let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
+let sales = [12, 19, 7, 23, 31, 28]
+
+files.write("sales.svg", chart.bar(sales, months) <title: "Sales by month">)
+files.write("trend.svg", chart.line({"This year": sales, "Last year": [9, 14, 10, 18, 22, 25]}, months) <fill: yes>)
+files.write("share.svg", chart.pie([5, 3, 2], ["Shop", "Online", "Phone"]) <hole: 50>)
+
+print("Wrote sales.svg, trend.svg and share.svg.")
+print("A spark line is small enough for a sentence: {chart.spark(sales).length} characters of SVG.")

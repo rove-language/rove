@@ -1,0 +1,81 @@
+# The jobs that whole.rv starts, stops and breaks. ONLY names the jobs to
+# make, so each test has just its own.
+
+use clockwork
+use files
+use system
+use time
+
+let only = system.env("ONLY").split(",")
+
+fn note(words):
+    files.append("notes.txt", words + "\n")
+
+fn notes():
+    if files.exists("notes.txt"):
+        return files.read("notes.txt")
+    return ""
+
+fn good(run):
+    let count = clockwork.recall(run, "count", 0) + 1
+    clockwork.remember(run, "count", count)
+    note("good {count}")
+
+fn pay(run):
+    let receipt = clockwork.step(run, "charge", fn() = charge())
+    if not files.exists("mail works"):
+        return err("the mail server is down.")
+    note("mailed {receipt["id"]} on try {run.try_number}")
+
+fn charge():
+    note("charged")
+    return ok({"id": 42})
+
+fn slow(run):
+    note("slow began")
+    time.sleep(3)
+    note("slow ended")
+
+fn hang(run):
+    time.sleep(600)
+
+fn crash(run) = print(system.run("kill -SEGV $PPID", {}))
+
+fn inbox(run):
+    note("inbox {run.files}")
+    for file in run.files:
+        files.append(file, "seen\n")
+
+fn paid(run) = note("paid {run.body} {run.query}")
+
+fn next(run) = note("next")
+
+fn told(failure):
+    note("told {failure.job} {failure.tries} {failure.in_a_row}: {failure.why}")
+    if files.exists("phone is broken"):
+        stop("no signal")
+
+fn wants(name) = only.contains(name)
+
+if wants("good"):
+    clockwork.job("good", good) <every: "second">
+if wants("daily"):
+    clockwork.job("daily", good) <every: "day", at: "03:00">
+if wants("skipper"):
+    clockwork.job("skipper", good) <every: "day", at: "03:00", missed: skip>
+if wants("pay"):
+    clockwork.job("pay", pay) <every: "day", tries: 2, wait: "0.5 seconds">
+if wants("slow"):
+    clockwork.job("slow", slow) <every: "day">
+if wants("hang"):
+    clockwork.job("hang", hang) <every: "day", limit: "1 second">
+if wants("crash"):
+    clockwork.job("crash", crash) <every: "day">
+if wants("inbox"):
+    clockwork.watch("inbox", "in", inbox)
+if wants("paid"):
+    clockwork.hook("paid", "/paid", paid) <token: "open sesame">
+if wants("next"):
+    clockwork.after("next", "good", next)
+clockwork.when_fails(told)
+clockwork.start() <port: number(system.env("PORT"))>

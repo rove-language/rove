@@ -1,0 +1,457 @@
+# mail: send email, with files, web-page letters and a practice box.
+#
+#   use mail
+#   use system
+#
+#   let box = mail.server("smtps://smtp.gmail.com:465", "you@gmail.com", system.env("MAIL_PASSWORD"))
+#
+#   var letter = mail.letter("mia@example.com", "Your order", "It's on its way.")
+#   mail.attach(letter, "receipt.pdf")
+#
+#   match mail.send(box, letter):
+#       ok(_) => print("sent")
+#       err(why) => print("not sent: {why}")
+#
+# Rove hands the letter to a mail server, and that server delivers it. Any
+# mailbox you have comes with one: look for "SMTP" in its help pages. Many
+# want an "app password", made just for programs, and not your usual one.
+#
+# ok means that the server took the letter. It can still bounce later, to
+# the address it was sent from.
+#
+# While you build, use mail.practice(): it keeps the letters and sends
+# nothing, so no customer gets a test.
+#
+# A program can't send to thousands of people this way. Mail servers have
+# limits, often a few hundred a day, and shut out senders who pass them.
+#
+# It needs the curl program, which comes with macOS and most Linux systems.
+# It works in programs and servers, not in the browser.
+
+use c "mail_files.h"
+use files
+use math
+use random
+use system
+use time
+
+c fn mail_base64(words: text) -> text
+c fn mail_base64_file(path: text) -> text
+
+# Where letters go: a mail server or a practice box. Make one with
+# mail.server or mail.practice.
+type Box:
+    address: text
+    user: text
+    password: text
+    # Who letters are from, like "Mia's Shop <hello@miashop.com>".
+    from: text
+    # Which practice box this is, or nothing for a mail server.
+    practice: any
+    # In a practice box: the folder its letters are saved in, or "".
+    folder: text
+
+# An email that hasn't been sent yet. Make one with mail.letter.
+type Letter:
+    to: list
+    subject: text
+    words: text
+    html: text
+    reply_to: text
+    copy: list
+    hidden: list
+    files: list
+
+# A file in a letter. Its content is kept in base64.
+type Attached:
+    name: text
+    about: text
+    content: text
+
+# ---- Where letters go ----
+
+# A mail server. The address starts with smtps:// (nearly always with
+# :465) or smtp:// (with :587), and a password is only ever sent over a
+# connection nobody else can read. from is who letters are from; leave it
+# out when the user name is the address itself.
+fn server(address, user = "", password = "") <from: text = "">:
+    for part in [address, user, password]:
+        if kind(part) != "text":
+            stop("mail.server needs its address, user name and password as text, but one is {kind(part)}. Fix: check that the secret is set where the program runs.")
+    if not address.matches("^smtps?://[A-Za-z0-9.-]+(:[0-9]+)?$"):
+        stop("a mail server's address looks like smtps://smtp.gmail.com:465, but got \"{address}\".")
+    if user != "" and password == "":
+        stop("mail.server has a user name and no password.")
+    return Box(address, user, password, sender(or_else(settings.from, user)), nothing, "")
+
+# The letters each practice box has kept.
+var kept = []
+
+# A practice box: nothing is sent. mail.sent(box) has the letters, for
+# tests, and with <folder: "outbox"> each is also saved there as a file that mail
+# programs can open.
+fn practice() <from: text = "practice@example.com", folder: text = "">:
+    if settings.folder != "":
+        files.make_folder(settings.folder)
+    kept.add([])
+    return Box("", "", "", sender(settings.from), kept.length - 1, settings.folder)
+
+# The letters a practice box has kept, oldest first.
+fn sent(box):
+    if box.practice == nothing:
+        stop("only a practice box keeps its letters. Fix: make it with mail.practice().")
+    return kept[box.practice]
+
+fn or_else(words, other):
+    if words == "":
+        return other
+    return words
+
+fn sender(from):
+    match read_address(from):
+        ok(_) => return from
+        err(why) => stop("mail needs to know who letters are from: {why}. Fix: say <from: \"Mia's Shop <hello@miashop.com>\">.")
+
+# ---- Letters ----
+
+# A letter. `to` is an address, like "mia@example.com" or "Mia
+# <mia@example.com>", or a list of them. `words` is the plain text.
+#
+# `html` is the same letter as a web page, for mail programs that show
+# those. Put harbor.escape(...) around anything a visitor typed in it.
+# Answers go to `reply_to`.
+#
+# Everyone in `to` can see each other's address. To write to customers
+# who shouldn't, send each their own letter.
+fn letter(to, subject, words) <html: text = "", reply_to: text = "">:
+    return Letter(as_list(to), text(subject), text(words), settings.html, settings.reply_to, [], [], [])
+
+# Send a copy to someone else too. Everyone can see that; with
+# <seen: no> nobody can.
+fn copy_to(letter, address) <seen: yes | no = yes>:
+    match settings.seen:
+        "no" => letter.hidden.add(address)
+        _ => letter.copy.add(address)
+
+# Put a file in a letter. It arrives with the name it has here, unless
+# you give another. Stops if the file can't be read.
+fn attach(letter, path) <name: text = "">:
+    if not files.exists(path) or files.is_folder(path):
+        stop("there's no file \"{path}\" to attach.")
+    let parts = path.split("/")
+    let content = mail_base64_file(path)
+    if content == nothing:
+        stop("couldn't read \"{path}\" to attach it.")
+    add_file(letter, or_else(settings.name, parts[-1]), content)
+
+# Put a file in a letter that is only text in your program, like a table
+# as CSV: mail.attach_text(letter, "sales.csv", words).
+fn attach_text(letter, name, words):
+    add_file(letter, name, coded(words, "a file"))
+
+fn add_file(letter, name, content):
+    if name.trim() == "" or name.contains("/") or not one_line(name):
+        stop("\"{name}\" can't be the name of an attached file.")
+    letter.files.add(Attached(name, kind_of_file(name), content))
+
+let KINDS = {
+    "pdf": "application/pdf", "zip": "application/zip", "json": "application/json",
+    "txt": "text/plain; charset=utf-8", "md": "text/plain; charset=utf-8", "csv": "text/csv; charset=utf-8", "html": "text/html; charset=utf-8", "ics": "text/calendar; charset=utf-8",
+    "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "svg": "image/svg+xml",
+    "mp3": "audio/mpeg", "mp4": "video/mp4",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+fn kind_of_file(name) = KINDS.get(name.lower().split(".")[-1], "application/octet-stream")
+
+fn as_list(value):
+    if kind(value) == "list":
+        return value
+    return [value]
+
+# ---- Addresses ----
+
+# Could this be an email address? Only a letter that arrives shows that it
+# really is one.
+fn is_address(words) = kind(words) == "text" and words.length <= 254 and words.matches("^[A-Za-z0-9.!#$%&'*+/=?^_`\{|\}~-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*$")
+
+# "Mia <mia@example.com>" as ok({"name": "Mia", "address": "mia@example.com"}).
+fn read_address(given):
+    if kind(given) != "text":
+        return err("an address has to be text, but got {given}")
+    if not one_line(given):
+        return err("an address has to fit on one line")
+    let whole = given.trim()
+    var name = ""
+    var address = whole
+    let start = whole.find("<")
+    if start != nothing and whole.ends_with(">"):
+        name = whole.slice(0, start).trim()
+        address = whole.slice(start + 1, -1).trim()
+    if not is_address(address):
+        return err("\"{whole}\" isn't an email address")
+    return ok({"name": name, "address": address})
+
+# True if there's nothing in it that could end a line. A new line in a
+# name or subject would let whoever typed it write their own headers.
+fn one_line(words):
+    for letter in words:
+        if letter.code() < 32 or letter.code() == 127:
+            return false
+    return true
+
+# ---- Sending ----
+
+# The most a letter's files may be together, in characters of base64:
+# about 18 MB. Most mail servers refuse letters over 25 MB.
+let MOST = 25000000
+
+# Send a letter: ok(nothing) if the mail server took it, or err(why). If
+# the server refuses one of the addresses, nobody gets it.
+fn send(box, letter) <seconds: number = 60>:
+    let everyone = letter.to + letter.copy + letter.hidden
+    if everyone.length == 0:
+        return err("the letter has nobody to go to")
+    var addresses = []
+    for one in everyone:
+        let address = (read_address(one)?)["address"]
+        if not addresses.contains(address):
+            addresses.add(address)
+    if letter.reply_to != "":
+        let _ = read_address(letter.reply_to)?
+    if not one_line(letter.subject):
+        return err("the subject has to fit on one line")
+    if sum(map(letter.files, fn(file) = file.content.length)) > MOST:
+        return err("the attached files are over 18 MB together, which most mail servers refuse")
+    let written = write_letter(box.from, letter, time.seconds())
+    if box.practice != nothing:
+        kept[box.practice].add(letter)
+        if box.folder != "":
+            files.write("{box.folder}/{sent(box).length}.eml", written)
+        return ok(nothing)
+    return hand_over(box, addresses, written, settings.seconds)
+
+fn hand_over(box, addresses, written, seconds):
+    let folder = files.temp_folder()
+    let path = "{folder}/letter.eml"
+    files.write(path, written)
+    let from = address_of(box.from)
+    # curl reads its orders from its input, because other people on the
+    # computer can see the words of a command, and one is the password.
+    # The part after the address is the name curl gives itself.
+    var orders = [order("url", "{box.address}/localhost"), order("mail-from", from), order("upload-file", path), order("max-time", text(seconds)), "silent", "show-error"]
+    for address in addresses:
+        orders.add(order("mail-rcpt", address))
+    if box.user != "":
+        orders.add(order("user", "{box.user}:{box.password}"))
+        orders.add("ssl-reqd")
+    else:
+        orders.add("ssl")
+    let ran = attempt(fn() = system.run(["curl", "--disable", "--config", "-"], {"input": join(orders) <with: "\n"> + "\n", "seconds": seconds + 5}))
+    files.delete_folder(folder)
+    match ran:
+        err(_) => return err("mail needs the curl program, which didn't run")
+        ok(result) => return what_happened(result["code"], result["errors"])
+
+fn order(name, value) = "{name} = \"{value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")}\""
+
+fn what_happened(code, errors):
+    if code == 0:
+        return ok(nothing)
+    let said = errors.trim().split("\n")[0].replace("curl: ({code}) ", "")
+    if said.starts_with("RCPT failed"):
+        return err("the mail server refused one of the addresses, so nobody got the letter ({said})")
+    match code:
+        5 => return err("couldn't find the way to the mail server: {said}")
+        6 => return err("there's no mail server with that name: {said}")
+        7 => return err("couldn't reach the mail server: {said}")
+        28 => return err("the mail server took too long")
+        67 => return err("the mail server didn't take the user name and password. Many mailboxes want an app password here")
+        64 => return err("the mail server can't make a private connection, so the password wasn't sent")
+        35 => return err("couldn't make a private connection to the mail server, so nothing was sent. smtps:// usually goes with :465, and smtp:// with :587")
+        60 => return err("the mail server couldn't show that it is who it says, so nothing was sent: {said}")
+        _ => return err("the mail server didn't take the letter: {said}")
+
+# ---- The letter as it travels (RFC 5322 and MIME) ----
+
+fn write_letter(from, letter, now):
+    let mark = random.token(12)
+    var head = [
+        "Date: {date_line(now)}",
+        "From: {address_line([from])}",
+        "To: {address_line(letter.to)}",
+    ]
+    if letter.copy.length > 0:
+        head.add("Cc: {address_line(letter.copy)}")
+    if letter.reply_to != "":
+        head.add("Reply-To: {address_line([letter.reply_to])}")
+    head.add("Subject: {header_words(letter.subject)}")
+    head.add("Message-ID: <{random.token(16)}@{address_of(from).split("@")[1]}>")
+    head.add("MIME-Version: 1.0")
+    var body = part("text/plain; charset=utf-8", [], coded(letter.words, "a letter"))
+    if letter.html != "":
+        body = several("alternative", "{mark}a", [body, part("text/html; charset=utf-8", [], coded(letter.html, "a letter"))])
+    if letter.files.length > 0:
+        body = several("mixed", "{mark}m", [body] + map(letter.files, file_part))
+    return lines(head) + body
+
+fn lines(all) = join(map(all, fn(line) = line + "\r\n")) <with: "">
+
+fn part(about, more, content) = lines(["Content-Type: {about}"] + more + ["Content-Transfer-Encoding: base64", "", content])
+
+fn several(how, mark, parts) = lines(["Content-Type: multipart/{how}; boundary=\"{mark}\"", ""]) + join(map(parts, fn(one) = "--{mark}\r\n{one}")) <with: ""> + "--{mark}--\r\n"
+
+fn file_part(file) = part(file.about, ["Content-Disposition: attachment; {file_name(file.name)}"], file.content)
+
+# A name with other letters than a-z is written the way RFC 2231 says.
+fn file_name(name):
+    if is_plain(name):
+        return "filename=\"{name.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+    var out = ""
+    for letter in name:
+        if letter.matches("[A-Za-z0-9._-]"):
+            out += letter
+        else:
+            for byte in bytes_of(letter.code()):
+                out += "%" + HEX[math.floor(byte / 16)] + HEX[byte % 16]
+    return "filename*=UTF-8''{out}"
+
+let HEX = "0123456789ABCDEF"
+
+fn bytes_of(code):
+    if code < 128:
+        return [code]
+    if code < 2048:
+        return [192 + math.floor(code / 64), 128 + code % 64]
+    if code < 65536:
+        return [224 + math.floor(code / 4096), 128 + math.floor(code / 64) % 64, 128 + code % 64]
+    return [240 + math.floor(code / 262144), 128 + math.floor(code / 4096) % 64, 128 + math.floor(code / 64) % 64, 128 + code % 64]
+
+fn is_plain(words):
+    for letter in words:
+        if letter.code() > 126:
+            return false
+    return words.length < 60
+
+fn address_of(given):
+    match read_address(given):
+        ok(found) => return found["address"]
+        err(why) => stop(why)
+
+fn address_line(all) = join(map(all, shown_address)) <with: ",\r\n ">
+
+fn shown_address(given):
+    match read_address(given):
+        err(why) => stop(why)
+        ok(found) =>
+            let name = found["name"]
+            if name == "":
+                return found["address"]
+            if is_plain(name):
+                let bare = name.replace("\"", "").replace("\\", "")
+                return "\"{bare}\" <{found["address"]}>"
+            return "{header_words(name)} <{found["address"]}>"
+
+# A header may only hold plain letters and short lines, so anything else is
+# written in pieces of base64 (RFC 2047).
+fn header_words(words):
+    if is_plain(words) and not words.contains("=?"):
+        return words
+    var pieces = []
+    var piece = ""
+    var size = 0
+    for letter in words:
+        let more = bytes_of(letter.code()).length
+        if size + more > 39:
+            pieces.add(piece)
+            piece = ""
+            size = 0
+        piece += letter
+        size += more
+    pieces.add(piece)
+    return join(map(pieces, fn(one) = "=?UTF-8?B?{mail_base64(one)}?=")) <with: "\r\n ">
+
+fn coded(words, what):
+    if words.contains("\u{0}"):
+        stop("{what} can't have a \\u\{0\} character in its text.")
+    return mail_base64(words)
+
+# "Sun, 27 Dec 2026 07:46:05 +0000".
+fn date_line(now):
+    let d = time.date(now) <zone: "UTC">
+    return "{d["weekday"].slice(0, 3)}, {d["day"]} {d["month_name"].slice(0, 3)} {d["year"]} {two(d["hour"])}:{two(d["minute"])}:{two(math.floor(d["second"]))} +0000"
+
+fn two(n):
+    if n < 10:
+        return "0{n}"
+    return text(n)
+
+# ---- Tests ----
+
+fn why_not(result):
+    match result:
+        ok(_) => return ""
+        err(why) => return why
+
+test "base64, as RFC 4648 prints it":
+    let answers = {"": "", "f": "Zg==", "fo": "Zm8=", "foo": "Zm9v", "foob": "Zm9vYg==", "fooba": "Zm9vYmE=", "foobar": "Zm9vYmFy"}
+    for words in answers:
+        expect mail_base64(words) == answers[words]
+    for line in mail_base64("x".repeat(1000)).split("\r\n"):
+        expect line.length <= 76
+
+test "addresses":
+    expect read_address("mia@example.com") == ok({"name": "", "address": "mia@example.com"})
+    expect read_address(" Mia B <mia@example.com> ") == ok({"name": "Mia B", "address": "mia@example.com"})
+    for bad in ["", "mia", "mia@", "@x.com", "a b@x.com", "a@x.com, b@x.com", "Mia <mia>", "a@x..com", "a@x.com\r\nBcc: b@x.com"]:
+        expect why_not(read_address(bad)) != ""
+
+test "nobody can add headers through a name, a subject or a file":
+    let box = practice()
+    expect why_not(send(box, letter("a@b.c", "Hi\r\nBcc: x@y.z", ""))) == "the subject has to fit on one line"
+    expect why_not(send(box, letter("Mia\r\nBcc: x@y.z <a@b.c>", "Hi", ""))) == "an address has to fit on one line"
+    expect why_not(send(box, letter("a@b.c", "Hi", "") <reply_to: "a@b.c\nX: 1">)) == "an address has to fit on one line"
+    var one = letter("a@b.c", "Hi", "")
+    expect why_not(attempt(fn() = attach_text(one, "a\r\nX: 1", ""))).contains("can't be the name")
+    expect sent(box) == []
+
+test "a practice box keeps letters":
+    let folder = files.temp_folder()
+    let box = practice() <folder: "{folder}/out">
+    expect send(box, letter("mia@example.com", "Hello", "Hi Mia")) == ok(nothing)
+    expect sent(box).length == 1
+    expect sent(practice()) == []
+    expect sent(box)[0].subject == "Hello"
+    expect files.read("{folder}/out/1.eml").contains("To: mia@example.com\r\n")
+    files.delete_folder(folder)
+
+test "hidden copies stay hidden":
+    var one = letter("a@b.c", "Hi", "words")
+    copy_to(one, "boss@b.c")
+    copy_to(one, "secret@b.c") <seen: no>
+    let written = write_letter("me@b.c", one, 0)
+    expect written.contains("Cc: boss@b.c\r\n")
+    expect not written.contains("secret@b.c")
+
+test "other alphabets":
+    expect header_words("Report ready") == "Report ready"
+    expect header_words("Café") == "=?UTF-8?B?Q2Fmw6k=?="
+    for line in "Subject: {header_words("नमस्ते ".repeat(20))}".split("\r\n"):
+        expect line.length <= 76
+    expect file_name("bill.pdf") == "filename=\"bill.pdf\""
+    expect file_name("é €.pdf") == "filename*=UTF-8''%C3%A9%20%E2%82%AC.pdf"
+    expect shown_address("Zoë <z@b.c>") == "=?UTF-8?B?Wm/Dqw==?= <z@b.c>"
+
+test "the date":
+    expect date_line(1798761605) == "Fri, 1 Jan 2027 00:00:05 +0000"
+
+test "mistakes in the setup":
+    expect why_not(attempt(fn() = server("smtp.gmail.com", "a@b.c", "x"))).contains("looks like smtps://")
+    expect why_not(attempt(fn() = server("smtps://smtp.gmail.com:465", "a@b.c", nothing))).contains("secret is set")
+    expect why_not(attempt(fn() = server("smtps://smtp.gmail.com:465", "a@b.c", ""))).contains("no password")
+    expect why_not(attempt(fn() = server("smtps://smtp.example.com:465", "apikey", "x"))).contains("who letters are from")
+    expect why_not(send(practice(), letter([], "Hi", ""))) == "the letter has nobody to go to"
+
+test "no server there":
+    expect why_not(send(server("smtp://localhost:1") <from: "a@b.c">, letter("a@b.c", "Hi", ""))).contains("couldn't reach")

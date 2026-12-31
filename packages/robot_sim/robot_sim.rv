@@ -1,0 +1,125 @@
+# robot_sim: a simulated 2D robot, to try control code without hardware.
+#
+# Built on the robot package's building blocks (vectors, angles, PID and
+# routes), so it's also an example of putting them together.
+#
+#   use robot_sim
+#   var bot = robot_sim.new(0, 0)
+#   let trip = robot_sim.follow(bot, [[4, 0], [4, 3]]) <tuning: precise>
+#   robot_sim.draw(trip, [[4, 0], [4, 3]])
+#
+# x and y are in meters, and the heading is in degrees: 0 faces along x,
+# 90 faces along y. Needs the robot package too: rove add robot
+
+use math
+use robot
+
+# How the controller is tuned, for each choice of <tuning: ...>:
+# [how hard it steers (kp), how it makes up for drift (ki), how it damps (kd),
+#  top speed in m/s]
+let TUNINGS = [["smooth", 2.0, 0.0, 0.25, 0.8], ["fast", 4.0, 0.05, 0.4, 1.6], ["precise", 3.0, 0.1, 0.6, 0.5]]
+
+# The fastest the robot can turn, in degrees per second.
+let MAX_TURN = 180
+
+# One tick of the simulation, in seconds.
+let DT = 0.1
+
+type Bot:
+    position: any
+    heading: number = 0
+
+fn new(x, y, heading = 0) = Bot(robot.vec(x, y), heading)
+
+# A point as a robot.Vec, from a Vec or an [x, y] list.
+fn point(p):
+    match p:
+        [x, y] => return robot.vec(x, y)
+        _ => return p
+
+# Move the bot for one tick: forward at `speed` m/s while turning at
+# `turn_rate` degrees per second.
+fn drive(bot, speed, turn_rate, dt = DT):
+    bot.heading = robot.wrap(bot.heading + math.clamp(turn_rate, -MAX_TURN, MAX_TURN) * dt)
+    bot.position = robot.plus(bot.position, robot.from_heading(bot.heading, speed * dt))
+
+# The settings for one choice of tuning, from TUNINGS.
+fn tuning_for(name):
+    for t in TUNINGS:
+        if t[0] == name:
+            return t
+    return TUNINGS[0]
+
+# Drive `bot` through each point in `waypoints`, in order. Changes `bot`
+# as it goes, and gives back the trip: one [x, y] for every tick.
+#
+#   <tuning: smooth | fast | precise>  how the controller is tuned
+#   <log: turns | ticks | quiet>       what to print on the way
+fn follow(bot, waypoints, max_seconds = 120) <tuning: smooth | fast | precise = smooth, log: turns | ticks | quiet = turns>:
+    let t = tuning_for(settings.tuning)
+    var steer = robot.pid(t[1], t[2], t[3], MAX_TURN)
+    let top_speed = t[4]
+    var route = robot.route(map(waypoints, point))
+    var trip = [[bot.position.x, bot.position.y]]
+    var time = 0
+    var reached = 0
+    while time < max_seconds:
+        let goal = robot.next_goal(route, bot.position)
+        while reached < route.next:
+            let done = route.points[reached]
+            if settings.log != "quiet":
+                print("  reached ({done.x}, {done.y}) at {time <digits: 1>}s")
+            reached += 1
+        if goal == nothing:
+            break
+        # Steer towards the goal: the error is the angle still to turn.
+        let error = robot.turn_to(bot.heading, robot.heading(robot.minus(goal, bot.position)))
+        let turn = robot.update(steer, error, DT)
+        # Slow down near the goal, and while still facing the wrong way.
+        let facing = math.clamp(math.cos(math.radians(error)), 0, 1)
+        let speed = math.clamp(robot.distance(bot.position, goal) * 1.5, 0, top_speed) * facing
+        drive(bot, speed, turn)
+        time += DT
+        trip.add([bot.position.x, bot.position.y])
+        if settings.log == "ticks":
+            print("  {time <digits: 1>}s  x {bot.position.x <digits: 2>}  y {bot.position.y <digits: 2>}  heading {bot.heading <digits: 0>}")
+    if route.next < route.points.length and settings.log != "quiet":
+        print("  stopped after {max_seconds}s, {route.points.length - route.next} waypoints left")
+    return trip
+
+# How long a trip is, in meters.
+fn trip_length(trip) = robot.path_length(map(trip, point))
+
+# Draw a trip as a map made of text: . for the path, o for a waypoint, and
+# S where it started. Each character is `scale` meters wide, and each line
+# twice that tall, since letters are about twice as tall as they are wide.
+fn draw(trip, waypoints, scale = 0.25):
+    var low_x = trip[0][0]
+    var high_x = low_x
+    var low_y = trip[0][1]
+    var high_y = low_y
+    for p in trip + waypoints:
+        low_x = min([low_x, p[0]])
+        high_x = max([high_x, p[0]])
+        low_y = min([low_y, p[1]])
+        high_y = max([high_y, p[1]])
+    let width = math.floor((high_x - low_x) / scale) + 1
+    let height = math.floor((high_y - low_y) / (scale * 2)) + 1
+    var rows = []
+    for r in 1...height:
+        var row = []
+        for c in 1...width:
+            row.add(" ")
+        rows.add(row)
+    fn mark(p, letter):
+        let c = math.floor((p[0] - low_x) / scale + 0.5)
+        let r = math.floor((high_y - p[1]) / (scale * 2) + 0.5)
+        if r >= 0 and r < height and c >= 0 and c < width:
+            rows[r][c] = letter
+    for p in trip:
+        mark(p, ".")
+    for w in waypoints:
+        mark(w, "o")
+    mark(trip[0], "S")
+    for row in rows:
+        print("|" + join(row) <with: "">)

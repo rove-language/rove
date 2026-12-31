@@ -1,0 +1,88 @@
+# A shopping list whose pages are made of page pieces: no HTML, CSS or
+# JavaScript to write, and nothing for the browser to run but harbor's
+# small live script.
+#
+#   rove add harbor
+#   rove add page
+#   rove run shopping.rv
+#
+# then open http://localhost:8000
+
+use harbor
+use page
+
+type Item:
+    id: number
+    name: text
+    bought: bool = false
+
+var items = [Item(1, "Rice"), Item(2, "Mangoes", true), Item(3, "Soap")]
+
+page.theme() <accent: "seagreen", corners: large>
+
+# ---- Pages ----
+#
+# A route answers with the pieces of its page, and page.reply, at the
+# bottom, makes them a whole one.
+
+fn home(request) = [
+    page.heading("Shopping"),
+    page.element("div", shown_items()) |> page.with_id("items"),
+    page.form([
+        page.field("name") <hint: "Something to buy">,
+        page.button("Add") <look: primary>,
+    ], "/items") |> page.with({"live-post": "/items", "live-target": "#items", "live-error": "#problem"}),
+    page.paragraph("") <color: "danger"> |> page.with_id("problem"),
+    page.link("About this list", "/about"),
+]
+
+fn about(request) = [
+    page.heading("About"),
+    page.paragraph("Every page here is made of Rove values, on the server."),
+    page.link("Back to the list", "/"),
+]
+
+fn shown_items():
+    if items.length == 0:
+        return [page.muted("Nothing to buy.")]
+    return [page.column(map(items, shown_item))]
+
+fn shown_item(item):
+    var name = page.bold(item.name)
+    var words = "Bought"
+    if item.bought:
+        name = page.muted(item.name) |> page.with_style("text-decoration: line-through")
+        words = "Put back"
+    let tick = page.button(words) <size: small>
+    return page.card([page.row([
+        page.group([name]) |> page.with_style("flex: 1"),
+        tick |> page.with({"live-post": "/items/{item.id}/tick", "live-target": "#items"}),
+    ])]) <pad: small>
+
+# ---- Changing the list ----
+#
+# A live request gets only the list back, and the page swaps it in. The
+# form also works without the live script: the browser is sent home.
+
+fn list_or_home(request):
+    if request.live:
+        return shown_items()
+    return harbor.redirect("/")
+
+fn add_item(request):
+    let sent = harbor.fields(request, ["name"])?
+    items.add(Item(items.length + 1, sent["name"]))
+    return list_or_home(request)
+
+fn tick(request):
+    for item in items:
+        if text(item.id) == request.params["id"]:
+            item.bought = not item.bought
+    return list_or_home(request)
+
+harbor.serve({
+    "/": home,
+    "/about": about,
+    "POST /items": add_item,
+    "POST /items/:id/tick": tick,
+}, page.reply)

@@ -1,0 +1,36 @@
+# A class's test marks: the usual statistics, a histogram and grades.
+#
+#   rove run marks.rv
+
+use data
+
+let marks = [72, 85, 64, 91, 58, 77, 85, 69, 95, 49, 81, 73, nothing, 88, 66]
+
+print("Mean {data.mean(marks) <digits: 1>}, median {data.median(marks)}, most common {data.mode(marks)}")
+print("Spread {data.spread(marks) <digits: 1>}, middle half from {data.quartiles(marks)[0]} to {data.quartiles(marks)[2]}")
+print("One mark is missing; data.mean(marks) <missing: stop> would stop the program instead.")
+print()
+
+# How many marks in each band of ten, from 40 to 100.
+let h = data.histogram(marks, 40, 100) <bins: 6, digits: 0>
+var i = 0
+while i < h.labels.length:
+    print("{h.labels[i] <width: 7>} {"#".repeat(h.counts[i])}")
+    i += 1
+print()
+
+# Letters from marks, then how many of each.
+fn grade(mark):
+    if mark == nothing:
+        return "absent"
+    match mark:
+        90...100 => return "A"
+        75...89 => return "B"
+        60...74 => return "C"
+        _ => return "D"
+
+print(data.counts(map(marks, grade)) <order: low_first>)
+
+# Everyone's mark on a 0 to 1 scale, and as a z-score (spreads from the mean).
+print(data.rounded(data.scaled(marks)) <digits: 2>)
+print(data.rounded(data.scaled(marks) <to: standard>) <digits: 1>)

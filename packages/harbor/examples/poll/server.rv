@@ -1,0 +1,49 @@
+# The server half of a live poll. Every browser with the page open sees
+# the votes change the moment anyone votes, and when someone ends the
+# poll, the server sends the final count and hangs up on every browser.
+# The page is the other half (client.rv), also Rove.
+#
+#   rove add page
+#   rove add wire
+#   rove build client.rv --web -o site
+#   rove run server.rv
+#
+# Then open http://localhost:8000 in two browser windows.
+
+use harbor
+use json
+
+var votes = {"tea": 0, "coffee": 0, "water": 0}
+var open = true
+
+# The browsers connected now, so the poll can hang up on all of them.
+var here = []
+
+# What every page is told: the count, and whether voting goes on.
+fn news() = json.text({"votes": votes, "open": open})
+
+fn poll(event):
+    if event.kind == "open":
+        if not open:
+            harbor.send_to(event.socket, news())
+            harbor.close(event.socket)
+            return
+        here.add(event.socket)
+        harbor.send_to(event.socket, news())
+    else if event.kind == "close":
+        here = filter(here, fn(s) = s.connection != event.socket.connection)
+    else if event.kind == "message" and open:
+        let choice = event.form.get("vote", "")
+        if votes.contains(choice):
+            votes[choice] += 1
+            harbor.send_all(event.socket, news())
+        else if event.form.get("end", false) == true:
+            open = false
+            harbor.send_all(event.socket, news())
+            for s in here:
+                harbor.close(s)
+
+var app = harbor.app()
+harbor.socket(app, "/poll", poll)
+harbor.folder(app, "/", "site")
+harbor.serve(app)

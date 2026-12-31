@@ -1,0 +1,43 @@
+# A club's website: anyone can join, members see the notice board, and
+# only admins can add to it.
+#
+#   rove run members.rv
+#
+# then open http://localhost:8000. The first person to join is made an
+# admin.
+
+use cellar
+use harbor
+use login
+
+let db = cellar.open("club.db")
+cellar.run(db, "CREATE TABLE IF NOT EXISTS notices (id INTEGER PRIMARY KEY, words TEXT)")
+let accounts = login.open(db)
+
+let BOARD = join([
+    "<h1>Notice board</h1>",
+    "<p>Hello, \{email\}.</p>",
+    "<ul>\{for notice in notices\}<li>\{notice.words\}</li>\{else\}<li>Nothing yet.</li>\{end\}</ul>",
+    "\{if admin\}<form method=\"post\" action=\"/notices\"><input name=\"words\" aria-label=\"New notice\"><button>Add</button></form>\{end\}",
+    "<form method=\"post\" action=\"/logout\"><button>Sign out</button></form>",
+]) <with: "\n">
+
+fn board(request, person):
+    var role = person["role"]
+    if person["id"] == 1 and role != "admin":
+        login.set_role(accounts, person["email"], "admin")
+        role = "admin"
+    let notices = cellar.query(db, "SELECT * FROM notices ORDER BY id")
+    return harbor.html(harbor.fill(BOARD, {"email": person["email"], "notices": notices, "admin": role == "admin"}))
+
+fn add_notice(request, person):
+    let words = request.form.get("words", "").trim()
+    if words != "":
+        cellar.insert(db, "notices", {"words": words})
+    return harbor.redirect("/")
+
+var app = harbor.app()
+login.add_pages(app, accounts)
+harbor.get(app, "/", login.only(accounts, board))
+harbor.post(app, "/notices", login.only(accounts, add_notice) <role: "admin">)
+harbor.serve(app)

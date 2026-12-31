@@ -1,0 +1,24 @@
+# The smallest app: a number and two buttons.
+#
+#   rove web counter.rv
+
+use page
+
+var count = 0
+
+fn add():
+    count += 1
+
+fn reset():
+    count = 0
+
+fn view():
+    return [
+        page.heading("Clicks: {count}"),
+        page.row([
+            page.button("Add one", add) <look: primary>,
+            page.button("Reset", reset) <look: subtle>,
+        ]),
+    ]
+
+page.show(view) <title: "Counter">

@@ -1,0 +1,232 @@
+# messages: tells people things, by chat, phone or email. Part of the
+# clockwork package; programs use clockwork.rv, which has the same
+# functions.
+#
+# Every function here stops if the message didn't get through, so a job
+# whose message is lost counts as failed instead of looking fine. None of
+# them puts an address or a password in what it says, because the address
+# of a chat hook is itself a secret.
+
+use files
+use http
+use json
+use math
+use system
+use time
+use times
+
+# ---- Secrets ----
+
+# A secret by name, from the environment or else from a file called .env
+# in the folder the program runs in. Stops if it's in neither.
+fn secret(name):
+    let found = secret_or(name, nothing)
+    if found == nothing:
+        stop("there's no secret called {name}. Fix: put a line {name}=... in a file called .env next to your program (and keep that file out of git), or set it in the environment.")
+    return found
+
+# The same, or `default` if there's no such secret.
+fn secret_or(name, default):
+    let set = system.env(name)
+    if set != nothing and set != "":
+        return set
+    if not files.exists(".env"):
+        return default
+    return read_env(files.read(".env")).get(name, default)
+
+# The NAME=value lines of a .env file.
+fn read_env(content):
+    var found = {}
+    for raw in content.lines():
+        var line = raw.trim()
+        if line.starts_with("export "):
+            line = line.slice(7, line.length).trim()
+        let equals = line.find("=")
+        if equals != nothing and not line.starts_with("#"):
+            found[line.slice(0, equals).trim()] = unquoted(line.slice(equals + 1, line.length).trim())
+    return found
+
+fn unquoted(value):
+    if value.length >= 2:
+        for mark in ["\"", "'"]:
+            if value.starts_with(mark) and value.ends_with(mark):
+                return value.slice(1, -1)
+    return value
+
+# ---- Chats and phones ----
+
+# Send JSON or text, and stop unless the service took it.
+fn send(service, address, body, headers):
+    match http.post(address, body, headers):
+        ok(response) =>
+            if response.status >= 300:
+                stop("{service} didn't take the message: it answered {response.status} {http.status_text(response.status)}.")
+            return response
+        # The reason from http can hold the address, so it isn't shown.
+        err(_) => stop("couldn't reach {service}. Fix: check the internet connection and the address in your secrets.")
+
+let AS_JSON = {"Content-Type": "application/json"}
+
+# Services refuse a message that's too long, and a refused warning helps
+# nobody, so long ones are cut.
+fn shortened(words, most):
+    let all = text(words)
+    if all.length <= most:
+        return all
+    return all.slice(0, most - 1) + "…"
+
+fn slack(words, address):
+    return send("Slack", address, json.text({"text": shortened(words, 30000)}), AS_JSON)
+
+fn discord(words, address):
+    return send("Discord", address, json.text({"content": shortened(words, 1900)}), AS_JSON)
+
+fn telegram(words, token, chat, server):
+    return send("Telegram", "{server}/bot{token}/sendMessage", json.text({"chat_id": chat, "text": shortened(words, 4000)}), AS_JSON)
+
+fn phone(words, topic, server):
+    return send("ntfy", "{server}/{http.encode(topic)}", shortened(words, 1200), {})
+
+# ---- This computer's screen ----
+
+fn notify(words, title):
+    let mac = ["osascript", "-e", "on run argv", "-e", "display notification (item 1 of argv) with title (item 2 of argv)", "-e", "end run", text(words), title]
+    let linux = ["notify-send", "--", title, text(words)]
+    for command in [linux, mac]:
+        match attempt(fn() = system.run(command, {"seconds": 10})):
+            ok(result) =>
+                if result["code"] == 0:
+                    return nothing
+            err(_) => pass_on()
+    stop("couldn't show a message on this screen. Fix: on Linux, install notify-send (the libnotify package); on a computer with no screen, use clockwork.phone or clockwork.email.")
+
+# That program isn't on this computer: try the next one.
+fn pass_on() = nothing
+
+# ---- Email ----
+
+fn email(to, subject, words, server, user, password, from):
+    for part in [to, subject, from]:
+        if part.contains("\n") or part.contains("\r"):
+            stop("an email's addresses and subject have to fit on one line.")
+    let receivers = filter(map(to.split(","), fn(who) = who.trim()), fn(who) = who != "")
+    if receivers.length == 0:
+        stop("an email needs someone to go to.")
+    let folder = files.temp_folder()
+    let letter = "{folder}/letter.txt"
+    files.write(letter, letter_text(join(receivers), from, subject, text(words)))
+    # curl reads this from its input, so the password never shows in the
+    # computer's list of running programs.
+    # The part after the address is the name curl gives itself to the server.
+    var orders = ["url = {quoted("{server}/localhost")}", "mail-from = {quoted(bare(from))}", "upload-file = {quoted(letter)}"]
+    for who in receivers:
+        orders.add("mail-rcpt = {quoted(bare(who))}")
+    if user != "":
+        orders.add("user = {quoted("{user}:{password}")}")
+        if not server.starts_with("smtps:"):
+            # Never send a password over a connection others can read.
+            orders.add("ssl-reqd")
+    let sent = attempt(fn() = system.run(["curl", "--silent", "--show-error", "--max-time", "60", "--config", "-"], {"input": join(orders) <with: "\n"> + "\n", "seconds": 70}))
+    files.delete_folder(folder)
+    match sent:
+        err(_) => stop("email needs the curl program, which didn't run.")
+        ok(result) =>
+            if result["code"] != 0:
+                stop("the email didn't go out: {result["errors"].trim()}")
+    return nothing
+
+# "Mia <mia@example.com>" as only the address, which is all that the
+# server wants to hear.
+fn bare(who):
+    let start = who.find("<")
+    if start == nothing or not who.trim().ends_with(">"):
+        return who.trim()
+    return who.trim().slice(who.trim().find("<") + 1, -1).trim()
+
+fn quoted(value) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+fn letter_text(to, from, subject, words):
+    let head = ["Date: {letter_date(time.date(time.seconds()) <zone: "UTC">)}", "To: {to}", "From: {from}", "Subject: {subject_text(subject)}", "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: quoted-printable"]
+    return join(head) <with: "\r\n"> + "\r\n\r\n" + join(map(words.lines(), short_lines)) <with: "\r\n"> + "\r\n"
+
+# A line of an email may have 998 characters at most, and some servers
+# turn down a letter with a longer one, like a job's output often has. So
+# a line is written in pieces that end with = (RFC 2045).
+fn short_lines(line):
+    var pieces = []
+    var piece = ""
+    var at = 0
+    for letter in line:
+        at += 1
+        let code = letter.code()
+        var coded = letter
+        if code > 126 or code < 32 or letter == "=" or (letter == " " and at == line.length):
+            coded = in_hex(code)
+        if piece.length + coded.length > 75:
+            pieces.add(piece + "=")
+            piece = ""
+        piece += coded
+    pieces.add(piece)
+    return join(pieces) <with: "\r\n">
+
+# A letter's bytes, like =C3=A9 for é.
+fn in_hex(code) = join(map(http.utf8_bytes(code), fn(byte) = "=" + HEX[math.floor(byte / 16)] + HEX[byte % 16])) <with: "">
+
+# "Sun, 27 Dec 2026 07:46:05 +0000", the way emails write it.
+fn letter_date(d) = "{d["weekday"].slice(0, 3)}, {d["day"]} {d["month_name"].slice(0, 3)} {d["year"]} {times.two(d["hour"])}:{times.two(d["minute"])}:{times.two(d["second"])} +0000"
+
+# A subject may only hold plain letters, so others are written as =C3=A9
+# in pieces of at most 75 characters.
+fn subject_text(subject):
+    var plain = true
+    for letter in subject:
+        plain = plain and letter.code() < 127
+    if plain:
+        return subject
+    var pieces = []
+    var piece = ""
+    for letter in subject:
+        let coded = in_hex(letter.code())
+        if piece.length + coded.length > 60:
+            pieces.add(piece)
+            piece = ""
+        piece += coded
+    pieces.add(piece)
+    return join(map(pieces, fn(p) = "=?UTF-8?Q?{p}?=")) <with: "\r\n ">
+
+let HEX = "0123456789ABCDEF"
+
+# ---- Tests ----
+
+test "a .env file":
+    let found = read_env("# keys\nA=1\nexport B = \"two words\"\nC='x=y'\n\nnot a line\nD=")
+    expect found == {"A": "1", "B": "two words", "C": "x=y", "D": ""}
+
+test "long messages are cut, not refused":
+    expect shortened("hello", 10) == "hello"
+    expect shortened("hello there", 6) == "hello…"
+
+test "email dates":
+    expect letter_date(time.date(1798761605) <zone: "UTC">) == "Fri, 1 Jan 2027 00:00:05 +0000"
+
+test "email subjects":
+    expect subject_text("Report ready") == "Report ready"
+    expect subject_text("Café") == "=?UTF-8?Q?=43=61=66=C3=A9?="
+    for line in subject_text("é".repeat(60)).lines():
+        expect line.length <= 76
+
+test "long lines and other letters in an email":
+    expect short_lines("2 + 2 = 4 ") == "2 + 2 =3D 4=20"
+    expect short_lines("né") == "n=C3=A9" and short_lines("") == ""
+    let long = short_lines("a".repeat(2000) + "é".repeat(100))
+    for line in long.replace("\r", "").lines():
+        expect line.length <= 76
+    expect long.replace("=\r\n", "") == "a".repeat(2000) + "=C3=A9".repeat(100)
+
+test "who an email is for":
+    expect bare("Mia <mia@example.com>") == "mia@example.com" and bare(" mia@example.com ") == "mia@example.com"
+
+test "an email can't be given extra headers":
+    match attempt(fn() = email("a@b.c", "Hi\r\nBcc: x@y.z", "", "smtp://localhost:1", "", "", "a@b.c")):
+        ok(_) => expect false
+        err(why) => expect why.contains("one line")

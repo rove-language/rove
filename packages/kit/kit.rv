@@ -1,0 +1,277 @@
+# kit: ready-made pieces for page apps: tabs, dialogs, toasts and more.
+#
+#   use page
+#   use kit
+#
+#   var tab = "Profile"
+#   var asking = false
+#
+#   fn view():
+#       return page.column([
+#           kit.nav([["Home", "/"], ["Settings", "/settings"]]),
+#           kit.tabs(["Profile", "Billing"], tab, fn(t) = choose(t)),
+#           page.button("Delete account", fn() = ask()) <look: danger>,
+#           kit.dialog(asking, "Delete your account?", [
+#               page.paragraph("This can't be undone."),
+#               page.button("Delete", delete) <look: danger>,
+#           ], fn() = close()),
+#           kit.toasts(),
+#       ])
+#
+# Each piece is a page node, like page.button's, so they mix with the rest
+# of page and go through pipelines (|> page.with_class(...)) the same way.
+# Like the rest of page, they show what your variables say: kit.tabs shows
+# the tab you pass as chosen, and calls on_choose when another is clicked,
+# so keeping it in a variable is up to you. That way nothing on the page
+# can disagree with your data.
+#
+# The look follows page's own, light or dark with the visitor's computer.
+# Every piece has a kit-... CSS class for changing it.
+
+use js
+use page
+
+var styled = false
+var shown_toasts = []
+var next_toast = 1
+
+# The CSS, added to the page the first time a piece needs it. (Outside a
+# browser, as in tests, there's no page to add it to.)
+fn styles():
+    if not styled and js.in_browser():
+        styled = true
+        page.style(CSS)
+
+# ---- Finding your way ----
+
+# A row of tabs. chosen is the one showing; on_choose(name) is called with
+# the one clicked. Show what goes with each tab under it yourself:
+#
+#   kit.tabs(["Day", "Week"], showing, fn(t) = pick(t))
+fn tabs(names, chosen, on_choose):
+    styles()
+    var buttons = []
+    for name in names:
+        let picked = text(name) == text(chosen)
+        let clicked = fn() = on_choose(name)
+        var tab = page.button(name, clicked) |> page.with({"role": "tab", "aria-selected": text(picked)})
+        if picked:
+            tab = page.with_class(tab, "kit-chosen")
+        buttons.add(tab)
+    return page.element("div", buttons, {"class": "kit-tabs", "role": "tablist"})
+
+# Links along the top: a list of [words, route] pairs. The one for the
+# page that's showing is marked, so people can see where they are.
+fn nav(links) <brand: text = "">:
+    styles()
+    let here = page.route()
+    var kids = []
+    if settings.brand != "":
+        kids.add(page.element("strong", [settings.brand], {"class": "kit-brand"}))
+    for pair in links:
+        var link = page.link(pair[0], pair[1])
+        if pair[1] == here or (pair[1] != "/" and here.starts_with(pair[1] + "/")):
+            link = page.with(link, {"class": "kit-here", "aria-current": "page"})
+        kids.add(link)
+    return page.element("nav", kids, {"class": "kit-nav"})
+
+# Page numbers: « 1 2 3 … 9 ». current counts from 1; on_choose(n) gets
+# the number clicked.
+fn pager(count, current, on_choose):
+    styles()
+    var kids = [arrow("‹", current - 1, count, on_choose)]
+    var last = 0
+    for n in pages_near(count, current):
+        if n > last + 1:
+            kids.add(page.element("span", ["…"], {"class": "kit-gap"}))
+        let clicked = fn() = on_choose(n)
+        var button = page.button(text(n), clicked) |> page.with({"aria-label": "Page {n}"})
+        if n == current:
+            button = page.with(button, {"class": "kit-chosen", "aria-current": "page"})
+        kids.add(button)
+        last = n
+    kids.add(arrow("›", current + 1, count, on_choose))
+    return page.element("nav", kids, {"class": "kit-pager"})
+
+fn arrow(sign, to, count, on_choose):
+    let clicked = fn() = on_choose(to)
+    return page.button(sign, clicked) |> page.disabled(to < 1 or to > count)
+
+# The first, the last, and the ones around current.
+fn pages_near(count, current):
+    var out = []
+    var n = 1
+    while n <= count:
+        if n == 1 or n == count or (n >= current - 2 and n <= current + 2):
+            out.add(n)
+        n += 1
+    return out
+
+# ---- Over the page ----
+
+# A dialog over the page, while open is true. on_close() is called by its
+# × button, by Escape, and by a click outside it.
+fn dialog(open, title, kids, on_close) <width: number = 480>:
+    styles()
+    if not open:
+        return nothing
+    let close = fn() = on_close()
+    let escape = fn(event) = closed_by_escape(event, on_close)
+    let head = page.element("div", [page.heading(title) <level: 2>, page.button("×", close) |> page.with({"aria-label": "Close", "class": "kit-close"})], {"class": "kit-dialog-head"})
+    let box = page.element("div", [head] + as_list(kids), {"class": "kit-dialog", "role": "dialog", "aria-modal": "true", "aria-label": title, "style": "max-width: {settings.width}px", "tabindex": "-1", "id": "kit-dialog"})
+    let backdrop = page.element("div", [], {"class": "kit-backdrop"}) |> page.on("click", close)
+    page.after(0, fn() = page.focus("#kit-dialog"))
+    return page.element("div", [backdrop, box], {"class": "kit-layer"}) |> page.on("keydown", escape)
+
+fn closed_by_escape(event, on_close):
+    if event["key"] == "Escape":
+        on_close()
+
+# Show a short message in the corner for a few seconds:
+# kit.toast("Saved") <look: good>. Put kit.toasts() in your view, once, for
+# them to show up.
+fn toast(words) <look: plain | good | bad = plain, seconds: number = 4>:
+    let id = next_toast
+    next_toast += 1
+    shown_toasts.add({"id": id, "words": words, "look": settings.look})
+    page.after(settings.seconds, fn() = drop_toast(id))
+
+fn drop_toast(id):
+    shown_toasts = filter(shown_toasts, fn(t) = t["id"] != id)
+
+# Where toasts show: put it in your view once.
+fn toasts():
+    styles()
+    var kids = []
+    for t in shown_toasts:
+        let dismiss = fn() = drop_toast(t["id"])
+        let item = page.element("div", [t["words"], page.button("×", dismiss) |> page.with({"aria-label": "Dismiss", "class": "kit-close"})], {"class": "kit-toast kit-{t["look"]}", "role": "status"})
+        kids.add(page.with_key(item, t["id"]))
+    return page.element("div", kids, {"class": "kit-toasts", "aria-live": "polite"})
+
+# ---- Showing things ----
+
+# A title that opens to show more when clicked. <open: yes> starts open.
+fn fold(title, kids) <open: yes | no = no>:
+    styles()
+    let summary = page.element("summary", [title])
+    return page.element("details", [summary, page.element("div", as_list(kids), {"class": "kit-fold-body"})], {"class": "kit-fold", "open": settings.open == "yes"})
+
+# A small label, like a count or a status.
+fn badge(words) <look: plain | good | warn | bad = plain>:
+    styles()
+    return page.element("span", [words], {"class": "kit-badge kit-{settings.look}"})
+
+# A bar that fills up: fraction from 0 to 1.
+fn progress(fraction) <label: text = "">:
+    styles()
+    let f = min([max([fraction, 0]), 1])
+    let fill = page.element("div", [], {"class": "kit-progress-fill", "style": "width: {round(f * 100) <digits: 1>}%"})
+    var label = settings.label
+    if label == "":
+        label = "{round(f * 100)}%"
+    return page.element("div", [fill], {"class": "kit-progress", "role": "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": text(round(f * 100)), "aria-label": label})
+
+# A spinning circle, for while something loads.
+fn spinner(label = "Loading"):
+    styles()
+    return page.element("span", [], {"class": "kit-spinner", "role": "status", "aria-label": label})
+
+# A number to notice, with what it is: kit.stat("Visitors", 1204, "+12% this week").
+fn stat(label, value, note = ""):
+    styles()
+    var kids = [page.element("div", [label], {"class": "kit-stat-label"}), page.element("div", [value], {"class": "kit-stat-value"})]
+    if note != "":
+        kids.add(page.element("div", [note], {"class": "kit-stat-note"}))
+    return page.element("div", kids, {"class": "kit-stat"})
+
+# Pieces in a grid of columns at least <min:> pixels wide, as many as fit.
+fn grid(kids) <min: number = 220>:
+    styles()
+    return page.element("div", as_list(kids), {"class": "kit-grid", "style": "grid-template-columns: repeat(auto-fill, minmax({settings.min}px, 1fr))"})
+
+# What to show when a list is empty.
+fn empty(words, action = nothing):
+    styles()
+    var kids = [page.paragraph(words)]
+    if action != nothing:
+        kids.add(action)
+    return page.element("div", kids, {"class": "kit-empty"})
+
+# A list of what's wrong, like the problems from shape.check, or nothing
+# when there are none.
+fn problems(list) <title: text = "">:
+    styles()
+    if list.length == 0:
+        return nothing
+    var kids = []
+    if settings.title != "":
+        kids.add(page.element("strong", [settings.title]))
+    kids.add(page.bullets(list))
+    return page.element("div", kids, {"class": "kit-problems", "role": "alert"})
+
+fn as_list(kids):
+    if kind(kids) == "list":
+        return kids
+    return [kids]
+
+let CSS = join([
+    ".kit-tabs\{display:flex;gap:4px;border-bottom:1px solid var(--rove-line,#d1d9e0)\}",
+    "#app .kit-tabs button\{border:none;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--rove-soft,#59636e);padding:.5em .9em\}",
+    "#app .kit-tabs button.kit-chosen\{color:var(--rove-ink,#1f2328);border-bottom-color:var(--rove-accent,#0b6bcb);font-weight:600\}",
+    ".kit-nav\{display:flex;gap:18px;align-items:center;padding:10px 0;border-bottom:1px solid var(--rove-line,#d1d9e0);flex-wrap:wrap\}",
+    ".kit-brand\{margin-right:auto\}",
+    "#app .kit-nav a\{text-decoration:none;color:var(--rove-soft,#59636e)\}",
+    "#app .kit-nav a.kit-here\{color:var(--rove-ink,#1f2328);font-weight:600\}",
+    ".kit-pager\{display:flex;gap:4px;align-items:center;flex-wrap:wrap\}",
+    "#app .kit-pager button\{min-width:2.4em;padding:.35em .6em\}",
+    "#app .kit-pager button.kit-chosen\{background:var(--rove-accent,#0b6bcb);border-color:var(--rove-accent,#0b6bcb);color:#fff\}",
+    ".kit-gap\{padding:0 4px;color:var(--rove-soft,#59636e)\}",
+    ".kit-layer\{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:50;padding:16px\}",
+    ".kit-backdrop\{position:absolute;inset:0;background:#0008\}",
+    ".kit-dialog\{position:relative;width:100%;max-height:90vh;overflow:auto;background:var(--rove-bg,#fff);color:var(--rove-ink,#1f2328);border-radius:14px;padding:20px;box-shadow:0 20px 60px #0006;display:flex;flex-direction:column;gap:12px;outline:none\}",
+    ".kit-dialog-head\{display:flex;align-items:center;justify-content:space-between;gap:12px\}",
+    ".kit-dialog-head h2\{margin:0;font-size:1.2em\}",
+    "#app button.kit-close\{background:none;border:none;font-size:1.3em;line-height:1;padding:.1em .4em;color:inherit;opacity:.7\}",
+    ".kit-toasts\{position:fixed;right:16px;bottom:16px;display:flex;flex-direction:column;gap:8px;z-index:60;max-width:min(360px,calc(100vw - 32px))\}",
+    ".kit-toast\{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;background:var(--rove-ink,#1f2328);color:var(--rove-bg,#fff);box-shadow:0 6px 20px #0004;animation:kit-in .2s ease-out\}",
+    ".kit-toast.kit-good\{background:#1a7f37;color:#fff\}",
+    ".kit-toast.kit-bad\{background:var(--rove-danger,#cf222e);color:#fff\}",
+    "@keyframes kit-in\{from\{transform:translateY(8px);opacity:0\}\}",
+    ".kit-fold\{border:1px solid var(--rove-line,#d1d9e0);border-radius:10px;padding:8px 12px\}",
+    ".kit-fold summary\{cursor:pointer;font-weight:600\}",
+    ".kit-fold-body\{padding-top:8px\}",
+    ".kit-badge\{display:inline-block;padding:.1em .6em;border-radius:999px;font-size:.8em;font-weight:600;background:var(--rove-panel,#f6f8fa);border:1px solid var(--rove-line,#d1d9e0)\}",
+    ".kit-badge.kit-good\{background:#dafbe1;color:#116329;border-color:#aceebb\}",
+    ".kit-badge.kit-warn\{background:#fff8c5;color:#7d4e00;border-color:#f5e0a0\}",
+    ".kit-badge.kit-bad\{background:#ffebe9;color:#a40e26;border-color:#ffcecb\}",
+    ".kit-progress\{height:8px;border-radius:999px;background:var(--rove-panel,#f6f8fa);border:1px solid var(--rove-line,#d1d9e0);overflow:hidden;min-width:80px\}",
+    ".kit-progress-fill\{height:100%;background:var(--rove-accent,#0b6bcb);transition:width .3s\}",
+    ".kit-spinner\{display:inline-block;width:1.2em;height:1.2em;border:2px solid var(--rove-line,#d1d9e0);border-top-color:var(--rove-accent,#0b6bcb);border-radius:50%;animation:kit-spin .8s linear infinite;vertical-align:middle\}",
+    "@keyframes kit-spin\{to\{transform:rotate(360deg)\}\}",
+    ".kit-stat\{border:1px solid var(--rove-line,#d1d9e0);border-radius:12px;padding:14px 16px;background:var(--rove-panel,#f6f8fa)\}",
+    ".kit-stat-label\{font-size:.85em;color:var(--rove-soft,#59636e)\}",
+    ".kit-stat-value\{font-size:1.8em;font-weight:700;line-height:1.2\}",
+    ".kit-stat-note\{font-size:.85em;color:var(--rove-soft,#59636e)\}",
+    ".kit-grid\{display:grid;gap:12px\}",
+    ".kit-empty\{text-align:center;padding:32px 16px;color:var(--rove-soft,#59636e);border:1px dashed var(--rove-line,#d1d9e0);border-radius:12px\}",
+    ".kit-problems\{border:1px solid var(--rove-danger,#cf222e);border-radius:10px;padding:10px 14px;color:var(--rove-danger,#cf222e)\}",
+    ".kit-problems ul\{margin:4px 0 0\}",
+    "@media (prefers-color-scheme:dark)\{.kit-badge.kit-good\{background:#12261e;color:#57ab5a;border-color:#1b4721\}.kit-badge.kit-warn\{background:#272115;color:#d4a72c;border-color:#4d3d10\}.kit-badge.kit-bad\{background:#25171c;color:#f47067;border-color:#5d1a20\}\}",
+]) <with: "\n">
+
+test "tabs mark the chosen one":
+    let t = tabs(["A", "B"], "B", fn(x) = x)
+    expect t["kids"].length == 2
+    expect t["kids"][1]["attrs"]["class"] == "kit-chosen"
+    expect t["kids"][0]["attrs"]["aria-selected"] == "false"
+
+test "pages near the current one":
+    expect pages_near(1, 1) == [1]
+    expect pages_near(9, 5) == [1, 3, 4, 5, 6, 7, 9]
+    expect pages_near(20, 1) == [1, 2, 3, 20]
+
+test "a closed dialog is nothing":
+    expect dialog(false, "Hi", [], fn() = 1) == nothing
+    expect problems([]) == nothing
+    expect problems(["name: is empty"])["attrs"]["role"] == "alert"

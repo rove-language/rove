@@ -1,0 +1,25 @@
+# A to-do list that remembers, kept in todo.db.
+#
+#   rove run todo.rv add "Water the plants"
+#   rove run todo.rv done 1
+#   rove run todo.rv
+
+use cellar
+use system
+
+let db = cellar.open("todo.db")
+cellar.run(db, "CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY, task TEXT, done INTEGER DEFAULT 0)")
+
+let words = system.args()
+if words.length >= 2 and words[0] == "add":
+    let id = cellar.insert(db, "todos", {"task": join(words.slice(1, words.length)) <with: " ">})
+    print("Added #{id}.")
+else if words.length == 2 and words[0] == "done":
+    if cellar.update(db, "todos", {"done": true}, "id = ?", [number(words[1])]) == 0:
+        print("There's no #{words[1]}.")
+
+for todo in cellar.query(db, "SELECT * FROM todos ORDER BY done, id"):
+    var box = "[ ]"
+    if todo["done"] == 1:
+        box = "[x]"
+    print("{box} #{todo["id"]} {todo["task"]}")

@@ -1,0 +1,880 @@
+# markdown: turn Markdown into HTML, safely.
+#
+#   use markdown
+#
+#   let post = "# Hello\n\nSome **bold** words, and a [link](https://example.com)."
+#   print(markdown.html(post))
+#
+# gives
+#
+#   <h1>Hello</h1>
+#   <p>Some <strong>bold</strong> words, and a <a href="https://example.com">link</a>.</p>
+#
+# In a page app: page.html(markdown.html(notes)). On a harbor server, put
+# it in a template with [raw body].
+#
+# Safe for what visitors write: any HTML in the text is shown as text, not
+# run, and links can only go to web addresses, email addresses and pages
+# of your own site, so a comment can't sneak in a script.
+#
+# What it understands:
+#
+#   # Heading, ## Smaller heading (to ######)
+#   Paragraphs, separated by an empty line
+#   **bold**, *slanted* or _slanted_, `code`, ~~crossed out~~
+#   [words](address) and <https://plain.links>
+#   - bullets (or * or +), and 1. numbered lists, nested by indenting
+#   - [ ] to do, - [x] done
+#   > quotes
+#   ``` fenced code ```, with a language: ```rove
+#   --- for a line across
+#   term, then : what it means, on the next line
+#   &nbsp; and other HTML entities
+#   | tables | with | pipes |
+
+use time
+
+# ---- Turning Markdown into HTML ----
+
+# The HTML for some Markdown text.
+#
+# <ids: yes> gives each heading an id made from its words, like
+# <h2 id="function-settings">, so a link can go straight to it with
+# page.html#function-settings. Leave it off for what visitors write.
+fn html(source: text) <links: same | new_tab = same, ids: no | yes = no>:
+    let lines = source.replace("\r\n", "\n").replace("\t", "    ").split("\n")
+    var out = blocks(lines, settings.links == "new_tab")
+    if settings.ids == "yes":
+        out = with_ids(out)
+    return join(out) <with: "\n">
+
+# Words that arrive bit by bit, like an answer an AI model is writing. Make
+# one with var words = markdown.Growing(), and give each new piece to
+# markdown.grow. words.blocks then has the HTML of each paragraph, list,
+# table and so on, and the first words.settled of them won't change again.
+type Growing:
+    blocks: list = []
+    settled: number = 0
+    # What the blocks after those were made from.
+    open: text = ""
+
+# More words. Only the end is worked out again, so a long answer stays quick.
+#
+#   var words = markdown.Growing()
+#   markdown.grow(words, "Some **bo")
+#   markdown.grow(words, "ld** words")     # words.blocks is ["<p>Some <strong>bold</strong> words</p>"]
+fn grow(growing: Growing, words: text) <links: same | new_tab = same>:
+    growing.open += words
+    let raw = growing.open.split("\n")
+    var starts = []
+    let made = blocks(map(raw, clean_line), settings.links == "new_tab", starts)
+    growing.blocks = take(growing.blocks, growing.settled) + made
+    # A block is done once a whole line of another came after it: half a line
+    # can still turn out to belong to it.
+    let done = filter(starts.slice(1), fn(line) = line < raw.length - 1).length
+    if done > 0:
+        growing.settled += done
+        growing.open = join(raw.slice(starts[done])) <with: "\n">
+
+fn clean_line(line) = (if line.ends_with("\r"): line.slice(0, line.length - 1) else: line).replace("\t", "    ")
+
+# Only the inline parts (bold, links, code...) of one line, for a title or
+# a label, with no <p> around it.
+fn inline(source: text) <links: same | new_tab = same>:
+    return spans(source, settings.links == "new_tab")
+
+# The text of the Markdown with the marks taken out: for a preview or a
+# page's description.
+fn plain(source: text):
+    var out = []
+    for line in source.split("\n"):
+        var t = line.trim()
+        while t.starts_with("#") or t.starts_with(">"):
+            t = t.slice(1, t.length).trim()
+        let mark = list_mark(t)
+        if mark != nothing:
+            t = mark["rest"]
+        if t.starts_with("[ ] ") or t.starts_with("[x] ") or t.starts_with("[X] "):
+            t = t.slice(4, t.length)
+        if t.starts_with("```") or is_rule(t):
+            t = ""
+        t = t.replace("**", "").replace("__", "").replace("~~", "").replace("`", "").replace("*", "")
+        if t != "":
+            out.add(unlinked(t))
+    return join(out) <with: " ">
+
+# ---- Blocks: headings, paragraphs, lists, quotes, code ----
+
+# How many quotes and lists can be inside each other. Nobody writes more,
+# and a text made of nothing but > would otherwise keep a server busy.
+let DEEPEST = 20
+
+# starts, if it's given, gets the line each block starts on. depth is how
+# many quotes and lists these lines are inside.
+fn blocks(lines, new_tab, starts = nothing, depth = 0):
+    var out = []
+    var i = 0
+    let n = lines.length
+    while i < n:
+        let line = lines[i]
+        let t = line.trim()
+        if starts != nothing and t != "":
+            starts.add(i)
+        if t == "":
+            i += 1
+        else if t.starts_with("```") or t.starts_with("~~~"):
+            # A longer fence can hold a shorter one: ```` around ```.
+            let fence = fence_of(t)
+            let language = t.slice(fence.length, t.length).trim()
+            var code = []
+            i += 1
+            while i < n and not closes_fence(lines[i].trim(), fence):
+                code.add(lines[i])
+                i += 1
+            i += 1
+            var open = "<pre><code>"
+            var shown = escape(join(code) <with: "\n">)
+            if language != "":
+                let name = language.words()[0]
+                open = "<pre><code class=\"language-{escape(name)}\">"
+                if name == "rove":
+                    shown = colour_rove(join(code) <with: "\n">)
+            out.add("{open}{shown}</code></pre>")
+        else if heading_level(t) > 0:
+            let level = heading_level(t)
+            var words = t.slice(level, t.length).trim()
+            while words.ends_with("#"):
+                words = words.slice(0, words.length - 1).trim()
+            out.add("<h{level}>{spans(words, new_tab)}</h{level}>")
+            i += 1
+        else if is_rule(t):
+            out.add("<hr>")
+            i += 1
+        else if t.starts_with(">") and depth < DEEPEST:
+            var quoted = []
+            while i < n and lines[i].trim().starts_with(">"):
+                var q = lines[i].trim().slice(1, lines[i].trim().length)
+                if q.starts_with(" "):
+                    q = q.slice(1, q.length)
+                quoted.add(q)
+                i += 1
+            out.add("<blockquote>\n{join(blocks(quoted, new_tab, nothing, depth + 1)) <with: "\n">}\n</blockquote>")
+        else if depth < DEEPEST and list_mark(line) != nothing:
+            var items = []
+            while i < n and (lines[i].trim() == "" or list_mark(lines[i]) != nothing or indent(lines[i]) >= 2):
+                if lines[i].trim() == "" and (i + 1 >= n or (list_mark(lines[i + 1]) == nothing and indent(lines[i + 1]) < 2)):
+                    break
+                items.add(lines[i])
+                i += 1
+            out.add(list_html(items, list_mark(line), new_tab, depth))
+        else if is_table_start(lines, i):
+            var rows = []
+            while i < n and lines[i].trim().starts_with("|"):
+                rows.add(lines[i].trim())
+                i += 1
+            out.add(table_html(rows, new_tab))
+        else if i + 1 < n and lines[i + 1].starts_with(": "):
+            # a definition list: a term, then ": what it means" on the next lines
+            var items = []
+            while i + 1 < n and lines[i].trim() != "" and lines[i + 1].starts_with(": "):
+                items.add("<dt>{spans(lines[i].trim(), new_tab)}</dt>")
+                i += 1
+                while i < n and lines[i].starts_with(": "):
+                    var said = [lines[i].slice(2, lines[i].length)]
+                    i += 1
+                    while i < n and lines[i].starts_with("  ") and lines[i].trim() != "":
+                        said.add(lines[i].trim())
+                        i += 1
+                    items.add("<dd>{join(map(said, fn(p) = spans(p, new_tab))) <with: "\n">}</dd>")
+                while i < n and lines[i].trim() == "" and i + 2 < n and lines[i + 2].starts_with(": "):
+                    i += 1
+            out.add("<dl>\n{join(items) <with: "\n">}\n</dl>")
+        else:
+            var para = []
+            while i < n and lines[i].trim() != "" and not starts_block(lines[i]) and not is_table_start(lines, i):
+                para.add(lines[i].trim())
+                i += 1
+            if para.length == 0:
+                para.add(t)
+                i += 1
+            out.add("<p>{join(map(para, fn(p) = spans(p, new_tab))) <with: "\n">}</p>")
+    return out
+
+fn fence_of(t):
+    var n = 3
+    while n < t.length and t[n] == t[0]:
+        n += 1
+    return t.slice(0, n)
+
+fn closes_fence(t, fence) = t.starts_with(fence) and t == t.slice(0, 1).repeat(t.length)
+
+fn starts_block(line):
+    let t = line.trim()
+    return heading_level(t) > 0 or t.starts_with("```") or t.starts_with("~~~") or t.starts_with(">") or is_rule(t) or list_mark(line) != nothing
+
+# 1 to 6 for "# " to "###### ", or 0.
+fn heading_level(t):
+    var level = 0
+    while level < t.length and t[level] == "#":
+        level += 1
+    if level < 1 or level > 6:
+        return 0
+    if level == t.length or t[level] == " ":
+        return level
+    return 0
+
+# ---, *** or ___ (spaces allowed between).
+fn is_rule(t):
+    let squeezed = t.replace(" ", "")
+    if squeezed.length < 3:
+        return false
+    return squeezed == "-".repeat(squeezed.length) or squeezed == "*".repeat(squeezed.length) or squeezed == "_".repeat(squeezed.length)
+
+fn indent(line):
+    var n = 0
+    while n < line.length and line[n] == " ":
+        n += 1
+    return n
+
+# For a list item: {"ordered": ..., "start": ..., "rest": ...}, or nothing.
+fn list_mark(line):
+    let t = line.trim()
+    if t.length >= 2 and ["-", "*", "+"].contains(t[0]) and t[1] == " " and not is_rule(t):
+        return {"ordered": false, "start": 1, "rest": t.slice(2, t.length)}
+    var d = 0
+    while d < t.length and d < 9 and "0123456789".contains(t[d]):
+        d += 1
+    if d > 0 and d + 1 < t.length and (t[d] == "." or t[d] == ")") and t[d + 1] == " ":
+        return {"ordered": true, "start": number(t.slice(0, d)), "rest": t.slice(d + 2, t.length)}
+    return nothing
+
+# A list, with items indented more than the first one nested inside. first
+# is the first item's mark, which says how the list is numbered.
+fn list_html(lines, first, new_tab, depth):
+    let base = indent(lines[0])
+    var items = []
+    var current = []
+    for line in lines:
+        if indent(line) <= base + 1 and list_mark(line) != nothing:
+            if current.length > 0:
+                items.add(current)
+            current = [list_mark(line)["rest"]]
+        else:
+            current.add(line.slice(min([base + 2, indent(line)]), line.length))
+    if current.length > 0:
+        items.add(current)
+    var out = []
+    for item in items:
+        out.add(item_html(item, new_tab, depth))
+    var tag = "ul"
+    var start = ""
+    if first["ordered"]:
+        tag = "ol"
+        if first["start"] != 1:
+            start = " start=\"{first["start"]}\""
+    return "<{tag}{start}>\n{join(out) <with: "\n">}\n</{tag}>"
+
+fn item_html(lines, new_tab, depth):
+    var head = lines[0]
+    var box = ""
+    if head.starts_with("[ ] "):
+        box = "<input type=\"checkbox\" disabled> "
+        head = head.slice(4, head.length)
+    else if head.starts_with("[x] ") or head.starts_with("[X] "):
+        box = "<input type=\"checkbox\" checked disabled> "
+        head = head.slice(4, head.length)
+    var rest = lines.slice(1, lines.length)
+    var loose = []
+    while rest.length > 0 and rest[0].trim() != "" and list_mark(rest[0]) == nothing:
+        loose.add(rest[0].trim())
+        rest = rest.slice(1, rest.length)
+    var words = spans(join([head] + loose) <with: " ">, new_tab)
+    if join(rest) <with: "">.trim() == "":
+        return "<li>{box}{words}</li>"
+    return "<li>{box}{words}\n{join(blocks(rest, new_tab, nothing, depth + 1)) <with: "\n">}\n</li>"
+
+# A table: a row of headings, a |---|---| line, then rows.
+fn is_table_start(lines, i):
+    if i + 1 >= lines.length:
+        return false
+    let below = lines[i + 1].trim()
+    return lines[i].trim().starts_with("|") and below.starts_with("|") and below.replace("|", "").replace("-", "").replace(":", "").trim() == ""
+
+fn cells(row):
+    # \| is a | in a cell, not the end of one. It's kept as a letter that
+    # stands for nothing else until the cells are apart.
+    var t = row.replace("\\|", "\u{E000}")
+    if t.starts_with("|"):
+        t = t.slice(1, t.length)
+    if t.ends_with("|"):
+        t = t.slice(0, t.length - 1)
+    return map(t.split("|"), fn(c) = c.replace("\u{E000}", "|").trim())
+
+fn table_html(rows, new_tab):
+    var aligns = []
+    for c in cells(rows[1]):
+        if c.starts_with(":") and c.ends_with(":"):
+            aligns.add(" style=\"text-align: center\"")
+        else if c.ends_with(":"):
+            aligns.add(" style=\"text-align: right\"")
+        else:
+            aligns.add("")
+    var out = ["<table>"]
+    # A header row with nothing in it, | | |, means the table has no header.
+    if join(cells(rows[0])) <with: ""> != "":
+        out = out + ["<thead>", row_html(cells(rows[0]), "th", aligns, new_tab), "</thead>"]
+    if rows.length > 2:
+        out.add("<tbody>")
+        for row in rows.slice(2, rows.length):
+            out.add(row_html(cells(row), "td", aligns, new_tab))
+        out.add("</tbody>")
+    out.add("</table>")
+    return join(out) <with: "\n">
+
+fn row_html(row, tag, aligns, new_tab):
+    var out = []
+    var i = 0
+    for cell in row:
+        var align = ""
+        if i < aligns.length:
+            align = aligns[i]
+        out.add("<{tag}{align}>{spans(cell, new_tab)}</{tag}>")
+        i += 1
+    return "<tr>{join(out) <with: "">}</tr>"
+
+# ---- Inside a line: bold, slanted, code, links ----
+
+# depth is how many bold, slanted or crossed out words these are inside.
+fn spans(t, new_tab, depth = 0):
+    var out = []
+    var i = 0
+    let n = t.length
+    var plain_from = 0
+    # Where the *, _ and ~ are, found once and only if there are any.
+    var marks = nothing
+    while i < n:
+        let c = t[i]
+        var made = nothing
+        if c == "\\" and i + 1 < n and "\\`*_[]()#+-.!~<>|".contains(t[i + 1]):
+            made = {"html": escape(t[i + 1]), "end": i + 2}
+        else if c == "`":
+            made = code_span(t, i)
+        else if c == "*" or c == "_" or c == "~":
+            if depth < DEEPEST:
+                if marks == nothing:
+                    marks = Marks(runs_of(t))
+                made = emphasis(t, i, new_tab, marks, depth)
+        else if c == "[":
+            made = link(t, i, new_tab)
+        else if c == "<":
+            made = auto_link(t, i, new_tab)
+        else if c == "&":
+            made = entity(t, i)
+        if made == nothing:
+            i += 1
+        else:
+            out.add(escape(t.slice(plain_from, i)))
+            out.add(made["html"])
+            i = made["end"]
+            plain_from = i
+    out.add(escape(t.slice(plain_from, n)))
+    return join(out) <with: "">
+
+# &nbsp;, &copy;, &#8594; and the like, kept as they are, so they show as
+# the character they name. Any other & is shown as itself.
+fn entity(t, i):
+    let end = find_from(t, ";", i)
+    if end == nothing or end - i > 10:
+        return nothing
+    let name = t.slice(i, end + 1)
+    if name.matches("&[A-Za-z][A-Za-z0-9]*;") or name.matches("&#[0-9]+;"):
+        return {"html": name, "end": end + 1}
+    return nothing
+
+# Where `mark` next appears in t, from position `from`, or nothing.
+fn find_from(t, mark, from):
+    let at = t.slice(from, t.length).find(mark)
+    if at == nothing:
+        return nothing
+    return at + from
+
+fn code_span(t, i):
+    var ticks = 0
+    while i + ticks < t.length and t[i + ticks] == "`":
+        ticks += 1
+    let mark = "`".repeat(ticks)
+    let close = find_from(t, mark, i + ticks)
+    if close == nothing:
+        return nothing
+    let code = t.slice(i + ticks, close).trim()
+    return {"html": "<code>{escape(code)}</code>", "end": close + ticks}
+
+# Marks for bold, slanted and crossed out words, like ** or _, standing
+# together: which one, where, and how many.
+type Run:
+    mark: text
+    at: number
+    length: number
+
+# The runs in some words, and for each kind of closing mark, like "**", how
+# many runs have been looked at. What can't close one opening mark can't
+# close a later one either, so each run is looked at once, however many
+# opening marks there are.
+type Marks:
+    runs: list
+    seen: dict = {}
+
+# Marks after a \ and inside `code` are only characters.
+fn runs_of(t):
+    var runs = []
+    var skip_to = 0
+    var i = 0
+    var last = nothing
+    for c in t:
+        if i >= skip_to:
+            if c == "\\":
+                skip_to = i + 2
+            else if c == "`":
+                let code = code_span(t, i)
+                if code != nothing:
+                    skip_to = code["end"]
+                else:
+                    # The rest of these ` can't open code either.
+                    while i + 1 < t.length and skip_to < t.length and t[max([skip_to, i])] == "`":
+                        skip_to = max([skip_to, i]) + 1
+            else if c == "*" or c == "_" or c == "~":
+                if last != nothing and last.mark == c and last.at + last.length == i:
+                    last.length += 1
+                    runs[runs.length - 1] = last
+                else:
+                    last = Run(c, i, 1)
+                    runs.add(last)
+        i += 1
+    return runs
+
+# Where `size` marks close words that start at start, or nothing.
+fn closing_mark(t, start, c, size, marks):
+    let which = c.repeat(size)
+    var n = marks.seen.get(which, 0)
+    var found = nothing
+    while n < marks.runs.length:
+        let run = marks.runs[n]
+        if run.mark == c and run.at > start and run.length >= size and t[run.at - 1] != " ":
+            # *a **b***: the first two of the three belong to **b.
+            let at = if run.length == 3: run.at + 3 - size else: run.at
+            let fits = size != 1 or run.length != 2
+            let ends_word = c != "_" or at + size >= t.length or not is_word_char(t[at + size])
+            if fits and ends_word:
+                found = at
+                break
+        n += 1
+    marks.seen[which] = n
+    return found
+
+fn emphasis(t, i, new_tab, marks, depth):
+    let c = t[i]
+    var most = 1
+    while most < 3 and i + most < t.length and t[i + most] == c:
+        most += 1
+    # _ inside a word, like snake_case, is just a character.
+    if c == "_" and i > 0 and is_word_char(t[i - 1]):
+        return nothing
+    var sizes = [3, 2, 1]
+    if most == 3:
+        # ***a** b*: the two that close first belong inside.
+        let two = closing_mark(t, i + 2, c, 2, marks)
+        let one = closing_mark(t, i + 1, c, 1, marks)
+        if two != nothing and one != nothing and one > two:
+            sizes = [3, 1, 2]
+    for size in sizes:
+        if size > most or (c == "~" and size != 2):
+            continue
+        let start = i + size
+        if start >= t.length or t[start] == " ":
+            continue
+        let close = closing_mark(t, start, c, size, marks)
+        if close == nothing:
+            continue
+        let inner = spans(t.slice(start, close), new_tab, depth + 1)
+        let made = if c == "~": "<del>{inner}</del>" else: ["", "<em>{inner}</em>", "<strong>{inner}</strong>", "<em><strong>{inner}</strong></em>"][size]
+        return {"html": made, "end": close + size}
+    return nothing
+
+fn is_word_char(c) = c.matches("[A-Za-z0-9]")
+
+# How long the words and the address of a link can be, so that a text full
+# of [ takes no time.
+let LONGEST_WORDS = 500
+let LONGEST_ADDRESS = 2000
+
+# Where the bracket before start closes, passing over pairs in between, or
+# nothing if that's more than most letters away.
+fn closing(t, start, open, close, most):
+    var depth = 0
+    var at = start
+    for c in t.slice(start, min([t.length, start + most])):
+        if c == open:
+            depth += 1
+        else if c == close:
+            if depth == 0:
+                return at
+            depth -= 1
+        at += 1
+    return nothing
+
+# The link that starts with the [ at i, as {"close", "end"}: where its words
+# and its address stop. nothing if it isn't one, like [1] or [ ].
+fn link_at(t, i):
+    let close = closing(t, i + 1, "[", "]", LONGEST_WORDS)
+    if close == nothing or close + 1 >= t.length or t[close + 1] != "(":
+        return nothing
+    let end = closing(t, close + 2, "(", ")", LONGEST_ADDRESS) or find_from(t, ")", close + 2)
+    return if end == nothing: nothing else: {"close": close, "end": end}
+
+fn link(t, i, new_tab):
+    let found = link_at(t, i)
+    if found == nothing:
+        return nothing
+    let close = found["close"]
+    let end = found["end"]
+    let words = t.slice(i + 1, close)
+    var address = t.slice(close + 2, end).trim()
+    var title = ""
+    let space = address.find(" \"")
+    if space != nothing and address.ends_with("\""):
+        title = address.slice(space + 2, address.length - 1)
+        address = address.slice(0, space)
+    if not safe_address(address):
+        return {"html": spans(words, new_tab), "end": end + 1}
+    var extra = ""
+    if title != "":
+        extra = " title=\"{escape(title)}\""
+    if new_tab and is_outside(address):
+        extra = "{extra} target=\"_blank\" rel=\"noopener\""
+    return {"html": "<a href=\"{escape(address)}\"{extra}>{spans(words, new_tab)}</a>", "end": end + 1}
+
+fn auto_link(t, i, new_tab):
+    let end = find_from(t, ">", i + 1)
+    if end == nothing:
+        return nothing
+    let address = t.slice(i + 1, end)
+    if address.contains(" ") or not (address.starts_with("http://") or address.starts_with("https://")):
+        return nothing
+    var extra = ""
+    if new_tab:
+        extra = " target=\"_blank\" rel=\"noopener\""
+    return {"html": "<a href=\"{escape(address)}\"{extra}>{escape(address)}</a>", "end": end + 1}
+
+# Only addresses that can't run code: http(s), mailto, and ones within the
+# site (/notes, #top, notes.html). javascript: and data: are refused.
+fn safe_address(address):
+    let a = address.lower()
+    if a.starts_with("http://") or a.starts_with("https://") or a.starts_with("mailto:"):
+        return true
+    let colon = a.find(":")
+    if colon == nothing:
+        return true
+    # a colon after a / ? or # is part of the path, not a scheme
+    for mark in ["/", "?", "#"]:
+        let at = a.find(mark)
+        if at != nothing and at < colon:
+            return true
+    return false
+
+fn is_outside(address) = address.lower().starts_with("http://") or address.lower().starts_with("https://")
+
+# [words](address) becomes words, for plain().
+fn unlinked(t):
+    var out = t
+    var at = out.find("[")
+    while at != nothing:
+        let found = link_at(out, at)
+        if found == nothing:
+            at = find_from(out, "[", at + 1)
+        else:
+            out = out.slice(0, at) + out.slice(at + 1, found["close"]) + out.slice(found["end"] + 1, out.length)
+            at = find_from(out, "[", at)
+    return out
+
+# ---- Ids for headings ----
+
+# The blocks, with an id on each heading. Two headings with the same words
+# get "-1", "-2" after the second and third.
+fn with_ids(out):
+    var used = {}
+    var done = []
+    for block in out:
+        if block.matches("<h[1-6]>.*"):
+            var id = heading_id(block.slice(4, block.length - 5))
+            if used.contains(id):
+                used[id] += 1
+                id = "{id}-{used[id]}"
+            else:
+                used[id] = 0
+            done.add("{block.slice(0, 3)} id=\"{id}\">{block.slice(4, block.length)}")
+        else:
+            done.add(block)
+    return done
+
+# The id for a heading's HTML: its words in lower case, with dashes for
+# spaces, and only letters, digits, _ - and . kept. "`files.list(folder)`"
+# becomes "files.listfolder".
+fn heading_id(inner):
+    var words = []
+    var in_tag = false
+    var in_entity = false
+    for c in inner:
+        if c == "<":
+            in_tag = true
+        else if c == ">" and in_tag:
+            in_tag = false
+        else if c == "&" and not in_tag:
+            in_entity = true
+        else if c == ";" and in_entity:
+            in_entity = false
+        else if not in_tag and not in_entity:
+            words.add(c.lower())
+    let words_text = join(words) <with: "">
+    var id = []
+    for c in words_text.trim():
+        if c == " ":
+            id.add("-")
+        else if c.matches("[a-z0-9_.-]"):
+            id.add(c)
+    var made = join(id) <with: "">
+    while made != "" and not made.slice(0, 1).matches("[a-z]"):
+        made = made.slice(1, made.length)
+    if made == "":
+        return "section"
+    return made
+
+# ---- Colours for Rove code ----
+#
+# Each kind of word goes in a <span> with a short class, the same names
+# pandoc uses, so one stylesheet colours both: kw keywords, cn constants,
+# bu built-in functions, dt types, dv numbers, st text, ss {slots} in text,
+# co comments, at settings tags, an <sections>, op |> and =>.
+
+let ROVE_KEYWORDS = ["let", "var", "fn", "return", "if", "else", "for", "in", "while", "break", "continue",
+    "and", "or", "not", "match", "type", "using", "use", "test", "expect", "as", "c"]
+let ROVE_CONSTANTS = ["true", "false", "nothing", "it", "settings"]
+let ROVE_BUILTINS = ["print", "input", "sort", "filter", "map", "take", "join", "sum", "average", "min", "max",
+    "round", "text", "number", "character", "kind", "ok", "err", "attempt", "stop"]
+let ROVE_TYPES = ["bool", "list", "dict", "function", "double", "int", "long", "int64", "uint", "uint8", "float", "pointer"]
+
+# Rove code as HTML, with a <span> around each word that gets a colour.
+fn colour_rove(code):
+    var cs = []
+    for c in code:
+        cs.add(c)
+    var out = []
+    var i = 0
+    let n = cs.length
+    while i < n:
+        let c = cs[i]
+        if c == "#":
+            # a comment, to the end of the line
+            var j = i
+            while j < n and cs[j] != "\n":
+                j += 1
+            out.add(span("co", join(cs.slice(i, j)) <with: "">))
+            i = j
+        else if c == "\"":
+            i = colour_text(cs, i, out)
+        else if c == "<" and i + 1 < n and cs[i + 1].matches("[a-z_]"):
+            # <section> or the start of a settings tag, <name: ...>
+            var j = i + 1
+            while j < n and cs[j].matches("[a-z0-9_]"):
+                j += 1
+            if j < n and cs[j] == ">":
+                out.add(span("an", join(cs.slice(i, j + 1)) <with: "">))
+                i = j + 1
+            else if j < n and cs[j] == ":":
+                i = colour_tag(cs, i, out)
+            else:
+                out.add(escape(c))
+                i += 1
+        else if c.matches("[A-Za-z_]"):
+            var j = i
+            while j < n and cs[j].matches("[A-Za-z0-9_]"):
+                j += 1
+            let word = join(cs.slice(i, j)) <with: "">
+            out.add(word_html(word, i == 0 or cs[i - 1] != "."))
+            i = j
+        else if c.matches("[0-9]"):
+            var j = i
+            while j < n and (cs[j].matches("[0-9_]") or (cs[j] == "." and j + 1 < n and cs[j + 1].matches("[0-9]"))):
+                j += 1
+            out.add(span("dv", join(cs.slice(i, j)) <with: "">))
+            i = j
+        else if (c == "|" or c == "=") and i + 1 < n and cs[i + 1] == ">":
+            out.add(span("op", c + ">"))
+            i += 2
+        else:
+            out.add(escape(c))
+            i += 1
+    return join(out) <with: "">
+
+# One word: a keyword, constant, built-in or type gets its colour. After a
+# dot it's a field or a library's function, so only its own colour.
+fn word_html(word, alone):
+    if not alone:
+        return word
+    if ROVE_KEYWORDS.contains(word):
+        return span("kw", word)
+    if ROVE_CONSTANTS.contains(word):
+        return span("cn", word)
+    if ROVE_BUILTINS.contains(word):
+        return span("bu", word)
+    if ROVE_TYPES.contains(word) or word.matches("[A-Z][A-Za-z0-9_]*"):
+        return span("dt", word)
+    return word
+
+# Text in quotes, from cs[i] (the opening "), with its {slots}. Gives back
+# where it ends.
+fn colour_text(cs, i, out):
+    let n = cs.length
+    var j = i + 1
+    var piece = "\""
+    while j < n and cs[j] != "\"" and cs[j] != "\n":
+        if cs[j] == "\\" and j + 1 < n:
+            piece += cs[j] + cs[j + 1]
+            j += 2
+        else if cs[j] == "\{":
+            out.add(span("st", piece))
+            piece = ""
+            var k = j
+            var depth = 0
+            while k < n and cs[k] != "\n":
+                if cs[k] == "\{":
+                    depth += 1
+                else if cs[k] == "\}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                k += 1
+            out.add(span("ss", join(cs.slice(j, k + 1)) <with: "">))
+            j = k + 1
+        else:
+            piece += cs[j]
+            j += 1
+    if j < n and cs[j] == "\"":
+        piece += "\""
+        j += 1
+    out.add(span("st", piece))
+    return j
+
+# A settings tag, <name: value, ...>, from cs[i] (the <). Gives back where it ends.
+fn colour_tag(cs, i, out):
+    let n = cs.length
+    var j = i
+    var piece = ""
+    while j < n and cs[j] != ">" and cs[j] != "\n":
+        if cs[j] == "\"":
+            out.add(span("at", piece))
+            piece = ""
+            j = colour_text(cs, j, out)
+        else:
+            piece += cs[j]
+            j += 1
+    if j < n and cs[j] == ">":
+        piece += ">"
+        j += 1
+    out.add(span("at", piece))
+    return j
+
+fn span(class, words):
+    if words == "":
+        return ""
+    return "<span class=\"{class}\">{escape(words)}</span>"
+
+# Characters HTML treats as special, written so they show as themselves.
+fn escape(t):
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+
+test "headings and paragraphs":
+    expect html("# Hi there\n\nOne line\nand the next.\n\n## Again ##") == "<h1>Hi there</h1>\n<p>One line\nand the next.</p>\n<h2>Again</h2>"
+    expect html("#hashtag") == "<p>#hashtag</p>"
+
+test "inline marks":
+    expect inline("**bold** and *slanted* and _also_ and `x < 1` and ~~gone~~") == "<strong>bold</strong> and <em>slanted</em> and <em>also</em> and <code>x &lt; 1</code> and <del>gone</del>"
+    expect inline("snake_case_name and 2 * 3 * 4") == "snake_case_name and 2 * 3 * 4"
+    expect inline("*a **b** c*") == "<em>a <strong>b</strong> c</em>"
+    expect inline("\\*not slanted\\*") == "*not slanted*"
+
+test "links are kept safe":
+    expect inline("[Rove](https://rove.dev \"Home\")") == "<a href=\"https://rove.dev\" title=\"Home\">Rove</a>"
+    expect inline("[notes](/notes/3) <https://x.org>") == "<a href=\"/notes/3\">notes</a> <a href=\"https://x.org\">https://x.org</a>"
+    expect inline("[click](javascript:alert(1))") == "click"
+    # A [ ] that isn't a link leaves the next one alone, and an address can
+    # have ( ) in it.
+    expect inline("Yes [1], see [a](/b).") == "Yes [1], see <a href=\"/b\">a</a>."
+    expect inline("[a [b] c](/d_(e)) (f)") == "<a href=\"/d_(e)\">a [b] c</a> (f)"
+    expect plain("Yes [1], see [a](/b_(c)). [2]") == "Yes [1], see a. [2]"
+    expect inline("[a](HTTPS://x.org)") <links: new_tab> == "<a href=\"HTTPS://x.org\" target=\"_blank\" rel=\"noopener\">a</a>"
+
+test "HTML in the text is shown, not run":
+    expect html("<script>alert('hi')</script>") == "<p>&lt;script&gt;alert(&#39;hi&#39;)&lt;/script&gt;</p>"
+    expect html("```\n<b>\n```") == "<pre><code>&lt;b&gt;</code></pre>"
+
+test "lists, nested and ticked":
+    expect html("- one\n- two\n  - inner\n- [x] done") == "<ul>\n<li>one</li>\n<li>two\n<ul>\n<li>inner</li>\n</ul>\n</li>\n<li><input type=\"checkbox\" checked disabled> done</li>\n</ul>"
+    expect html("3. three\n4. four") == "<ol start=\"3\">\n<li>three</li>\n<li>four</li>\n</ol>"
+
+test "quotes, code, rules and tables":
+    expect html("> quoted *words*\n> more") == "<blockquote>\n<p>quoted <em>words</em>\nmore</p>\n</blockquote>"
+    expect html("```rove\nprint(1)\n```\n---") == "<pre><code class=\"language-rove\"><span class=\"bu\">print</span>(<span class=\"dv\">1</span>)</code></pre>\n<hr>"
+    expect html("| a | b |\n|---|--:|\n| 1 | **2** |") == "<table>\n<thead>\n<tr><th>a</th><th style=\"text-align: right\">b</th></tr>\n</thead>\n<tbody>\n<tr><td>1</td><td style=\"text-align: right\"><strong>2</strong></td></tr>\n</tbody>\n</table>"
+
+test "Rove code gets colours":
+    expect html("```rove\nlet x = 10  # ten\n```") == "<pre><code class=\"language-rove\"><span class=\"kw\">let</span> x = <span class=\"dv\">10</span>  <span class=\"co\"># ten</span></code></pre>"
+    expect colour_rove("print(\"Hi \{name\}\") <end: \"\">") == "<span class=\"bu\">print</span>(<span class=\"st\">&quot;Hi </span><span class=\"ss\">\{name\}</span><span class=\"st\">&quot;</span>) <span class=\"at\">&lt;end: </span><span class=\"st\">&quot;&quot;</span><span class=\"at\">&gt;</span>"
+    expect colour_rove("files.list(x) |> sort") == "files.list(x) <span class=\"op\">|&gt;</span> <span class=\"bu\">sort</span>"
+    expect colour_rove("<welcome>:\n    Player(\"a < b\")") == "<span class=\"an\">&lt;welcome&gt;</span>:\n    <span class=\"dt\">Player</span>(<span class=\"st\">&quot;a &lt; b&quot;</span>)"
+
+test "headings can have ids":
+    expect html("# Hi there\n\n## `files.list(folder)`\n\n## Hi there") <ids: yes> == "<h1 id=\"hi-there\">Hi there</h1>\n<h2 id=\"files.listfolder\"><code>files.list(folder)</code></h2>\n<h2 id=\"hi-there-1\">Hi there</h2>"
+    expect html("# Hi") == "<h1>Hi</h1>"
+
+test "entities and definition lists":
+    expect inline("a&nbsp;b & c &#8594;") == "a&nbsp;b &amp; c &#8594;"
+    expect html("**block**\n: The lines\n  under it.\n\nloop\n: Again.") == "<dl>\n<dt><strong>block</strong></dt>\n<dd>The lines\nunder it.</dd>\n<dt>loop</dt>\n<dd>Again.</dd>\n</dl>"
+
+test "a table with an empty header row has no header":
+    expect html("| | |\n|---|---|\n| a | b |") == "<table>\n<tbody>\n<tr><td>a</td><td>b</td></tr>\n</tbody>\n</table>"
+
+test "plain text":
+    expect plain("# Title\n\nSome **bold** and a [link](https://x.org).") == "Title Some bold and a link."
+    expect plain("- [x] done\n  1. *one*") == "done one"
+
+test "words that arrive bit by bit end up the same":
+    let source = "# Hi\n\nSome **bold**\nwords [1](/a_(b)).\n\n- one\n- two\n  - three\n\n```rove\nlet a = 1\n\nlet b = 2\n```\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n> quoted\n> more\n\nterm\n: what it is\n\n1. x\r\n2. y\r\n\r\nend"
+    for size in [1, 3, 7, 1000]:
+        var words = Growing()
+        var at = 0
+        while at < source.length:
+            grow(words, source.slice(at, min([source.length, at + size])))
+            at += size
+        expect join(words.blocks) <with: "\n"> == html(source)
+        expect words.settled >= words.blocks.length - 2
+
+test "bold and slanted inside each other":
+    expect inline("***both***") == "<em><strong>both</strong></em>"
+    expect inline("**a *b***") == "<strong>a <em>b</em></strong>"
+    expect inline("*a **b***") == "<em>a <strong>b</strong></em>"
+    expect inline("***a** b*") == "<em><strong>a</strong> b</em>"
+    expect inline("**bold with `**` code**") == "<strong>bold with <code>**</code> code</strong>"
+    expect inline("*a\\*b*") == "<em>a*b</em>"
+    expect inline("**a ** b** snake_case_name") == "<strong>a ** b</strong> snake_case_name"
+
+test "a pipe in a table, a fence in a fence":
+    expect html("| a |\n|---|\n| `x\\|y` |").contains("<td><code>x|y</code></td>")
+    expect html("Prices:\n| a |\n|---|\n| 1 |").contains("<p>Prices:</p>\n<table>")
+    expect html("````\n```\nx\n```\n````") == "<pre><code>```\nx\n```</code></pre>"
+    expect html("- a\n\n- b") == "<ul>\n<li>a</li>\n<li>b</li>\n</ul>"
+
+test "words made to keep a server busy don't":
+    let began = time.now()
+    for piece in ["**a ", "*a **b ", "_a ", "*a _b ", "a* ", "~~a", "`", "` *", "> ", ">", "[", "*a*", "- "]:
+        html(piece.repeat(5000))
+    expect time.now() - began < 20

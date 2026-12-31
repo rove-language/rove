@@ -1,0 +1,37 @@
+city   month  high  low  rain
+-----  -----  ----  ---  ----
+Leeds  Jan       7    1    61
+Leeds  Apr      13    4    47
+Leeds  Jul      21   12     -
+Leeds  Oct      14    7    70
+York   Jan       7    1    59
+... 7 more rows (12 in all)
+
+          high    low    rain
+-------  -----  -----  ------
+count    12.00  12.00   11.00
+mean     14.00   6.70   66.90
+spread    4.80   4.20   20.80
+min       7.00   1.00   45.00
+25%      12.30   3.80   58.00
+median   13.50   6.00   61.00
+75%      16.00  10.50   66.50
+max      22.00  13.00  110.00
+missing   0.00   0.00    1.00
+
+city     month  high  rain
+-------  -----  ----  ----
+York     Jul      22    58
+Leeds    Apr      13    47
+York     Apr      13    45
+St Ives  Apr      13    58
+York     Jan       7    59
+
+city     high  rain
+-------  ----  ----
+Leeds    13.8   178
+York     14.0   225
+St Ives  14.3   333
+
+The biggest gap between day and night: 10 degrees, in York in Apr.
+Highs and lows go together: correlation 0.93

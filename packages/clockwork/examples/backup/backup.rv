@@ -1,0 +1,39 @@
+# Packs a folder every night, checks the pack, and keeps the last seven.
+#
+#   rove run backup.rv              waits for 2:30 at night
+#   rove run backup.rv run backup   makes one now
+
+use clockwork
+use files
+use process
+use time
+
+let FROM = "notes"
+let TO = "backups"
+
+fn two(n):
+    if n < 10:
+        return "0{n}"
+    return text(n)
+
+fn today():
+    let d = time.date(time.seconds())
+    return "{d["year"]}-{two(d["month"])}-{two(d["day"])}"
+
+fn backup(run):
+    files.make_folder(TO)
+    let pack = "{TO}/{today()}.tar.gz"
+    # Under another name until it's whole, so a half-made pack is never
+    # taken for a good one. process.output stops if the program fails,
+    # and then this run counts as failed.
+    let _ = process.output(["tar", "-czf", "{pack}.half", FROM])
+    let inside = process.output(["tar", "-tzf", "{pack}.half"]).lines()
+    files.move("{pack}.half", pack)
+    print("{pack}: {inside.length} files and folders, {files.size(pack)} bytes")
+    let packs = filter(files.list(TO), fn(name) = name.ends_with(".tar.gz"))
+    for i in 0...packs.length - 8:
+        files.delete("{TO}/{packs[i]}")
+        print("deleted the old {packs[i]}")
+
+clockwork.job("backup", backup) <every: "day", at: "02:30", tries: 3, wait: "5 minutes">
+clockwork.start()

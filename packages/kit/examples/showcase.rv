@@ -1,0 +1,143 @@
+# A small app made with kit, and with shape, chart and markdown beside it:
+# a dashboard, notes written in Markdown, and a sign-up form that checks
+# what's typed.
+#
+#   rove add page
+#   rove add shape
+#   rove add chart
+#   rove add markdown
+#   rove web showcase.rv
+
+use page
+use kit
+use shape
+use chart
+use markdown
+
+# ---- The dashboard ----
+
+let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
+let visits = [120, 180, 150, 240, 310, 280]
+let signups = [8, 14, 9, 22, 30, 26]
+var view_as = "Bars"
+var page_number = 1
+
+fn dashboard():
+    var picture = chart.bar(visits, months) <title: "Visits">
+    if view_as == "Lines":
+        picture = chart.line({"Visits": visits, "Sign-ups": signups}, months) <title: "Visits and sign-ups", fill: yes>
+    if view_as == "Shares":
+        picture = chart.pie([5, 3, 2], ["Search", "Links", "Ads"]) <title: "Where visitors come from", hole: 55>
+    let people = map(range_of(1, 47), fn(n) = "Visitor {n}")
+    let shown = people.slice((page_number - 1) * 10, page_number * 10)
+    return page.column([
+        kit.grid([
+            kit.stat("Visits", sum(visits), "+12% this month"),
+            kit.stat("Sign-ups", sum(signups), "best month: May"),
+            page.card([page.muted("Visits by month"), page.html(chart.spark(visits) <width: 160, height: 36>)]),
+        ]),
+        kit.tabs(["Bars", "Lines", "Shares"], view_as, fn(t) = show_as(t)),
+        page.html(picture) |> page.with_id("chart"),
+        page.heading("Recent visitors") <level: 2>,
+        page.bullets(shown) |> page.with_id("visitors"),
+        kit.pager(5, page_number, fn(n) = turn_to(n)),
+    ])
+
+fn show_as(how):
+    view_as = how
+
+fn turn_to(n):
+    page_number = n
+
+fn range_of(low, high):
+    var out = []
+    var n = low
+    while n <= high:
+        out.add(n)
+        n += 1
+    return out
+
+# ---- Notes, in Markdown ----
+
+var note = "# Shopping\n\n- [x] Milk\n- [ ] **Bread**, the good kind\n\nSee [the shop](https://example.com)."
+
+fn notes():
+    return page.row([
+        page.text_area(note, fn(t) = write(t)) <rows: 12> |> page.with_id("note") |> page.with_style("flex: 1; min-width: 260px"),
+        page.card([page.html(markdown.html(note))]) |> page.with_id("preview") |> page.with_style("flex: 1; min-width: 260px"),
+    ])
+
+fn write(words):
+    note = words
+
+# ---- Sign up, checked with shape ----
+#
+# The form is "novalidate", so the browser leaves the checking to shape,
+# whose messages say exactly what's wrong.
+
+let SIGNUP = shape.dict({
+    "name": shape.string() |> shape.between(1, 40),
+    "email": shape.email(),
+    "age": shape.numeric() <whole: yes> |> shape.between(13, 120),
+    "plan": shape.one_of(["free", "pro"]),
+    "news": shape.optional(shape.bool(), false),
+})
+
+var problems = []
+var asking = false
+var waiting = {}
+var members = []
+
+fn signup():
+    return page.column([
+        kit.problems(problems) <title: "Please check these:">,
+        page.form([
+            page.field("name", "Name"),
+            page.field("email", "Email") <kind: "email">,
+            page.field("age", "Age") <kind: "number">,
+            page.field("plan", "Plan (free or pro)"),
+            page.field("news", "Send me news") <kind: "checkbox">,
+            page.button("Sign up", nothing) <look: primary>,
+        ], fn(fields) = sent(fields)) |> page.with({"novalidate": true}),
+        page.when(members.length == 0, kit.empty("Nobody has signed up yet.")),
+        page.when(members.length > 0, page.table(map(members, fn(m) = [m["name"], m["email"], m["plan"]]), ["Name", "Email", "Plan"])),
+        kit.dialog(asking, "Sign up {waiting.get("name", "")}?", [
+            page.paragraph("They'll be on the {waiting.get("plan", "")} plan."),
+            page.row([page.button("Yes, sign up", fn() = confirm()) <look: primary>, page.button("Not yet", fn() = close())]),
+        ], fn() = close()),
+    ])
+
+fn sent(fields):
+    match shape.form(fields, SIGNUP):
+        ok(clean) =>
+            problems = []
+            waiting = clean
+            asking = true
+        err(why) => problems = why
+
+fn confirm():
+    members.add(waiting)
+    asking = false
+    kit.toast("Signed up {waiting["name"]}") <look: good>
+
+fn close():
+    asking = false
+
+# ---- The app ----
+
+fn view():
+    var shown = dashboard()
+    if page.route() == "/notes":
+        shown = notes()
+    if page.route() == "/signup":
+        shown = signup()
+    return page.column([
+        kit.nav([["Dashboard", "/"], ["Notes", "/notes"], ["Sign up", "/signup"]]) <brand: "Showcase">,
+        shown,
+        page.row([kit.badge("kit") <look: good>, kit.badge("shape"), kit.badge("chart"), kit.badge("markdown") <look: warn>]),
+        kit.fold("What is this?", [page.paragraph("A page app made only of Rove packages: page, kit, shape, chart and markdown.")]),
+        kit.toasts(),
+    ])
+
+page.title("Showcase")
+page.show(view)

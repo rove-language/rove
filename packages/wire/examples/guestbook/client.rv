@@ -1,0 +1,29 @@
+# The browser half of the guestbook. It asks the server for messages with
+# wire, and shows them with page.
+#
+#   rove build client.rv --web -o site
+#   rove run server.rv
+
+use page
+use wire
+
+# Fills in when the server answers, and again after each new message.
+var messages = wire.ask("/api/messages")
+
+fn sign(fields):
+    wire.post("/api/messages", fields, messages)
+
+fn message(m) = page.card([page.bold(m["name"]), " ", m["words"]])
+
+fn view() = [
+    page.heading("Guestbook"),
+    wire.show(messages, fn(list) = map(list, message)),
+    page.heading("Sign it") <level: 3>,
+    page.form([
+        page.field("name") <hint: "Your name">,
+        page.field("words") <hint: "Say something nice">,
+        page.button("Sign") <look: primary>,
+    ], sign),
+]
+
+page.show(view) <title: "Guestbook">

@@ -1,0 +1,161 @@
+# Run with: rove test tests/evals_test.rv   (it needs python3 and curl)
+use evals
+use files
+use grade
+use json
+use process
+use system
+use time
+
+system.set_env("ANTHROPIC_API_KEY", "sesame")
+system.set_env("OPENAI_API_KEY", "sesame")
+
+type Server:
+    url: text
+    folder: text
+    job: number
+
+# The stand-in server, with a folder for the test.
+fn serve():
+    let folder = files.temp_folder()
+    let program = if files.exists("tests/server.py"): "tests/server.py" else: "server.py"
+    let job = system.start(["python3", program, "{folder}/port"], {"to": "{folder}/said", "errors_to": "{folder}/errors"})
+    while not files.exists("{folder}/port") or files.read("{folder}/port") == "":
+        time.sleep(0.05)
+    return Server("http://127.0.0.1:{files.read("{folder}/port")}", folder, job)
+
+fn done(server):
+    let _ = system.end(server.job)
+    files.delete_folder(server.folder)
+
+fn stats(server) = json.parse(process.output(["curl", "-s", "--noproxy", "*", server.url]))
+
+fn sums(count, extra = "") = map(1...count, fn(i) = {"id": "q{i}", "prompt": "What is {i} + {i}?{extra}", "right": 2 * i})
+
+fn is_right(row, answer) = grade.one_number(answer)? == row["right"]
+
+fn average_of(run):
+    match evals.result(run):
+        ok(r) => return r.average
+        err(why) => return why
+
+test "many questions are asked at once, and all are scored and saved":
+    let server = serve()
+    let model = evals.claude("m") <url: server.url, price: "4 20">
+    let run = evals.run("a", sums(60), model, is_right) <at_once: 10, folder: server.folder>
+    let seen = stats(server)
+    expect average_of(run) == 1
+    expect seen["asked"] == 60
+    expect seen["most"] <= 10 and seen["most"] >= 5
+    expect files.lines("{server.folder}/a.jsonl").length == 60
+    expect grade.close(evals.cost(run), 0.0084)
+    expect evals.report(run).contains("Score: 1.000")
+    expect not files.read("{server.folder}/a.jsonl").contains("sesame")
+    # Again: nothing is asked, and a new scorer is used on the saved answers.
+    let again = evals.run("a", sums(60), model, fn(row, answer) = false) <folder: server.folder>
+    expect again.saved == 60 and average_of(again) == 0
+    # A changed question is asked again, the others aren't.
+    var changed = sums(60)
+    changed[0]["prompt"] = "What is 1 + 1? "
+    expect evals.run("a", changed, model, is_right) <folder: server.folder>.saved == 59
+    expect stats(server)["asked"] == 61
+    done(server)
+
+test "a run that was cut short goes on from there":
+    let server = serve()
+    let model = evals.claude("m") <url: server.url>
+    let path = "{server.folder}/a.jsonl"
+    let _ = evals.run("a", sums(5), model, is_right) <folder: server.folder>
+    let words = files.read(path)
+    files.write(path, words.slice(0, words.length - 20))
+    let run = evals.run("a", sums(8), model, is_right) <folder: server.folder>
+    expect run.saved == 4 and average_of(run) == 1
+    expect evals.run("a", sums(8), model, is_right) <folder: server.folder>.saved == 8
+    done(server)
+
+test "a busy server is asked again":
+    let server = serve()
+    let model = evals.claude("m") <url: server.url>
+    let rows = [{"prompt": "What is 1 + 1? busy", "right": 2}, {"prompt": "What is 2 + 2? overloaded", "right": 4}]
+    let run = evals.run("a", rows, model, is_right) <folder: server.folder>
+    expect average_of(run) == 1
+    done(server)
+
+test "missing answers mean no score":
+    let server = serve()
+    let model = evals.claude("m") <url: server.url>
+    let rows = sums(7) + [
+        {"prompt": "What is 1 + 1? forbidden", "right": 2},
+        {"prompt": "What is 2 + 2? broken", "right": 4},
+        {"prompt": "What is 3 + 3? drops", "right": 6},
+    ]
+    let run = evals.run("a", rows, model, is_right) <folder: server.folder, retries: 1>
+    expect average_of(run) == "no score: 3 of 10 answers are missing. It would be between 0.700 and 1.000."
+    let said = evals.report(run)
+    expect said.contains("No score: 3 of 10")
+    expect said.contains("refused by the server (400)")
+    expect said.contains("the reply couldn't be read")
+    expect said.contains("the connection failed")
+    # A wrong request isn't sent twice, the broken ones are.
+    expect kind(evals.compare(run, run)) == "result"
+    match evals.compare(run, run):
+        ok(words) => stop(words)
+        err(why) => expect why.contains("no score")
+    done(server)
+
+test "a slow answer is missing, not wrong":
+    let server = serve()
+    let model = evals.claude("m") <url: server.url>
+    let run = evals.run("a", [{"prompt": "What is 1 + 1? slow", "right": 2}], model, is_right) <folder: server.folder, seconds: 1, retries: 0>
+    expect evals.missing(run)[0].why == "no answer in time"
+    done(server)
+
+test "a scorer that stops is a missing score, not a 0":
+    let server = serve()
+    let model = evals.claude("m") <url: server.url>
+    let run = evals.run("a", sums(3), model, fn(row, answer) = [1][number(answer) - 2] == 1) <folder: server.folder>
+    expect evals.missing(run).length == 2
+    expect evals.missing(run)[0].why.starts_with("the scorer stopped")
+    done(server)
+
+test "the chat API, wrong answers, groups and cut-off answers":
+    let server = serve()
+    let rows = [
+        {"prompt": "What is 1 + 1?", "right": 2, "group": "easy"},
+        {"prompt": "What is 9 + 9? wrong", "right": 18, "group": "hard"},
+    ]
+    let run = evals.run("a", rows, evals.chat("m") <url: server.url + "/v1">, is_right) <folder: server.folder, tries: 2>
+    expect average_of(run) == 0.5
+    let said = evals.report(run)
+    expect said.contains("- easy: 1.000 (2 answers)") and said.contains("- hard: 0.000 (2 answers)")
+    expect said.contains("Each question was asked 2 times") and said.contains("answered: \"19\"")
+    let long = evals.run("b", [{"prompt": "What is 1 + 1? long", "right": 2}], evals.claude("m") <url: server.url>, is_right) <folder: server.folder>
+    expect evals.report(long).contains("cut off at the token limit")
+    done(server)
+
+test "two models are compared question by question":
+    let server = serve()
+    let bad = evals.program("bad", ["sh", "-c", "cat > /dev/null; echo 0"])
+    let first = evals.run("bad", sums(30), bad, is_right) <folder: server.folder>
+    let second = evals.run("good", sums(30), evals.claude("m") <url: server.url>, is_right) <folder: server.folder>
+    match evals.compare(first, second):
+        ok(words) => expect words.starts_with("The second is better: 1.000")
+        err(why) => stop(why)
+    done(server)
+
+test "a program that fails is missing":
+    let folder = files.temp_folder()
+    let run = evals.run("a", sums(2), evals.program("p", ["sh", "-c", "exit 3"]), is_right) <folder: folder, retries: 0>
+    expect evals.missing(run)[0].why.contains("exit code 3")
+    files.delete_folder(folder)
+
+test "a missing key and repeated questions stop at once":
+    let folder = files.temp_folder()
+    let model = evals.chat("m") <key: "NO_SUCH_KEY">
+    match attempt(fn() = evals.run("a", sums(1), model, is_right) <folder: folder>):
+        ok(_) => stop("it ran without a key")
+        err(why) => expect why.contains("set NO_SUCH_KEY")
+    match attempt(fn() = evals.run("a", [{"prompt": "x"}, {"prompt": "x"}], model, is_right) <folder: folder>):
+        ok(_) => stop("the same question was asked twice")
+        err(why) => expect why.contains("exactly the same thing")
+    files.delete_folder(folder)

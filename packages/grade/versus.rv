@@ -1,0 +1,32 @@
+# versus: is the second model really better, or was it luck?
+#
+#   versus old.jsonl new.jsonl
+#
+# Each file has {"task": "name", "score": 1} on each line. A task that was
+# tried many times has a line for each try.
+use grade
+use system
+
+fn scores(path):
+    var all = {}
+    for row in grade.read_rows(path):
+        let task = "{row["task"]}"
+        if not all.contains(task):
+            all[task] = []
+        all[task].add(row["score"])
+    return all
+
+fn shown(name, r) = "{name}: {r.average <digits: 3>} ({r.low <digits: 3>} to {r.high <digits: 3>})"
+
+let words = system.args()
+if words.length != 2:
+    print("use it as: versus OLD.jsonl NEW.jsonl") <to: errors>
+    system.exit(2)
+match attempt(fn() = grade.versus(scores(words[0]), scores(words[1]))):
+    err(why) =>
+        print("couldn't compare them: {why}") <to: errors>
+        system.exit(2)
+    ok(v) =>
+        print(shown("first", v.a))
+        print(shown("second", v.b))
+        print(grade.verdict(v))

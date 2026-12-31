@@ -58,18 +58,18 @@ js.method(js.method(doc, "querySelector", ["#app"]), "append", [heading, button]
 ## 2. Whole apps: packages
 
 Writing the page by hand like that gets long. Rove's web packages do it
-for you, each in its own repository:
+for you, each in its own folder:
 
 | Package | For |
 | --- | --- |
-| [page](https://github.com/rove-language/page) | apps built from plain values: a `view` function describes the page, and the page follows your variables |
-| [wire](https://github.com/rove-language/wire) | asking servers for data, and WebSockets |
-| [kit](https://github.com/rove-language/kit) | tabs, dialogs, toasts, page numbers and more, for page apps |
-| [motion](https://github.com/rove-language/motion) | animation for page apps: tweens, springs, reveals and turning in 3D |
-| [shape](https://github.com/rove-language/shape) | checking data from forms and servers, with clear messages |
-| [markdown](https://github.com/rove-language/markdown) | turning Markdown into HTML, safely |
-| [chart](https://github.com/rove-language/chart) | bar, line, pie and spark charts, as SVG |
-| [harbor](https://github.com/rove-language/harbor) | the server side: routes, pages, forms and sessions |
+| [page](https://github.com/rove-language/rove/tree/main/packages/page) | apps built from plain values: a `view` function describes the page, and the page follows your variables |
+| [wire](https://github.com/rove-language/rove/tree/main/packages/wire) | asking servers for data, and WebSockets |
+| [kit](https://github.com/rove-language/rove/tree/main/packages/kit) | tabs, dialogs, toasts, page numbers and more, for page apps |
+| [motion](https://github.com/rove-language/rove/tree/main/packages/motion) | animation for page apps: tweens, springs, reveals and turning in 3D |
+| [shape](https://github.com/rove-language/rove/tree/main/packages/shape) | checking data from forms and servers, with clear messages |
+| [markdown](https://github.com/rove-language/rove/tree/main/packages/markdown) | turning Markdown into HTML, safely |
+| [chart](https://github.com/rove-language/rove/tree/main/packages/chart) | bar, line, pie and spark charts, as SVG |
+| [harbor](https://github.com/rove-language/rove/tree/main/packages/harbor) | the server side: routes, pages, forms and sessions |
 
 ```console
 $ rove add page

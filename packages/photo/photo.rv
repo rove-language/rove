@@ -1,0 +1,103 @@
+# photo: smaller copies of pictures, for web pages.
+#
+#   use photo
+#
+#   photo.fit("holiday.jpg", "small.jpg", 800, 800)?      whole, at most 800 wide and high
+#   photo.fill("holiday.jpg", "square.jpg", 400, 400)?    exactly that shape, the edges cut off
+#
+# A phone's photo is 3 to 8 MB and 4,000 dots wide. A page that shows
+# twenty of them small still makes every visitor download all of it, so
+# make a small copy when a photo comes in, and show that.
+#
+# Copies come out the right way up (phones save a photo sideways, with a
+# note saying how to turn it), and without the hidden facts in the file,
+# like the exact place where it was taken. A picture is never made bigger
+# than it was.
+#
+# It reads JPEG and PNG, and writes the one that the new file's name says.
+# A see-through PNG saved as a JPEG goes on white. What's in a file
+# decides what it is, never its name, so a page of script called
+# photo.png is refused. There's nothing to install: the work is done by
+# three small C files that come along, Sean Barrett's stb libraries.
+
+use c "photo.h" <link: m>
+use files
+
+c fn photo_look(path: text) -> int
+c fn photo_copy(from: text, to: text, wide: int, high: int, cut: int, quality: int, as_png: int) -> int
+c fn photo_problem() -> text
+c fn photo_width() -> int
+c fn photo_height() -> int
+
+# A picture's size, in dots.
+type Size:
+    width: number
+    height: number
+
+# How big a picture is, the right way up: ok(Size), or err(why) if it isn't
+# a picture. It reads only the start of the file, so it's quick.
+fn look(path):
+    if not files.exists(path):
+        return err("there's no file called {path}")
+    return if photo_look(path) == 1: ok(Size(photo_width(), photo_height())) else: err(photo_problem())
+
+# A copy that fits in width by height, with all of the picture in it. Gives
+# back ok(Size), what it came out as, or err(why). quality is for a
+# JPEG, from 1 to 100: lower is a smaller file.
+fn fit(from, to, width, height) <quality: number = 82>:
+    return copy(from, to, width, height, 0, settings.quality)
+
+# A copy of exactly this shape, with what sticks out cut off evenly on both
+# sides, for a neat grid of photos. A picture that is too small comes out
+# in this shape, but smaller.
+fn fill(from, to, width, height) <quality: number = 82>:
+    return copy(from, to, width, height, 1, settings.quality)
+
+fn copy(from, to, width, height, cut, quality):
+    for n in [width, height, quality]:
+        if kind(n) != "number" or n != round(n) or n < 1 or n > 30000:
+            stop("photo needs whole numbers of 1 or more for the size and quality, but got {n}.")
+    let name = to.lower()
+    if not name.ends_with(".jpg") and not name.ends_with(".jpeg") and not name.ends_with(".png"):
+        stop("photo writes .jpg and .png files, so it can't make {to}.")
+    let _ = look(from)?
+    let done = photo_copy(from, to, width, height, cut, min([quality, 100]), if name.ends_with(".png"): 1 else: 0)
+    return if done == 1: ok(Size(photo_width(), photo_height())) else: err(photo_problem())
+
+# ---- Tests ----
+
+fn try_out(work):
+    let folder = files.temp_folder()
+    let result = attempt(fn() = work(folder))
+    files.delete_folder(folder)
+    match result:
+        ok(found) => return found
+        err(why) => stop(why)
+
+test "a whole picture, and one cut to shape":
+    fn work(folder) = [
+        look("tests/tree.jpg"),
+        fit("tests/tree.jpg", "{folder}/a.jpg", 80, 80),
+        look("{folder}/a.jpg"),
+        fill("tests/tree.jpg", "{folder}/b.png", 50, 50),
+        fit("tests/tree.jpg", "{folder}/c.jpg", 5000, 5000),
+    ]
+    expect try_out(work) == [ok(Size(240, 160)), ok(Size(80, 53)), ok(Size(80, 53)), ok(Size(50, 50)), ok(Size(240, 160))]
+
+test "a phone's photo comes out the right way up, and says nothing about where it was":
+    fn work(folder):
+        let turned = fit("tests/sideways.jpg", "{folder}/a.jpg", 100, 100)
+        return [look("tests/sideways.jpg"), turned, look("{folder}/a.jpg"), files.read("tests/sideways.jpg").contains("Exif"), files.read("{folder}/a.jpg").contains("Exif")]
+    expect try_out(work) == [ok(Size(160, 240)), ok(Size(67, 100)), ok(Size(67, 100)), true, false]
+
+test "see-through and grey pictures":
+    fn work(folder) = [fit("tests/clear.png", "{folder}/a.png", 10, 10), fit("tests/clear.png", "{folder}/a.jpg", 10, 10), fit("tests/gray.png", "{folder}/g.jpg", 10, 10)]
+    expect try_out(work) == [ok(Size(10, 10)), ok(Size(10, 10)), ok(Size(10, 10))]
+
+test "what isn't a picture is refused":
+    expect look("photo.rv") == err("it isn't a JPEG or PNG picture")
+    expect look("nowhere.jpg") == err("there's no file called nowhere.jpg")
+    expect look("tests/huge.png") == err("it's more than 60 million dots")
+    # The last one says it's 8 by 8 dots, and unpacks to 8 MB.
+    fn work(folder) = [fit("tests/cut-short.png", "{folder}/a.jpg", 10, 10), fit("tests/bursting.png", "{folder}/a.jpg", 10, 10)]
+    expect try_out(work) == [err("the picture is damaged"), err("the picture is damaged")]

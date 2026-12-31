@@ -10,7 +10,7 @@ About 13,000 lines in all. A good order, each step building on the last:
 
 1. **Write Rove first.** Run the files in `examples/` and change them.
    `library/std/` is Rove too, and so are the packages (each in its own
-   repository, like github.com/rove-language/harbor), for bigger programs.
+   repository, like https://github.com/rove-language/rove/tree/main/packages/harbor), for bigger programs.
 2. **`reader/src/token.rs` and `lexer.rs`**: text into words and symbols.
    Small, and nothing else needs to be known first.
 3. **`reader/src/ast.rs`**: the shapes a program is made of. Skim it, then
@@ -387,8 +387,7 @@ each file's top-level code becomes `start_<tag>()`, and `rove_main` calls
 them libraries first. Errors at run time name the right file.
 
 `rove add` (`tools/src/add.rs`) copies a package into `./rove_packages/`:
-one of Rove's, downloaded with git from its repository
-(github.com/rove-language/NAME), or one in a folder given by path.
+one of Rove's, from the `packages` folder, or one in a folder given by path.
 
 ## Errors
 

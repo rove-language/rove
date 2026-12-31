@@ -1,0 +1,19 @@
+Takings per item, best first:
+item  count  takings
+----  -----  -------
+tea      56    84.00
+cake     29    65.25
+soup     12    36.00
+
+Each day: [29.25, 29.25, 34.5, 37.5, 54.75]
+Running total: [29.25, 58.5, 93, 130.5, 185.25]
+Best day: Fri
+Two-day average: [29.25, 29.25, 31.875, 36, 46.125]
+
+Takings go up by about 5.93 a day.
+
+day,item,count,price,takings
+Mon,tea,12,1.5,18
+Mon,cake,5,2.25,11.25
+Tue,tea,9,1.5,13.5
+

@@ -1,0 +1,54 @@
+# Keeps a folder tidy: every new file goes into a folder for its kind.
+#
+#   rove run tidy.rv          watches a folder called downloads
+#
+# Change FOLDER to your own Downloads folder when you've seen it work.
+
+use clockwork
+use files
+
+let FOLDER = "downloads"
+
+let KINDS = {"pictures": ["jpg", "jpeg", "png", "gif", "webp"], "documents": ["pdf", "doc", "docx", "txt", "md"], "music": ["mp3", "wav", "flac"], "videos": ["mp4", "mov", "mkv"], "tables": ["csv", "xlsx"]}
+
+fn kind_of(name):
+    let parts = name.lower().split(".")
+    for kind_name in KINDS:
+        if KINDS[kind_name].contains(parts[-1]):
+            return kind_name
+    return "other"
+
+# A free name: a second photo.jpg becomes photo-2.jpg, so nothing is
+# ever written over.
+fn free(folder, name):
+    if not files.exists("{folder}/{name}"):
+        return "{folder}/{name}"
+    let parts = name.split(".")
+    let start = parts[0]
+    let rest = name.slice(start.length, name.length)
+    var n = 2
+    while files.exists("{folder}/{start}-{n}{rest}"):
+        n += 1
+    return "{folder}/{start}-{n}{rest}"
+
+fn tidy(run):
+    for path in run.files:
+        let name = path.slice(FOLDER.length + 1, path.length)
+        # Files inside the kinds' folders are tidy already, and one that
+        # has gone since needs nothing.
+        if name.contains("/") or not files.exists(path):
+            print("left {path} alone")
+        else:
+            let to = "{FOLDER}/{kind_of(name)}"
+            files.make_folder(to)
+            files.move(path, free(to, name))
+            print("{name} is in {to}")
+
+test "kinds":
+    expect kind_of("Holiday.JPG") == "pictures"
+    expect kind_of("bill.pdf") == "documents"
+    expect kind_of("what") == "other"
+
+files.make_folder(FOLDER)
+clockwork.watch("tidy", FOLDER, tidy) <already_there: run>
+clockwork.start()

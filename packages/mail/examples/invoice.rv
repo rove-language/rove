@@ -1,0 +1,40 @@
+# Emails an invoice, with a table of what was bought and a CSV file.
+#
+#   rove run invoice.rv
+#
+# It uses a practice box, so nothing is sent: look in the folder called
+# outbox, and open 1.eml with a mail program. To send it, swap in the
+# mail.server line, and set MAIL_PASSWORD where the program runs.
+
+use mail
+
+let box = mail.practice() <from: "Mia's Shop <hello@miashop.com>", folder: "outbox">
+# use system
+# let box = mail.server("smtps://smtp.gmail.com:465", "you@gmail.com", system.env("MAIL_PASSWORD"))
+
+let bought = [["Tea", 3, 250], ["Cake", 1, 400]]
+
+fn total(rows) = sum(map(rows, fn(row) = row[1] * row[2]))
+
+# What a customer typed can't become part of the page.
+fn safe(words) = text(words).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+fn plain_rows(rows) = join(map(rows, fn(row) = "{row[1]} x {row[0]}: ₹{row[1] * row[2]}")) <with: "\n">
+
+fn html_rows(rows) = join(map(rows, fn(row) = "<tr><td>{safe(row[0])}</td><td>{row[1]}</td><td>₹{row[1] * row[2]}</td></tr>")) <with: "">
+
+fn invoice(name, address, rows):
+    let words = "Hello {name},\n\n{plain_rows(rows)}\n\nTotal: ₹{total(rows)}\n"
+    let page = "<p>Hello {safe(name)},</p><table>{html_rows(rows)}</table><p><b>Total: ₹{total(rows)}</b></p>"
+    var letter = mail.letter("{name} <{address}>", "Your invoice", words) <html: page>
+    mail.attach_text(letter, "invoice.csv", join(map(rows, fn(row) = "{row[0]},{row[1]},{row[2]}")) <with: "\n"> + "\n")
+    return letter
+
+test "the invoice adds up":
+    let letter = invoice("Raj", "raj@example.com", bought)
+    expect letter.words.contains("Total: ₹1150")
+    expect letter.files.length == 1
+
+match mail.send(box, invoice("Raj", "raj@example.com", bought)):
+    ok(_) => print("The invoice is on its way.")
+    err(why) => print("The invoice wasn't sent: {why}")

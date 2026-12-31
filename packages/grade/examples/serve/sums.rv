@@ -1,0 +1,22 @@
+# A scorer for "What is A + B?", for a training run in Python.
+#
+#   rove build examples/serve/sums.rv --static
+#   python3 -c "from rove_grade import Grader; print(Grader('./sums').score([{'right': 7, 'answer': '7'}]))"
+#
+# The answer counts if its last line is the number, and nothing else. Working
+# can come before it, but no other line may be just a number: a first version
+# without that rule gave full marks to a list of every known answer, and
+# `cheats` found it.
+use grade
+
+fn is_number(line) = kind(grade.one_number(line) or else nothing) == "number"
+
+fn score(row, answer):
+    let lines = filter(answer.trim().lines(), fn(l) = l.trim() != "")
+    if lines.length == 0:
+        return err("no answer")
+    if filter(lines, is_number).length > 1:
+        return err("more than one answer")
+    return grade.one_number(lines[lines.length - 1])? == row["right"]
+
+grade.serve(score)

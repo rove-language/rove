@@ -1,0 +1,8 @@
+Welcome, Mia! Saved: {"name": "Mia", "email": "mia@example.com", "age": 31, "plan": "pro", "tags": ["rove"], "news": false}
+Not yet:
+name: is empty
+email: should be an email address, but it's "mia.example.com"
+age: should be a whole number, but it's 12.5
+plan: should be one of "free", "pro", but it's "gold"
+tags: should have at most 3 items, but it has 4
+ok({"name": "Zed", "email": "zed@example.com", "age": 31, "plan": "free", "tags": [], "news": true})

@@ -1,0 +1,38 @@
+# One view, for on_a_server.js to show both ways.
+
+use page
+
+fn view():
+    return page.column([
+        page.heading("Tom & <Jerry> \"quoted\"") <size: huge, color: "navy">,
+        page.paragraph(["Some ", page.bold("bold"), " and ", page.slanted("slanted"), nothing, false, " words", 7]),
+        page.row([page.button("Send", nothing) <look: primary>, page.button("Not now", nothing) <look: subtle> |> page.disabled(true), page.muted("quiet")]),
+        page.grid([page.card("one"), page.card("two") <shadow: soft>, page.card("three") <background: "accent">]) <columns: 3, gap: small>,
+        page.layers([page.group([]) <background: page.fade(["navy", "teal"]), pad: large>, page.muted("on top") <place: center>]),
+        page.bullets(["a", page.link("Elsewhere", "https://example.com/?a=1&b=2")]),
+        page.numbered(["first", "second"]),
+        page.table([["Rice", 2], ["Soap", 1]], ["What", "How many"]),
+        page.form([
+            page.field("words", "Words") <hint: "Say \"hi\"">,
+            page.field("sure", "Sure") <kind: "checkbox">,
+            page.text_area("\nline one\n</textarea><b>two", nothing) <name: "more">,
+            page.checkbox(true, nothing, "Ticked"),
+            page.choose(["red", "green"], "green", nothing) <name: "color">,
+            page.slider(3, 0, 10, nothing),
+            page.field("name", "Name", "Tom & \"Jerry\""),
+            page.field("price", "Price", 12.5),
+            page.field("stocked", "In stock", true),
+            page.field("notes", "Notes", "one\ntwo") <rows: 3>,
+            page.choose([[1, "Mia"], [2, "Leo"]], 2, nothing, "For") <name: "who">,
+        ], "/send"),
+        page.picture(60, 30, [page.dot(15, 15, 10) <fill: "gold">, page.line(0, 29, 60, 29) <stroke: "accent", stroke_width: 2>]),
+        page.html("<i>as it is</i>"),
+        page.element("style", [".after::after \{ content: \"<b>\" \}"]),
+        page.element("p", ["styled"], {"class": "after", "title": "a \"b\" & <c>"}),
+        page.element("br"),
+        {"not": "a node"},
+    ]) <gap: normal>
+
+fn set_up():
+    page.theme() <accent: "teal", corners: small>
+    page.style("h1 > b, h1 \{ letter-spacing: 1px \}")

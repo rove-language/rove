@@ -1,0 +1,30 @@
+# Checks a website every five minutes, and tells your phone when it goes
+# down and when it's back.
+#
+#   rove run site.rv
+#
+# It needs a file called .env next to it, with the topic you follow in
+# the free ntfy app (choose one nobody would guess):
+#   NTFY_TOPIC=my-site-k3v9x
+
+use clockwork
+use http
+
+let SITE = "https://example.com"
+
+fn check(run):
+    let page = http.get(SITE)?
+    if page.status != 200:
+        return err("{SITE} answered {page.status}")
+    if run.failed_before > 0:
+        clockwork.phone("{SITE} is back.")
+
+# Runs when three tries in a row have failed. Told once, not every five
+# minutes, however long it stays down.
+fn tell(failure):
+    if failure.in_a_row == 1:
+        clockwork.phone("{SITE} is down: {failure.why}")
+
+clockwork.job("check", check) <every: "5 minutes", tries: 3, wait: "20 seconds">
+clockwork.when_fails(tell)
+clockwork.start()

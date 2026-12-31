@@ -1,0 +1,43 @@
+# An invoice for a small design studio: hours and prices in, exact totals
+# out, with GST and the amount in words.
+#
+#   rove run invoice.rv
+
+use money
+
+type Line:
+    what: text
+    count: number
+    each: any
+
+let lines = [
+    Line("Logo design", 1, money.of(12500, "INR")),
+    Line("Website, per hour", 18.5, money.of(1450, "INR")),
+    Line("Business cards", 500, money.of(3.75, "INR")),
+]
+
+fn amount(line) = money.times(line.each, line.count)
+
+print("INVOICE 2026-041")
+print()
+for line in lines:
+    print("{line.what <width: 20>}{line.count <width: 7, align: right>} x {money.show(line.each) <width: 11>}{money.show(amount(line)) <width: 13, align: right>}")
+
+let before = money.total(map(lines, amount), "INR")
+let off = money.percent(before, 5)
+let due = money.with_tax(money.minus(before, off), 18)
+
+fn row(label, value):
+    print("{label <width: 41>}{money.show(value) <width: 13, align: right>}")
+
+print()
+row("Subtotal", before)
+row("Regular customer, 5% off", money.minus(money.zero("INR"), off))
+row("GST 18%", due.tax)
+row("To pay", due.total)
+print()
+print("In words: {money.words(due.total)} only.")
+print()
+
+let parts = money.split(due.total, 3)
+print("Or in 3 payments: {join(map(parts, fn(p) = money.show(p))) <with: ", ">}")

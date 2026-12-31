@@ -1,0 +1,23 @@
+# Markdown into HTML, with whatever HTML was typed shown as text.
+#
+#   rove run notes.rv
+
+use markdown
+
+let note = join([
+    "# Trip",
+    "",
+    "Pack **light**, and check the [weather](https://example.com/weather).",
+    "",
+    "- [x] Passport",
+    "- [ ] Charger",
+    "  - the *long* cable",
+    "",
+    "> Don't forget: `gate 12`.",
+    "",
+    "<script>alert('this stays text')</script>",
+]) <with: "\n">
+
+print(markdown.html(note))
+print()
+print(markdown.plain(note))

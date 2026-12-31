@@ -1,0 +1,1972 @@
+# data: numbers and tables.
+#
+# Statistics, maths on whole lists, tables from CSV files, lines of best
+# fit and grids: for science, school projects and machine learning.
+#
+#   use data
+#
+#   let heights = [151, 162, 158, 170, 149, 166]
+#   print(data.mean(heights), data.median(heights), data.spread(heights) <digits: 1>)
+#
+#   let temps = data.read_csv("weather.csv")
+#   let hot = data.where(temps, fn(row) = row["high"] > 30)
+#   data.show(data.group(hot, "city", "high") <how: mean>)
+#
+# Lists of numbers are plain Rove lists, so everything here works with
+# sum, sort, map and the chart package as they are. Tables keep each
+# column as one such list.
+#
+# Simple by default, deep when you ask: every function does the usual
+# thing on its own, and a settings tag changes how, on that one call.
+# Missing values (nothing) are skipped by statistics unless you say
+# <missing: stop>.
+
+use math
+use random
+use files
+use json
+
+# ---- Making lists of numbers ----
+
+# The numbers from `from` to `to`, both included, going up by <step:>.
+#
+#   data.numbers(1, 5)                 [1, 2, 3, 4, 5]
+#   data.numbers(0, 1) <step: 0.25>    [0, 0.25, 0.5, 0.75, 1]
+#   data.numbers(10, 0) <step: -5>     [10, 5, 0]
+fn numbers(from, to) <step: number = 1>:
+    let step = settings.step
+    if step == 0:
+        stop("data.numbers needs a step that isn't 0.")
+    var out = []
+    if (to - from) / step < 0:
+        return out
+    let count = math.floor((to - from) / step + 0.000000001) + 1
+    var i = 0
+    while i < count:
+        out.add(tidy(from + i * step))
+        i += 1
+    return out
+
+# `count` numbers spread evenly from `low` to `high`, both included:
+# data.spaced(0, 1, 5) is [0, 0.25, 0.5, 0.75, 1]. Good for the x values
+# of a smooth line on a chart.
+fn spaced(low, high, count):
+    if count < 2:
+        return [low]
+    var out = []
+    let gap = (high - low) / (count - 1)
+    var i = 0
+    while i < count:
+        out.add(tidy(low + i * gap))
+        i += 1
+    out[count - 1] = high
+    return out
+
+# A list of `count` copies of `value`: data.filled(3, 0) is [0, 0, 0].
+fn filled(count, value):
+    var out = []
+    var i = 0
+    while i < count:
+        out.add(value)
+        i += 1
+    return out
+
+# `count` random numbers from <low:> up to (not including) <high:>, or
+# whole numbers from low to high with <whole: yes>. random.seed(n) first
+# makes them the same every run.
+fn random_numbers(count) <low: number = 0, high: number = 1, whole: no | yes = no>:
+    var out = []
+    var i = 0
+    while i < count:
+        if settings.whole == "yes":
+            out.add(random.whole(settings.low, settings.high))
+        else:
+            out.add(random.number(settings.low, settings.high))
+        i += 1
+    return out
+
+# ---- Maths on whole lists at once ----
+#
+# plus, minus, times, divide and power work item by item. The second
+# value can be one number (used for every item) or a list as long as the
+# first:
+#
+#   data.times([1, 2, 3], 10)          [10, 20, 30]
+#   data.plus([1, 2, 3], [10, 20, 30]) [11, 22, 33]
+
+# a + b, item by item: data.plus([1, 2], [10, 20]) is [11, 22].
+fn plus(a, b) = each_pair(a, b, "plus", fn(x, y) = x + y)
+
+# a - b, item by item: data.minus([5, 7], 1) is [4, 6].
+fn minus(a, b) = each_pair(a, b, "minus", fn(x, y) = x - y)
+
+# a * b, item by item: data.times([1, 2, 3], 10) is [10, 20, 30].
+fn times(a, b) = each_pair(a, b, "times", fn(x, y) = x * y)
+
+# a / b, item by item: data.divide([1, 3], 2) is [0.5, 1.5]. Dividing by
+# 0 stops, saying which item.
+fn divide(a, b) = each_pair(a, b, "divide", fn(x, y) = divide_one(x, y))
+
+# a to the power b, item by item: data.power([2, 3], 2) is [4, 9], and
+# data.power([4, 9], 0.5) is [2, 3] (square roots).
+fn power(a, b) = each_pair(a, b, "power", fn(x, y) = raise(x, y))
+
+# Each item kept between low and high: data.clip([-5, 3, 12], 0, 10) is
+# [0, 3, 10].
+fn clip(xs, low, high):
+    var out = []
+    for x in xs:
+        if x == nothing:
+            out.add(nothing)
+        else:
+            out.add(math.clamp(x, low, high))
+    return out
+
+# Each item rounded, to <digits:> after the point (0 for whole numbers).
+fn rounded(xs) <digits: number = 0>:
+    let d = settings.digits
+    var out = []
+    for x in xs:
+        if x == nothing:
+            out.add(nothing)
+        else:
+            out.add(round(x) <digits: d>)
+    return out
+
+# The running total: data.cumulative([1, 2, 3, 4]) is [1, 3, 6, 10].
+fn cumulative(xs):
+    var out = []
+    var total = 0
+    for x in xs:
+        if x != nothing:
+            total = tidy(total + x)
+        out.add(total)
+    return out
+
+# How much each item went up (or down, as a negative number) from the
+# one before: data.changes([5, 8, 6]) is [3, -2]. One shorter than xs.
+fn changes(xs):
+    var out = []
+    var i = 1
+    while i < xs.length:
+        if xs[i] == nothing or xs[i - 1] == nothing:
+            out.add(nothing)
+        else:
+            out.add(tidy(xs[i] - xs[i - 1]))
+        i += 1
+    return out
+
+# Multiply two lists item by item and add it all up: the dot product.
+# data.dot([1, 2, 3], [4, 5, 6]) is 32.
+fn dot(a, b):
+    same_length(a, b, "dot")
+    var total = 0
+    var i = 0
+    while i < a.length:
+        total += a[i] * b[i]
+        i += 1
+    return tidy(total)
+
+# The list stretched or squeezed onto a common scale.
+#
+# <to: zero_to_one> (the usual) puts the smallest at 0 and the biggest
+# at 1. <to: standard> gives each item's distance from the mean in
+# spreads (standard deviations), often called z-scores: what most
+# machine learning wants before it starts.
+fn scaled(xs) <to: zero_to_one | standard = zero_to_one>:
+    let present = numbers_in(xs, "skip", "scaled")
+    var out = []
+    if settings.to == "standard":
+        let m = mean(present)
+        let s = spread(present) <kind: population>
+        for x in xs:
+            if x == nothing:
+                out.add(nothing)
+            else if s == 0:
+                out.add(0)
+            else:
+                out.add(tidy((x - m) / s))
+        return out
+    let low = min(present)
+    let high = max(present)
+    for x in xs:
+        if x == nothing:
+            out.add(nothing)
+        else if high == low:
+            out.add(0)
+        else:
+            out.add(tidy((x - low) / (high - low)))
+    return out
+
+# A rolling (moving) value: for each item, the mean of it and the
+# `size - 1` items before it. It smooths out jumpy readings, like the
+# 7-day average of a daily count.
+#
+# <how:> picks mean, sum, min, max or median. At the start, where fewer
+# than `size` items have come yet, <start: shrink> (the usual) uses as
+# many as there are, so the list keeps its length for a chart;
+# <start: empty> puts nothing (a missing value) there instead.
+fn rolling(xs, size) <how: mean | sum | min | max | median = mean, start: shrink | empty = shrink>:
+    if size < 1:
+        stop("data.rolling needs a size of 1 or more, not {size}.")
+    var out = []
+    var i = 0
+    while i < xs.length:
+        if i + 1 < size and settings.start == "empty":
+            out.add(nothing)
+        else:
+            var from = i - size + 1
+            if from < 0:
+                from = 0
+            let part = numbers_in(xs.slice(from, i + 1), "skip", "rolling")
+            if part.length == 0:
+                out.add(nothing)
+            else:
+                out.add(summarize(part, settings.how))
+        i += 1
+    return out
+
+# The position of the biggest item (the first, if several tie):
+# data.position_of_max([3, 9, 2]) is 1.
+fn position_of_max(xs):
+    return position_of_best(xs, true)
+
+# The position of the smallest item (the first, if several tie).
+fn position_of_min(xs):
+    return position_of_best(xs, false)
+
+# ---- Statistics ----
+#
+# All of these skip missing values (nothing). <missing: stop> stops the
+# program instead, saying where the gap is: for when a gap means
+# something went wrong.
+
+# The mean: add them up, divide by how many. (The built-in average is
+# the same thing; this one can skip missing values.)
+fn mean(xs) <missing: skip | stop = skip>:
+    let ns = numbers_in(xs, settings.missing, "mean")
+    needs_some(ns, "mean")
+    var total = 0
+    for x in ns:
+        total += x
+    return tidy(total / ns.length)
+
+# The middle value once they're sorted (the mean of the middle two, for
+# an even count). Unlike the mean, one wild value hardly moves it.
+fn median(xs) <missing: skip | stop = skip>:
+    let ns = numbers_in(xs, settings.missing, "median")
+    needs_some(ns, "median")
+    return percentile_sorted(sort(ns), 50)
+
+# The value that comes up most often (the first of them, if several tie).
+# It works for text too: data.mode(["red", "blue", "red"]) is "red".
+fn mode(xs) <missing: skip | stop = skip>:
+    let items = present_items(xs, settings.missing, "mode")
+    needs_some(items, "mode")
+    let c = counts(items) <order: first_seen>
+    var best = nothing
+    var most = 0
+    for key in c.keys():
+        if c[key] > most:
+            most = c[key]
+            best = key
+    return best
+
+# How far the values are from their mean, squared, on average.
+#
+# <kind: sample> (the usual) divides by one less than the count, the
+# right choice when your numbers are a sample of something bigger (some
+# students, not all of them). <kind: population> divides by the count,
+# for when you have every value there is.
+fn variance(xs) <kind: sample | population = sample, missing: skip | stop = skip>:
+    let ns = numbers_in(xs, settings.missing, "variance")
+    needs_some(ns, "variance")
+    var count = ns.length
+    if settings.kind == "sample":
+        if ns.length < 2:
+            stop("data.variance of a sample needs at least 2 numbers. Use <kind: population> for one.")
+        count = ns.length - 1
+    let m = mean(ns)
+    var total = 0
+    for x in ns:
+        total += (x - m) * (x - m)
+    return tidy(total / count)
+
+# The standard deviation: how spread out the values are, in their own
+# units. About two thirds of normal data sits within one spread of the
+# mean. <kind:> as for variance; <digits:> rounds the answer.
+fn spread(xs) <kind: sample | population = sample, missing: skip | stop = skip, digits: number = -1>:
+    var v = 0
+    if settings.kind == "sample":
+        if settings.missing == "stop":
+            v = variance(xs) <missing: stop>
+        else:
+            v = variance(xs)
+    else:
+        if settings.missing == "stop":
+            v = variance(xs) <kind: population, missing: stop>
+        else:
+            v = variance(xs) <kind: population>
+    let s = tidy(math.sqrt(v))
+    if settings.digits >= 0:
+        let d = settings.digits
+        return round(s) <digits: d>
+    return s
+
+# The value that p percent of the values are below: data.percentile(xs,
+# 90) is the 90th percentile. 50 is the median. Between two values, it
+# goes the right share of the way from one to the next.
+fn percentile(xs, p) <missing: skip | stop = skip>:
+    if p < 0 or p > 100:
+        stop("data.percentile needs a percent from 0 to 100, not {p}.")
+    let ns = numbers_in(xs, settings.missing, "percentile")
+    needs_some(ns, "percentile")
+    return percentile_sorted(sort(ns), p)
+
+# The three quartiles, [25th percentile, median, 75th percentile]: the
+# values that cut the sorted list into four equal parts.
+fn quartiles(xs) <missing: skip | stop = skip>:
+    let ns = numbers_in(xs, settings.missing, "quartiles")
+    needs_some(ns, "quartiles")
+    let s = sort(ns)
+    return [percentile_sorted(s, 25), percentile_sorted(s, 50), percentile_sorted(s, 75)]
+
+# How closely two lists move together, from -1 to 1: 1 when one goes up
+# exactly as the other does, -1 when one goes down as the other goes up,
+# and near 0 when they're unrelated. (Pearson's correlation.) Pairs with
+# a missing value on either side are left out.
+fn correlation(xs, ys):
+    let pairs = both_present(xs, ys, "correlation")
+    let a = pairs[0]
+    let b = pairs[1]
+    if a.length < 2:
+        stop("data.correlation needs at least 2 pairs of numbers.")
+    let ma = mean(a)
+    let mb = mean(b)
+    var top = 0
+    var sa = 0
+    var sb = 0
+    var i = 0
+    while i < a.length:
+        top += (a[i] - ma) * (b[i] - mb)
+        sa += (a[i] - ma) * (a[i] - ma)
+        sb += (b[i] - mb) * (b[i] - mb)
+        i += 1
+    if sa == 0 or sb == 0:
+        return 0
+    return tidy(top / math.sqrt(sa * sb))
+
+# How many times each value comes up, as a dictionary from value to
+# count: data.counts(["a", "b", "a"]) is {"a": 2, "b": 1}.
+#
+# <order: most_first> (the usual) puts the commonest first;
+# <order: first_seen> keeps them in the order they first came;
+# <order: low_first> sorts the values themselves (A to Z, or smallest
+# first). Missing values are counted too, as nothing.
+#
+# For a chart: let c = data.counts(xs), then chart.bar(c.values(), c.keys()).
+fn counts(items) <order: most_first | first_seen | low_first = most_first>:
+    var c = {}
+    for x in items:
+        c[x] = c.get(x, 0) + 1
+    if settings.order == "first_seen":
+        return c
+    var keys = c.keys()
+    if settings.order == "most_first":
+        sort(keys) <by: fn(k) = c[k], order: high_first>
+    else:
+        keys = sorted_values(keys)
+    var out = {}
+    for k in keys:
+        out[k] = c[k]
+    return out
+
+# Each different value once, in the order they first come:
+# data.unique([3, 1, 3, 2, 1]) is [3, 1, 2].
+fn unique(items):
+    var seen = {}
+    var out = []
+    for x in items:
+        if not seen.contains(x):
+            seen[x] = true
+            out.add(x)
+    return out
+
+# Count how many values fall in each of <bins:> equal-width ranges, from
+# the smallest value to the biggest. Gives back a Bins record:
+#
+#   let h = data.histogram(ages) <bins: 5>
+#   chart.bar(h.counts, h.labels)
+#
+# Give low and high to set the ends yourself, like
+# data.histogram(marks, 0, 100). Values outside them aren't counted.
+fn histogram(xs, low = nothing, high = nothing) <bins: number = 10, digits: number = 2>:
+    let ns = numbers_in(xs, "skip", "histogram")
+    needs_some(ns, "histogram")
+    let n = settings.bins
+    if n < 1:
+        stop("data.histogram needs 1 or more bins, not {n}.")
+    var from = low
+    var to = high
+    if from == nothing:
+        from = min(ns)
+    if to == nothing:
+        to = max(ns)
+    if to == from:
+        to = from + 1
+    let width = (to - from) / n
+    var edges = []
+    var i = 0
+    while i <= n:
+        edges.add(tidy(from + i * width))
+        i += 1
+    edges[n] = to
+    var tally = filled(n, 0)
+    for x in ns:
+        if x >= from and x <= to:
+            var b = math.floor((x - from) / width)
+            if b >= n:
+                b = n - 1
+            tally[b] += 1
+    let d = settings.digits
+    var labels = []
+    i = 0
+    while i < n:
+        let a = round(edges[i]) <digits: d>
+        let b = round(edges[i + 1]) <digits: d>
+        labels.add("{a}–{b}")
+        i += 1
+    return Bins(labels, tally, edges)
+
+# What histogram gives back: one label and one count for each bin, and
+# the n + 1 edges between them.
+type Bins:
+    labels: list
+    counts: list
+    edges: list
+
+# A quick look at a list of numbers, as a dictionary: how many, the
+# mean, the spread, the smallest, the quartiles and the biggest, and how
+# many were missing.
+fn summary(xs) <digits: number = -1>:
+    let ns = numbers_in(xs, "skip", "summary")
+    needs_some(ns, "summary")
+    let q = quartiles(ns)
+    var s = 0
+    if ns.length > 1:
+        s = spread(ns)
+    var out = {
+        "count": ns.length,
+        "mean": mean(ns),
+        "spread": s,
+        "min": min(ns),
+        "25%": q[0],
+        "median": q[1],
+        "75%": q[2],
+        "max": max(ns),
+        "missing": xs.length - ns.length,
+    }
+    if settings.digits >= 0:
+        let d = settings.digits
+        for k in out.keys():
+            out[k] = round(out[k]) <digits: d>
+    return out
+
+# ---- Lines of best fit ----
+
+# A straight line, y = slope * x + start. `fit` (often called r²) says
+# how well it fits the points it came from: 1 is perfectly, 0 is no
+# better than guessing the mean every time.
+type Line:
+    slope: number
+    start: number
+    fit: number
+
+# The straight line that best fits the points (xs[i], ys[i]), by least
+# squares: the line that keeps the squared up-and-down misses smallest.
+# It's the simplest kind of machine learning: learn from examples, then
+# predict new ones with data.predict.
+#
+#   let line = data.fit_line([1, 2, 3, 4], [3, 5, 7, 9])
+#   print(line.slope, line.start)         # 2 1
+#   print(data.predict(line, 10))         # 21
+fn fit_line(xs, ys):
+    let pairs = both_present(xs, ys, "fit_line")
+    let a = pairs[0]
+    let b = pairs[1]
+    if a.length < 2:
+        stop("data.fit_line needs at least 2 points.")
+    let ma = mean(a)
+    let mb = mean(b)
+    var top = 0
+    var bottom = 0
+    var i = 0
+    while i < a.length:
+        top += (a[i] - ma) * (b[i] - mb)
+        bottom += (a[i] - ma) * (a[i] - ma)
+        i += 1
+    if bottom == 0:
+        stop("data.fit_line needs at least two different x values.")
+    let slope = tidy(top / bottom)
+    let start = tidy(mb - slope * ma)
+    var missed = 0
+    var total = 0
+    i = 0
+    while i < a.length:
+        let guess = slope * a[i] + start
+        missed += (b[i] - guess) * (b[i] - guess)
+        total += (b[i] - mb) * (b[i] - mb)
+        i += 1
+    var fit = 1
+    if total > 0:
+        fit = tidy(1 - missed / total)
+    return Line(slope, start, fit)
+
+# What a model says y is. For a Line (from fit_line), x is one number or
+# a list of them. For a Fit (from fit_linear), x is a row (a dictionary
+# with the input columns) or a table, which gives a list, one a row.
+fn predict(line, x):
+    if kind(line) == "Fit":
+        return predict_fit(line, x)
+    if kind(x) == "list":
+        var out = []
+        for one in x:
+            out.add(tidy(line.slope * one + line.start))
+        return out
+    return tidy(line.slope * x + line.start)
+
+# ---- Tables ----
+#
+# A table is rows and named columns, like a spreadsheet. Each column is
+# a plain list, so data.column(t, "age") works with everything above.
+# Functions that change a table give back a new one, so they line up in
+# pipelines:
+#
+#   let top = people
+#       |> data.where(fn(row) = row["age"] >= 18)
+#       |> data.sort_by("score") <order: high_first>
+#       |> data.first() <rows: 3>
+#
+# Only add_row changes the table you give it (make it with var).
+
+# A table: the column names in order, and each column's values as a list.
+type Table:
+    names: list = []
+    columns: dict = {}
+
+# A table from a dictionary of columns, each a list as long as the others:
+#
+#   let t = data.table({"name": ["Ava", "Ben"], "age": [12, 14]})
+fn table(columns):
+    if kind(columns) != "dict":
+        stop("data.table needs a dictionary of columns, like \{\"age\": [12, 14]\}, but got a {kind(columns)}.")
+    var names = []
+    var cols = {}
+    for name in columns.keys():
+        let col = columns[name]
+        if kind(col) != "list":
+            stop("data.table: column \"{name}\" needs to be a list, but it's a {kind(col)}.")
+        if names.length > 0 and col.length != cols[names[0]].length:
+            stop("data.table: column \"{name}\" has {col.length} values, but \"{names[0]}\" has {cols[names[0]].length}.")
+        names.add(name)
+        cols[name] = col.slice(0, col.length)
+    return Table(names, cols)
+
+# A table from a list of rows. Each row is a dictionary from column name
+# to value (a missing name is nothing), or a list of values in the order
+# of `names`:
+#
+#   data.from_rows([{"name": "Ava", "age": 12}, {"name": "Ben", "age": 14}])
+#   data.from_rows([["Ava", 12], ["Ben", 14]], ["name", "age"])
+fn from_rows(rows, names = []):
+    var cols = {}
+    var order = names.slice(0, names.length)
+    for row in rows:
+        if kind(row) == "dict":
+            for name in row.keys():
+                if not order.contains(name):
+                    order.add(name)
+        else if kind(row) == "list":
+            while order.length < row.length:
+                order.add("column {order.length + 1}")
+        else:
+            stop("data.from_rows needs rows that are dictionaries or lists, but one is a {kind(row)}.")
+    for name in order:
+        cols[name] = []
+    for row in rows:
+        var i = 0
+        for name in order:
+            if kind(row) == "dict":
+                cols[name].add(row.get(name, nothing))
+            else if i < row.length:
+                cols[name].add(row[i])
+            else:
+                cols[name].add(nothing)
+            i += 1
+    return Table(order, cols)
+
+# How many rows a table has.
+fn row_count(t):
+    if t.names.length == 0:
+        return 0
+    return t.columns[t.names[0]].length
+
+# One column's values, as a list.
+fn column(t, name):
+    check_name(t, name, "column")
+    return t.columns[name]
+
+# One row, as a dictionary from column name to value. -1 is the last row.
+fn row(t, n):
+    let count = row_count(t)
+    var at = n
+    if at < 0:
+        at = count + at
+    if at < 0 or at >= count:
+        stop("data.row: there's no row {n}; the table has {count} rows (0 to {count - 1}).")
+    var out = {}
+    for name in t.names:
+        out[name] = t.columns[name][at]
+    return out
+
+# Every row, as a list of dictionaries, for a for loop:
+#
+#   for r in data.rows(t):
+#       print("{r["name"]} is {r["age"]}")
+fn rows(t):
+    var out = []
+    var i = 0
+    let count = row_count(t)
+    while i < count:
+        out.add(row(t, i))
+        i += 1
+    return out
+
+# Add one row to the end of a table made with var. The row is a
+# dictionary by column name (names it leaves out get nothing), or a list
+# of values in column order.
+fn add_row(t, values):
+    if kind(values) == "list":
+        if values.length != t.names.length:
+            stop("data.add_row: the table has {t.names.length} columns, but the row has {values.length} values.")
+        var i = 0
+        for name in t.names:
+            t.columns[name].add(values[i])
+            i += 1
+        return
+    for name in values.keys():
+        check_name(t, name, "add_row")
+    for name in t.names:
+        t.columns[name].add(values.get(name, nothing))
+
+# The rows for which test(row) is true. The row is a dictionary:
+#
+#   data.where(t, fn(row) = row["age"] >= 18)
+fn where(t, test):
+    var keep = []
+    var i = 0
+    for r in rows(t):
+        if test(r):
+            keep.add(i)
+        i += 1
+    return rows_at(t, keep)
+
+# Only some columns, in the order given: data.pick(t, ["name", "age"]).
+# One name on its own works too.
+fn pick(t, names):
+    var list = as_list(names)
+    var cols = {}
+    for name in list:
+        check_name(t, name, "pick")
+        cols[name] = t.columns[name]
+    return Table(list.slice(0, list.length), cols)
+
+# All the columns except these: data.drop(t, ["notes"]).
+fn drop(t, names):
+    let gone = as_list(names)
+    for name in gone:
+        check_name(t, name, "drop")
+    var keep = []
+    for name in t.names:
+        if not gone.contains(name):
+            keep.add(name)
+    return pick(t, keep)
+
+# The same table with one column called something else.
+fn rename(t, old, new):
+    check_name(t, old, "rename")
+    var names = []
+    var cols = {}
+    for name in t.names:
+        var called = name
+        if name == old:
+            called = new
+        names.add(called)
+        cols[called] = t.columns[name]
+    return Table(names, cols)
+
+# The table with a new column (or a column replaced). `values` is a list,
+# one value a row, or a function that works out each row's value from the
+# row:
+#
+#   data.with_column(t, "bmi", fn(r) = r["kg"] / (r["m"] * r["m"]))
+fn with_column(t, name, values):
+    var col = []
+    if kind(values) == "function":
+        for r in rows(t):
+            col.add(tidy(values(r)))
+    else if kind(values) == "list":
+        if t.names.length > 0 and values.length != row_count(t):
+            stop("data.with_column: the table has {row_count(t)} rows, but \"{name}\" has {values.length} values.")
+        col = values.slice(0, values.length)
+    else:
+        stop("data.with_column needs a list or a function for \"{name}\", but got a {kind(values)}.")
+    var names = t.names.slice(0, t.names.length)
+    if not names.contains(name):
+        names.add(name)
+    var cols = {}
+    for n in t.names:
+        cols[n] = t.columns[n]
+    cols[name] = col
+    return Table(names, cols)
+
+# The rows sorted by one column, smallest (or A) first. Rows missing that
+# value go last. Rows that tie keep their order, so sorting by one
+# column and then another sorts by both.
+fn sort_by(t, name) <order: low_first | high_first = low_first>:
+    let col = column(t, name)
+    var have = []
+    var gaps = []
+    var i = 0
+    for v in col:
+        if v == nothing:
+            gaps.add(i)
+        else:
+            have.add(i)
+        i += 1
+    if settings.order == "high_first":
+        sort(have) <by: fn(n) = col[n], order: high_first>
+    else:
+        sort(have) <by: fn(n) = col[n]>
+    return rows_at(t, have + gaps)
+
+# The first few rows (5 unless <rows:> says).
+fn first(t) <rows: number = 5>:
+    var count = row_count(t)
+    if settings.rows < count:
+        count = settings.rows
+    return rows_at(t, numbers_upto(count))
+
+# The last few rows (5 unless <rows:> says).
+fn last(t) <rows: number = 5>:
+    let total = row_count(t)
+    var from = total - settings.rows
+    if from < 0:
+        from = 0
+    var keep = []
+    var i = from
+    while i < total:
+        keep.add(i)
+        i += 1
+    return rows_at(t, keep)
+
+# One row for each different value of the `by` column, with a summary of
+# another column (or a list of columns) over the rows that share it:
+#
+#   data.group(sales, "shop", "amount")                 total amount per shop
+#   data.group(sales, "shop", "amount") <how: mean>     the mean, per shop
+#   data.group(sales, "shop")                           how many rows per shop
+#
+# <how:> is sum (the usual), mean, median, min, max or count. Missing
+# values are skipped. Groups come in the order they first appear; sort
+# the result with sort_by.
+fn group(t, by, columns = []) <how: sum | mean | median | min | max | count = sum>:
+    let keys = column(t, by)
+    var places = {}
+    var order = []
+    var i = 0
+    for k in keys:
+        if not places.contains(k):
+            places[k] = []
+            order.add(k)
+        places[k].add(i)
+        i += 1
+    var list = as_list(columns)
+    var how = settings.how
+    if list.length == 0:
+        how = "count"
+    var cols = {}
+    cols[by] = order
+    var names = [by]
+    if list.length == 0:
+        var c = []
+        for k in order:
+            c.add(places[k].length)
+        names.add("count")
+        cols["count"] = c
+        return Table(names, cols)
+    for name in list:
+        let values = column(t, name)
+        var c = []
+        for k in order:
+            var part = []
+            for n in places[k]:
+                if values[n] != nothing:
+                    part.add(values[n])
+            if how == "count":
+                c.add(part.length)
+            else if part.length == 0:
+                c.add(nothing)
+            else:
+                c.add(summarize(numbers_in(part, "skip", "group"), how))
+        names.add(name)
+        cols[name] = c
+    return Table(names, cols)
+
+# Put two tables side by side, matching rows that have the same value in
+# the `on` column (like VLOOKUP in a spreadsheet, or JOIN in SQL):
+#
+#   data.combine(orders, customers, "customer_id")
+#
+# <keep: matching> (the usual) keeps only rows of `a` that have a match
+# in `b`; <keep: all> keeps every row of `a`, with nothing in b's columns
+# where there's no match. If both tables have another column with the
+# same name, b's is called NAME_2.
+fn combine(a, b, on) <keep: matching | all = matching>:
+    check_name(a, on, "combine")
+    check_name(b, on, "combine")
+    var where_in_b = {}
+    var i = 0
+    for k in b.columns[on]:
+        if not where_in_b.contains(k):
+            where_in_b[k] = []
+        where_in_b[k].add(i)
+        i += 1
+    var b_names = []
+    var out_names = a.names.slice(0, a.names.length)
+    for name in b.names:
+        if name != on:
+            b_names.add(name)
+            if out_names.contains(name):
+                out_names.add("{name}_2")
+            else:
+                out_names.add(name)
+    var cols = {}
+    for name in out_names:
+        cols[name] = []
+    i = 0
+    for k in a.columns[on]:
+        var matches = where_in_b.get(k, [])
+        if matches.length == 0 and settings.keep == "all":
+            matches = [nothing]
+        for m in matches:
+            for name in a.names:
+                cols[name].add(a.columns[name][i])
+            var j = a.names.length
+            for name in b_names:
+                if m == nothing:
+                    cols[out_names[j]].add(nothing)
+                else:
+                    cols[out_names[j]].add(b.columns[name][m])
+                j += 1
+        i += 1
+    return Table(out_names, cols)
+
+# The rows of b under the rows of a. Columns only one of them has are
+# kept, with nothing in the other's rows.
+fn stack(a, b):
+    var names = a.names.slice(0, a.names.length)
+    for name in b.names:
+        if not names.contains(name):
+            names.add(name)
+    var cols = {}
+    for name in names:
+        var c = []
+        for part in [a, b]:
+            if part.columns.contains(name):
+                c = c + part.columns[name]
+            else:
+                c = c + filled(row_count(part), nothing)
+        cols[name] = c
+    return Table(names, cols)
+
+# A table (or a list) without its missing values: the rows with nothing
+# in any column (or only in `columns`, if given) are left out.
+fn drop_missing(t, columns = []):
+    if kind(t) == "list":
+        return present_items(t, "skip", "drop_missing")
+    var check = as_list(columns)
+    if check.length == 0:
+        check = t.names
+    var keep = []
+    var i = 0
+    let count = row_count(t)
+    while i < count:
+        var whole = true
+        for name in check:
+            if t.columns[name][i] == nothing:
+                whole = false
+        if whole:
+            keep.add(i)
+        i += 1
+    return rows_at(t, keep)
+
+# A table (or a list) with each missing value (nothing) swapped for
+# `value`.
+#
+# <with: value> (the usual) uses `value`. <with: mean> uses the mean of
+# that column, and <with: previous> the value before it (good for
+# readings over time).
+fn fill_missing(t, value = 0) <with: value | mean | previous = value>:
+    if kind(t) == "list":
+        return fill_list(t, value, settings.with)
+    var cols = {}
+    for name in t.names:
+        let col = t.columns[name]
+        if settings.with == "mean" and numbers_in_quietly(col).length == 0:
+            cols[name] = col
+        else:
+            cols[name] = fill_list(col, value, settings.with)
+    return Table(t.names, cols)
+
+# A summary of every number column: count, mean, spread, min, quartiles,
+# max and missing, as a table with a row for each.
+fn describe(t) <digits: number = -1>:
+    var cols = {"": ["count", "mean", "spread", "min", "25%", "median", "75%", "max", "missing"]}
+    var names = [""]
+    let d = settings.digits
+    for name in t.names:
+        let ns = numbers_in_quietly(t.columns[name])
+        if ns.length > 0 and ns.length + missing_count(t.columns[name]) == t.columns[name].length:
+            var s = summary(t.columns[name])
+            if d >= 0:
+                s = summary(t.columns[name]) <digits: d>
+            names.add(name)
+            cols[name] = s.values()
+    return Table(names, cols)
+
+# Columns by name, as a dictionary of lists: what chart.line wants for
+# several lines.
+#
+#   chart.line(data.series(t, ["sales", "costs"]), data.column(t, "month"))
+fn series(t, names):
+    var out = {}
+    for name in as_list(names):
+        out[name] = column(t, name)
+    return out
+
+# ---- Showing tables ----
+
+# Print a table neatly, with its column names on top. Long tables show
+# their first <rows:> rows (10 unless you say), then how many more there
+# are; <rows: 0> shows them all. Decimals are shown with <digits:> after
+# the point (2 unless you say).
+fn show(t) <rows: number = 10, digits: number = 2>:
+    let r = settings.rows
+    let d = settings.digits
+    print(format(t) <rows: r, digits: d>)
+
+# The same neat table as show prints, as text.
+fn format(t) <rows: number = 10, digits: number = 2>:
+    let count = row_count(t)
+    var limit = count
+    if settings.rows > 0 and settings.rows < count:
+        limit = settings.rows
+    var cells = []
+    var widths = []
+    var right = []
+    for name in t.names:
+        var c = []
+        var w = "{name}".length
+        var numeric = true
+        var decimals = false
+        var i = 0
+        while i < limit:
+            let v = t.columns[name][i]
+            if v != nothing and kind(v) != "number":
+                numeric = false
+            else if v != nothing and v != math.floor(v):
+                decimals = true
+            i += 1
+        i = 0
+        while i < limit:
+            let v = t.columns[name][i]
+            let shown = cell_text(v, settings.digits, numeric and decimals)
+            if shown.length > w:
+                w = shown.length
+            c.add(shown)
+            i += 1
+        cells.add(c)
+        widths.add(w)
+        right.add(numeric)
+    var lines = []
+    var top = []
+    var rule = []
+    var j = 0
+    for name in t.names:
+        top.add(pad("{name}", widths[j], right[j]))
+        rule.add("-".repeat(widths[j]))
+        j += 1
+    lines.add(join(top) <with: "  ">)
+    lines.add(join(rule) <with: "  ">)
+    var i = 0
+    while i < limit:
+        var parts = []
+        j = 0
+        for c in cells:
+            parts.add(pad(c[i], widths[j], right[j]))
+            j += 1
+        lines.add(join(parts) <with: "  ">)
+        i += 1
+    if limit < count:
+        lines.add("... {count - limit} more rows ({count} in all)")
+    var out = []
+    for line in lines:
+        out.add(without_end_spaces(line))
+    return join(out) <with: "\n">
+
+# ---- CSV files ----
+#
+# CSV ("comma-separated values") is the plain-text table format that
+# every spreadsheet can open and save: one row a line, values separated
+# by commas, the column names on the first line.
+#
+#   name,age,city
+#   Ava,12,Leeds
+#   "Smith, Jo",14,York
+
+# Read a CSV file as a table. Values that look like numbers become
+# numbers, and empty values become nothing. A column with codes in it, like
+# the zip code 01234 or a phone number with a +, stays text, all of it.
+#
+# <separator:> is the character between values: ";" for many European
+# spreadsheets, "\t" for tab-separated files. <header: no> when the first
+# line is data, not names (the columns are then called "column 1", ...).
+# <numbers: no> keeps every value as text.
+fn read_csv(path) <separator: text = ",", header: yes | no = yes, numbers: yes | no = yes>:
+    let s = settings.separator
+    let h = settings.header == "yes"
+    let n = settings.numbers == "yes"
+    return csv_table(files.read(path), s, h, n, "read_csv")
+
+# The same as read_csv, from text you already have, like a file a visitor
+# uploaded in the browser, or an answer from http.get.
+fn parse_csv(source) <separator: text = ",", header: yes | no = yes, numbers: yes | no = yes>:
+    let s = settings.separator
+    let h = settings.header == "yes"
+    let n = settings.numbers == "yes"
+    return csv_table(source, s, h, n, "parse_csv")
+
+# A table as CSV text, names first. Values with the separator, a quote or
+# a new line in them are put in quotes; missing values are left empty.
+#
+# <formulas: harmless> is for words other people typed, like customers'
+# names, in a file somebody will open in a spreadsheet. There, a cell that
+# starts with =, +, - or @ runs as a formula, so it gets a ' in front.
+# Numbers don't need one.
+fn csv(t) <separator: text = ",", formulas: keep | harmless = keep>:
+    let s = settings.separator
+    fn shown(values) = csv_line(if settings.formulas == "harmless": map(values, no_formula) else: values, s)
+    var lines = [shown(t.names)]
+    for r in rows(t):
+        lines.add(shown(r.values()))
+    return join(lines) <with: "\n"> + "\n"
+
+fn no_formula(value):
+    if kind(value) != "text" or value == "" or value.matches(NUMBER_SHAPE):
+        return value
+    return if "=+-@\t\r".contains(value.slice(0, 1)): "'" + value else: value
+
+# Save a table as a CSV file.
+fn write_csv(t, path) <separator: text = ",">:
+    let s = settings.separator
+    files.write(path, csv(t) <separator: s>)
+
+# ---- Grids (matrices) ----
+#
+# A grid is a list of rows, each a list of numbers the same length:
+# [[1, 2], [3, 4]] has 2 rows and 2 columns. Grids are what machine
+# learning, 3D graphics and simulations are made of.
+
+# A grid of `rows` by `cols`, every place holding <fill:> (0 unless you say).
+fn grid(rows, cols) <fill: number = 0>:
+    var out = []
+    var i = 0
+    while i < rows:
+        out.add(filled(cols, settings.fill))
+        i += 1
+    return out
+
+# The n by n grid with 1s from top left to bottom right and 0s elsewhere.
+# Multiplying by it changes nothing, like multiplying a number by 1.
+fn identity(n):
+    var out = grid(n, n)
+    var i = 0
+    while i < n:
+        out[i][i] = 1
+        i += 1
+    return out
+
+# How big a grid is: [rows, columns].
+fn shape(g):
+    if g.length == 0:
+        return [0, 0]
+    return [g.length, g[0].length]
+
+# The grid turned on its side: rows become columns.
+# data.transpose([[1, 2, 3], [4, 5, 6]]) is [[1, 4], [2, 5], [3, 6]].
+fn transpose(g):
+    let size = check_grid(g, "transpose")
+    var out = []
+    var j = 0
+    while j < size[1]:
+        var r = []
+        for row in g:
+            r.add(row[j])
+        out.add(r)
+        j += 1
+    return out
+
+# Grid multiplication: each place in the answer is a row of a dotted with
+# a column of b, so a's column count must equal b's row count. b can also
+# be one list (a column of numbers), and the answer is then a list.
+#
+# (times multiplies place by place instead.)
+fn multiply(a, b):
+    let sa = check_grid(a, "multiply")
+    if b.length > 0 and kind(b[0]) != "list":
+        if b.length != sa[1]:
+            stop("data.multiply: the grid has {sa[1]} columns, but the list has {b.length} numbers.")
+        var out = []
+        for row in a:
+            out.add(dot(row, b))
+        return out
+    let sb = check_grid(b, "multiply")
+    if sa[1] != sb[0]:
+        stop("data.multiply: the first grid has {sa[1]} columns, but the second has {sb[0]} rows. They need to be the same.")
+    let bt = transpose(b)
+    var out = []
+    for row in a:
+        var r = []
+        for col in bt:
+            r.add(dot(row, col))
+        out.add(r)
+    return out
+
+# The numbers x that make multiply(a, x) equal b, for a square grid a:
+# solving several equations at once.
+#
+#   2x + y = 5
+#   x - y = 1        data.solve([[2, 1], [1, -1]], [5, 1]) is [2, 1]
+#
+# Stops if there's no single answer (some equations say the same thing).
+fn solve(a, b):
+    let size = check_grid(a, "solve")
+    let n = size[0]
+    if size[1] != n:
+        stop("data.solve needs a square grid (as many rows as columns), not {size[0]} by {size[1]}.")
+    if b.length != n:
+        stop("data.solve: the grid has {n} rows, but b has {b.length} numbers.")
+    # Gaussian elimination: copy a with b on the end of each row, then
+    # clear each column below (and above) its biggest number.
+    var m = []
+    var i = 0
+    while i < n:
+        m.add(a[i] + [b[i]])
+        i += 1
+    var col = 0
+    while col < n:
+        var best = col
+        var r = col + 1
+        while r < n:
+            if math.abs(m[r][col]) > math.abs(m[best][col]):
+                best = r
+            r += 1
+        if math.abs(m[best][col]) < 0.000000000001:
+            stop("data.solve: these equations don't have one single answer.")
+        let swap = m[col]
+        m[col] = m[best]
+        m[best] = swap
+        r = 0
+        while r < n:
+            if r != col:
+                let share = m[r][col] / m[col][col]
+                var k = col
+                while k <= n:
+                    m[r][k] = m[r][k] - share * m[col][k]
+                    k += 1
+            r += 1
+        col += 1
+    var out = []
+    i = 0
+    while i < n:
+        out.add(tidy(m[i][n] / m[i][i]))
+        i += 1
+    return out
+
+# Every number of a grid in one list, row after row.
+fn flatten(g):
+    var out = []
+    for row in g:
+        for x in row:
+            out.add(x)
+    return out
+
+# A list made into a grid of `rows` by `cols` (it needs rows * cols
+# numbers). data.reshape([1, 2, 3, 4, 5, 6], 2, 3) is [[1, 2, 3], [4, 5, 6]].
+fn reshape(xs, rows, cols):
+    if xs.length != rows * cols:
+        stop("data.reshape: {rows} by {cols} needs {rows * cols} numbers, but the list has {xs.length}.")
+    var out = []
+    var i = 0
+    while i < rows:
+        out.add(xs.slice(i * cols, (i + 1) * cols))
+        i += 1
+    return out
+
+# ---- Learning from several columns ----
+
+# A fitted model: y = start + weights[a] * a + weights[b] * b + ...
+# `fit` is r², as for Line.
+type Fit:
+    output: text
+    weights: dict
+    start: number
+    fit: number
+
+# Learn how one column of a table depends on several others, with a
+# straight-line (linear) model, by least squares. This is linear
+# regression, the first model in every machine-learning course.
+#
+#   let homes = data.read_csv("homes.csv")
+#   let model = data.fit_linear(homes, ["size", "rooms"], "price")
+#   print(model.weights)                                  # what each adds
+#   print(data.predict(model, {"size": 80, "rooms": 3}))  # a new home
+#
+# Rows missing any of these values are left out.
+fn fit_linear(t, inputs, output):
+    let names = as_list(inputs)
+    let rows_used = drop_missing(t, names + [output])
+    let count = row_count(rows_used)
+    if count <= names.length:
+        stop("data.fit_linear needs more rows than inputs: it has {count} complete rows for {names.length} inputs.")
+    # The normal equations: (XᵀX) w = Xᵀy, with a column of 1s for the start.
+    var x = []
+    var i = 0
+    while i < count:
+        var r = [1]
+        for name in names:
+            r.add(rows_used.columns[name][i])
+        x.add(r)
+        i += 1
+    numbers_in(flatten(x), "stop", "fit_linear")
+    let y = numbers_in(rows_used.columns[output], "stop", "fit_linear")
+    let xt = transpose(x)
+    let w = solve(multiply(xt, x), multiply(xt, y))
+    var weights = {}
+    i = 1
+    for name in names:
+        weights[name] = w[i]
+        i += 1
+    let guesses = multiply(x, w)
+    let m = mean(y)
+    var missed = 0
+    var total = 0
+    i = 0
+    while i < count:
+        missed += (y[i] - guesses[i]) * (y[i] - guesses[i])
+        total += (y[i] - m) * (y[i] - m)
+        i += 1
+    var fit = 1
+    if total > 0:
+        fit = tidy(1 - missed / total)
+    return Fit(output, weights, w[0], fit)
+
+# ---- Growth and logarithms ----
+
+# e (about 2.718) to the power x. Things that grow by the same share each
+# step, like money with interest or bacteria, follow it; so does the
+# sigmoid curve that machine learning uses (data.sigmoid).
+fn exp(x):
+    if x == 0:
+        return 1
+    if x > 709:
+        stop("data.exp({x}) is too big for a number.")
+    if x < -745:
+        return 0
+    # x = k ln 2 + r, with r small, so e^x = 2^k e^r
+    let k = math.floor(x / LN2 + 0.5)
+    let r = x - k * LN2
+    var term = 1
+    var total = 1
+    var n = 1
+    while n < 30:
+        term = term * r / n
+        total += term
+        n += 1
+    return tidy(total * two_to(k))
+
+# The natural logarithm: the power e must be raised to, to give x.
+# data.log(x) <base: 10> or <base: 2> for other bases.
+fn log(x) <base: number = 0>:
+    if x <= 0:
+        stop("data.log needs a number above 0, not {x}.")
+    # x = m 2^k, with m between 0.75 and 1.5, then ln m by its series
+    var m = x
+    var k = 0
+    while m > 1.5:
+        m = m / 2
+        k += 1
+    while m < 0.75:
+        m = m * 2
+        k -= 1
+    let z = (m - 1) / (m + 1)
+    let zz = z * z
+    var term = z
+    var total = 0
+    var n = 1
+    while n < 60:
+        total += term / n
+        term = term * zz
+        n += 2
+    let ln = 2 * total + k * LN2
+    if settings.base > 0:
+        return tidy(ln / log(settings.base))
+    return tidy(ln)
+
+# The S-shaped curve 1 / (1 + e^-x), squeezing any number into 0 to 1.
+# Works on one number or a list. It turns a score into a chance, in
+# logistic regression and small neural networks.
+fn sigmoid(x):
+    if kind(x) == "list":
+        var out = []
+        for one in x:
+            out.add(sigmoid(one))
+        return out
+    if x < -40:
+        return 0
+    if x > 40:
+        return 1
+    return tidy(1 / (1 + exp(-x)))
+
+let LN2 = 0.6931471805599453
+
+fn two_to(k):
+    var out = 1
+    var i = 0
+    if k >= 0:
+        while i < k:
+            out *= 2
+            i += 1
+    else:
+        while i > k:
+            out = out / 2
+            i -= 1
+    return out
+
+# ---- Helpers ----
+
+# Tidy away the tiny leftovers of decimal maths, like 0.30000000000000004,
+# so answers print the way you'd write them.
+fn tidy(x):
+    if kind(x) != "number":
+        return x
+    let r = round(x) <digits: 9>
+    if math.abs(r - x) < 0.000000000001 * (1 + math.abs(x)):
+        return r
+    return x
+
+fn raise(x, y):
+    if y == math.floor(y) and y >= 0:
+        var out = 1
+        var i = 0
+        while i < y:
+            out *= x
+            i += 1
+        return out
+    if x < 0:
+        stop("data.power: {x} to the power {y} isn't a real number.")
+    if x == 0:
+        return 0
+    return tidy(exp(y * log(x)))
+
+fn divide_one(x, y):
+    if y == 0:
+        stop("data.divide: dividing {x} by 0.")
+    return x / y
+
+# Run f on each pair: a's items with b's (a list as long as a), or with b
+# itself (one number). Missing on either side gives nothing.
+fn each_pair(a, b, who, f):
+    var out = []
+    if kind(b) == "list":
+        same_length(a, b, who)
+        var i = 0
+        while i < a.length:
+            if a[i] == nothing or b[i] == nothing:
+                out.add(nothing)
+            else:
+                out.add(tidy(f(a[i], b[i])))
+            i += 1
+        return out
+    if kind(a) == "list":
+        for x in a:
+            if x == nothing or b == nothing:
+                out.add(nothing)
+            else:
+                out.add(tidy(f(x, b)))
+        return out
+    return tidy(f(a, b))
+
+fn same_length(a, b, who):
+    if a.length != b.length:
+        stop("data.{who} needs two lists of the same length, but got {a.length} and {b.length} items.")
+
+# The numbers in xs, with missing values left out (or a stop, for
+# <missing: stop>). Anything that isn't a number stops, saying where.
+fn numbers_in(xs, missing, who):
+    if kind(xs) != "list":
+        stop("data.{who} needs a list of numbers, but got a {kind(xs)}.")
+    var out = []
+    var i = 0
+    for x in xs:
+        if x == nothing:
+            if missing == "stop":
+                stop("data.{who}: item {i} is missing (nothing). Leave out <missing: stop> to skip missing values.")
+        else if kind(x) != "number":
+            stop("data.{who} needs numbers, but item {i} is {show_value(x)}, a {kind(x)}.")
+        else:
+            out.add(x)
+        i += 1
+    return out
+
+fn present_items(xs, missing, who):
+    var out = []
+    var i = 0
+    for x in xs:
+        if x == nothing:
+            if missing == "stop":
+                stop("data.{who}: item {i} is missing (nothing).")
+        else:
+            out.add(x)
+        i += 1
+    return out
+
+fn needs_some(ns, who):
+    if ns.length == 0:
+        stop("data.{who} needs at least one number, but the list has none.")
+
+fn both_present(xs, ys, who):
+    same_length(xs, ys, who)
+    var a = []
+    var b = []
+    var i = 0
+    while i < xs.length:
+        if xs[i] != nothing and ys[i] != nothing:
+            a.add(xs[i])
+            b.add(ys[i])
+        i += 1
+    numbers_in(a, "skip", who)
+    numbers_in(b, "skip", who)
+    return [a, b]
+
+# The p-th percentile of a list that's already sorted, going the right
+# share of the way between neighbours (like a spreadsheet's PERCENTILE).
+fn percentile_sorted(s, p):
+    let place = (s.length - 1) * p / 100
+    let below = math.floor(place)
+    if below >= s.length - 1:
+        return s[s.length - 1]
+    let share = place - below
+    return tidy(s[below] + (s[below + 1] - s[below]) * share)
+
+fn summarize(ns, how):
+    match how:
+        "sum" => return tidy(sum(ns))
+        "min" => return min(ns)
+        "max" => return max(ns)
+        "median" => return median(ns)
+        "count" => return ns.length
+        _ => return mean(ns)
+
+fn position_of_best(xs, biggest):
+    var best = nothing
+    var at = nothing
+    var i = 0
+    for x in xs:
+        if x != nothing:
+            if best == nothing or (biggest and x > best) or (not biggest and x < best):
+                best = x
+                at = i
+        i += 1
+    return at
+
+# Values sorted low to high, numbers before text, with nothing last.
+fn sorted_values(values):
+    var ns = []
+    var ts = []
+    var rest = []
+    for v in values:
+        if kind(v) == "number":
+            ns.add(v)
+        else if kind(v) == "text":
+            ts.add(v)
+        else:
+            rest.add(v)
+    return sort(ns) + sort(ts) + rest
+
+# The rows at these positions, in this order, as a new table.
+fn rows_at(t, places):
+    var cols = {}
+    for name in t.names:
+        let col = t.columns[name]
+        var c = []
+        for n in places:
+            c.add(col[n])
+        cols[name] = c
+    return Table(t.names.slice(0, t.names.length), cols)
+
+fn check_name(t, name, who):
+    if not t.columns.contains(name):
+        var known = []
+        for n in t.names:
+            known.add("\"{n}\"")
+        stop("data.{who}: there's no column called \"{name}\". The columns are {join(known) <with: ", ">}.")
+
+fn as_list(names):
+    if kind(names) == "list":
+        return names
+    return [names]
+
+fn numbers_upto(count):
+    var out = []
+    var i = 0
+    while i < count:
+        out.add(i)
+        i += 1
+    return out
+
+fn numbers_in_quietly(xs):
+    var out = []
+    for x in xs:
+        if kind(x) == "number":
+            out.add(x)
+    return out
+
+fn missing_count(xs):
+    var n = 0
+    for x in xs:
+        if x == nothing:
+            n += 1
+    return n
+
+fn fill_list(xs, value, with):
+    var out = []
+    var stand_in = value
+    if with == "mean":
+        let ns = numbers_in_quietly(xs)
+        if ns.length > 0:
+            stand_in = mean(ns)
+    var before = nothing
+    for x in xs:
+        if x != nothing:
+            out.add(x)
+            before = x
+        else if with == "previous" and before != nothing:
+            out.add(before)
+        else if with == "previous":
+            out.add(value)
+        else:
+            out.add(stand_in)
+    return out
+
+fn cell_text(v, digits, decimals):
+    if v == nothing:
+        return "-"
+    if kind(v) == "number" and (decimals or v != math.floor(v)):
+        return "{v <digits: digits>}"
+    return "{v}"
+
+fn without_end_spaces(t):
+    var end = t.length
+    while end > 0 and t[end - 1] == " ":
+        end -= 1
+    return t.slice(0, end)
+
+fn pad(t, width, right):
+    let gap = " ".repeat(width - t.length)
+    if right:
+        return gap + t
+    return t + gap
+
+# Turn CSV text into a table.
+fn csv_table(source, separator, header, numbers, who):
+    if separator.length != 1:
+        stop("data.{who} needs a separator of one character, not \"{separator}\".")
+    # Excel marks a file as UTF-8 with a character nobody sees, which
+    # would end up in the first column's name.
+    let lines = csv_rows(if source.starts_with("\u{FEFF}"): source.slice(1, source.length) else: source, separator, who)
+    if lines.length == 0:
+        return Table([], {})
+    var names = []
+    var start = 0
+    if header:
+        for name in lines[0]:
+            names.add(name.trim())
+        start = 1
+    else:
+        for x in lines[0]:
+            names.add("column {names.length + 1}")
+    var cols = {}
+    for name in names:
+        if cols.contains(name):
+            stop("data.{who}: the column name \"{name}\" comes twice in the first line.")
+        cols[name] = []
+    var i = start
+    while i < lines.length:
+        let line = lines[i]
+        if line.length > names.length:
+            stop("data.{who}: row {i + 1} has {line.length} values, but there are only {names.length} columns.")
+        var j = 0
+        for name in names:
+            if j < line.length:
+                cols[name].add(line[j])
+            else:
+                cols[name].add("")
+            j += 1
+        i += 1
+    for name in names:
+        let as_numbers = numbers and not has_codes(cols[name])
+        cols[name] = map(cols[name], fn(raw) = csv_value(raw, as_numbers))
+    return Table(names, cols)
+
+# Is this a column of codes that only look like numbers? As a number, the
+# zip code 01234 would be 1234, and a phone or account number would lose
+# its + or its last digits. One like that keeps the whole column as text.
+fn has_codes(column):
+    for raw in column:
+        let t = raw.trim()
+        if t.starts_with("0") and t.matches("0[0-9]+"):
+            return true
+        if t.length > 8 and t.matches("[+][0-9]+") or t.length > 15 and t.matches("[-+]?[0-9]+"):
+            return true
+    return false
+
+let NUMBER_SHAPE = "[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?"
+
+fn csv_value(raw, numbers):
+    let t = raw.trim()
+    if t == "":
+        return nothing
+    if numbers and t.matches(NUMBER_SHAPE):
+        if t.length < 16 and not t.lower().contains("e"):
+            return number(t)
+        match attempt(fn() = number(t)):
+            ok(n) => return n
+            err(_) => return raw
+    return raw
+
+# Split CSV text into rows of values, minding quotes: inside "...", a
+# separator or a new line is part of the value, and "" is one quote.
+# Lines with no quotes in them (most of them) are simply split.
+fn csv_rows(source, separator, who):
+    var out = []
+    var row = []
+    var value = ""
+    var quoted = false
+    var line_number = 0
+    var opened = 0      # the line the last quote opened on
+    # Some programs end lines with \r\n, and old ones with only \r.
+    let clean = if source.contains("\r"): source.replace("\r\n", "\n").replace("\r", "\n") else: source
+    for line in clean.split("\n"):
+        line_number += 1
+        if not quoted and not line.contains("\""):
+            if line.trim() != "":
+                out.add(line.split(separator))
+            continue
+        if quoted:
+            value = value + "\n"
+        var after_quote = false
+        for c in line:
+            if quoted:
+                if c == "\"":
+                    quoted = false
+                    after_quote = true
+                else:
+                    value = value + c
+            else if c == "\"":
+                # A quote only opens at the start of a value: in 5" pipe
+                # it's an inch.
+                if after_quote or value.trim() == "":
+                    if after_quote:
+                        value = value + "\""
+                    quoted = true
+                    opened = line_number
+                    after_quote = false
+                else:
+                    value = value + "\""
+            else if c == separator:
+                row.add(value)
+                value = ""
+                after_quote = false
+            else:
+                value = value + c
+                after_quote = false
+        if not quoted:
+            row.add(value)
+            out.add(row)
+            row = []
+            value = ""
+    if quoted:
+        stop("data.{who}: the \" that opens a value on line {opened} is never closed, so the rest of the text would be one value.")
+    return out
+
+fn csv_line(values, separator):
+    var parts = []
+    for v in values:
+        if v == nothing:
+            parts.add("")
+        else:
+            # All of a number's digits, where showing it would round it.
+            let t = if kind(v) == "number": json.text(v) else: "{v}"
+            if t.contains(separator) or t.contains("\"") or t.contains("\n") or t.contains("\r"):
+                parts.add("\"" + t.replace("\"", "\"\"") + "\"")
+            else:
+                parts.add(t)
+    # An empty line would be passed over when the file is read again.
+    return if parts == [""]: "\"\"" else: join(parts) <with: separator>
+
+fn predict_fit(model, x):
+    if kind(x) == "Table":
+        var out = []
+        for r in rows(x):
+            out.add(predict_fit(model, r))
+        return out
+    var y = model.start
+    for name in model.weights.keys():
+        if not x.contains(name):
+            stop("data.predict: the model needs \"{name}\", but the row doesn't have it.")
+        y += model.weights[name] * x[name]
+    return tidy(y)
+
+fn check_grid(g, who):
+    if kind(g) != "list" or (g.length > 0 and kind(g[0]) != "list"):
+        stop("data.{who} needs a grid: a list of rows, like [[1, 2], [3, 4]].")
+    if g.length == 0:
+        return [0, 0]
+    let cols = g[0].length
+    var i = 0
+    for row in g:
+        if kind(row) != "list" or row.length != cols:
+            stop("data.{who}: row {i} of the grid has a different length from row 0. Every row needs {cols} numbers.")
+        i += 1
+    return [g.length, cols]
+
+fn show_value(x):
+    if kind(x) == "text":
+        return "\"{x}\""
+    return "{x}"
+
+# ---- Tests (rove test data.rv) ----
+
+test "making lists of numbers":
+    expect numbers(1, 5) == [1, 2, 3, 4, 5]
+    expect numbers(0, 1) <step: 0.25> == [0, 0.25, 0.5, 0.75, 1]
+    expect numbers(10, 0) <step: -5> == [10, 5, 0]
+    expect numbers(5, 1) == []
+    expect numbers(0, 0.3) <step: 0.1> == [0, 0.1, 0.2, 0.3]
+    expect spaced(0, 1, 5) == [0, 0.25, 0.5, 0.75, 1]
+    expect filled(3, 0) == [0, 0, 0]
+    random.seed(4)
+    let r = random_numbers(50) <low: 2, high: 3>
+    expect r.length == 50 and min(r) >= 2 and max(r) < 3
+    expect max(random_numbers(20) <low: 1, high: 6, whole: yes>) <= 6
+
+test "maths on whole lists":
+    expect times([1, 2, 3], 10) == [10, 20, 30]
+    expect plus([1, 2, 3], [10, 20, 30]) == [11, 22, 33]
+    expect minus([5, nothing], 1) == [4, nothing]
+    expect divide([1, 3], 2) == [0.5, 1.5]
+    expect plus([0.1], 0.2) == [0.3]
+    expect power([2, 3], 2) == [4, 9]
+    expect power([4], 0.5) == [2]
+    expect clip([-5, 3, 12], 0, 10) == [0, 3, 10]
+    expect rounded([1.25, 2.5]) <digits: 1> == [1.3, 2.5]
+    expect cumulative([1, 2, 3, 4]) == [1, 3, 6, 10]
+    expect changes([5, 8, 6]) == [3, -2]
+    expect dot([1, 2, 3], [4, 5, 6]) == 32
+    expect scaled([10, 20, 30]) == [0, 0.5, 1]
+    expect scaled([2, 4, 4, 4, 5, 5, 7, 9]) <to: standard> == [-1.5, -0.5, -0.5, -0.5, 0, 0, 1, 2]
+    expect rolling([2, 4, 6, 8], 2) == [2, 3, 5, 7]
+    expect rolling([2, 4, 6, 8], 3) <how: sum, start: empty> == [nothing, nothing, 12, 18]
+    expect position_of_max([3, 9, 2, 9]) == 1
+    expect position_of_min([nothing, 3, 1]) == 2
+    expect attempt(fn() = plus([1, 2], [1])) == err("data.plus needs two lists of the same length, but got 2 and 1 items.")
+
+test "statistics":
+    let xs = [2, 4, 4, 4, 5, 5, 7, 9]
+    expect mean(xs) == 5
+    expect mean([1, nothing, 2]) == 1.5
+    expect attempt(fn() = mean([1, nothing]) <missing: stop>) == err("data.mean: item 1 is missing (nothing). Leave out <missing: stop> to skip missing values.")
+    expect attempt(fn() = mean([1, "two"])) == err("data.mean needs numbers, but item 1 is \"two\", a text.")
+    expect median([3, 1, 2]) == 2
+    expect median([4, 1, 3, 2]) == 2.5
+    expect mode(["red", "blue", "red"]) == "red"
+    expect variance(xs) <kind: population> == 4
+    expect spread(xs) <kind: population> == 2
+    expect spread([1, 2, 3, 4]) <digits: 3> == 1.291
+    expect percentile([1, 2, 3, 4, 5], 90) == 4.6
+    expect quartiles([1, 2, 3, 4, 5]) == [2, 3, 4]
+    expect correlation([1, 2, 3], [2, 4, 6]) == 1
+    expect correlation([1, 2, 3], [6, 4, 2]) == -1
+    expect counts(["a", "b", "a"]) == {"a": 2, "b": 1}
+    expect counts([3, 1, 3]) <order: low_first> == {1: 1, 3: 2}
+    expect unique([3, 1, 3, 2, 1]) == [3, 1, 2]
+    let s = summary([1, 2, 3, 4, nothing])
+    expect s["count"] == 4 and s["median"] == 2.5 and s["missing"] == 1
+
+test "histograms":
+    let h = histogram([1, 2, 2, 3, 9, 10]) <bins: 3>
+    expect h.counts == [4, 0, 2]
+    expect h.edges == [1, 4, 7, 10]
+    expect h.labels == ["1–4", "4–7", "7–10"]
+    expect histogram([5, 50, 95, 100], 0, 100) <bins: 2, digits: 0> == Bins(["0–50", "50–100"], [1, 3], [0, 50, 100])
+
+test "lines of best fit":
+    let line = fit_line([1, 2, 3, 4], [3, 5, 7, 9])
+    expect line == Line(2, 1, 1)
+    expect predict(line, 10) == 21
+    expect predict(line, [0, 1]) == [1, 3]
+    let rough = fit_line([1, 2, 3, 4, 5], [2, 4, 5, 4, 5])
+    expect rough.slope == 0.6 and rough.start == 2.2 and rough.fit == 0.6
+
+test "growth and logarithms":
+    expect exp(0) == 1
+    expect round(exp(1)) <digits: 9> == 2.718281828
+    expect exp(-1) == 1 / exp(1)
+    expect log(exp(3)) == 3
+    expect log(1000) <base: 10> == 3
+    expect log(8) <base: 2> == 3
+    expect sigmoid(0) == 0.5
+    expect sigmoid([-100, 100]) == [0, 1]
+
+test "making and reading tables":
+    let t = table({"name": ["Ava", "Ben", "Cy"], "age": [12, 14, 13]})
+    expect row_count(t) == 3
+    expect column(t, "age") == [12, 14, 13]
+    expect row(t, -1) == {"name": "Cy", "age": 13}
+    expect rows(t)[0] == {"name": "Ava", "age": 12}
+    expect attempt(fn() = column(t, "agee")) == err("data.column: there's no column called \"agee\". The columns are \"name\", \"age\".")
+    expect attempt(fn() = table({"a": [1, 2], "b": [1]})) == err("data.table: column \"b\" has 1 values, but \"a\" has 2.")
+    let r = from_rows([{"name": "Ava", "age": 12}, {"name": "Ben", "city": "York"}])
+    expect r.names == ["name", "age", "city"]
+    expect column(r, "city") == [nothing, "York"]
+    expect from_rows([["Ava", 12]], ["name", "age"]) == table({"name": ["Ava"], "age": [12]})
+    var grow = table({"x": [], "y": []})
+    add_row(grow, [1, 2])
+    add_row(grow, {"y": 5})
+    expect grow == table({"x": [1, nothing], "y": [2, 5]})
+
+test "changing tables":
+    let t = table({"name": ["Ava", "Ben", "Cy", "Di"], "age": [12, nothing, 15, 13], "score": [80, 95, 70, 95]})
+    expect column(where(t, fn(r) = r["score"] > 75), "name") == ["Ava", "Ben", "Di"]
+    expect pick(t, "name").names == ["name"]
+    expect drop(t, ["age", "score"]).names == ["name"]
+    expect rename(t, "score", "points").names == ["name", "age", "points"]
+    expect column(with_column(t, "double", fn(r) = r["score"] * 2), "double") == [160, 190, 140, 190]
+    expect column(with_column(t, "score", [1, 2, 3, 4]), "score") == [1, 2, 3, 4]
+    expect column(sort_by(t, "age"), "name") == ["Ava", "Di", "Cy", "Ben"]
+    expect column(sort_by(t, "score") <order: high_first>, "name") == ["Ben", "Di", "Ava", "Cy"]
+    expect column(first(t) <rows: 2>, "name") == ["Ava", "Ben"]
+    expect column(last(t) <rows: 1>, "name") == ["Di"]
+    expect column(t |> sort_by("score") |> first() <rows: 1>, "name") == ["Cy"]
+    expect column(drop_missing(t), "name") == ["Ava", "Cy", "Di"]
+    expect drop_missing([1, nothing, 2]) == [1, 2]
+    expect rounded(column(fill_missing(t) <with: mean>, "age")) <digits: 2> == [12, 13.33, 15, 13]
+    expect fill_missing([1, nothing, 3, nothing], 0) <with: previous> == [1, 1, 3, 3]
+    expect fill_missing([nothing, 2], 9) == [9, 2]
+
+test "grouping and combining":
+    let sales = table({"shop": ["A", "B", "A", "C", "B"], "amount": [10, 5, 30, nothing, 15]})
+    expect group(sales, "shop", "amount") == table({"shop": ["A", "B", "C"], "amount": [40, 20, nothing]})
+    expect column(group(sales, "shop", "amount") <how: mean>, "amount") == [20, 10, nothing]
+    expect group(sales, "shop") == table({"shop": ["A", "B", "C"], "count": [2, 2, 1]})
+    expect column(group(sales, "shop", "amount") <how: count>, "amount") == [2, 2, 0]
+    let shops = table({"shop": ["A", "B"], "town": ["Leeds", "York"], "amount": [1, 2]})
+    let both = combine(sales, shops, "shop")
+    expect both.names == ["shop", "amount", "town", "amount_2"]
+    expect column(both, "town") == ["Leeds", "York", "Leeds", "York"]
+    expect column(combine(sales, shops, "shop") <keep: all>, "town") == ["Leeds", "York", "Leeds", nothing, "York"]
+    let more = stack(shops, table({"shop": ["D"], "open": [true]}))
+    expect column(more, "open") == [nothing, nothing, true]
+    expect series(shops, ["amount"]) == {"amount": [1, 2]}
+    let d = describe(sales)
+    expect d.names == ["", "amount"]
+    expect column(d, "amount")[0] == 4
+
+test "showing tables":
+    let t = table({"name": ["Ava", "Ben"], "score": [8.5, 10]})
+    expect format(t) == "name  score\n----  -----\nAva    8.50\nBen   10.00"
+    expect format(t) <rows: 1, digits: 1> == "name  score\n----  -----\nAva     8.5\n... 1 more rows (2 in all)"
+
+test "CSV":
+    let source = "name,age,city\nAva,12,Leeds\n\"Smith, Jo\",14,\"York\"\r\n\nCy,,\"Say \"\"hi\"\"\nthere\"\n"
+    let t = parse_csv(source)
+    expect t.names == ["name", "age", "city"]
+    expect column(t, "name") == ["Ava", "Smith, Jo", "Cy"]
+    expect column(t, "age") == [12, 14, nothing]
+    expect column(t, "city") == ["Leeds", "York", "Say \"hi\"\nthere"]
+    expect parse_csv(csv(t)) == t
+    expect column(parse_csv("a;b\n1,5;2") <separator: ";">, "a") == ["1,5"]
+    expect column(parse_csv("1\n2") <header: no>, "column 1") == [1, 2]
+    expect column(parse_csv("n\n1234") <numbers: no>, "n") == ["1234"]
+    expect csv(table({"a": [1, nothing], "b": ["x,y", "z"]})) == "a,b\n1,\"x,y\"\n,z\n"
+    expect attempt(fn() = parse_csv("a,b\n1,2,3")) == err("data.parse_csv: row 2 has 3 values, but there are only 2 columns.")
+
+test "a CSV file from Excel, and one that's safe to open there":
+    expect parse_csv("\u{FEFF}name,age\r\nAva,12\r\n") == table({"name": ["Ava"], "age": [12]})
+    let t = table({"name": ["=HYPERLINK(\"x\")", "-5", "+91 98", "Ava"], "n": [-1, 2, 3, 4]})
+    expect csv(t) <formulas: harmless> == "name,n\n\"'=HYPERLINK(\"\"x\"\")\",-1\n-5,2\n'+91 98,3\nAva,4\n"
+    expect csv(t).contains("\n+91 98,3")
+
+test "grids":
+    expect grid(2, 3) <fill: 1> == [[1, 1, 1], [1, 1, 1]]
+    expect identity(2) == [[1, 0], [0, 1]]
+    expect shape([[1, 2, 3], [4, 5, 6]]) == [2, 3]
+    expect transpose([[1, 2, 3], [4, 5, 6]]) == [[1, 4], [2, 5], [3, 6]]
+    expect multiply([[1, 2], [3, 4]], [[5, 6], [7, 8]]) == [[19, 22], [43, 50]]
+    expect multiply([[1, 2], [3, 4]], [1, 1]) == [3, 7]
+    expect multiply([[1, 2], [3, 4]], identity(2)) == [[1, 2], [3, 4]]
+    expect solve([[2, 1], [1, -1]], [5, 1]) == [2, 1]
+    let x = solve([[0, 2, 1], [1, 1, 1], [2, 1, 0]], [5, 6, 4])
+    expect multiply([[0, 2, 1], [1, 1, 1], [2, 1, 0]], x) == [5, 6, 4]
+    expect attempt(fn() = solve([[1, 2], [2, 4]], [1, 2])) == err("data.solve: these equations don't have one single answer.")
+    expect flatten([[1, 2], [3]]) == [1, 2, 3]
+    expect reshape([1, 2, 3, 4, 5, 6], 2, 3) == [[1, 2, 3], [4, 5, 6]]
+    expect attempt(fn() = transpose([[1, 2], [3]])) == err("data.transpose: row 1 of the grid has a different length from row 0. Every row needs 2 numbers.")
+
+test "learning from several columns":
+    let homes = table({"size": [50, 60, 80, 100, 120], "rooms": [2, 3, 3, 4, 5], "price": [170, 205, 245, 305, 360]})
+    let model = fit_linear(homes, ["size", "rooms"], "price")
+    expect model.fit > 0.99
+    expect round(predict(model, {"size": 90, "rooms": 4})) == 283
+    let exact = fit_linear(table({"a": [1, 2, 3, 4], "b": [1, 0, 1, 0], "y": [13, 24, 41, 52]}), ["a", "b"], "y")
+    expect exact.weights == {"a": 14, "b": 3} and exact.start == -4 and exact.fit == 1
+    expect predict(exact, table({"a": [10], "b": [1]})) == [139]
+
+test "CSV files don't lose anything without a word":
+    # Codes that look like numbers stay as they are.
+    expect column(parse_csv("zip\n01234\n56789\n"), "zip") == ["01234", "56789"]
+    expect column(parse_csv("phone\n+919876543210\n"), "phone") == ["+919876543210"]
+    expect column(parse_csv("id\n12345678901234567890\n\n7"), "id") == ["12345678901234567890", "7"]
+    expect column(parse_csv("n\n0\n0.5\n-3\n+4\n1e3"), "n") == [0, 0.5, -3, 4, 1000]
+    # Old line endings, inches, and a quote that never closes.
+    expect parse_csv("a,b\r1,2\r3,4") == table({"a": [1, 3], "b": [2, 4]})
+    expect column(parse_csv("size,n\n5\" pipe,2"), "size") == ["5\" pipe"]
+    expect column(parse_csv("a,b\n1, \"x, y\""), "b") == [" x, y"]
+    match attempt(fn() = parse_csv("a\n1\n\"x\n2")):
+        ok(_) => expect false
+        err(why) => expect why.contains("on line 3 is never closed")
+    # Written and read again, it's the same.
+    let t = table({"n": [1.0 / 3, nothing, 0.1]})
+    expect parse_csv(csv(t)) == t

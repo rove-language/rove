@@ -1,0 +1,13 @@
+city,month,high,low,rain
+Leeds,Jan,7,1,61
+Leeds,Apr,13,4,47
+Leeds,Jul,21,12,
+Leeds,Oct,14,7,70
+York,Jan,7,1,59
+York,Apr,13,3,45
+York,Jul,22,12,58
+York,Oct,14,6,63
+"St Ives",Jan,10,5,103
+"St Ives",Apr,13,6,58
+"St Ives",Jul,19,13,62
+"St Ives",Oct,15,10,110

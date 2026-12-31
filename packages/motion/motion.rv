@@ -1,0 +1,345 @@
+# motion: animation for page apps: easing, tweens, springs and reveals.
+#
+#   use page
+#   use motion
+#
+#   let grow = motion.tween(0, 100, 0.8) <curve: back>
+#   var follow = motion.spring(0)
+#
+#   fn view():
+#       motion.toward(follow, mouse_x)
+#       return page.column([
+#           page.paragraph("{round(motion.now_value(grow))}%"),
+#           page.element("div", ["•"]) |> motion.move(motion.spring_value(follow), 0),
+#           page.heading("Hello") |> motion.reveal(shown) <from: up, delay: 0.1>,
+#       ])
+#
+#   page.show(view)
+#   motion.keep_drawing()
+#
+# Two ways to move things, and they mix:
+#
+# Time in your code. motion.now() is a clock in seconds. A tween goes from
+# one number to another over some seconds, a spring follows a target with
+# some bounce, and motion.loop and motion.wave repeat forever.
+# motion.keep_drawing() draws the page every frame, so view() sees them
+# change.
+#
+# Transitions in the browser. motion.reveal, motion.fade and the other
+# pieces below set CSS on a node; when what you pass changes (shown
+# becomes true), the browser slides it smoothly on its own. They cost
+# nothing between changes, so a long page can reveal hundreds of things.
+#
+# Curves (the <curve:> setting) say how a move speeds up and slows down:
+#
+#   linear       the same speed all the way
+#   ease_in      starts slow          ease_out   ends slow (the default)
+#   ease_in_out  starts and ends slow
+#   back         goes a little past the end, and comes back
+#   elastic      wobbles at the end, like a spring
+#   bounce       bounces at the end, like a dropped ball
+#   expo         very fast, then a long gentle stop
+
+use math
+use page
+use time
+
+let PI = math.pi
+
+# ---- The clock ----
+
+# Seconds since the program started, with fractions (time.now). It works
+# the same outside a browser, so tests of tweens and springs can run with
+# `rove test`.
+fn now() = time.now()
+
+# Draw the page every frame, so tweens, springs, loops and waves move. Gives
+# back a timer for page.cancel. then, if given, is called each frame with the
+# seconds since the last one, like page.every_frame.
+fn keep_drawing(then = nothing):
+    let tick = fn(seconds) = frame(seconds, then)
+    return page.every_frame(tick)
+
+fn frame(seconds, then):
+    if then != nothing:
+        then(seconds)
+
+# ---- Curves ----
+
+# t from 0 to 1, shaped by a curve: 0 at the start, 1 at the end.
+fn ease(t) <curve: linear | ease_in | ease_out | ease_in_out | back | elastic | bounce | expo = ease_out>:
+    let x = clamp(t, 0, 1)
+    match settings.curve:
+        "linear" => return x
+        "ease_in" => return x * x * x
+        "ease_out" => return 1 - (1 - x) * (1 - x) * (1 - x)
+        "ease_in_out" => return in_out(x)
+        "back" => return back(x)
+        "elastic" => return elastic(x)
+        "bounce" => return bounce(x)
+        _ => return expo(x)
+
+fn in_out(x):
+    if x < 0.5:
+        return 4 * x * x * x
+    let f = -2 * x + 2
+    return 1 - f * f * f / 2
+
+fn back(x):
+    let c = 1.70158
+    let f = x - 1
+    return 1 + (c + 1) * f * f * f + c * f * f
+
+fn elastic(x):
+    if x == 0 or x == 1:
+        return x
+    return two_to(-10 * x) * math.sin((x * 10 - 0.75) * (2 * PI / 3)) + 1
+
+fn bounce(x):
+    let n = 7.5625
+    let d = 2.75
+    if x < 1 / d:
+        return n * x * x
+    if x < 2 / d:
+        let f = x - 1.5 / d
+        return n * f * f + 0.75
+    if x < 2.5 / d:
+        let f = x - 2.25 / d
+        return n * f * f + 0.9375
+    let f = x - 2.625 / d
+    return n * f * f + 0.984375
+
+# 2 to the power y, for the curves.
+fn two_to(y):
+    let x = y * 0.6931471805599453
+    var term = 1.0
+    var total = 1.0
+    var n = 1
+    while n < 40:
+        term = term * x / n
+        total += term
+        n += 1
+    return total
+
+fn expo(x):
+    if x == 1:
+        return 1
+    return 1 - two_to(-10 * x)
+
+# ---- Numbers ----
+
+# Between a and b: a when t is 0, b when t is 1.
+fn mix(a, b, t) = a + (b - a) * t
+
+# x, kept from low to high.
+fn clamp(x, low, high):
+    if x < low:
+        return low
+    if x > high:
+        return high
+    return x
+
+# How far x is from low to high, from 0 to 1 (kept in that range).
+fn progress(x, low, high):
+    if high == low:
+        return 1
+    return clamp((x - low) / (high - low), 0, 1)
+
+# From 0 to 1 and again, every so many seconds: for things that repeat.
+fn loop(seconds):
+    let t = now() / seconds
+    return t - math.floor(t)
+
+# From -1 to 1 and back, smoothly, every so many seconds. <offset:> shifts it
+# by a fraction of a turn, so many things can wave out of step.
+fn wave(seconds) <offset: number = 0>:
+    return math.sin((now() / seconds + settings.offset) * 2 * PI)
+
+# The delay for item number i of many that start one after another.
+fn stagger(i, each = 0.06) = i * each
+
+# ---- Tweens: from one number to another, over time ----
+
+# A move from one number to another, starting now (or after <delay:>
+# seconds). motion.now_value gives where it is.
+fn tween(from, to, seconds) <curve: linear | ease_in | ease_out | ease_in_out | back | elastic | bounce | expo = ease_out, delay: number = 0>:
+    return {"from": from, "to": to, "start": now() + settings.delay, "seconds": seconds, "curve": settings.curve}
+
+# Where a tween is now.
+fn now_value(t):
+    let p = progress(now(), t["start"], t["start"] + t["seconds"])
+    return mix(t["from"], t["to"], curved(p, t["curve"]))
+
+# Has a tween finished?
+fn finished(t) = now() >= t["start"] + t["seconds"]
+
+# The same tween, from where it is now to a new number.
+fn retarget(t, to):
+    var moved = {"from": now_value(t), "to": to, "start": now(), "seconds": t["seconds"], "curve": t["curve"]}
+    return moved
+
+fn curved(p, curve):
+    match curve:
+        "linear" => return ease(p) <curve: linear>
+        "ease_in" => return ease(p) <curve: ease_in>
+        "ease_in_out" => return ease(p) <curve: ease_in_out>
+        "back" => return ease(p) <curve: back>
+        "elastic" => return ease(p) <curve: elastic>
+        "bounce" => return ease(p) <curve: bounce>
+        "expo" => return ease(p) <curve: expo>
+        _ => return ease(p) <curve: ease_out>
+
+# ---- Springs: following a target, with a little bounce ----
+
+type Spring:
+    value: number
+    speed: number = 0
+    target: number
+    stiffness: number = 170
+    damping: number = 22
+    last: number = 0
+
+# A spring resting at value. Keep it with var, since it changes as it moves. <stiffness:> makes it quicker, <damping:>
+# calmer: 170 and 22 settle without much bounce, 300 and 10 wobble.
+fn spring(value) <stiffness: number = 170, damping: number = 22>:
+    return Spring(value, 0, value, settings.stiffness, settings.damping, now())
+
+# Set where a spring is heading.
+fn toward(s, target):
+    s.target = target
+
+# Where a spring is now. Each call moves it on by the time since the last.
+fn spring_value(s):
+    let t = now()
+    var left = min([t - s.last, 0.1])
+    s.last = t
+    while left > 0:
+        let dt = min([left, 1 / 120])
+        let force = (s.target - s.value) * s.stiffness - s.speed * s.damping
+        s.speed += force * dt
+        s.value += s.speed * dt
+        left -= dt
+    return s.value
+
+# Has a spring stopped, near its target?
+fn resting(s) = abs_of(s.target - s.value) < 0.01 and abs_of(s.speed) < 0.01
+
+fn abs_of(x):
+    if x < 0:
+        return -x
+    return x
+
+# ---- Moving nodes ----
+
+# A copy of a node moved by x and y pixels (and <scale:>, <rotate:> in
+# degrees). Changes each frame are smooth; no transition is added.
+fn move(node, x, y) <scale: number = 1, rotate: number = 0>:
+    return page.with_style(node, "transform: translate3d({num(x)}px, {num(y)}px, 0) scale({num(settings.scale)}) rotate({num(settings.rotate)}deg); will-change: transform")
+
+# ---- Turning in 3D ----
+#
+# Three pieces make a scene you can turn: a stage that looks in from
+# <depth:> pixels away, a plane turned by yaw (round, like a record) and
+# tilt (leaning back, like a table seen from the side), and faces on the
+# plane that turn back to look at you, for labels and round things.
+#
+#   motion.stage(page.group([
+#       motion.turn(page.group(planets), yaw, tilt),
+#   ])) <depth: 1500>
+#
+# and inside the plane, motion.face(label, yaw, tilt) keeps a label upright.
+
+# A copy of a node that its 3D pieces are seen through, from <depth:>
+# pixels away: smaller is closer, and more dramatic.
+fn stage(node) <depth: number = 1200>:
+    return page.with_style(node, "perspective:{num(settings.depth)}px")
+
+# A copy of a node turned in 3D: yaw degrees round, then tilt degrees back.
+# What's inside keeps its own 3D, so it can be turned too.
+# <x:> and <y:> then slide it across its own turned plane, in pixels.
+fn turn(node, yaw, tilt) <x: number = 0, y: number = 0, scale: number = 1>:
+    return page.with_style(node, "transform:rotateX({num(tilt)}deg) rotateZ({num(yaw)}deg) translate3d({num(settings.x)}px,{num(settings.y)}px,0) scale({num(settings.scale)});transform-style:preserve-3d")
+
+# A copy of a node inside a turned one, turned back to face the viewer.
+fn face(node, yaw, tilt):
+    return page.with_style(node, "transform:rotateZ({num(-yaw)}deg) rotateX({num(-tilt)}deg)")
+
+# A copy of a node seen through `amount`, from 0 (gone) to 1 (fully there).
+fn fade(node, amount) = page.with_style(node, "opacity: {num(clamp(amount, 0, 1))}")
+
+# A copy of a node that slides into place when shown becomes true, and back
+# out when it's false. The browser does the moving, over <seconds:>.
+fn reveal(node, shown) <from: up | down | left | right | fade | scale | blur = up, delay: number = 0, seconds: number = 0.9, distance: number = 40>:
+    let d = settings.distance
+    var hidden = "translate3d(0, {d}px, 0)"
+    match settings.from:
+        "down" => hidden = "translate3d(0, -{d}px, 0)"
+        "left" => hidden = "translate3d(-{d}px, 0, 0)"
+        "right" => hidden = "translate3d({d}px, 0, 0)"
+        "fade" => hidden = "none"
+        "scale" => hidden = "scale(0.92)"
+        "blur" => hidden = "translate3d(0, {d / 2}px, 0)"
+        _ => hidden = hidden
+    var style = "transition: opacity {settings.seconds}s cubic-bezier(.2,.7,.2,1) {settings.delay}s, transform {settings.seconds}s cubic-bezier(.2,.7,.2,1) {settings.delay}s, filter {settings.seconds}s ease {settings.delay}s"
+    if shown:
+        style = "{style}; opacity: 1; transform: none; filter: none"
+    else if settings.from == "blur":
+        style = "{style}; opacity: 0; transform: {hidden}; filter: blur(12px)"
+    else:
+        style = "{style}; opacity: 0; transform: {hidden}"
+    return page.with_style(node, style)
+
+# A copy of a node whose CSS changes are smoothed by the browser over
+# <seconds:>, for hovers, toggles and sizes: motion.smooth(box) |> ...
+fn smooth(node) <seconds: number = 0.5, curve: text = "cubic-bezier(.2,.7,.2,1)">:
+    return page.with_style(node, "transition: all {settings.seconds}s {settings.curve}")
+
+# Text split into words (or <by: letters>), each its own span, so each can
+# move on its own: style_of(i, count) gives the CSS for piece i.
+fn split(words, style_of) <by: words | letters = words>:
+    var pieces = words.split(" ")
+    if settings.by == "letters":
+        pieces = []
+        for c in words:
+            pieces.add(c)
+    var out = []
+    var i = 0
+    for piece in pieces:
+        var shown = piece
+        if settings.by == "words" and i < pieces.length - 1:
+            shown = "{piece} "
+        if shown == " ":
+            shown = "\u{a0}"
+        out.add(page.element("span", [shown], {"style": "display: inline-block; white-space: pre; {style_of(i, pieces.length)}"}))
+        i += 1
+    return page.element("span", out, {"class": "motion-split"})
+
+# A number as short text for CSS: 12, 2.5, 0.333.
+fn num(x):
+    let r = round(x) <digits: 3>
+    if r == round(r):
+        return text(round(r))
+    return text(r)
+
+test "turning in 3D":
+    expect stage(page.group([])) <depth: 900> ["attrs"]["style"] == "perspective:900px;"
+    expect turn(page.group([]), 30, 60)["attrs"]["style"] == "transform:rotateX(60deg) rotateZ(30deg) translate3d(0px,0px,0) scale(1);transform-style:preserve-3d;"
+    expect face(page.group([]), 30, 60)["attrs"]["style"] == "transform:rotateZ(-30deg) rotateX(-60deg);"
+
+test "curves start at 0 and end at 1":
+    for curve in ["linear", "ease_in", "ease_out", "ease_in_out", "back", "elastic", "bounce", "expo"]:
+        expect round(curved(0, curve)) <digits: 6> == 0
+        expect round(curved(1, curve)) <digits: 6> == 1
+    expect curved(0.5, "linear") == 0.5
+    expect in_out(0.5) == 0.5
+    expect back(0.8) > 1
+    expect round(two_to(-3)) <digits: 6> == 0.125
+
+test "numbers between":
+    expect mix(10, 20, 0.25) == 12.5
+    expect clamp(5, 0, 3) == 3
+    expect progress(15, 10, 20) == 0.5
+    expect progress(30, 10, 20) == 1
+    expect stagger(3) == 0.18
+    expect num(2.0) == "2"
+    expect num(1 / 3) == "0.333"

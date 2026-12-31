@@ -1,0 +1,520 @@
+# money: exact amounts of money, for prices, invoices and till totals.
+#
+#   use money
+#
+#   let price = money.of(499.50, "INR")
+#   let bill = money.times(price, 3)
+#   let due = money.with_tax(bill, 18)
+#
+#   print("{money.show(due.net)} + {money.show(due.tax)} tax")
+#   print("Total: {money.show(due.total)}")
+#
+# Decimals are the wrong tool for money: 0.1 + 0.2 is a tiny bit more
+# than 0.3, and after a few thousand sales the till is out. Here an
+# amount is a whole number of the currency's smallest coin (paise,
+# cents, pence), so adding never loses anything, and wherever something
+# has to be rounded the function says so.
+#
+# Every amount knows its currency. Adding rupees to dollars stops the
+# program instead of giving a number that means nothing.
+#
+# Works everywhere: in a harbor server, in the browser with page, and in
+# a program on your computer.
+
+use math
+
+# An amount of money: how many of the smallest coin, and the currency's
+# three letters. Make one with money.of, not by hand.
+type Money:
+    units: number
+    currency: text
+
+# What money.with_tax and money.tax_inside give back.
+type Taxed:
+    net: Money
+    tax: Money
+    total: Money
+
+# ---- Currencies ----
+
+# A currency's symbol, how many decimals it has, what its coins are
+# called, and how long numbers are grouped: "lakh" is 12,34,567 and
+# "thousand" is 1,234,567.
+type Currency:
+    symbol: text
+    decimals: number
+    name: text
+    coin: text
+    groups: text
+
+var currencies = {
+    "INR": Currency("₹", 2, "rupees", "paise", "lakh"),
+    "USD": Currency("$", 2, "dollars", "cents", "thousand"),
+    "EUR": Currency("€", 2, "euros", "cents", "thousand"),
+    "GBP": Currency("£", 2, "pounds", "pence", "thousand"),
+    "JPY": Currency("¥", 0, "yen", "", "thousand"),
+    "CNY": Currency("CN¥", 2, "yuan", "fen", "thousand"),
+    "AUD": Currency("A$", 2, "Australian dollars", "cents", "thousand"),
+    "CAD": Currency("C$", 2, "Canadian dollars", "cents", "thousand"),
+    "NZD": Currency("NZ$", 2, "New Zealand dollars", "cents", "thousand"),
+    "SGD": Currency("S$", 2, "Singapore dollars", "cents", "thousand"),
+    "HKD": Currency("HK$", 2, "Hong Kong dollars", "cents", "thousand"),
+    "CHF": Currency("CHF ", 2, "Swiss francs", "rappen", "thousand"),
+    "SEK": Currency("SEK ", 2, "Swedish kronor", "öre", "thousand"),
+    "NOK": Currency("NOK ", 2, "Norwegian kroner", "øre", "thousand"),
+    "DKK": Currency("DKK ", 2, "Danish kroner", "øre", "thousand"),
+    "AED": Currency("AED ", 2, "dirhams", "fils", "thousand"),
+    "SAR": Currency("SAR ", 2, "riyals", "halalas", "thousand"),
+    "KWD": Currency("KWD ", 3, "Kuwaiti dinars", "fils", "thousand"),
+    "PKR": Currency("PKR ", 2, "Pakistani rupees", "paisa", "lakh"),
+    "BDT": Currency("৳", 2, "taka", "poisha", "lakh"),
+    "NPR": Currency("NPR ", 2, "Nepalese rupees", "paisa", "lakh"),
+    "LKR": Currency("LKR ", 2, "Sri Lankan rupees", "cents", "thousand"),
+    "BRL": Currency("R$", 2, "reais", "centavos", "thousand"),
+    "MXN": Currency("MX$", 2, "Mexican pesos", "centavos", "thousand"),
+    "ZAR": Currency("ZAR ", 2, "rand", "cents", "thousand"),
+    "NGN": Currency("₦", 2, "naira", "kobo", "thousand"),
+    "KES": Currency("KES ", 2, "Kenyan shillings", "cents", "thousand"),
+    "KRW": Currency("₩", 0, "won", "", "thousand"),
+}
+
+# Add a currency this package doesn't have, or change one:
+# money.add_currency("THB", "฿", "baht", "satang").
+fn add_currency(code, symbol, name, coin) <decimals: number = 2, groups: thousand | lakh = thousand>:
+    currencies[code] = Currency(symbol, settings.decimals, name, coin, settings.groups)
+
+fn known(code):
+    if not currencies.contains(code):
+        stop("I don't know the currency \"{code}\". Use its three letters, like \"INR\", or add it with money.add_currency.")
+    return currencies[code]
+
+# ---- Exact numbers ----
+
+# A decimal as a whole number and how many places to move the point:
+# 12.35 is 1235 and 2.
+type Exact:
+    digits: number
+    places: number
+
+fn exact(value):
+    let written = text(value)
+    if kind(value) == "number" and written.contains("e") and written.matches("^-?[0-9.]+e[-+]?[0-9]+$"):
+        # A tiny or huge one shows as 6.1e-05: 61 with the point moved 6.
+        let halves = written.split("e")
+        let front = exact(number(halves[0]))
+        let places = front.places - number(halves[1].replace("+", ""))
+        if places < 0:
+            return Exact(front.digits * power_of_ten(0 - places), 0)
+        return Exact(front.digits, places)
+    if kind(value) != "number" or not written.matches("^-?[0-9]+([.][0-9]+)?$"):
+        stop("money needs a plain number here, but got {written}.")
+    let parts = written.split(".")
+    if parts.length == 1:
+        return Exact(value, 0)
+    return Exact(number(parts[0] + parts[1]), parts[1].length)
+
+fn power_of_ten(n):
+    var result = 1
+    var left = n
+    while left > 0:
+        result *= 10
+        left -= 1
+    return result
+
+# a / b as a whole number. b is above zero.
+fn divided(a, b, rounding):
+    let size = math.abs(a)
+    let left = size % b
+    var whole = (size - left) / b
+    if rounding == "half_up" and left * 2 >= b:
+        whole += 1
+    if rounding == "half_even" and (left * 2 > b or (left * 2 == b and whole % 2 == 1)):
+        whole += 1
+    if rounding == "up" and left > 0:
+        whole += 1
+    if a < 0:
+        return 0 - whole
+    return whole
+
+# ---- Making amounts ----
+
+# An amount: money.of(499.50, "INR"). More decimals than the currency has
+# stops the program, unless you say how to round them.
+fn of(amount, currency) <rounding: none | half_up | half_even | up | down = none>:
+    let about = known(currency)
+    let e = exact(amount)
+    if e.places <= about.decimals:
+        return Money(e.digits * power_of_ten(about.decimals - e.places), currency)
+    if settings.rounding == "none":
+        stop("{amount} has more decimals than {currency} has ({about.decimals}). To round it, write money.of({amount}, \"{currency}\") <rounding: half_up>.")
+    return Money(divided(e.digits, power_of_ten(e.places - about.decimals), settings.rounding), currency)
+
+# An amount from its smallest coins, the way payment companies send it:
+# money.from_units(49950, "INR") is ₹499.50.
+fn from_units(units, currency):
+    known(currency)
+    if kind(units) != "number" or units % 1 != 0:
+        stop("money.from_units needs a whole number of coins, but got {units}.")
+    return Money(units, currency)
+
+# No money, in this currency. A place to start adding from.
+fn zero(currency) = from_units(0, currency)
+
+# Read an amount somebody typed: ok(amount) or err(why). It takes
+# "1,234.50", "₹1,234.50", "INR 1234.5" and "-20". A comma that could be
+# meant as a decimal point, like "12,50", is an err, not a guess.
+fn parse(typed, currency):
+    let about = known(currency)
+    var t = typed.trim()
+    var negative = false
+    if t.starts_with("-"):
+        negative = true
+        t = t.slice(1, t.length).trim()
+    for sign in [currency, about.symbol.trim()]:
+        if t.starts_with(sign):
+            t = t.slice(sign.length, t.length).trim()
+    if t == "":
+        return err("type an amount, like 1,234.50")
+    let plain = t.matches("^[0-9]+([.][0-9]+)?$")
+    let grouped = t.matches("^[1-9][0-9]?[0-9]?(,[0-9][0-9][0-9]?)*,[0-9][0-9][0-9]([.][0-9]+)?$")
+    if not plain and not grouped:
+        return err("\"{typed}\" isn't an amount I can read; write it like 1,234.50")
+    let parts = t.replace(",", "").split(".")
+    var decimals = ""
+    if parts.length == 2:
+        decimals = parts[1]
+    if decimals.length > about.decimals:
+        return err("\"{typed}\" has too many decimals: {currency} has {about.decimals}")
+    if parts[0].length > 13:
+        return err("\"{typed}\" is too big")
+    let units = number(parts[0] + decimals + "0".repeat(about.decimals - decimals.length))
+    if negative:
+        return ok(Money(0 - units, currency))
+    return ok(Money(units, currency))
+
+# ---- Sums ----
+
+fn same_currency(a, b):
+    if a.currency != b.currency:
+        stop("{show(a)} and {show(b)} are in different currencies ({a.currency} and {b.currency}). Change one into the other first, with money.exchange.")
+
+# a + b.
+fn plus(a, b):
+    same_currency(a, b)
+    return Money(a.units + b.units, a.currency)
+
+# a - b.
+fn minus(a, b):
+    same_currency(a, b)
+    return Money(a.units - b.units, a.currency)
+
+# Everything in a list added up. The currency is for when it's empty.
+fn total(amounts, currency):
+    var sum_so_far = zero(currency)
+    for amount in amounts:
+        sum_so_far = plus(sum_so_far, amount)
+    return sum_so_far
+
+# An amount times a number: 3 of something, or 1.5 hours of work.
+fn times(amount, by) <rounding: half_up | half_even | up | down = half_up>:
+    let e = exact(by)
+    return Money(divided(amount.units * e.digits, power_of_ten(e.places), settings.rounding), amount.currency)
+
+# A percentage of an amount: money.percent(price, 12.5).
+fn percent(amount, rate) <rounding: half_up | half_even | up | down = half_up>:
+    return percent_of(amount, rate, settings.rounding)
+
+fn percent_of(amount, rate, rounding):
+    let e = exact(rate)
+    return Money(divided(amount.units * e.digits, 100 * power_of_ten(e.places), rounding), amount.currency)
+
+# The amount with a percentage taken off: money.discount(price, 10).
+fn discount(amount, rate) <rounding: half_up | half_even | up | down = half_up>:
+    return minus(amount, percent_of(amount, rate, settings.rounding))
+
+# The amount in another currency, at a rate: how many of the new one
+# you get for 1 of the old. money.exchange(price, "USD", 0.0117).
+fn exchange(amount, to, rate) <rounding: half_up | half_even | up | down = half_up>:
+    let from = known(amount.currency)
+    let into = known(to)
+    let e = exact(rate)
+    let shift = e.places + from.decimals - into.decimals
+    if shift >= 0:
+        return Money(divided(amount.units * e.digits, power_of_ten(shift), settings.rounding), to)
+    return Money(amount.units * e.digits * power_of_ten(0 - shift), to)
+
+# ---- Tax ----
+
+# Add tax to a price without it. Gives a record with net, tax and total.
+fn with_tax(net, rate) <rounding: half_up | half_even | up | down = half_up>:
+    let tax = percent_of(net, rate, settings.rounding)
+    return Taxed(net, tax, plus(net, tax))
+
+# Find the tax in a price that already has it (an MRP, or a UK shelf
+# price). net and tax always add up to the total.
+fn tax_inside(whole, rate) <rounding: half_up | half_even | up | down = half_up>:
+    let e = exact(rate)
+    let hundred = 100 * power_of_ten(e.places)
+    let tax = Money(divided(whole.units * e.digits, hundred + e.digits, settings.rounding), whole.currency)
+    return Taxed(minus(whole, tax), tax, whole)
+
+# ---- Sharing ----
+
+# Split an amount into equal parts that add up to exactly the amount.
+# Coins that don't divide go to the first parts: ₹100 in 3 is 33.34,
+# 33.33 and 33.33.
+fn split(amount, parts):
+    if parts < 1 or parts % 1 != 0:
+        stop("money.split needs a whole number of parts, 1 or more, but got {parts}.")
+    var weights = []
+    for i in 1...parts:
+        weights.add(1)
+    return share(amount, weights)
+
+# Share an amount out by weight: money.share(profit, [50, 30, 20]). The
+# shares always add up to exactly the amount.
+fn share(amount, weights):
+    var all = 0
+    for w in weights:
+        if w < 0 or w % 1 != 0:
+            stop("money.share needs whole numbers of 0 or more, but got {w}.")
+        all += w
+    if all == 0:
+        stop("money.share needs at least one weight above 0.")
+    var shares = []
+    var given = 0
+    for w in weights:
+        let part = divided(amount.units * w, all, "down")
+        shares.add(part)
+        given += part
+    var left = amount.units - given
+    var coin = 1
+    if left < 0:
+        coin = -1
+    var i = 0
+    while left != 0:
+        if weights[i] > 0:
+            shares[i] += coin
+            left -= coin
+        i += 1
+    return map(shares, fn(units) = Money(units, amount.currency))
+
+# ---- Comparing ----
+
+# -1 when a is less than b, 0 when they're the same, 1 when it's more.
+fn compare(a, b):
+    same_currency(a, b)
+    if a.units < b.units:
+        return -1
+    if a.units > b.units:
+        return 1
+    return 0
+
+# Is a more than b?
+fn is_more(a, b) = compare(a, b) == 1
+
+# Is a less than b?
+fn is_less(a, b) = compare(a, b) == -1
+
+# Is it nothing at all?
+fn is_zero(amount) = amount.units == 0
+
+# Is it below zero, like a refund?
+fn is_negative(amount) = amount.units < 0
+
+# ---- Showing ----
+
+# An amount as people write it: ₹1,23,456.50, $1,234.50 or ¥500.
+# <symbol: code> writes INR 1,23,456.50, and <symbol: no> only the number.
+# <coins: hide> leaves out .00, but never other coins.
+fn show(amount) <symbol: yes | code | no = yes, coins: show | hide = show>:
+    let about = known(amount.currency)
+    let one = power_of_ten(about.decimals)
+    let size = math.abs(amount.units)
+    let coins = size % one
+    var out = grouped_digits(text((size - coins) / one), about.groups)
+    if about.decimals > 0 and not (settings.coins == "hide" and coins == 0):
+        let written = text(coins)
+        out += "." + "0".repeat(about.decimals - written.length) + written
+    if settings.symbol == "yes":
+        out = about.symbol + out
+    if settings.symbol == "code":
+        out = "{amount.currency} {out}"
+    if amount.units < 0:
+        return "-" + out
+    return out
+
+fn grouped_digits(digits, groups):
+    if digits.length <= 3:
+        return digits
+    var step = 3
+    if groups == "lakh":
+        step = 2
+    var out = digits.slice(digits.length - 3, digits.length)
+    var left = digits.slice(0, digits.length - 3)
+    while left.length > step:
+        out = left.slice(left.length - step, left.length) + "," + out
+        left = left.slice(0, left.length - step)
+    return left + "," + out
+
+let small = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+let tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+fn below_thousand(n):
+    if n < 20:
+        return small[n]
+    if n < 100:
+        let ones = n % 10
+        if ones == 0:
+            return tens[n / 10]
+        return "{tens[(n - ones) / 10]}-{small[ones]}"
+    let rest = n % 100
+    let hundreds = "{small[(n - rest) / 100]} hundred"
+    if rest == 0:
+        return hundreds
+    return "{hundreds} {below_thousand(rest)}"
+
+fn number_words(n, groups):
+    if n < 1000:
+        return below_thousand(n)
+    var scales = [[1000000000000, "trillion"], [1000000000, "billion"], [1000000, "million"], [1000, "thousand"]]
+    if groups == "lakh":
+        scales = [[10000000, "crore"], [100000, "lakh"], [1000, "thousand"]]
+    var words = []
+    var left = n
+    for scale in scales:
+        if left >= scale[0]:
+            let rest = left % scale[0]
+            words.add("{number_words((left - rest) / scale[0], groups)} {scale[1]}")
+            left = rest
+    if left > 0:
+        words.add(below_thousand(left))
+    return join(words) <with: " ">
+
+# What one of them is called, where it isn't just the name without its s.
+let ONE_OF = {"paise": "paisa", "pence": "penny", "fils": "fils", "reais": "real", "Swedish kronor": "Swedish krona", "Norwegian kroner": "Norwegian krone", "Danish kroner": "Danish krone"}
+
+# "rupees", or "rupee" for one.
+fn counted(n, name):
+    if n != 1:
+        return name
+    if ONE_OF.contains(name):
+        return ONE_OF[name]
+    return if name.ends_with("s"): name.slice(0, name.length - 1) else: name
+
+# An amount in words, for the line at the bottom of an invoice or a
+# cheque: "one lakh twenty-three thousand rupees and fifty paise".
+fn words(amount):
+    let about = known(amount.currency)
+    let one = power_of_ten(about.decimals)
+    let size = math.abs(amount.units)
+    let coins = size % one
+    let whole = (size - coins) / one
+    var out = "{number_words(whole, about.groups)} {counted(whole, about.name)}"
+    if coins > 0:
+        out += " and {number_words(coins, about.groups)} {counted(coins, about.coin)}"
+    if amount.units < 0:
+        return "minus " + out
+    return out
+
+# ---- Tests ----
+
+fn rupees(n) = of(n, "INR")
+
+fn why_not(result):
+    match result:
+        ok(_) => return "ok"
+        err(why) => return why
+
+test "making amounts is exact":
+    expect of(499.50, "INR").units == 49950
+    expect of(0.29, "USD").units == 29
+    expect of(1.1, "USD").units == 110
+    expect of(-4.35, "USD").units == -435
+    expect of(500, "JPY").units == 500
+    expect of(1.234, "KWD").units == 1234
+    expect plus(of(0.1, "USD"), of(0.2, "USD")) == of(0.3, "USD")
+
+test "too many decimals stop, unless told how to round":
+    expect why_not(attempt(fn() = of(1.005, "USD"))).contains("more decimals")
+    expect of(1.005, "USD") <rounding: half_up> == of(1.01, "USD")
+    expect of(1.005, "USD") <rounding: half_even> == of(1, "USD")
+    expect of(1.001, "USD") <rounding: up> == of(1.01, "USD")
+    expect of(1.009, "USD") <rounding: down> == of(1, "USD")
+
+test "currencies don't mix":
+    expect why_not(attempt(fn() = plus(rupees(1), of(1, "USD")))).contains("different currencies")
+    expect why_not(attempt(fn() = of(1, "Rs"))).contains("don't know the currency")
+
+test "reading what people type":
+    expect parse("1,234.50", "USD") == ok(of(1234.5, "USD"))
+    expect parse(" ₹1,23,456.5 ", "INR") == ok(rupees(123456.5))
+    expect parse("INR 99", "INR") == ok(rupees(99))
+    expect parse("-$20", "USD") == ok(of(-20, "USD"))
+    expect why_not(parse("12,50", "EUR")).contains("isn't an amount")
+    expect why_not(parse("1.234,50", "EUR")).contains("isn't an amount")
+    expect why_not(parse("12.345", "USD")).contains("too many decimals")
+    expect why_not(parse("", "USD")).contains("type an amount")
+    expect why_not(parse("0,500", "EUR")).contains("isn't an amount")
+    expect why_not(parse("ten", "USD")).contains("isn't an amount")
+    expect why_not(parse("99999999999999", "USD")).contains("too big")
+
+test "multiplying and percentages":
+    expect times(rupees(499.50), 3) == rupees(1498.5)
+    expect times(rupees(100), 1.5) == rupees(150)
+    expect times(of(0.05, "USD"), 0.5) == of(0.03, "USD")
+    expect times(of(0.05, "USD"), 0.5) <rounding: half_even> == of(0.02, "USD")
+    expect times(of(-0.05, "USD"), 0.5) == of(-0.03, "USD")
+    expect percent(rupees(200), 12.5) == rupees(25)
+    expect discount(rupees(999), 10) == rupees(899.1)
+
+test "tax added and tax inside":
+    let added = with_tax(rupees(1498.5), 18)
+    expect added.tax == rupees(269.73)
+    expect added.total == rupees(1768.23)
+    let inside = tax_inside(rupees(118), 18)
+    expect inside.net == rupees(100)
+    expect inside.tax == rupees(18)
+    let odd = tax_inside(rupees(99.99), 18)
+    expect plus(odd.net, odd.tax) == odd.total
+
+test "shares add up to the whole":
+    expect split(rupees(100), 3) == [rupees(33.34), rupees(33.33), rupees(33.33)]
+    expect split(rupees(-1), 3) == [rupees(-0.34), rupees(-0.33), rupees(-0.33)]
+    expect share(rupees(0.05), [50, 0, 50]) == [rupees(0.03), rupees(0), rupees(0.02)]
+    for n in 1...12:
+        expect total(split(rupees(1000.01), n), "INR") == rupees(1000.01)
+
+test "exchange":
+    expect exchange(rupees(1000), "USD", 0.0117) == of(11.7, "USD")
+    expect exchange(of(10, "USD"), "JPY", 155.25) == of(1553, "JPY")
+    expect exchange(of(1553, "JPY"), "USD", 2) == of(3106, "USD")
+    expect exchange(of(1000000, "JPY"), "USD", 0.000061) == of(61, "USD")
+
+test "showing":
+    expect show(rupees(1234567.5)) == "₹12,34,567.50"
+    expect show(of(1234567.5, "USD")) == "$1,234,567.50"
+    expect show(of(-5, "USD")) == "-$5.00"
+    expect show(of(0.05, "USD")) == "$0.05"
+    expect show(of(1500, "JPY")) == "¥1,500"
+    expect show(rupees(500)) <coins: hide> == "₹500"
+    expect show(rupees(500.5)) <coins: hide> == "₹500.50"
+    expect show(rupees(500)) <symbol: code> == "INR 500.00"
+    expect show(rupees(999)) <symbol: no> == "999.00"
+
+test "words":
+    expect words(rupees(123456.5)) == "one lakh twenty-three thousand four hundred fifty-six rupees and fifty paise"
+    expect words(rupees(1250000000)) == "one hundred twenty-five crore rupees"
+    expect words(of(1000001, "USD")) == "one million one dollars"
+    expect words(of(0, "USD")) == "zero dollars"
+    expect words(of(40, "GBP")) == "forty pounds"
+    expect words(rupees(1.01)) == "one rupee and one paisa"
+    expect words(of(1.01, "GBP")) == "one pound and one penny"
+    expect words(of(1, "JPY")) == "one yen"
+
+test "comparing and your own currency":
+    expect is_more(rupees(2), rupees(1))
+    expect is_less(rupees(1), rupees(2))
+    expect is_zero(zero("INR")) and is_negative(rupees(-1))
+    add_currency("THB", "฿", "baht", "satang")
+    expect show(of(20, "THB")) == "฿20.00"

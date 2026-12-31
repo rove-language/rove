@@ -1,0 +1,85 @@
+# Every piece the page library has, on one page, to see what each looks
+# like and how it behaves.
+#
+#   rove web gallery.rv
+
+use page
+
+var name = ""
+var notes = ""
+var size = "Medium"
+var volume = 5
+var subscribed = false
+var sent = {}
+var seconds = 0
+var clicks = 0
+var last_key = ""
+
+fn set_name(t):
+    name = t
+
+fn set_notes(t):
+    notes = t
+
+fn set_size(s):
+    size = s
+
+fn set_volume(v):
+    volume = v
+
+fn set_subscribed(yes):
+    subscribed = yes
+
+fn submitted(fields):
+    sent = fields
+
+fn tick():
+    seconds += 1
+
+fn clicked():
+    clicks += 1
+
+fn key(pressed):
+    last_key = pressed["key"]
+
+fn view():
+    return page.column([
+        page.heading("Gallery"),
+        page.paragraph(["Plain text, ", page.bold("bold"), ", ", page.slanted("slanted"), " and ", page.muted("muted"), "."]),
+        page.heading("Buttons") <level: 2>,
+        page.row([
+            page.button("Plain", clicked),
+            page.button("Primary", clicked) <look: primary>,
+            page.button("Danger", clicked) <look: danger>,
+            page.button("Subtle", clicked) <look: subtle>,
+            page.button("Disabled", clicked) |> page.disabled(true),
+            page.muted("{clicks} clicks"),
+        ]),
+        page.heading("Typing and choosing") <level: 2>,
+        page.text_box(name, set_name) <hint: "Your name"> |> page.with_id("name"),
+        page.text_area(notes, set_notes) <hint: "Notes", rows: 2>,
+        page.row([
+            page.choose(["Small", "Medium", "Large"], size, set_size),
+            page.slider(volume, 0, 10, set_volume),
+            page.checkbox(subscribed, set_subscribed, "Send me news"),
+        ]),
+        page.paragraph("Hello {name}: {size}, volume {volume}, news {subscribed}.") |> page.with_id("summary"),
+        page.heading("A form") <level: 2>,
+        page.form([
+            page.field("email") <kind: "email", hint: "Email">,
+            page.field("agree", "Agree") <kind: "checkbox">,
+            page.button("Send", nothing),
+        ], submitted),
+        page.when(sent.length > 0, page.paragraph("Sent: {sent}") |> page.with_id("sent")),
+        page.heading("Lists and tables") <level: 2>,
+        page.row([page.bullets(["one", "two"]), page.numbered(["first", "second"])]),
+        page.table([["Mia", 91], ["Zed", 78]], ["Name", "Score"]),
+        page.card(["In a card. ", page.link("A link", "/elsewhere"), " and ", page.link("Rove", "https://example.com")]),
+        page.html("<em id=\"raw\">Some HTML</em>"),
+        page.paragraph("Route: {page.route()}  ·  Seconds: {seconds}  ·  Key: {last_key}") |> page.with_id("status"),
+    ])
+
+page.title("Gallery")
+page.show(view)
+page.every(1, tick)
+page.on_key(key)

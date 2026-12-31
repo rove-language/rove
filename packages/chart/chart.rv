@@ -1,0 +1,369 @@
+# chart: bar, line, pie and spark charts, drawn as SVG.
+#
+#   use chart
+#
+#   let sales = [12, 19, 7, 23]
+#   let months = ["Jan", "Feb", "Mar", "Apr"]
+#
+#   chart.bar(sales, months) <title: "Sales">
+#   chart.line({"This year": sales, "Last year": [9, 14, 10, 18]}, months)
+#   chart.pie([3, 5, 2], ["Cats", "Dogs", "Fish"]) <hole: 50>
+#   chart.spark(sales)
+#
+# Each gives back SVG: the picture as text. In a page app, show it with
+# page.html(chart.bar(...)); on a harbor server, put it in a template with
+# [raw chart]; or save it as a .svg file. It stretches to fit the width it's
+# given, and pointing at a bar, point or slice shows its value.
+#
+# Labels are escaped, so names that visitors typed are safe to chart.
+#
+# Colors: <color: "#e4572e"> for one color, or <colors: "#e4572e #29335c">
+# for a list of them, separated by spaces. The others have a palette that
+# reads well on light and dark pages.
+
+use math
+
+let PALETTE = ["#4f6bed", "#e4572e", "#17bebb", "#ffc914", "#76b041", "#9c51b6", "#f08a4b", "#2e86ab"]
+
+# ---- Charts ----
+
+# Bars, one for each value, with labels under them.
+fn bar(values, labels = []) <width: number = 480, height: number = 260, title: text = "", color: text = "", colors: text = "">:
+    only_numbers(values)
+    let w = settings.width
+    let h = settings.height
+    let bottom = 28
+    var top = 12
+    if settings.title != "":
+        top = 34
+    let ticks = nice_ticks(min([0] + values), max([0] + values))
+    let left = room_for(ticks)
+    let low = ticks[0]
+    let high = ticks[ticks.length - 1]
+    let plot_w = w - left - 10
+    let plot_h = h - top - bottom
+    let palette = colors_from(settings.color, settings.colors)
+    var parts = [svg_open(w, h, settings.title)]
+    parts.add(title_text(settings.title, w))
+    parts.add(y_axis(ticks, low, high, left, top, plot_w, plot_h))
+    let n = max([values.length, 1])
+    let slot = plot_w / n
+    let bar_w = slot * 0.7
+    let apart = labels_apart(labels, slot)
+    var i = 0
+    for v in values:
+        let x = left + slot * i + (slot - bar_w) / 2
+        let y_v = y_at(v, low, high, top, plot_h)
+        let y_0 = y_at(0, low, high, top, plot_h)
+        let label = label_at(labels, i)
+        var color = palette[0]
+        if settings.colors != "":
+            color = palette[i % palette.length]
+        parts.add("<rect x=\"{num(x)}\" y=\"{num(min([y_v, y_0]))}\" width=\"{num(bar_w)}\" height=\"{num(math.abs(y_0 - y_v))}\" rx=\"2\" fill=\"{escape(color)}\"><title>{escape(label)}: {shown(v)}</title></rect>")
+        if label != "" and i % apart == 0:
+            parts.add("<text x=\"{num(left + slot * i + slot / 2)}\" y=\"{num(h - 9)}\" text-anchor=\"middle\" class=\"rove-chart-label\">{escape(label)}</text>")
+        i += 1
+    parts.add("</svg>")
+    return join(parts) <with: "">
+
+# Lines through values. series is one list of numbers, or a dictionary of
+# them by name for several lines (with a key to say which is which).
+fn line(series, labels = []) <width: number = 480, height: number = 260, title: text = "", color: text = "", colors: text = "", dots: yes | no = yes, fill: yes | no = no>:
+    var named = series
+    if kind(series) == "list":
+        named = {"": series}
+    var everything = [0]
+    var longest = 1
+    for name in named.keys():
+        only_numbers(named[name])
+        everything = everything + named[name]
+        longest = max([longest, named[name].length])
+    let ticks = nice_ticks(min(everything), max(everything))
+    let low = ticks[0]
+    let high = ticks[ticks.length - 1]
+    let w = settings.width
+    let h = settings.height
+    let left = room_for(ticks)
+    let bottom = 28
+    var top = 12
+    if settings.title != "":
+        top = 34
+    if named.length > 1:
+        top += 20
+    let plot_w = w - left - 16
+    let plot_h = h - top - bottom
+    let palette = colors_from(settings.color, settings.colors)
+    var parts = [svg_open(w, h, settings.title)]
+    parts.add(title_text(settings.title, w))
+    parts.add(y_axis(ticks, low, high, left, top, plot_w, plot_h))
+    var step = plot_w
+    if longest > 1:
+        step = plot_w / (longest - 1)
+    let apart = labels_apart(labels, step)
+    var i = 0
+    for label in labels:
+        if i < longest and i % apart == 0:
+            parts.add("<text x=\"{num(left + step * i)}\" y=\"{num(h - 9)}\" text-anchor=\"middle\" class=\"rove-chart-label\">{escape(text(label))}</text>")
+        i += 1
+    var which = 0
+    var key_x = left
+    for name in named.keys():
+        let color = palette[which % palette.length]
+        let values = named[name]
+        var points = []
+        var j = 0
+        for v in values:
+            points.add("{num(left + step * j)},{num(y_at(v, low, high, top, plot_h))}")
+            j += 1
+        if settings.fill == "yes" and values.length > 1:
+            let base = num(y_at(max([low, 0]), low, high, top, plot_h))
+            parts.add("<polygon points=\"{num(left)},{base} {join(points) <with: " ">} {num(left + step * (values.length - 1))},{base}\" fill=\"{escape(color)}\" fill-opacity=\"0.15\"/>")
+        parts.add("<polyline points=\"{join(points) <with: " ">}\" fill=\"none\" stroke=\"{escape(color)}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>")
+        if settings.dots == "yes":
+            j = 0
+            for v in values:
+                var tip = "{escape(label_at(labels, j))}: {shown(v)}"
+                if name != "":
+                    tip = "{escape(text(name))}, {tip}"
+                parts.add("<circle cx=\"{num(left + step * j)}\" cy=\"{num(y_at(v, low, high, top, plot_h))}\" r=\"3.5\" fill=\"{escape(color)}\"><title>{tip}</title></circle>")
+                j += 1
+        if named.length > 1:
+            parts.add("<rect x=\"{num(key_x)}\" y=\"{num(top - 22)}\" width=\"10\" height=\"10\" rx=\"2\" fill=\"{escape(color)}\"/>")
+            parts.add("<text x=\"{num(key_x + 14)}\" y=\"{num(top - 13)}\" class=\"rove-chart-label\">{escape(text(name))}</text>")
+            key_x += 24 + text(name).length * 7
+        which += 1
+    parts.add("</svg>")
+    return join(parts) <with: "">
+
+# A pie: each value's share of the whole, with a key. <hole: 50> makes a
+# ring (a donut), with a hole half as wide as the pie. A value below 0 has
+# no share, so it's only in the key, with what it is.
+fn pie(values, labels = []) <size: number = 240, title: text = "", hole: number = 0, colors: text = "">:
+    only_numbers(values)
+    let total = sum(filter(values, fn(v) = v > 0))
+    let r = settings.size / 2 - 4
+    let key_w = 150
+    let w = settings.size + key_w
+    var top = 0
+    if settings.title != "":
+        top = 26
+    let h = max([settings.size + top, values.length * 22 + top + 8])
+    let cx = settings.size / 2
+    let cy = top + settings.size / 2
+    let palette = colors_from("", settings.colors)
+    var parts = [svg_open(w, h, settings.title)]
+    parts.add(title_text(settings.title, w))
+    var angle = 0
+    var i = 0
+    for v in values:
+        let color = palette[i % palette.length]
+        let label = label_at(labels, i)
+        var share = 0
+        if v > 0:
+            share = v / total
+        let tip = "{escape(label)}: {shown(v)} ({round(share * 100)}%)"
+        if share >= 0.9999:
+            parts.add("<circle cx=\"{num(cx)}\" cy=\"{num(cy)}\" r=\"{num(r)}\" fill=\"{escape(color)}\"><title>{tip}</title></circle>")
+        else if share > 0:
+            let next = angle + share * 360
+            let big = if_then(share > 0.5, 1, 0)
+            let a = point(cx, cy, r, angle)
+            let b = point(cx, cy, r, next)
+            parts.add("<path d=\"M{num(cx)},{num(cy)} L{num(a[0])},{num(a[1])} A{num(r)},{num(r)} 0 {big} 1 {num(b[0])},{num(b[1])} Z\" fill=\"{escape(color)}\" stroke=\"white\" stroke-width=\"1\"><title>{tip}</title></path>")
+            angle = next
+        let ky = top + 10 + i * 22
+        parts.add("<rect x=\"{num(settings.size + 12)}\" y=\"{num(ky)}\" width=\"12\" height=\"12\" rx=\"2\" fill=\"{escape(color)}\"/>")
+        parts.add("<text x=\"{num(settings.size + 30)}\" y=\"{num(ky + 10)}\" class=\"rove-chart-label\">{escape(if v < 0: "{label} ({shown(v)})" else: label)}</text>")
+        i += 1
+    if settings.hole > 0:
+        parts.add("<circle cx=\"{num(cx)}\" cy=\"{num(cy)}\" r=\"{num(r * min([settings.hole, 95]) / 100)}\" style=\"fill: var(--rove-bg, #fff)\"/>")
+    parts.add("</svg>")
+    return join(parts) <with: "">
+
+# A small line with no axes, to sit next to a number or in a table.
+fn spark(values) <width: number = 100, height: number = 24, color: text = "">:
+    only_numbers(values)
+    let palette = colors_from(settings.color, "")
+    let low = min(values + [0])
+    var high = max(values + [0])
+    if high == low:
+        high = low + 1
+    var step = settings.width
+    if values.length > 1:
+        step = (settings.width - 4) / (values.length - 1)
+    var points = []
+    var i = 0
+    for v in values:
+        points.add("{num(2 + step * i)},{num(y_at(v, low, high, 2, settings.height - 4))}")
+        i += 1
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {settings.width} {settings.height}\" width=\"{settings.width}\" height=\"{settings.height}\" role=\"img\"><polyline points=\"{join(points) <with: " ">}\" fill=\"none\" stroke=\"{escape(palette[0])}\" stroke-width=\"1.5\" stroke-linejoin=\"round\"/></svg>"
+
+# ---- Scales ----
+
+# Round numbers for an axis from low to high, like [0, 5, 10, 15, 20, 25].
+fn nice_ticks(low, high):
+    var lo = low
+    var hi = high
+    if hi == lo:
+        hi = lo + 1
+    let rough = (hi - lo) / 5
+    var step = 1
+    while step * 10 <= rough:
+        step = step * 10
+    var digits = 6
+    while step > rough:
+        step = step / 10
+        digits += 1
+    for times in [1, 2, 2.5, 5, 10]:
+        if step * times >= rough:
+            step = step * times
+            break
+    var start = math.floor(lo / step) * step
+    var out = []
+    var t = start
+    while t < hi + step * 0.999:
+        out.add(round(t) <digits: digits>)
+        t += step
+    return out
+
+fn y_at(v, low, high, top, plot_h) = top + plot_h - (v - low) / (high - low) * plot_h
+
+# How far in the chart starts, so the biggest number at the side fits.
+fn room_for(ticks) = max([44, max(map(ticks, fn(t) = shown(t).length)) * 7 + 12])
+
+# With many labels there isn't room for each: 1 shows all of them, 7 every
+# seventh. room is how far each is from the next.
+fn labels_apart(labels, room):
+    let widest = max([0] + map(labels, fn(label) = text(label).length)) * 7 + 8
+    return if room <= 0 or widest <= room or widest == 8: 1 else: math.ceil(widest / room)
+
+fn y_axis(ticks, low, high, left, top, plot_w, plot_h):
+    var parts = []
+    for t in ticks:
+        let y = num(y_at(t, low, high, top, plot_h))
+        parts.add("<line x1=\"{left}\" x2=\"{num(left + plot_w)}\" y1=\"{y}\" y2=\"{y}\" class=\"rove-chart-grid\" stroke=\"#8884\"/>")
+        parts.add("<text x=\"{left - 6}\" y=\"{y}\" dy=\"4\" text-anchor=\"end\" class=\"rove-chart-label\">{shown(t)}</text>")
+    return join(parts) <with: "">
+
+fn point(cx, cy, r, degrees):
+    let radians = math.radians(degrees - 90)
+    return [cx + r * math.cos(radians), cy + r * math.sin(radians)]
+
+# ---- Small helpers ----
+
+fn svg_open(w, h, title):
+    var label = ""
+    if title != "":
+        label = " aria-label=\"{escape(title)}\""
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {num(w)} {num(h)}\" style=\"max-width: 100%; height: auto; font: 12px system-ui, sans-serif\" role=\"img\"{label}><style>.rove-chart-label\{fill: currentColor; opacity: 0.75\}</style>"
+
+fn title_text(title, w):
+    if title == "":
+        return ""
+    return "<text x=\"{num(w / 2)}\" y=\"20\" text-anchor=\"middle\" style=\"font-size: 15px; font-weight: 600\" fill=\"currentColor\">{escape(title)}</text>"
+
+fn colors_from(one, many):
+    if many != "":
+        return many.words()
+    if one != "":
+        return [one] + PALETTE
+    return PALETTE
+
+fn label_at(labels, i):
+    if i < labels.length:
+        return text(labels[i])
+    return ""
+
+fn if_then(yes, a, b):
+    if yes:
+        return a
+    return b
+
+# A number as short text: 12, 2.5, 0.33.
+fn num(x):
+    let r = round(x) <digits: 2>
+    if r == round(r):
+        return text(round(r))
+    return text(r)
+
+# A value as text, for the side and for pointing at. A small one keeps
+# three digits that say something: 0.00125, not 0.
+fn shown(v):
+    var size = math.abs(v)
+    if size == 0 or size >= 1:
+        return num(v)
+    var digits = 3
+    while size < 0.1 and digits < 15:
+        size *= 10
+        digits += 1
+    return text(round(v) <digits: digits>)
+
+# Stops, and says so plainly, if something isn't a number.
+fn only_numbers(values):
+    for v in values:
+        if kind(v) != "number":
+            stop("a chart is made of numbers, but got {if v == nothing: "nothing" else: "{kind(v)} \"{v}\""}.")
+
+fn escape(t):
+    return text(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+
+test "big numbers have room at the side":
+    expect room_for([0, 50]) == 44
+    expect line([0, 1500000]).contains("<text x=\"55\" y=\"")
+
+test "labels never run into each other":
+    let days = map(1...90, fn(n) = "{n} Dec")
+    let shown = line(1...90, days).find_all("Dec</text>").length
+    expect shown >= 5 and shown <= 10
+    expect bar(1...90, days).find_all("Dec</text>").length <= 10
+    expect bar([1, 2, 3], ["Mon", "Tue", "Wed"]).find_all("</text>").length == line([1, 2, 3], ["Mon", "Tue", "Wed"]).find_all("</text>").length
+
+test "axis ticks are round numbers":
+    expect nice_ticks(0, 23) == [0, 5, 10, 15, 20, 25]
+    expect nice_ticks(0, 1) == [0, 0.2, 0.4, 0.6, 0.8, 1]
+    expect nice_ticks(-12, 30) == [-20, -10, 0, 10, 20, 30]
+    expect nice_ticks(0, 0) == [0, 0.2, 0.4, 0.6, 0.8, 1]
+
+test "bar charts":
+    let svg = bar([3, 7], ["<a>", "b"]) <title: "T & U">
+    expect svg.starts_with("<svg")
+    expect svg.ends_with("</svg>")
+    expect svg.contains("aria-label=\"T &amp; U\"")
+    expect svg.contains("<title>&lt;a&gt;: 3</title>")
+    expect svg.find_all("<rect").length == 2
+
+test "line charts with several lines get a key":
+    let svg = line({"A": [1, 2, 3], "B": [3, 2, 1]}, ["x", "y", "z"])
+    expect svg.find_all("<polyline").length == 2
+    expect svg.contains(">A</text>")
+    expect svg.contains("<title>B, z: 1</title>")
+
+test "pie slices add up":
+    let svg = pie([1, 1, 2], ["a", "b", "c"])
+    expect svg.find_all("<path").length == 3
+    expect svg.contains("<title>c: 2 (50%)</title>")
+    expect pie([5], ["all"]).contains("<circle")
+
+test "numbers are short":
+    expect num(2.0) == "2"
+    expect num(1 / 3) == "0.33"
+
+fn refused(draw):
+    match attempt(draw):
+        ok(_) => return ""
+        err(why) => return why
+
+test "small values are said, and not rounded to 0":
+    let drawn = bar([0.001, 0.00125], ["a", "b"])
+    expect drawn.contains("<title>b: 0.00125</title>") and drawn.contains(">0.001</text>")
+    expect bar([0.0001]).contains("<title>: 0.0001</title>") and bar([0.00000001]) != ""
+    expect map([0, 5, 2.345, 0.5, 0.025, -0.0123, 1200.5], shown) == ["0", "5", "2.35", "0.5", "0.025", "-0.0123", "1200.5"]
+
+test "what can't be drawn":
+    expect refused(fn() = bar([1, nothing])).contains("but got nothing")
+    expect refused(fn() = line(["12"])).contains("text \"12\"")
+
+test "a pie with a value below 0":
+    let drawn = pie([3, 1, -2], ["Rent", "Food", "Refunds"])
+    expect drawn.contains("Rent: 3 (75%)") and drawn.contains("Food: 1 (25%)")
+    expect drawn.contains(">Refunds (-2)</text>")

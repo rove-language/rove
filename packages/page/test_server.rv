@@ -1,0 +1,60 @@
+# Checks for the pages a server sends (page.document and page.to_html):
+#
+#   rove test .
+#
+# In a file of their own, so apps that use page don't carry them.
+
+use page
+
+test "pieces as HTML":
+    expect page.to_html(page.heading("Tom & <Jerry>")) == "<h1>Tom &amp; &lt;Jerry&gt;</h1>"
+    expect page.to_html(["a", nothing, false, 7, [page.bold("b")], ok("c"), err("no")]) == "a7<strong>b</strong>cno"
+    expect page.to_html(page.image("a.png", "Say \"hi\"")) == "<img src=\"a.png\" alt=\"Say &quot;hi&quot;\">"
+    expect page.to_html(page.link("About", "/about")) == "<a href=\"/about\">About</a>"
+    expect page.to_html(page.link("Top", "#top")) == "<a href=\"#top\">Top</a>"
+    expect page.to_html(page.html("<b>as it is</b>")) == "<div><b>as it is</b></div>"
+    expect page.to_html(page.when(false, page.bold("x"))) == ""
+
+test "forms as HTML":
+    expect page.to_html(page.form([page.field("words"), page.button("Add", nothing)], "/notes")) == "<form method=\"post\" action=\"/notes\"><input type=\"text\" name=\"words\"><button type=\"submit\">Add</button></form>"
+    expect page.to_html(page.checkbox(true, nothing)) == "<label><input type=\"checkbox\" checked></label>"
+    expect page.to_html(page.choose(["a", "b"], "b", nothing) <name: "c">) == "<select name=\"c\"><option value=\"a\">a</option><option value=\"b\" selected>b</option></select>"
+    expect page.to_html(page.text_area("</textarea><b>", nothing)) == "<textarea rows=\"4\">\n&lt;/textarea&gt;&lt;b&gt;</textarea>"
+    expect page.to_html(page.disabled(page.button("Go", nothing), true)) == "<button type=\"submit\" disabled>Go</button>"
+
+test "HTML that can't be broken out of":
+    expect page.to_html(page.element("style", ["a</style><script>"])) == "<style>a<\\/style><script></style>"
+    expect attempt(fn() = page.to_html(page.element("b><script", []))) |> failed()
+    expect attempt(fn() = page.to_html(page.with(page.bold("x"), {"a onclick": "y"}))) |> failed()
+
+test "a server's page can't call functions":
+    match attempt(fn() = page.to_html(page.button("Add", fn() = nothing))):
+        ok(done) => expect done == "a stop"
+        err(why) => expect why.contains("its <button> can't call a function on \"click\"")
+
+fn failed(result):
+    match result:
+        ok(done) => return false
+        err(why) => return true
+
+test "whole pages":
+    let whole = page.document(page.paragraph("Hi")) <title: "A <b>">
+    expect whole.starts_with("<!doctype html>\n<html lang=\"en\">")
+    expect whole.contains("<title>A &lt;b&gt;</title>")
+    expect whole.contains("<div id=\"app\"><p>Hi</p></div>")
+    expect whole.contains("#app .rove-row")
+    expect not page.document("Hi") <look: none>.contains("#app .rove-row")
+
+test "a list goes one under another":
+    let whole = page.document([page.paragraph("a"), page.paragraph("b")])
+    expect whole.contains("<div id=\"app\"><div class=\"rove-column\"><p>a</p><p>b</p></div></div>")
+    expect page.document([page.paragraph("a")]) <look: none>.contains("<div id=\"app\"><p>a</p></div>")
+
+test "a route's answer as a page":
+    let pieces = [page.paragraph("hello"), page.card([page.heading(["Tom & ", page.bold("Jerry")])])]
+    expect page.reply(pieces).contains("<title>Tom &amp; Jerry</title>")
+    expect page.reply(page.paragraph("x")).contains("<title></title>")
+    expect page.reply(page.paragraph("x"), true) == "<p>x</p>"
+
+test "data with a tag in it isn't a piece":
+    expect page.to_html({"tag": "script", "kids": ["alert(1)"]}) == "\{&quot;tag&quot;:&quot;script&quot;,&quot;kids&quot;:[&quot;alert(1)&quot;]\}"

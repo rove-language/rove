@@ -1,0 +1,40 @@
+# A chat room. Everyone with the page open sees each message the moment
+# it is sent, with no page reloads and no JavaScript to write: the page
+# keeps a socket open (live-socket in pages/home.html) and the server
+# sends each new line to every browser on it.
+#
+#   rove run chat.rv
+#
+# Then open http://localhost:8000 in two browser windows and talk.
+
+use harbor
+
+# The last lines said, for people who come in later.
+var said = []
+
+fn home(request) = harbor.page("pages/home.html", {"said": said})
+
+# One line of the chat, as HTML. harbor.escape keeps a visitor's words
+# from turning into a script on everyone else's page.
+fn line(name, words) = "<li><b>{harbor.escape(name)}</b> {harbor.escape(words)}</li>"
+
+fn chat(event):
+    if event.kind == "open":
+        harbor.send_to(event.socket, line("harbor", "Welcome! {event.socket.everyone.length} here now."))
+    else if event.kind == "message":
+        let name = event.form.get("name", "").trim()
+        let words = event.form.get("words", "").trim()
+        if words == "":
+            return
+        var who = name
+        if who == "":
+            who = "someone"
+        said.add({"name": who, "words": words})
+        if said.length > 50:
+            said.remove(said[0])
+        harbor.send_all(event.socket, line(who, words))
+
+var app = harbor.app()
+harbor.get(app, "/", home)
+harbor.socket(app, "/chat", chat)
+harbor.serve(app)

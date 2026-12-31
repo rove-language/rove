@@ -1,0 +1,16 @@
+<h1>Trip</h1>
+<p>Pack <strong>light</strong>, and check the <a href="https://example.com/weather">weather</a>.</p>
+<ul>
+<li><input type="checkbox" checked disabled> Passport</li>
+<li><input type="checkbox" disabled> Charger
+<ul>
+<li>the <em>long</em> cable</li>
+</ul>
+</li>
+</ul>
+<blockquote>
+<p>Don&#39;t forget: <code>gate 12</code>.</p>
+</blockquote>
+<p>&lt;script&gt;alert(&#39;this stays text&#39;)&lt;/script&gt;</p>
+
+Trip Pack light, and check the weather. Passport Charger the long cable Don't forget: gate 12. <script>alert('this stays text')</script>

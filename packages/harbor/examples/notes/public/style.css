@@ -1,0 +1,6 @@
+body { font-family: system-ui, sans-serif; background: #f6f4ef; color: #222; }
+main { max-width: 32rem; margin: 3rem auto; }
+li { margin: .4rem 0; }
+button.like { border: none; background: #fde; border-radius: 1rem; padding: .1rem .6rem; cursor: pointer; }
+.live-busy { opacity: .5; }
+#problem { color: #b00; }

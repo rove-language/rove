@@ -1,0 +1,11 @@
+name: Something confused me
+description: A sentence, an error message or a part of the language that wasn't clear
+labels: [documentation]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What were you trying to do, and where did you get stuck?
+      description: You don't need to know the fix. Being confused is the report.
+    validations:
+      required: true

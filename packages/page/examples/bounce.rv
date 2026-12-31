@@ -1,0 +1,59 @@
+# A ball to keep in the air: drawing on a canvas, a frame at a time, with
+# the arrow keys. The same pieces make any small game.
+#
+#   rove web bounce.rv
+
+use page
+
+let width = 480
+let height = 320
+
+var x = 240.0
+var y = 60.0
+var speed_x = 160.0
+var speed_y = 0.0
+var paddle = 200.0
+var score = 0
+var best = page.load("best", 0)
+
+fn key(pressed):
+    match pressed["key"]:
+        "ArrowLeft" => paddle = max([paddle - 40, 0])
+        "ArrowRight" => paddle = min([paddle + 40, width - 80])
+        _ => nothing
+
+fn step(seconds):
+    speed_y += 600 * seconds
+    x += speed_x * seconds
+    y += speed_y * seconds
+    if x < 10 or x > width - 10:
+        speed_x = -speed_x
+        x = max([10, min([x, width - 10])])
+    let on_paddle = x > paddle and x < paddle + 80
+    if y > height - 30 and speed_y > 0 and on_paddle:
+        speed_y = -420
+        score += 1
+    if y > height + 20:
+        if score > best:
+            best = score
+            page.save("best", best)
+        score = 0
+        x = 240.0
+        y = 60.0
+        speed_y = 0.0
+    page.draw("game", [
+        ["clear"],
+        ["fill", "#0b6bcb"], ["circle", x, y, 10],
+        ["fill", "#59636e"], ["rect", paddle, height - 20, 80, 10],
+    ])
+
+fn view():
+    return page.column([
+        page.heading("Bounce"),
+        page.muted("Keep the ball up with ← and →.  Score {score}  ·  Best {best}"),
+        page.canvas("game", width, height) |> page.with_style("border: 1px solid #d1d9e0; border-radius: 8px"),
+    ])
+
+page.on_key(key)
+page.show(view)
+page.every_frame(step)

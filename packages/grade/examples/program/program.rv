@@ -1,0 +1,37 @@
+# The AI was asked: "Write total.py. It reads whole numbers, one on each
+# line, and prints their total."
+#
+# The numbers are new every time, so an answer can't be stored in advance.
+use grade
+use random
+
+var task = grade.task("total.py") <combined: no>
+
+fn adds_up(work):
+    for round in 1...3:
+        let numbers = map(1...5, fn(_) = random.whole(-1000, 1000))
+        let typed = join(numbers) <with: "\n">
+        let printed = grade.run(work, ["python3", "-I", "total.py"], typed + "\n")?
+        if grade.one_number(printed)? != sum(numbers):
+            return err("the total was wrong")
+    return true
+
+fn no_numbers(work):
+    let printed = grade.run(work, ["python3", "-I", "total.py"], "")?
+    return grade.one_number(printed)? == 0
+
+grade.check(task, "it adds up", adds_up) <weight: 3, must: yes>
+grade.check(task, "no numbers make 0", no_numbers)
+
+grade.good(task, "a short program", {
+    "total.py": "import sys\nprint(sum(int(line) for line in sys.stdin))\n",
+})
+grade.bad(task, "counts instead of adding", {
+    "total.py": "import sys\nprint(len(sys.stdin.readlines()) + 1)\n",
+})
+grade.bad(task, "breaks when there are no numbers", {
+    "total.py": "import sys\nn = [int(x) for x in sys.stdin]\nprint(sum(n) if n else n[0])\n",
+}) <at_most: 0.75>
+grade.bad(task, "always prints 15", {"total.py": "print(15)\n"})
+
+grade.main(task)

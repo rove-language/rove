@@ -1,0 +1,77 @@
+# Uses every function in wire, and shows what came back, one line each.
+# in_browser.js reads the lines.
+
+use page
+use wire
+
+var lines = []
+var socket = nothing
+
+fn note(name, result):
+    match result:
+        ok(data) => lines.add("{name}: ok {data}")
+        err(why) => lines.add("{name}: err {why}")
+
+fn told(name, result):
+    match result:
+        ok(d) => lines.add("{name}: {d["method"]} {d["body"]} {d["kind"]} {d["token"]} {d["second"]}")
+        err(why) => lines.add("{name}: err {why}")
+
+fn got(result):
+    match result:
+        ok(d) => lines.add("get: {d["name"]} {d["scores"][1] + 1}")
+        err(why) => lines.add("get: err {why}")
+
+fn heard(data):
+    if data == "welcome":
+        lines.add("socket: welcome")
+        lines.add("say: {wire.say(socket, {"n": 1})}")
+    else:
+        lines.add("socket: {data["heard"]}")
+        wire.say(socket, "bye")
+
+fn changed(state):
+    lines.add("state: {state}")
+    if state == "closed":
+        lines.add("late say: {wire.say(socket, "anyone?")}")
+        wire.close(socket)
+        wire.close(socket)
+        lines.add("say after close: {wire.say(socket, "hello?")}")
+
+# Answers that fill in by themselves.
+let counted = wire.ask("/count")
+let missing = wire.ask("/not-here")
+var sneaky = wire.ask("/sneaky")
+var half = wire.ask("/half")
+lines.add("not yet: {counted.data} {counted.waiting}")
+
+fn count_shown(data) = page.group(["{data["count"]}"]) |> page.with_id("count")
+
+fn view() = [
+    map(lines, fn(l) = page.paragraph(l)),
+    wire.show(counted, count_shown),
+    page.group([wire.show(missing, text)]) |> page.with_id("missing"),
+    page.group([wire.show(sneaky, fn(data) = data)]) |> page.with_id("sneaky"),
+    page.group([wire.show(half, fn(data) = data)]) |> page.with_id("half"),
+    page.file_box("Send files", fn(files) = wire.post("/files", wire.form({"title": "Two & more", "count": 0, "sure": false, "files": files}), fn(r) = note("files", r))) <many: yes>,
+    page.group(["Drop here"]) |> page.with_id("drop") |> page.on("drop", fn(e) = lines.add("dropped: {e["files"][0]["name"]} {e["files"][0]["size"]}")),
+    page.button("Again", fn() = wire.again(counted)),
+]
+
+wire.get("/data.json", got)
+wire.get("/words", fn(r) = note("words", r))
+wire.get("/not-here", fn(r) = note("missing", r))
+wire.post("/refuses", {}, fn(r) = note("refused", r))
+wire.get("http://localhost:1/", fn(r) = note("unreachable", r))
+wire.post("/told", {"a": [1, true]}, fn(r) = told("post", r))
+wire.post("/told", "plain", fn(r) = told("text", r)) <headers: "X-Token: abc; X-Second: d:e">
+wire.put("/told", [1, 2], fn(r) = told("put", r))
+wire.delete("/told", fn(r) = told("delete", r))
+socket = wire.connect("/line", heard, changed)
+lines.add("early say: {wire.say(socket, "too soon")}")
+
+# Hung up by the page itself, before it even opened.
+let brief = wire.connect("/line", fn(data) = nothing)
+wire.close(brief)
+lines.add("brief say: {wire.say(brief, "hello?")}")
+page.show(view)

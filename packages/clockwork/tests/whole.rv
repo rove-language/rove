@@ -1,0 +1,194 @@
+# Starts real programs full of jobs, and makes everything go wrong that
+# tends to: crashes, hangs, power cuts, missed times and lost messages.
+#
+#   rove test tests/whole.rv        (needs rove and curl; about a minute)
+
+use files
+use json
+use net
+use http
+use process
+use system
+use time
+
+let here = system.folder()
+var built = ""
+
+# A fresh folder to run in, with the sample program built once.
+fn setting():
+    if built == "":
+        built = "{files.temp_folder()}/sample"
+        let made = process.run(["rove", "build", "{here}/sample.rv", "-o", built])
+        if not made.ok:
+            stop(made.errors + made.output)
+    return files.temp_folder()
+
+fn env(only) = {"ONLY": only, "PORT": "8791"}
+
+fn started(folder, only) = system.start([built], {"folder": folder, "env": env(only), "to": "{folder}/log.txt", "append": true, "errors_to": "output"})
+
+fn ask(folder, only, words) = process.run([built] + words, "", 30, {"folder": folder, "env": env(only)})
+
+fn notes(folder):
+    if files.exists("{folder}/notes.txt"):
+        return files.read("{folder}/notes.txt").trim().lines()
+    return []
+
+fn log(folder) = files.read("{folder}/log.txt")
+
+# Wait for something, at most this many seconds.
+fn within(seconds, check):
+    let until = time.now() + seconds
+    while time.now() < until:
+        if check():
+            return true
+        time.sleep(0.05)
+    return check()
+
+# Make a job due: set its next time to this many seconds ago.
+fn make_due(folder, only, name, ago):
+    if not files.exists("{folder}/.clockwork/state.json"):
+        let _ = ask(folder, only, ["once"])
+    var state = json.parse(files.read("{folder}/.clockwork/state.json"))
+    state["jobs"][name]["next"] = time.seconds() - ago
+    files.write("{folder}/.clockwork/state.json", json.text(state))
+
+test "jobs run on time, remember, and set off others":
+    let folder = setting()
+    let job = started(folder, "good,next")
+    expect within(8, fn() = notes(folder).contains("good 3"))
+    let _ = system.end(job)
+    expect filter(notes(folder), fn(line) = line == "next").length >= 2
+
+test "a time missed while it was off is made up for once, or skipped":
+    let folder = setting()
+    make_due(folder, "daily,skipper", "daily", 200000)
+    make_due(folder, "daily,skipper", "skipper", 200000)
+    let ran = ask(folder, "daily,skipper", ["once"])
+    expect ran.ok
+    expect notes(folder) == ["good 1"]
+    expect ran.output.contains("skipper  missed its time by 2 days 7 hours")
+    let _ = ask(folder, "daily,skipper", ["once"])
+    expect notes(folder) == ["good 1"]
+
+test "a second try doesn't charge twice, and a failure is told":
+    let folder = setting()
+    make_due(folder, "pay", "pay", 1)
+    let ran = ask(folder, "pay", ["once"])
+    expect ran.code == 1
+    expect notes(folder) == ["charged", "told pay 2 1: the mail server is down"]
+    files.write("{folder}/mail works", "")
+    let more = ask(folder, "pay", ["again", "pay"])
+    expect more.ok
+    expect notes(folder)[-1] == "mailed 42 on try 3"
+    expect filter(notes(folder), fn(line) = line == "charged").length == 1
+    expect ask(folder, "pay", ["again", "pay"]).code == 2
+    # A new run is a new order.
+    expect ask(folder, "pay", ["run", "pay"]).ok
+    expect filter(notes(folder), fn(line) = line == "charged").length == 2
+
+test "hanging and crashing jobs are failures":
+    let folder = setting()
+    make_due(folder, "hang,crash", "hang", 1)
+    make_due(folder, "hang,crash", "crash", 1)
+    expect ask(folder, "hang,crash", ["once"]).code == 1
+    expect notes(folder).contains("told crash 1 1: it crashed (SIGSEGV)")
+    expect notes(folder).contains("told hang 1 1: it took longer than its limit of 1 second, so it was ended")
+
+test "a run outlives the program that started it, and isn't started twice":
+    let folder = setting()
+    make_due(folder, "slow", "slow", 1)
+    let first = started(folder, "slow")
+    expect within(5, fn() = notes(folder).contains("slow began"))
+    let _ = system.end(first)
+    let second = started(folder, "slow")
+    expect within(8, fn() = log(folder).contains("slow  done"))
+    let _ = system.end(second)
+    expect notes(folder) == ["slow began", "slow ended"]
+
+test "a run cut off by a power cut is a failure, not a silence":
+    let folder = setting()
+    make_due(folder, "slow", "slow", 1)
+    let first = started(folder, "slow")
+    expect within(5, fn() = notes(folder).contains("slow began"))
+    let _ = system.end(first)
+    let run = files.list("{folder}/.clockwork/runs/slow")[0]
+    let who = json.parse(files.read("{folder}/.clockwork/runs/slow/{run}/who.json"))
+    expect process.succeeds(["kill", "-KILL", text(who["pid"])])
+    let second = started(folder, "slow")
+    expect within(5, fn() = notes(folder).length == 2)
+    let _ = system.end(second)
+    expect notes(folder)[1].contains("told slow 1 1: it was cut off")
+
+test "two copies don't run the same jobs":
+    let folder = setting()
+    let first = started(folder, "good")
+    expect within(5, fn() = notes(folder).length > 0)
+    let other = ask(folder, "good", ["once"])
+    expect not other.ok
+    expect other.errors.contains("already running")
+    let _ = system.end(first)
+
+test "watching a folder":
+    let folder = setting()
+    files.make_folder("{folder}/in")
+    files.write("{folder}/in/old.txt", "")
+    let job = started(folder, "inbox")
+    expect within(5, fn() = log(folder).contains("Running"))
+    time.sleep(1)
+    files.write("{folder}/in/new.txt", "hello\n")
+    files.write("{folder}/in/movie.part", "half")
+    files.write("{folder}/in/.hidden", "")
+    expect within(8, fn() = log(folder).contains("inbox  done"))
+    # Its own change to the file doesn't set it off again.
+    time.sleep(3)
+    let _ = system.end(job)
+    expect notes(folder) == ["inbox [\"in/new.txt\"]"]
+    # Files that come while it's off are found later.
+    files.write("{folder}/in/late.txt", "")
+    let later = started(folder, "inbox")
+    expect within(8, fn() = notes(folder).length == 2)
+    let _ = system.end(later)
+    expect notes(folder)[1] == "inbox [\"in/late.txt\"]"
+
+# Someone who connects and says nothing.
+fn silent() = net.connect("localhost", 8791, 5)
+
+fn post(address, headers):
+    match http.post("http://localhost:8791{address}", "tea = 1", headers):
+        ok(response) => return response.status
+        err(why) => return why
+
+test "hooks need their token":
+    let folder = setting()
+    let job = started(folder, "paid")
+    expect within(5, fn() = log(folder).contains("Running"))
+    let strangers = map([1, 2, 3, 4, 5], fn(_) = silent())
+    let began = time.now()
+    expect post("/paid", {}) == 401
+    expect post("/paid?token=open", {}) == 401
+    expect post("/elsewhere", {}) == 404
+    expect post("/paid?token=open%20sesame&n=1", {}) == 202
+    expect post("/paid", {"Authorization": "Bearer open sesame"}) == 202
+    expect time.now() - began < 2
+    expect within(5, fn() = notes(folder).length == 2)
+    let _ = system.end(job)
+    for stranger in strangers:
+        net.close(stranger)
+    expect notes(folder)[0] == "paid tea = 1 \{\"n\": \"1\"\}"
+
+test "a warning that can't be sent is said out loud":
+    let folder = setting()
+    files.write("{folder}/phone is broken", "")
+    make_due(folder, "crash", "crash", 1)
+    let job = started(folder, "crash")
+    expect within(8, fn() = log(folder).contains("couldn't tell anyone it failed (no signal)"))
+    let _ = system.end(job)
+
+test "looking at the jobs":
+    let folder = setting()
+    expect ask(folder, "good", ["run", "good"]).output.contains("good went well")
+    expect ask(folder, "good", ["list"]).output.contains("every second")
+    expect ask(folder, "good", ["history"]).output.contains("ok")
+    expect ask(folder, "good", ["run", "goof"]).code == 2
+    expect ask(folder, "good", ["dance"]).code == 2

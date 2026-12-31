@@ -1,0 +1,244 @@
+# The `rove` command
+
+```text
+rove new NAME                a folder to start a project in: a program, a test, a guide for AI tools
+rove run FILE.rv [WORDS...]  compile and run a program (cached, so it starts instantly next time)
+rove FILE.rv                 the same as rove run FILE.rv
+rove build FILE.rv [-o OUT]  make a fully optimized program file
+    --static                 with everything it needs inside, for computers without Rove
+    --target KIND            for another kind of computer, like aarch64-linux-musl
+    --web                    for web browsers: a folder for any web host
+rove web FILE.rv             try a program in the browser, building again when you save
+rove check [FILE or FOLDER]  look for mistakes without running anything: in one file, or in the whole project
+    --json                   the same as JSON, for programs and AI tools
+rove test [FOLDER or FILE]   run test blocks, and every .rv with a .out next to it
+rove test FILE.rv NAME       only tests with NAME in their name, or in a section like '<setup>'
+rove time FILE.rv            run, then show the time spent in each named section
+rove settings [NAME]         list the built-ins, or one built-in's settings, or a library's functions
+rove c FILE.rv               show the C code Rove makes
+rove add [NAME or FOLDER]    list packages, or add one to this project (--update replaces it)
+```
+
+## `rove new`
+
+`rove new my_app` makes a folder with a small program and its tests
+(`main.rv`), and Rove in one page for AI tools (`AGENTS.md`, which
+`CLAUDE.md` points to). It never writes over anything: a folder with
+files in it is refused.
+
+## `rove run`
+
+Checks the program, translates it to C, compiles it and runs it. Words
+after the file name are the program's arguments (`system.args()`). The
+compiled program is cached, so running an unchanged program again skips
+straight to running.
+
+## `rove check`
+
+Runs only the checks: the program never starts. Prints
+`No mistakes found in FILE.rv.` or every mistake, in the order they are in
+the file. For a `main.rv`
+holding:
+
+```rove file=main.rv
+print("hello")
+```
+
+```console tested
+$ rove check main.rv
+No mistakes found in main.rv.
+```
+
+On its own, `rove check` looks at the whole project: every Rove file in the
+folder and in the folders inside it, except `rove_packages`. It ends with
+how many files it looked at. `rove check FOLDER` does the same for another
+folder. A mistake in a file that several others use is shown once. Checking
+one file shows the mistakes in the files it uses too, but only its own
+notes, so check the whole project before you say you're done.
+
+A line starting with `Note:` is worth a look but doesn't stop the program:
+a value that's made and never used, or given to a function that never uses
+it. Start its name with `_` to keep it anyway. There are more notes for
+mistakes that would stop the program later, or give a wrong answer:
+
+- **a value that may be nothing**: a name holds what a lookup gave back,
+  that lookup can give back `nothing`, and no line checks. Compare it with
+  `nothing` first, or say that it has to be there:
+  `let row = find(id) or else stop("there's no {id}")`.
+- **a value in the wrong place**: `grid(shop, found)`, where the function's
+  own lines go through the first value as a list and `shop` is a
+  dictionary, or `move(to, from)` where it says `fn move(from, to)`. Nothing
+  has to be written for this. When a value could be several things, nothing
+  is said, so not every swap is noticed.
+- **a mistyped key**: a name after a dot that's written once and is one slip
+  away from another name in the file, like `row.prise` where the rest says
+  `row.price`.
+- **a misspelt column**: SQL given to [cellar](../packages/cellar.md) is
+  tried on an empty database in memory with the project's own tables, from
+  its `schema` folder or from the `CREATE TABLE` in the code. It follows
+  functions of your own that pass SQL on.
+- **a slip in a word that's only text**: a key that's made and never read,
+  one letter away from one that is read; a state that's compared with and
+  never made; a tag, an attribute or an event a page doesn't have; a class
+  that no style sheet has. For these, `rove check` reads all the `.rv` and
+  `.css` files in the program's folder. A word with nothing near it is left
+  alone, and so is one that's written twice.
+- **a dictionary without a key**: `rename({"title": "Tea"}, chat)`, where
+  `fn rename(chat, title)` always reads `chat.id`.
+
+Which words are right can also be said: see
+[Lists of words](../reference/functions.md#lists-of-words).
+
+Notes also point at lines that would stop the program when they run. With
+this `days.rv`:
+
+```rove check file=days.rv
+let days = ["Mon", "Tue"]
+for i in 0...days.length:
+    print(days[i])
+```
+
+```console tested
+$ rove check days.rv
+Note: when this loop gets to its end, i is days.length, and days[i] is past the last item.
+  --> days.rv, line 3
+   |
+ 3 |     print(days[i])
+   |               ^
+
+  Fix: positions start at 0, and a range includes its end, so stop earlier:
+           for i in 0...days.length - 1:
+
+No mistakes found in days.rv.
+```
+
+It does this for positions outside a list or text, dictionary keys that
+aren't there, dividing by something that is 0, the biggest, smallest or
+average of an empty list, and calls that break a `needs` line. It only says
+so when it's certain, from values written out in the file, so no note
+doesn't mean nothing can go wrong.
+
+`rove check main.rv --json` prints the same as JSON: `ok`, then `mistakes`
+and `notes`, each a list of `file`, `line`, `column`, `length`, `message`,
+`hint`, `fix` and `code` (the line of the program). It exits with 1 when
+there are mistakes.
+
+### Proved promises
+
+For a function with [`needs` or `promises`](../reference/statements.md#needs-and-promises)
+lines, `rove check` follows every way through it with the values left open.
+The last line names the functions that keep their promises for every whole
+number. A note shows values that break a promise, or that make a call stop
+because of what the called function needs:
+
+```rove check file=bonus.rv
+fn bonus(points):
+    promises result >= 0
+    if points == 4096:
+        return -1
+    return points * points
+
+fn larger(x, y):
+    promises result >= x and result >= y
+    if x < y:
+        return y
+    return x
+
+print(bonus(3), larger(2, 5))
+```
+
+```output
+Note: bonus doesn't keep this promise when points is 4096: it gives back -1.
+  --> bonus.rv, line 2
+   |
+ 2 |     promises result >= 0
+   |     ^^^^^^^^
+
+  Fix: change what it gives back, or add a needs line that rules those values out.
+
+No mistakes found in bonus.rv.
+larger keeps its promises, whatever whole numbers it's given.
+```
+
+Both are certain, about whole numbers and how long lists are. It follows `if`, `match`, loops and
+calls of functions in the same file, with `+`, `-`, `*`, `%`, comparisons,
+`min`, `max`, `math.abs`, and divisions rounded with `math.floor(a / b)` or
+`math.ceil(a / b)`. For lists it follows `.length`, `.add`, `.pop`,
+`.remove`, `.slice`, `+`, `map`, `filter` and `for`, also when two names hold
+the same list:
+
+```rove
+fn page(items: list, size):
+    needs size >= 0
+    promises result.length <= size
+    var out = []
+    for item in items:
+        if out.length == size:
+            break
+        out.add(item)
+    return out
+```
+
+In such a function it also shows when `xs[i]` can miss:
+
+```rove check
+fn next(xs: list, i):
+    needs i >= 0 and i < xs.length
+    return xs[i + 1]
+```
+
+```output
+Note: there's no item at xs[i + 1] when xs has 1 item and i is 0, so this can stop the program.
+```
+
+Write `xs: list` for this. Without a kind, `xs` could be a dictionary with
+that key, so then only an empty one is shown.
+
+An editor that uses `rove lsp` shows the same notes as
+warnings while you type. What's in a list, text, decimals and most products of two
+unknown numbers are beyond it: then it says nothing, and `rove test` tries
+values. The promises are still checked while the program runs. A proof is
+about what a function gives back, not about whether it ever finishes.
+
+With `--json`, the names are in `"proved"`.
+
+## `rove settings`
+
+```console tested
+$ rove settings take
+Settings for take()
+  from   start | end   default: start
+         take from the start or from the end
+```
+
+`rove settings` alone lists all built-in functions and libraries;
+`rove settings files` lists a library's functions; `rove settings process`
+lists a standard library's functions with their descriptions.
+
+## `rove add`
+
+See [Packages](../packages/index.md).
+
+## `rove test`, `rove build`, `rove time`, `rove web`
+
+See [Testing](testing.md), [Building](building.md) and
+[Apps in the browser](web.md).
+
+## `rove c`
+
+Prints the whole C program Rove makes: Rove's runtime, then your program.
+Useful for curiosity, and for checking what Rove does with your code.
+
+## Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `ROVE_PATH` | more folders where `use` looks for packages |
+| `ROVE_CC` | the C compiler for `--target` builds |
+| `NO_COLOR` | turns off colors in the `cli` library |
+
+## Exit codes
+
+`rove` and the programs it makes exit with 0 on success, and 1 for a
+mistake found before running, a stop while running, or a failed test. A
+program can choose its own with `system.exit(code)`.

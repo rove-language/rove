@@ -1,0 +1,378 @@
+# shape: check that data has the shape you expect, with clear messages.
+#
+#   use shape
+#
+#   let signup = shape.dict({
+#       "name": shape.string() |> shape.between(1, 40),
+#       "email": shape.email(),
+#       "age": shape.numeric() <whole: yes> |> shape.at_least(13),
+#       "plan": shape.one_of(["free", "pro"]),
+#       "tags": shape.list(shape.string()) |> shape.at_most(5),
+#       "news": shape.optional(shape.bool(), false),
+#   })
+#
+#   match shape.check(data, signup):
+#       ok(clean) => save(clean)
+#       err(problems) => print(join(problems) <with: "\n">)
+#
+# Data from outside your program (a form, a server's JSON, a file) can be
+# anything: a number where text should be, a missing field, a list of
+# a thousand tags. Check it once, where it comes in, and the rest of the
+# program can trust it. Each problem is one line that says where and
+# what, like
+#
+#   age: should be a whole number, but it's 12.5
+#   tags[2]: should be text, but it's a number (7)
+#
+# so you can show them to whoever sent the data.
+#
+# check gives back a clean copy: text trimmed, optional fields filled in
+# with their defaults, and fields the shape doesn't name left out.
+#
+# shape.form(fields, spec) is check for what a web form sends, where
+# everything is text: "42" counts as a number there, and an empty box
+# counts as missing.
+#
+# Works everywhere: in a harbor server, in the browser with page, and in
+# a program on your computer.
+
+# ---- Shapes ----
+
+fn base(kind) = {"kind": kind, "low": nothing, "high": nothing, "optional": false, "default": nothing}
+
+fn copied(d):
+    var copy = {}
+    for key in d.keys():
+        copy[key] = d[key]
+    return copy
+
+fn with(spec, key, value):
+    var copy = copied(spec)
+    copy[key] = value
+    return copy
+
+# Text (a string). Spaces at either end are taken off, unless <trim: no>.
+fn string() <trim: yes | no = yes>:
+    return with(base("text"), "trim", settings.trim == "yes")
+
+# A number. <whole: yes> for whole numbers only.
+fn numeric() <whole: yes | no = no>:
+    return with(base("number"), "whole", settings.whole == "yes")
+
+# true or false.
+fn bool() = base("bool")
+
+# Anything at all, as it is.
+fn any() = base("any")
+
+# An email address: text with one @ and a dot after it.
+fn email():
+    var spec = with(string(), "pattern", "[^@ ]+@[^@ ]+\\.[^@ ]+")
+    return with(spec, "about", "an email address")
+
+# A web address, starting http:// or https://.
+fn url():
+    var spec = with(string(), "pattern", "https?://[^ ]+")
+    return with(spec, "about", "a web address starting http:// or https://")
+
+# One of a few values exactly, like shape.one_of(["small", "large"]).
+fn one_of(choices) = with(base("one_of"), "choices", choices)
+
+# A list whose items all have one shape.
+fn list(item) = with(base("list"), "item", item)
+
+# A dictionary with these keys, each with its own shape:
+#
+#   shape.dict({"name": shape.string(), "age": shape.numeric()})
+#
+# Keys the shape doesn't name are left out of the clean copy, unless
+# <extra: keep>. <extra: refuse> makes them a problem.
+fn dict(fields) <extra: drop | keep | refuse = drop>:
+    var spec = with(base("dict"), "fields", fields)
+    return with(spec, "extra", settings.extra)
+
+# A dictionary whose keys are any text, and whose values all have one shape.
+fn dict_of(value) = with(base("dict_of"), "item", value)
+
+# The same shape, but it may be missing (or nothing), and is then default.
+fn optional(spec, default = nothing):
+    var copy = with(spec, "optional", true)
+    return with(copy, "default", default)
+
+# ---- Limits ----
+#
+# For a number, the limits are on the number. For text, on how many
+# characters it has, and for lists and dictionaries, how many items.
+
+# From low to high, both included.
+fn between(spec, low, high):
+    var copy = with(spec, "low", low)
+    return with(copy, "high", high)
+
+# At least low.
+fn at_least(spec, low) = with(spec, "low", low)
+
+# At most high.
+fn at_most(spec, high) = with(spec, "high", high)
+
+# Text that fits a pattern (see t.matches), with what it should be in
+# words, for the message: shape.fits(shape.string(), "[0-9]\{5\}", "a 5 digit code").
+fn fits(spec, pattern, about):
+    var copy = with(spec, "pattern", pattern)
+    return with(copy, "about", about)
+
+# Text that isn't empty, after trimming.
+fn filled(spec) = at_least(spec, 1)
+
+# ---- Checking ----
+
+# ok(clean copy) if value has the shape, or err(problems): a list of text,
+# one line for each problem.
+fn check(value, spec):
+    var problems = []
+    let clean = look(value, spec, "", false, problems)
+    if problems.length > 0:
+        return err(problems)
+    return ok(clean)
+
+# check for what a web form sent: everything is text there, so "42" counts
+# as a number, "on" or "true" as true, and an empty box as missing.
+fn form(fields, spec):
+    var problems = []
+    let clean = look(fields, spec, "", true, problems)
+    if problems.length > 0:
+        return err(problems)
+    return ok(clean)
+
+# The problems as one piece of text, a line each.
+fn explain(problems) = join(problems) <with: "\n">
+
+# ---- How checking works ----
+
+fn look(value, spec, where, loose, problems):
+    var v = value
+    if loose and v == "" and spec["kind"] != "text":
+        v = nothing
+    if loose and v == "" and spec["optional"]:
+        v = nothing
+    if v == nothing:
+        if spec["optional"]:
+            return spec["default"]
+        if spec["kind"] == "any":
+            return nothing
+        problems.add(said(where, "is missing"))
+        return nothing
+    match spec["kind"]:
+        "text" => return look_text(v, spec, where, problems)
+        "number" => return look_number(v, spec, where, loose, problems)
+        "bool" => return look_bool(v, where, loose, problems)
+        "one_of" => return look_one_of(v, spec, where, problems)
+        "list" => return look_list(v, spec, where, loose, problems)
+        "dict" => return look_dict(v, spec, where, loose, problems)
+        "dict_of" => return look_dict_of(v, spec, where, loose, problems)
+        _ => return v
+
+fn look_text(value, spec, where, problems):
+    if kind(value) != "text":
+        problems.add(said(where, "should be text, but it's {described(value)}"))
+        return nothing
+    var t = value
+    if spec["trim"]:
+        t = t.trim()
+    if t == "" and spec["low"] != nothing and spec["low"] > 0:
+        problems.add(said(where, "is empty"))
+        return nothing
+    if not sized(t.length, spec, where, "character", problems):
+        return nothing
+    let pattern = spec.get("pattern", nothing)
+    if pattern != nothing and not t.matches(pattern):
+        problems.add(said(where, "should be {spec["about"]}, but it's {shown(t)}"))
+        return nothing
+    return t
+
+fn look_number(value, spec, where, loose, problems):
+    var n = value
+    if loose and kind(n) == "text":
+        let got = attempt(fn() = number(value.trim()))
+        match got:
+            ok(x) => n = x
+            err(_) => n = value
+    let whole = spec["whole"]
+    var what = "a number"
+    if whole:
+        what = "a whole number"
+    if kind(n) != "number":
+        problems.add(said(where, "should be {what}, but it's {described(value)}"))
+        return nothing
+    if whole and n != round(n):
+        problems.add(said(where, "should be {what}, but it's {n}"))
+        return nothing
+    let low = spec["low"]
+    let high = spec["high"]
+    if low != nothing and high != nothing and (n < low or n > high):
+        problems.add(said(where, "should be from {low} to {high}, but it's {n}"))
+        return nothing
+    if low != nothing and n < low:
+        problems.add(said(where, "should be at least {low}, but it's {n}"))
+        return nothing
+    if high != nothing and n > high:
+        problems.add(said(where, "should be at most {high}, but it's {n}"))
+        return nothing
+    return n
+
+fn look_bool(value, where, loose, problems):
+    if kind(value) == "bool":
+        return value
+    if loose and kind(value) == "text":
+        let t = value.trim().lower()
+        if ["on", "true", "yes", "1"].contains(t):
+            return true
+        if ["off", "false", "no", "0"].contains(t):
+            return false
+    problems.add(said(where, "should be true or false, but it's {described(value)}"))
+    return nothing
+
+fn look_one_of(value, spec, where, problems):
+    let choices = spec["choices"]
+    if choices.contains(value):
+        return value
+    let listed = join(map(choices, shown)) <with: ", ">
+    problems.add(said(where, "should be one of {listed}, but it's {shown(value)}"))
+    return nothing
+
+fn look_list(value, spec, where, loose, problems):
+    if kind(value) != "list":
+        problems.add(said(where, "should be a list, but it's {described(value)}"))
+        return nothing
+    if not sized(value.length, spec, where, "item", problems):
+        return nothing
+    var out = []
+    var i = 0
+    for item in value:
+        out.add(look(item, spec["item"], "{where}[{i}]", loose, problems))
+        i += 1
+    return out
+
+fn look_dict(value, spec, where, loose, problems):
+    if kind(value) != "dict":
+        problems.add(said(where, "should be a dictionary, but it's {described(value)}"))
+        return nothing
+    let fields = spec["fields"]
+    var out = {}
+    for key in fields.keys():
+        let inside = within(where, key)
+        let got = look(value.get(key, nothing), fields[key], inside, loose, problems)
+        if got != nothing or not fields[key]["optional"] or fields[key]["default"] != nothing:
+            out[key] = got
+    for key in value.keys():
+        if not fields.contains(key):
+            if spec["extra"] == "keep":
+                out[key] = value[key]
+            if spec["extra"] == "refuse":
+                let inside = within(where, key)
+                problems.add(said(inside, "isn't expected here"))
+    return out
+
+fn look_dict_of(value, spec, where, loose, problems):
+    if kind(value) != "dict":
+        problems.add(said(where, "should be a dictionary, but it's {described(value)}"))
+        return nothing
+    if not sized(value.length, spec, where, "item", problems):
+        return nothing
+    var out = {}
+    for key in value.keys():
+        let inside = within(where, key)
+        out[key] = look(value[key], spec["item"], inside, loose, problems)
+    return out
+
+# Is a length within the shape's limits? Adds a problem if not.
+fn sized(n, spec, where, unit, problems):
+    let low = spec["low"]
+    let high = spec["high"]
+    if low != nothing and high != nothing and (n < low or n > high):
+        if low == high:
+            problems.add(said(where, "should have {counted(low, unit)}, but it has {n}"))
+        else:
+            problems.add(said(where, "should have {low} to {counted(high, unit)}, but it has {n}"))
+        return false
+    if low != nothing and n < low:
+        if low == 1 and unit == "character":
+            problems.add(said(where, "is empty"))
+        else:
+            problems.add(said(where, "should have at least {counted(low, unit)}, but it has {n}"))
+        return false
+    if high != nothing and n > high:
+        problems.add(said(where, "should have at most {counted(high, unit)}, but it has {n}"))
+        return false
+    return true
+
+fn within(where, key):
+    if where == "":
+        return text(key)
+    return "{where}.{key}"
+
+fn counted(n, unit):
+    if n == 1:
+        return "1 {unit}"
+    return "{n} {unit}s"
+
+fn said(where, what):
+    if where == "":
+        return "The value {what}"
+    return "{where}: {what}"
+
+# A value in a message: text in quotes, cut short if it's long.
+fn shown(value):
+    if kind(value) == "text":
+        if value.length > 40:
+            return "\"{value.slice(0, 37)}...\""
+        return "\"{value}\""
+    let t = text(value)
+    if t.length > 40:
+        return "{t.slice(0, 37)}..."
+    return t
+
+# What kind of value it is, and the value: a number (7), text ("seven").
+fn described(value):
+    let k = kind(value)
+    if k == "text":
+        return "text ({shown(value)})"
+    if k == "list":
+        return "a list"
+    if k == "dict":
+        return "a dictionary"
+    if k == "bool":
+        return text(value)
+    return "a {k} ({shown(value)})"
+
+test "a good value comes back clean":
+    let person = dict({"name": string(), "age": numeric() <whole: yes>, "news": optional(bool(), false)})
+    expect check({"name": "  Mia ", "age": 31, "extra": 1}, person) == ok({"name": "Mia", "age": 31, "news": false})
+
+test "each problem says where and what":
+    let person = dict({"name": string() |> between(1, 5), "age": numeric() <whole: yes> |> at_least(13), "tags": list(string())})
+    expect check({"name": "", "age": 12.5, "tags": ["a", 7]}, person) == err(["name: is empty", "age: should be a whole number, but it's 12.5", "tags[1]: should be text, but it's a number (7)"])
+    expect check({"name": "Bo Bo Bo", "age": 20, "tags": []}, person) == err(["name: should have 1 to 5 characters, but it has 8"])
+    expect check({"name": "Bo", "age": 9, "tags": []}, person) == err(["age: should be at least 13, but it's 9"])
+    expect check({"age": 20, "tags": []}, person) == err(["name: is missing"])
+    expect check("hi", person) == err(["The value should be a dictionary, but it's text (\"hi\")"])
+
+test "choices, patterns and nested shapes":
+    expect check("pro", one_of(["free", "pro"])) == ok("pro")
+    expect check("gold", one_of(["free", "pro"])) == err(["The value should be one of \"free\", \"pro\", but it's \"gold\""])
+    expect check("mia@example.com", email()) == ok("mia@example.com")
+    expect check("mia.example.com", email()) == err(["The value should be an email address, but it's \"mia.example.com\""])
+    expect check("ftp://x", url()) == err(["The value should be a web address starting http:// or https://, but it's \"ftp://x\""])
+    let order = dict({"items": list(dict({"sku": fits(string(), "[A-Z]\{3\}-[0-9]+", "a code like ABC-12"), "count": numeric() |> between(1, 99)}))})
+    expect check({"items": [{"sku": "ABC-1", "count": 2}, {"sku": "x", "count": 100}]}, order) == err(["items[1].sku: should be a code like ABC-12, but it's \"x\"", "items[1].count: should be from 1 to 99, but it's 100"])
+
+test "extra keys":
+    expect check({"a": 1, "b": 2}, dict({"a": numeric()}) <extra: keep>) == ok({"a": 1, "b": 2})
+    expect check({"a": 1, "b": 2}, dict({"a": numeric()}) <extra: refuse>) == err(["b: isn't expected here"])
+    expect check({"x": 1, "y": "2"}, dict_of(numeric())) == err(["y: should be a number, but it's text (\"2\")"])
+
+test "forms send text":
+    let signup = dict({"name": string() |> filled(), "age": numeric() <whole: yes>, "news": optional(bool(), false), "note": optional(string(), "")})
+    expect form({"name": "Mia", "age": " 31 ", "news": "on", "note": ""}, signup) == ok({"name": "Mia", "age": 31, "news": true, "note": ""})
+    expect form({"name": " ", "age": "old"}, signup) == err(["name: is empty", "age: should be a whole number, but it's text (\"old\")"])
+    expect check({"name": "Mia", "age": "31"}, signup) == err(["age: should be a whole number, but it's text (\"31\")"])

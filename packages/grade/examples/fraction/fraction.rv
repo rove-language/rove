@@ -1,0 +1,17 @@
+# The AI was asked: "What is 3/4 of 1? Write it in answer.txt, as a decimal
+# or a fraction."
+use grade
+
+var task = grade.task("three quarters")
+
+fn is_right(work):
+    let answer = grade.one_number(grade.read(work, "answer.txt")?)?
+    return grade.close(answer, 0.75)
+
+grade.check(task, "the answer is 3/4", is_right)
+
+grade.good(task, "a decimal", {"answer.txt": "0.75\n"})
+grade.good(task, "a fraction", {"answer.txt": "3/4"})
+grade.bad(task, "upside down", {"answer.txt": "4/3"})
+
+grade.main(task)

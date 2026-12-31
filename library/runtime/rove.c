@@ -8382,6 +8382,24 @@ static int rv_net_sending_len = 0, rv_net_sending_room = 0;
 #define RV_NET_FLAGS 0
 #endif
 
+/* Send what fits now, and never wait for the rest. macOS minds
+ * MSG_DONTWAIT when it receives but not when it sends, so there the
+ * connection itself is told not to wait, for as long as this takes. */
+static ssize_t rv_net_send_now(int fd, const char *data, size_t n) {
+#ifdef __APPLE__
+    int was = fcntl(fd, F_GETFL);
+    if (was < 0) return -1;
+    if (!(was & O_NONBLOCK)) fcntl(fd, F_SETFL, was | O_NONBLOCK);
+    ssize_t sent = send(fd, data, n, RV_NET_FLAGS);
+    int why = errno;
+    if (!(was & O_NONBLOCK)) fcntl(fd, F_SETFL, was);
+    errno = why;
+    return sent;
+#else
+    return send(fd, data, n, RV_NET_FLAGS | MSG_DONTWAIT);
+#endif
+}
+
 static double rv_net_now(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -8464,7 +8482,7 @@ static bool rv_net_send_some(int fd) {
             if (n <= 0) return false; /* the file got shorter: don't pretend it's all there */
         }
         if (n > turn) n = turn;
-        ssize_t sent = n ? send(fd, data, (size_t)n, RV_NET_FLAGS | MSG_DONTWAIT) : 0;
+        ssize_t sent = n ? rv_net_send_now(fd, data, (size_t)n) : 0;
         if (sent < 0) {
             if (errno == EINTR) continue;
             return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS;
@@ -8600,7 +8618,9 @@ static bool rv_net_send_all(int fd, const char *data, size_t left) {
     if (rv_net_many && !rv_net_has_room(fd)) return false;
     bool behind = fd < rv_net_lines_size && rv_net_lines[fd].first;
     while (left > 0) {
-        ssize_t sent = behind ? -1 : send(fd, data, left, RV_NET_FLAGS | (rv_net_many ? MSG_DONTWAIT : 0));
+        ssize_t sent = behind ? -1
+                       : rv_net_many ? rv_net_send_now(fd, data, left)
+                       : send(fd, data, left, RV_NET_FLAGS);
         if (sent < 0) {
             if (!behind && errno == EINTR) continue;
             if (!behind && !(rv_net_many && (errno == EAGAIN || errno == EWOULDBLOCK))) return false;

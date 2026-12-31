@@ -1,0 +1,56 @@
+# The server that tests/client.rv talks to. Started by in_browser.js.
+
+use harbor
+
+fn data(request) = {"name": "Mia", "scores": [3, 5]}
+fn words(request) = harbor.plain("just words")
+
+# Says back how it was asked, and with what.
+fn told(request) = {
+    "method": request.method,
+    "body": request.body,
+    "kind": request.headers.get("content-type", "none"),
+    "token": request.headers.get("x-token", "none"),
+    "second": request.headers.get("x-second", "none"),
+}
+
+fn files(request) = join([request.form["title"], request.form["count"], request.form["sure"]] + map(request.files["files"], fn(f) = "{f.name} {f.kind} {f.size}")) <with: ", ">
+
+fn refuses(request) = err("a note needs some words")
+
+var count = 0
+
+fn counted(request):
+    count += 1
+    return {"count": count}
+
+# Data made to look like a piece of a page, with a script in it.
+fn sneaky(request) = [{"tag": "script", "attrs": {}, "on": {}, "kids": ["document.title = 'broken into'"]}]
+
+# Not quite a piece, so it goes to the page as it is, and must stay data.
+fn half(request) = [{"tag": "script", "attrs": {}, "kids": ["document.title = 'broken into'"]}, {"tag": "script", "on": 0.0, "kids": ["document.title = 'broken into'"]}]
+
+fn line(event):
+    if event.kind == "open":
+        harbor.send_to(event.socket, "welcome")
+    else if event.kind == "message":
+        if event.text == "bye":
+            harbor.close(event.socket)
+        else:
+            harbor.send_to(event.socket, {"heard": event.text})
+
+var app = harbor.app({
+    "/data.json": data,
+    "/words": words,
+    "/count": counted,
+    "/sneaky": sneaky,
+    "/half": half,
+    "POST /files": files,
+    "POST /refuses": refuses,
+    "POST /told": told,
+    "PUT /told": told,
+    "DELETE /told": told,
+    "/": "site",
+})
+harbor.socket(app, "/line", line)
+harbor.serve(app) <port: 8961>

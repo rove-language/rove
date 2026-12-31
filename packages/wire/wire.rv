@@ -1,0 +1,210 @@
+# wire: talking to servers from the browser, for programs built with --web.
+#
+#   use page
+#   use wire
+#
+#   var notes = wire.ask("/api/notes")
+#
+#   fn add(fields):
+#       wire.post("/api/notes", fields, notes)
+#
+#   fn view() = [
+#       wire.show(notes, page.bullets),
+#       page.form([page.field("words"), page.button("Add")], add),
+#   ]
+#
+# Asking a server takes time, and the page mustn't freeze while it waits,
+# so each call returns at once. wire.ask gives back an Answer, which fills
+# in when the server has answered, and wire.show shows it: "Loading..."
+# first, then the data, or what went wrong.
+#
+# What to do with an answer, the last value of each call below, is either
+# an Answer to put it in, or a function of yours. The function is called
+# with ok(data), or err(why) if it couldn't: no network, or the server
+# said no. why is what a harbor route said, like err("a note needs some
+# words"), or else like "404 Not Found". The page is drawn again after.
+#
+# data is what the server sent: JSON becomes lists and dictionaries, and
+# anything else is text. What you send goes as JSON, unless it's text.
+#
+# A harbor app answers these: the same language on both ends, so a
+# dictionary a route gives back arrives here as the same dictionary.
+
+use js
+
+# What a server answered, or will. Keep it in a var: a let would hold on to
+# how it was before the answer came. (wire.show and wire.again work either
+# way.)
+type Answer:
+    # What it sent, or nothing until it has.
+    data: any = nothing
+    # What went wrong the last time, or "".
+    problem: text = ""
+    # Is a request on its way?
+    waiting: bool = false
+    # Where it was asked for.
+    address: text = ""
+    # Which one it is, for wire's own use.
+    id: number = 0
+    # How often it was asked for, for wire's own use.
+    asks: number = 0
+    # How many of those are still on their way, for wire's own use.
+    pending: number = 0
+    # Which of them it shows, for wire's own use.
+    shown: number = 0
+
+# Every Answer from wire.ask, by its id, so that a locked copy of one (from
+# a let) leads back to the one that fills in.
+var asked = {}
+
+fn filled(answer) = asked.get(answer.id, answer)
+
+# Ask for something, and get an Answer, which fills in when it comes.
+fn ask(address: text) <headers: text = "">:
+    var answer = Answer(address: address, id: asked.length + 1)
+    asked[answer.id] = answer
+    get(address, answer) <headers: settings.headers>
+    return answer
+
+# Ask for the same thing again, to see what's new. What came before stays
+# until the new answer is there.
+fn again(answer: Answer) <headers: text = "">:
+    get(answer.address, filled(answer)) <headers: settings.headers>
+
+# An Answer as a piece of a page: "Loading..." until it comes, then what
+# shown(data) gives back. If something went wrong, it says what, above the
+# data from before if there is any.
+fn show(answer: Answer, shown: function):
+    let now = filled(answer)
+    var pieces = []
+    if now.problem != "":
+        pieces.add({"tag": "p", "attrs": {"class": "rove-problem", "role": "alert"}, "on": {}, "kids": [now.problem], "key": nothing})
+    if now.data != nothing:
+        pieces.add(shown(now.data))
+    else if now.problem == "":
+        pieces.add({"tag": "span", "attrs": {"class": "rove-muted"}, "on": {}, "kids": ["Loading..."], "key": nothing})
+    return pieces
+
+# Ask for something: then(ok(data)) with what the server sent.
+fn get(address: text, then) <headers: text = "">:
+    send("GET", address, nothing, then) <headers: settings.headers>
+
+# Send something new, like a form's values or a new note.
+fn post(address: text, data, then) <headers: text = "">:
+    send("POST", address, data, then) <headers: settings.headers>
+
+# Send something to replace what's at an address.
+fn put(address: text, data, then) <headers: text = "">:
+    send("PUT", address, data, then) <headers: settings.headers>
+
+# Ask the server to remove something.
+fn delete(address: text, then) <headers: text = "">:
+    send("DELETE", address, nothing, then) <headers: settings.headers>
+
+# Any method. <headers:> adds request headers, one per line or separated
+# by ";", like <headers: "Authorization: Bearer abc123">.
+fn send(method, address, data, then) <headers: text = "">:
+    js.call("rove.wire.send", [method.upper(), address, data, header_lines(settings.headers), hearer(then)])
+
+# Values and files to send together, as a form in a page would: give it to
+# post. A file is what page.file_box hands over, or a list of them.
+#
+#   wire.post("/photos", wire.form({"title": title, "photo": files[0]}), added)
+#
+# A harbor route finds them in request.form and request.files.
+fn form(values: dict):
+    let made = js.new("FormData", [])
+    for name in values:
+        let given = values[name]
+        for value in if kind(given) == "list": given else: [given]:
+            if kind(value) == "dict" and value.contains("file"):
+                js.method(made, "append", [name, value["file"], value["name"]])
+            else:
+                js.method(made, "append", [name, if value == nothing: "" else: text(value)])
+    return made
+
+# The function to call with an answer. One for an Answer puts it there.
+# Answers can overtake each other, and then an older one mustn't take the
+# place of a newer one.
+fn hearer(then):
+    if kind(then) != "Answer":
+        return then
+    var answer = filled(then)
+    answer.waiting = true
+    answer.asks += 1
+    answer.pending += 1
+    let turn = answer.asks
+    return fn(result) = fill_in(answer, turn, result)
+
+fn fill_in(answer, turn, result):
+    answer.pending -= 1
+    answer.waiting = answer.pending > 0
+    if turn < answer.shown:
+        return
+    match result:
+        ok(data) =>
+            answer.data = data
+            answer.problem = ""
+            answer.shown = turn
+        err(why) => answer.problem = why
+
+# A ; can also be part of a header, like "text/plain; charset=utf-8". Only
+# one with a name and a : after it starts the next.
+fn header_lines(written):
+    var headers = {}
+    var lines = []
+    for line in written.lines():
+        let pieces = line.split(";")
+        lines.add(pieces[0])
+        for piece in pieces.slice(1, pieces.length):
+            if piece.matches(" *[A-Za-z0-9-]+ *:.*"):
+                lines.add(piece)
+            else:
+                lines[-1] = "{lines[-1]};{piece}"
+    for line in lines:
+        let at = line.find(":")
+        if at != nothing:
+            headers[line.slice(0, at).trim()] = line.slice(at + 1, line.length).trim()
+    return headers
+
+# ---- Staying connected ----
+#
+# A WebSocket keeps a line open to the server, so it can send things
+# without being asked, like chat messages or live scores.
+
+# Connect, and call on_message(data) for each message. Gives back the
+# socket, for wire.say and wire.close. on_change(state), if given, hears
+# "open" and "closed".
+fn connect(address: text, on_message: function, on_change = nothing) = js.call("rove.wire.socket", [address, on_message, on_change])
+
+# Send a message (as JSON, unless it's text). False if the socket isn't
+# open (yet, or any more).
+fn say(socket, data) = js.call("rove.wire.say", [socket, data])
+
+# Hang up a socket.
+fn close(socket):
+    js.call("rove.wire.close", [socket])
+
+# ---- Tests ----
+#
+# tests/in_browser.js has the ones that need a page and a server.
+
+test "headers, one per line or with ; between them":
+    expect header_lines("") == {}
+    expect header_lines("A: 1; B: 2\nC: 3") == {"A": "1", "B": "2", "C": "3"}
+    expect header_lines("Content-Type: text/plain; charset=utf-8; X-Token: a:b") == {"Content-Type": "text/plain; charset=utf-8", "X-Token": "a:b"}
+
+test "an older answer doesn't take the place of a newer one":
+    var answer = Answer()
+    let first = hearer(answer)
+    let second = hearer(answer)
+    second(ok("new"))
+    expect answer.data == "new" and answer.waiting
+    first(ok("old"))
+    expect answer.data == "new" and not answer.waiting
+    # One that fails leaves room for the one before it.
+    let third = hearer(answer)
+    let fourth = hearer(answer)
+    fourth(err("no"))
+    third(ok("newer"))
+    expect answer.data == "newer" and answer.problem == ""

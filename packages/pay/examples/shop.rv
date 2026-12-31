@@ -1,0 +1,54 @@
+# A shop with one mug in it: orders in a database, and a payment page.
+#
+#   rove run shop.rv
+#
+# then open http://localhost:8000. It uses the practice company, so no
+# account is needed and no money moves. For real payments, swap the
+# pay.practice() line for pay.stripe(...) or pay.razorpay(...).
+
+use cellar
+use harbor
+use money
+use pay
+
+let db = cellar.open("shop.db")
+cellar.run(db, "CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, checkout TEXT, paid INTEGER DEFAULT 0)")
+
+let address = "http://localhost:8000"
+let price = money.of(499, "INR")
+var shop = pay.practice()
+
+fn home(request):
+    return harbor.html(harbor.fill("<h1>Blue mug</h1><p>\{price\}</p><form method=\"post\" action=\"/buy\"><button>Buy</button></form>", {"price": money.show(price)}))
+
+fn buy(request):
+    let order = cellar.insert(db, "orders", {"paid": 0})
+    match pay.start(shop, price, "Blue mug", "{address}/orders/{order}") <reference: text(order)>:
+        ok(checkout) =>
+            cellar.update(db, "orders", {"checkout": checkout.id}, "id = ?", [order])
+            return harbor.redirect(checkout.url)
+        err(why) =>
+            print("order {order}: {why}")
+            return harbor.status(502, "The payment didn't start. Please try again.")
+
+# Told by the payment company, maybe twice: only the first one counts.
+fn paid(payment):
+    let first_time = cellar.run(db, "UPDATE orders SET paid = 1 WHERE id = ? AND paid = 0", [number(payment.reference)])
+    if first_time == 1:
+        print("Order {payment.reference} is paid: send the mug!")
+
+fn order_page(request):
+    let row = cellar.first(db, "SELECT * FROM orders WHERE id = ?", [request.params["id"]])
+    if row == nothing:
+        return harbor.not_found("No such order.")
+    var words = "Not paid yet."
+    if row["paid"] == 1:
+        words = "Paid. Your mug is on its way!"
+    return harbor.html(harbor.fill("<h1>Order \{id\}</h1><p>\{words\}</p>", {"id": row["id"], "words": words}))
+
+var app = harbor.app()
+harbor.get(app, "/", home)
+harbor.post(app, "/buy", buy)
+harbor.get(app, "/orders/:id", order_page)
+pay.add_pages(app, shop, paid)
+harbor.serve(app)

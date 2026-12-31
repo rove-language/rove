@@ -1,0 +1,38 @@
+# A hairdresser's week: the times still free each day, the month drawn
+# as a calendar, and when the bill is due.
+#
+#   rove run bookings.rv
+
+use calendar
+
+let booked = {
+    "2027-01-05": [["09:00", "10:30"], ["13:00", "14:00"]],
+    "2027-01-06": [["11:00", "12:00"]],
+}
+
+let monday = calendar.day(2027, 1, 4)
+
+for day in calendar.days_from(monday, calendar.plus_days(monday, 6)):
+    if calendar.is_weekend(day):
+        print("{calendar.show(day) <style: long>}: closed")
+    else:
+        let taken = booked.get(calendar.show(day) <style: iso>, [])
+        let free = calendar.slots("09:00", "15:00", 60, taken)
+        print("{calendar.show(day) <style: long>}: {join(free) <with: " ">}")
+
+print()
+print("      January 2027")
+print(" Mo Tu We Th Fr Sa Su")
+for week in calendar.month_weeks(2027, 1):
+    var row = ""
+    for day in week:
+        if day.month == 1:
+            row += "{day.day <width: 3, align: right>}"
+        else:
+            row += "   "
+    print(row)
+
+print()
+let due = calendar.plus_workdays(monday, 10, [calendar.day(2027, 1, 14)])
+print("Bill due {calendar.show(due)}, {calendar.away(due, monday)}.")
+print("Next visits: {join(map(calendar.repeats(monday, 3) <every: month>, fn(d) = calendar.show(d) <style: short>)) <with: ", ">}")

@@ -1,0 +1,565 @@
+# pay: take payments in a harbor app, with Stripe or Razorpay.
+#
+#   use harbor
+#   use money
+#   use pay
+#   use system
+#
+#   let shop = pay.stripe(system.env("STRIPE_KEY"), system.env("STRIPE_HOOK_SECRET"))
+#
+#   fn buy(request):
+#       let price = money.of(499, "INR")
+#       match pay.start(shop, price, "Blue mug", "https://myshop.com/thanks") <reference: "order-7">:
+#           ok(checkout) => return harbor.redirect(checkout.url)
+#           err(why) => return harbor.status(502, "The payment didn't start: {why}")
+#
+#   fn paid(payment):
+#       print("{payment.reference} is paid: {money.show(payment.amount)}")
+#
+#   var app = harbor.app()
+#   harbor.post(app, "/buy", buy)
+#   pay.add_pages(app, shop, paid)
+#   harbor.serve(app)
+#
+# The visitor pays on the company's own page, so card numbers never reach
+# your server. Then the company tells your app, at /pay/hook, and paid is
+# called. Tell the company that address once, on its website: see the
+# README.
+#
+# Three rules that keep a shop honest, and how this package helps:
+#
+#   - Work the price out on the server. Never take it from a form.
+#   - An order is paid when paid is called, or pay.check says so, not when
+#     somebody opens your thank-you page. Anyone can open that.
+#   - The same payment can be told twice, so make paid safe to run twice,
+#     like UPDATE orders SET paid = 1 WHERE id = ? AND paid = 0.
+#
+# pay.practice() is a pretend company for building your app before you
+# have an account. It only works on your own computer.
+#
+# Talking to the companies goes through the curl program, which comes
+# with macOS, Windows and most Linux systems.
+
+use harbor
+use http
+use json
+use math
+use money
+use secrets
+use system
+use time
+
+# Who takes the payments. Make one with pay.stripe, pay.razorpay or
+# pay.practice.
+type Shop:
+    company: text
+    # What curl sends as name:password.
+    login: text
+    hook_secret: text
+    address: text
+    # For practice: the checkouts made so far, by id.
+    checkouts: dict = {}
+
+# A page where the visitor can pay. Keep the id with the order, for
+# pay.check.
+type Checkout:
+    id: text
+    url: text
+
+# A payment, as pay.check and your paid function get it.
+type Payment:
+    # The checkout's id.
+    id: text
+    # "paid", "waiting" (nothing yet, or the bank is still working on it),
+    # "failed" or "ended" (it ran out of time or was called off).
+    status: text
+    amount: any
+    # What you gave pay.start.
+    reference: text
+    # The company's name for the money itself, for refunds. "" until paid.
+    receipt: text
+
+# ---- Companies ----
+
+fn needed(value, what):
+    if kind(value) != "text" or value.trim() == "":
+        stop("pay needs {what}. Keep it in an environment variable, not in your code, and check that it's set.")
+    return value.trim()
+
+# Stripe. The key starts with sk_test_ or sk_live_ (or rk_), and the hook
+# secret with whsec_.
+fn stripe(key, hook_secret) <address: text = "https://api.stripe.com">:
+    let k = needed(key, "your Stripe secret key")
+    if k.starts_with("pk_"):
+        stop("that is Stripe's publishable key; pay needs the secret one, which starts with sk_.")
+    return Shop("stripe", "{k}:", needed(hook_secret, "Stripe's signing secret for your webhook (whsec_...)"), settings.address)
+
+# Razorpay. The key id starts with rzp_test_ or rzp_live_. You choose the
+# hook secret yourself when you add the webhook on their website.
+fn razorpay(key_id, key_secret, hook_secret) <address: text = "https://api.razorpay.com">:
+    let login = "{needed(key_id, "your Razorpay key id")}:{needed(key_secret, "your Razorpay key secret")}"
+    return Shop("razorpay", login, needed(hook_secret, "the secret you gave your Razorpay webhook"), settings.address)
+
+# A pretend company, for trying your app without an account. Its page has
+# a button that says the payment worked and one that says it didn't. It
+# only answers visitors on this computer, so nobody online can use it to
+# get things for free.
+fn practice() = Shop("practice", "", "", "")
+
+# ---- Taking a payment ----
+
+# Start a payment: ok(checkout) with the address to send the visitor to,
+# or err(why). what is shown to the visitor. back is the full address
+# they return to, whether or not they paid; <cancelled:> is another one
+# for those who changed their mind (Stripe only). <reference:> comes back
+# with the payment, so use it for your order's number.
+fn start(shop, amount, what, back) <reference: text = "", email: text = "", cancelled: text = "">:
+    let problem = problem_with(amount, what, back)
+    if problem != "":
+        return err(problem)
+    var no = settings.cancelled
+    if no == "":
+        no = back
+    match shop.company:
+        "stripe" => return started(send(shop, "POST", "/v1/checkout/sessions", stripe_form(amount, what, back, no, settings.reference, settings.email), "application/x-www-form-urlencoded"), "url")
+        "razorpay" => return started(send(shop, "POST", "/v1/payment_links", json.text(razorpay_link(amount, what, back, settings.reference, settings.email)), "application/json"), "short_url")
+        _ => return practice_start(shop, amount, what, back, no, settings.reference)
+
+# How many decimals the companies think a currency has, where it isn't 2.
+let NO_DECIMALS = ["BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "VND", "VUV", "XAF", "XOF", "XPF"]
+let THREE_DECIMALS = ["BHD", "JOD", "KWD", "OMR", "TND"]
+
+fn problem_with(amount, what, back):
+    if kind(amount) != "Money":
+        stop("pay.start needs an amount made with the money package, like money.of(499, \"INR\"), but got {amount}.")
+    if amount.units <= 0:
+        return "the amount has to be more than nothing"
+    var decimals = 2
+    if NO_DECIMALS.contains(amount.currency):
+        decimals = 0
+    if THREE_DECIMALS.contains(amount.currency):
+        decimals = 3
+    if (money.known(amount.currency)).decimals != decimals:
+        stop("{amount.currency} has {decimals} decimals for payment companies, but it was added to money with another number. A payment would be for the wrong amount.")
+    if decimals == 3 and amount.units % 10 != 0:
+        return "in {amount.currency}, the last of the 3 decimals has to be 0"
+    if what.trim() == "":
+        return "say what the payment is for"
+    if not back.starts_with("https://") and not back.starts_with("http://"):
+        return "the address to come back to has to be a full one, like https://myshop.com/thanks"
+    return ""
+
+fn stripe_form(amount, what, back, no, reference, email):
+    var fields = {
+        "mode": "payment",
+        "line_items[0][quantity]": "1",
+        "line_items[0][price_data][currency]": amount.currency.lower(),
+        "line_items[0][price_data][unit_amount]": text(amount.units),
+        "line_items[0][price_data][product_data][name]": what,
+        "success_url": back,
+        "cancel_url": no,
+    }
+    if reference != "":
+        fields["client_reference_id"] = reference
+    if email != "":
+        fields["customer_email"] = email
+    return http.make_query(fields)
+
+# The reference goes in the notes, because Razorpay's own reference_id
+# can only be used once, and a visitor may start paying for one order
+# twice.
+fn razorpay_link(amount, what, back, reference, email):
+    var link = {
+        "amount": amount.units,
+        "currency": amount.currency,
+        "description": what,
+        "callback_url": back,
+        "callback_method": "get",
+        "notes": {"reference": reference},
+    }
+    if email != "":
+        link["customer"] = {"email": email}
+    return link
+
+fn started(answer, address_name):
+    let got = answer?
+    let id = field(got, "id")
+    let url = field(got, address_name)
+    if id == "" or url == "":
+        return err("the company's answer had no page to pay on")
+    return ok(Checkout(id, url))
+
+# ---- Asking about a payment ----
+
+# Ask the company how a payment is going: ok(payment) or err(why). Good
+# for the thank-you page, which the visitor can reach before the company
+# has told your app.
+fn check(shop, id):
+    if not id.matches("^[A-Za-z0-9_]+$"):
+        return err("that isn't a checkout's id")
+    match shop.company:
+        "stripe" => return stripe_payment(send(shop, "GET", "/v1/checkout/sessions/{id}", "", "")?)
+        "razorpay" => return razorpay_payment(send(shop, "GET", "/v1/payment_links/{id}", "", "")?, "")
+        _ => return practice_check(shop, id)
+
+# Give the money back: all of it, or an amount for a part. ok(id of the
+# refund) or err(why). payment is one from pay.check or your paid
+# function.
+fn refund(shop, payment, amount = nothing):
+    if payment.status != "paid" or payment.receipt == "":
+        return err("only a payment that is paid can be given back")
+    var part = payment.amount
+    if amount != nothing:
+        part = amount
+    if part.currency != payment.amount.currency:
+        return err("the payment was in {payment.amount.currency}, so the refund has to be too")
+    if part.units <= 0 or part.units > payment.amount.units:
+        return err("a refund has to be more than nothing, and at most {money.show(payment.amount)}")
+    var answer = {}
+    match shop.company:
+        "stripe" =>
+            answer = send(shop, "POST", "/v1/refunds", http.make_query({"payment_intent": payment.receipt, "amount": text(part.units)}), "application/x-www-form-urlencoded")?
+        "razorpay" =>
+            answer = send(shop, "POST", "/v1/payments/{payment.receipt}/refund", json.text({"amount": part.units}), "application/json")?
+        _ => return ok("practice_refund")
+    return ok(field(answer, "id"))
+
+fn field(got, name):
+    if kind(got) != "dict":
+        return ""
+    let value = got.get(name, nothing)
+    if value == nothing:
+        return ""
+    return text(value)
+
+fn amount_from(units, currency):
+    if kind(units) != "number" or currency == "":
+        return err("the company's answer had no amount")
+    return attempt(fn() = money.from_units(units, currency.upper()))
+
+fn stripe_payment(got):
+    var status = "waiting"
+    if field(got, "status") == "expired":
+        status = "ended"
+    if ["paid", "no_payment_required"].contains(field(got, "payment_status")):
+        status = "paid"
+    let amount = amount_from(got.get("amount_total", nothing), field(got, "currency"))?
+    var receipt = ""
+    if status == "paid":
+        receipt = field(got, "payment_intent")
+    return ok(Payment(field(got, "id"), status, amount, field(got, "client_reference_id"), receipt))
+
+fn razorpay_payment(got, known_receipt):
+    var status = "waiting"
+    if ["cancelled", "expired"].contains(field(got, "status")):
+        status = "ended"
+    var receipt = ""
+    if field(got, "status") == "paid":
+        status = "paid"
+        receipt = known_receipt
+        let payments = got.get("payments", nothing)
+        if receipt == "" and kind(payments) == "list" and payments.length > 0:
+            receipt = field(payments[payments.length - 1], "payment_id")
+    let amount = amount_from(got.get("amount", nothing), field(got, "currency"))?
+    return ok(Payment(field(got, "id"), status, amount, field(got.get("notes", nothing), "reference"), receipt))
+
+# ---- Being told about a payment ----
+
+# Read what the company sent to your app: ok(payment), ok(nothing) for
+# news that isn't about a payment from pay.start, or err(why) if it isn't
+# really from them. add_pages calls this for you.
+fn hear(shop, request):
+    match shop.company:
+        "stripe" =>
+            if not stripe_signed(shop, request):
+                return err("this isn't signed by Stripe with your webhook's secret")
+            return stripe_news(attempt(fn() = json.parse(request.body))?)
+        "razorpay" =>
+            if not secrets.is_signed(request.body, request.headers.get("x-razorpay-signature", ""), shop.hook_secret):
+                return err("this isn't signed by Razorpay with your webhook's secret")
+            return razorpay_news(attempt(fn() = json.parse(request.body))?)
+        _ => return err("the practice company doesn't send anything")
+
+# Stripe signs the time and the body together, and the time must be
+# within 5 minutes of now, so an old message can't be sent again.
+fn stripe_signed(shop, request):
+    var at = ""
+    var signatures = []
+    for part in request.headers.get("stripe-signature", "").split(","):
+        let piece = part.trim()
+        if piece.starts_with("t="):
+            at = piece.slice(2, piece.length)
+        if piece.starts_with("v1="):
+            signatures.add(piece.slice(3, piece.length))
+    if not at.matches("^[0-9]+$") or at.length > 12:
+        return false
+    let good = filter(signatures, fn(s) = secrets.is_signed("{at}.{request.body}", s, shop.hook_secret))
+    let apart = time.seconds() - number(at)
+    return good.length > 0 and apart < 300 and apart > -300
+
+fn stripe_news(news):
+    if field(news, "object") == "v2.core.event":
+        return err("Stripe is sending \"thin\" events; choose the Snapshot payload for your webhook")
+    let what = field(news, "type")
+    if not what.starts_with("checkout.session."):
+        return ok(nothing)
+    var payment = stripe_payment(news["data"]["object"])?
+    if what == "checkout.session.async_payment_failed":
+        payment.status = "failed"
+    return ok(payment)
+
+fn razorpay_news(news):
+    if not field(news, "event").starts_with("payment_link."):
+        return ok(nothing)
+    let parts = news["payload"]
+    var receipt = ""
+    if parts.contains("payment"):
+        receipt = field(parts["payment"]["entity"], "id")
+    return razorpay_payment(parts["payment_link"]["entity"], receipt)
+
+# Add /pay/hook to an app, where the company tells about payments, and
+# the practice company's pages. paid is called with each payment that is
+# paid, maybe more than once. If it stops or gives back an err, the
+# company is told to try again later.
+fn add_pages(app, shop, paid):
+    if shop.company == "practice":
+        harbor.get(app, "/pay/practice/:id", fn(request) = practice_page(shop, request))
+        harbor.post(app, "/pay/practice/:id", fn(request) = practice_choice(shop, paid, request))
+    else:
+        harbor.post(app, "/pay/hook", fn(request) = hook(shop, paid, request))
+
+fn hook(shop, paid, request):
+    match hear(shop, request):
+        err(why) => return harbor.status(400, why)
+        ok(payment) =>
+            if payment == nothing or payment.status != "paid":
+                return "noted"
+            return told(paid, payment)
+
+fn told(paid, payment):
+    match paid(payment):
+        err(why) =>
+            print("pay: your paid function gave an err for {payment.id}: {why}")
+            return harbor.status(500, "not saved")
+        _ => return "thanks"
+
+# ---- Talking to the companies ----
+
+# One line of curl's settings, with the value in quotes.
+fn setting(name, value):
+    let safe = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return "{name} = \"{safe}\""
+
+# Ask, and give back ok(the answer's JSON) or err(why). Everything goes
+# to curl through its input, because other people on the computer can see
+# the words of a command, and the secret key is one of them.
+fn send(shop, method, path, body, body_kind):
+    var lines = [setting("url", shop.address + path), setting("request", method), setting("user", shop.login), "silent", "show-error", setting("max-time", "30"), setting("write-out", "\n%\{http_code\}")]
+    if shop.company == "stripe":
+        lines.add(setting("header", "Stripe-Version: 2026-12-16.endive"))
+    if body != "":
+        lines.add(setting("header", "Content-Type: {body_kind}"))
+        lines.add(setting("data-raw", body))
+    let ran = attempt(fn() = system.run(["curl", "--disable", "--config", "-"], {"input": join(lines) <with: "\n">, "seconds": 35}))
+    match ran:
+        err(why) => return err("pay needs the curl program, which didn't run: {why}")
+        ok(result) =>
+            if result["code"] != 0:
+                return err("couldn't reach {shop.company}: {result["errors"].trim()}")
+            return answer_from(shop, result["output"])
+
+fn answer_from(shop, output):
+    let lines = output.split("\n")
+    let status = lines[lines.length - 1]
+    let body = output.slice(0, output.length - status.length - 1)
+    match attempt(fn() = json.parse(body)):
+        err(_) => return err("{shop.company} answered with something that isn't JSON (status {status})")
+        ok(got) =>
+            if status.starts_with("2"):
+                return ok(got)
+            var why = ""
+            if kind(got) == "dict":
+                let problem = got.get("error", nothing)
+                why = field(problem, "message") + field(problem, "description")
+            if why == "":
+                why = "status {status}"
+            return err("{shop.company} said no: {why}")
+
+# ---- The practice company ----
+
+fn practice_start(shop, amount, what, back, no, reference):
+    let id = "practice_{secrets.token().slice(0, 16)}"
+    shop.checkouts[id] = {"amount": amount, "what": what, "back": back, "no": no, "reference": reference, "status": "waiting"}
+    return ok(Checkout(id, "/pay/practice/{id}"))
+
+fn practice_check(shop, id):
+    if not shop.checkouts.contains(id):
+        return err("there's no practice checkout with that id; they are forgotten when the app stops")
+    let c = shop.checkouts[id]
+    var receipt = ""
+    if c["status"] == "paid":
+        receipt = "practice_money"
+    return ok(Payment(id, c["status"], c["amount"], c["reference"], receipt))
+
+# What programs that pass visitors on, like nginx or a tunnel, add to a
+# request. To harbor such a visitor looks like one on this computer, unless
+# it was told about the program with <proxy: https>.
+let PASSED_ON = ["forwarded", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "cf-connecting-ip", "via"]
+
+fn on_this_computer(request) = not request.secure and ["127.0.0.1", "::1", "::ffff:127.0.0.1"].contains(request.ip) and filter(PASSED_ON, fn(name) = request.headers.contains(name)).length == 0
+
+let PRACTICE_PAGE = join([
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Practice payment</title>",
+    "<style>:root \{ color-scheme: light dark; \} body \{ font: 16px/1.5 system-ui, sans-serif; max-width: 22rem; margin: 12vh auto; padding: 0 1rem; \}",
+    "strong \{ display: block; font-size: 2rem; \} button \{ width: 100%; margin-top: .75rem; padding: .7rem; font: inherit; border: 1px solid #8886; border-radius: 8px; cursor: pointer; \}",
+    ".yes \{ color: #fff; background: #2457c5; font-weight: 600; \} :focus-visible \{ outline: 3px solid #2457c5; outline-offset: 2px; \}</style></head>",
+    "<body><main><p>Practice payment. No money moves.</p><h1>\{what\}<strong>\{amount\}</strong></h1>",
+    "<form method=\"post\"><button class=\"yes\" name=\"choice\" value=\"pay\">Pay</button><button name=\"choice\" value=\"no\">Don't pay</button></form>",
+    "</main></body></html>",
+]) <with: "\n">
+
+fn practice_page(shop, request):
+    if not on_this_computer(request):
+        return harbor.status(403, "Practice payments only work on the computer the app runs on. Use pay.stripe or pay.razorpay online.")
+    let id = request.params["id"]
+    if not shop.checkouts.contains(id):
+        return harbor.not_found("There's no such payment.")
+    let c = shop.checkouts[id]
+    return harbor.html(harbor.fill(PRACTICE_PAGE, {"what": c["what"], "amount": money.show(c["amount"])}))
+
+fn practice_choice(shop, paid, request):
+    if not on_this_computer(request):
+        return harbor.status(403, "Practice payments only work on the computer the app runs on. Use pay.stripe or pay.razorpay online.")
+    let id = request.params["id"]
+    if not shop.checkouts.contains(id):
+        return harbor.not_found("There's no such payment.")
+    var c = shop.checkouts[id]
+    if request.form.get("choice", "") != "pay":
+        return harbor.redirect(c["no"])
+    c["status"] = "paid"
+    match practice_check(shop, id):
+        err(why) => return harbor.status(500, why)
+        ok(payment) =>
+            let answer = told(paid, payment)
+            if kind(answer) != "text":
+                return answer
+            return harbor.redirect(c["back"])
+
+# ---- Tests ----
+
+fn why_not(result):
+    match result:
+        ok(_) => return "ok"
+        err(why) => return why
+
+fn posted(path, body, headers) = harbor.Request("POST", path, body: body, headers: headers, ip: "9.9.9.9")
+
+let SESSION = "\{\"id\":\"evt_1\",\"object\":\"event\",\"type\":\"checkout.session.completed\",\"data\":\{\"object\":\{\"id\":\"cs_test_1\",\"amount_total\":49900,\"currency\":\"inr\",\"client_reference_id\":\"order-7\",\"payment_intent\":\"pi_1\",\"payment_status\":\"paid\",\"status\":\"complete\"\}\}\}"
+
+let LINK = "\{\"event\":\"payment_link.paid\",\"payload\":\{\"payment_link\":\{\"entity\":\{\"id\":\"plink_1\",\"amount\":49900,\"amount_paid\":49900,\"currency\":\"INR\",\"status\":\"paid\",\"notes\":\{\"reference\":\"order-7\"\}\}\},\"payment\":\{\"entity\":\{\"id\":\"pay_1\"\}\}\}\}"
+
+fn from_stripe(body, at, secret) = posted("/pay/hook", body, {"stripe-signature": "t={at},v1={"0".repeat(64)},v1={secrets.sign("{at}.{body}", secret)},v0=abc,secret=whsec_x"})
+
+test "what Stripe is asked for":
+    let form = http.parse_query(stripe_form(money.of(499.5, "INR"), "Mug & spoon", "https://x.com/a?b=1", "https://x.com/no", "order-7", ""))
+    expect form["line_items[0][price_data][unit_amount]"] == "49950"
+    expect form["line_items[0][price_data][currency]"] == "inr"
+    expect form["line_items[0][price_data][product_data][name]"] == "Mug & spoon"
+    expect form["success_url"] == "https://x.com/a?b=1"
+    expect form["client_reference_id"] == "order-7"
+
+test "amounts that can't be paid":
+    let shop = practice()
+    let back = "https://x.com"
+    expect why_not(start(shop, money.zero("INR"), "Mug", back)).contains("more than nothing")
+    expect why_not(start(shop, money.of(1.234, "KWD"), "Mug", back)).contains("has to be 0")
+    expect why_not(start(shop, money.of(5, "INR"), "Mug", "/thanks")).contains("full one")
+    expect why_not(attempt(fn() = start(shop, 499, "Mug", back))).contains("money package")
+    money.add_currency("VND", "₫", "dong", "")
+    expect why_not(attempt(fn() = start(shop, money.of(5, "VND"), "Mug", back))).contains("wrong amount")
+
+test "news from Stripe":
+    let shop = stripe("sk_test_1", "whsec_1")
+    let now = math.floor(time.seconds())
+    match hear(shop, from_stripe(SESSION, now, "whsec_1")):
+        ok(p) => expect p == Payment("cs_test_1", "paid", money.of(499, "INR"), "order-7", "pi_1")
+        err(why) => expect why == ""
+    expect why_not(hear(shop, from_stripe(SESSION, now, "whsec_2"))).contains("isn't signed")
+    expect why_not(hear(shop, from_stripe(SESSION, now - 301, "whsec_1"))).contains("isn't signed")
+    expect why_not(hear(shop, posted("/pay/hook", SESSION, {}))).contains("isn't signed")
+    var changed = from_stripe(SESSION, now, "whsec_1")
+    changed.body = SESSION.replace("order-7", "order-8")
+    expect why_not(hear(shop, changed)).contains("isn't signed")
+    expect hear(shop, from_stripe("\{\"type\":\"customer.created\"\}", now, "whsec_1")) == ok(nothing)
+    expect why_not(hear(shop, from_stripe("\{\"object\":\"v2.core.event\"\}", now, "whsec_1"))).contains("Snapshot")
+    match hear(shop, from_stripe(SESSION.replace("\"paid\"", "\"unpaid\""), now, "whsec_1")):
+        ok(p) => expect p.status == "waiting" and p.receipt == ""
+        err(why) => expect why == ""
+
+test "news from Razorpay":
+    let shop = razorpay("rzp_test_1", "s", "my hook secret")
+    match hear(shop, posted("/pay/hook", LINK, {"x-razorpay-signature": secrets.sign(LINK, "my hook secret")})):
+        ok(p) => expect p == Payment("plink_1", "paid", money.of(499, "INR"), "order-7", "pay_1")
+        err(why) => expect why == ""
+    expect why_not(hear(shop, posted("/pay/hook", LINK, {"x-razorpay-signature": secrets.sign(LINK, "x")}))).contains("isn't signed")
+
+var heard = []
+fn remember(payment):
+    heard.add(payment.reference)
+fn full(payment) = err("the disk is full")
+
+test "the hook calls paid, and asks for another try when it fails":
+    let shop = stripe("sk_test_1", "whsec_1")
+    var app = harbor.app()
+    add_pages(app, shop, remember)
+    expect harbor.respond(app, from_stripe(SESSION, math.floor(time.seconds()), "whsec_1"), true).status == 200
+    expect heard == ["order-7"]
+    expect harbor.respond(app, from_stripe(SESSION, math.floor(time.seconds()), "nope"), true).status == 400
+    expect heard == ["order-7"]
+    var broken = harbor.app()
+    add_pages(broken, shop, full)
+    expect harbor.respond(broken, from_stripe(SESSION, math.floor(time.seconds()), "whsec_1"), true).status == 500
+
+test "answers and refusals":
+    let shop = stripe("sk_test_1", "whsec_1")
+    expect answer_from(shop, "\{\"id\":\"a\"\}\n200") == ok({"id": "a"})
+    expect why_not(answer_from(shop, "\{\"error\":\{\"message\":\"No such key\"\}\}\n401")) == "stripe said no: No such key"
+    expect why_not(answer_from(shop, "<html>\n502")).contains("isn't JSON")
+    expect setting("a", "x\"y\\z\nw") == "a = \"x\\\"y\\\\z\\nw\""
+
+test "keys that are missing or wrong":
+    expect why_not(attempt(fn() = stripe(nothing, "x"))).contains("secret key")
+    expect why_not(attempt(fn() = stripe("pk_test_1", "x"))).contains("publishable")
+    expect why_not(attempt(fn() = razorpay("a", "b", ""))).contains("webhook")
+
+test "refunds":
+    let shop = practice()
+    let paid = Payment("a", "paid", money.of(10, "USD"), "", "r")
+    expect why_not(refund(shop, paid)) == "ok"
+    expect why_not(refund(shop, paid, money.of(11, "USD"))).contains("at most $10.00")
+    expect why_not(refund(shop, paid, money.of(1, "EUR"))).contains("has to be too")
+    expect why_not(refund(shop, Payment("a", "waiting", money.of(10, "USD"), "", ""))).contains("only a payment")
+
+test "practising":
+    var shop = practice()
+    var app = harbor.app()
+    add_pages(app, shop, remember)
+    let checkout = start(shop, money.of(5, "USD"), "<Mug>", "https://x.com/thanks") <reference: "p-1">
+    match checkout:
+        err(why) => expect why == ""
+        ok(c) =>
+            var visit = harbor.Request("GET", c.url, ip: "127.0.0.1")
+            let page = harbor.respond(app, visit, false).body
+            expect page.contains("&lt;Mug&gt;") and page.contains("$5.00")
+            var far = harbor.Request("POST", c.url, form: {"choice": "pay"}, ip: "9.9.9.9")
+            expect harbor.respond(app, far, false).status == 403
+            var proxied = harbor.Request("POST", c.url, form: {"choice": "pay"}, ip: "127.0.0.1", secure: true)
+            expect harbor.respond(app, proxied, false).status == 403
+            var tunnel = harbor.Request("POST", c.url, form: {"choice": "pay"}, headers: {"x-forwarded-for": "9.9.9.9"}, ip: "127.0.0.1")
+            expect harbor.respond(app, tunnel, false).status == 403
+            var yes = harbor.Request("POST", c.url, form: {"choice": "pay"}, ip: "127.0.0.1")
+            expect harbor.respond(app, yes, false).headers["Location"] == "https://x.com/thanks"
+            expect heard.contains("p-1")
+            match check(shop, c.id):
+                ok(p) => expect p.status == "paid" and p.reference == "p-1"
+                err(why) => expect why == ""

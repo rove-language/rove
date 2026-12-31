@@ -1,0 +1,5 @@
+rove_packages/
+runs/
+__pycache__/
+/examples/sums
+/tests/evals_test

@@ -11,12 +11,10 @@ That puts a copy in `rove_packages/page/`. Read its `README.md` (and `GUIDE.md`
 if there is one) before using it, and don't guess names: `rove check` lists
 what a package has when you ask for something it doesn't.
 
-**Most packages can't be downloaded by everyone yet** (December 2026). When
-`rove add` can't get one, look for a copy in the project's `rove_packages`, or
-add it from a folder (`rove add path/to/page`). If there's none, tell the
-person, and use what comes with `rove`: a server with `http` and `net` (see
-"A small web server" in [library.md](library.md)), and `files` and `json` to
-keep data. Don't write a stand-in under the package's name.
+If `rove add` can't download a package, Rove was installed without its
+packages: run the installer again (the `curl` line in [SKILL.md](../SKILL.md)),
+which puts them in `~/.rove/packages`. Don't write a stand-in under a
+package's name.
 
 ## A page in the browser: `page`
 

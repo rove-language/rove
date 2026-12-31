@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$pagetitle$</title>
+<style>
+
+$css-inline$
+</style>
+</head>
+<body>
+<input type="checkbox" id="menu-toggle" hidden>
+<label for="menu-toggle" class="menu-button" title="Contents">☰ Contents</label>
+<nav id="sidebar">
+<div class="book-title"><a href="#top">$title$</a></div>
+$table-of-contents$
+</nav>
+<main id="top">
+<div class="cover">
+<h1 class="cover-title">$title$</h1>
+<p class="cover-sub">$subtitle$</p>
+<p class="cover-by">$author$</p>
+</div>
+$body$
+<footer>Every Rove example in this book was compiled and run with the Rove compiler, and the output shown is what it printed.</footer>
+</main>
+</body>
+</html>

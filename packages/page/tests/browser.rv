@@ -1,0 +1,5 @@
+use page
+use view
+
+view.set_up()
+page.show(view.view)
