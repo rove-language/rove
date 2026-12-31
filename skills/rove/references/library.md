@@ -14,6 +14,7 @@ lists everything a library has.
 - [Arguments, input and exit codes](#arguments-input-and-exit-codes)
 - [Running other programs](#running-other-programs)
 - [HTTP](#http)
+- [A small web server](#a-small-web-server)
 - [Time and random](#time-and-random)
 - [Terminal output](#terminal-output)
 - [Several files](#several-files)
@@ -277,6 +278,44 @@ All of them give `ok` or `err`. With `http.get`, `http.post` and
 `http.request(method, url, body, headers)` a 404 is an `ok` too: look at
 `page.status`. Make addresses safe with `http.encode(text)` or
 `http.make_query({"q": words})`. `https://` needs curl on the computer.
+
+## A small web server
+
+This needs no package, only what comes with `rove`. Start it from another
+file, with `hits.serve(8000)`:
+
+```rove
+use http
+use json
+use net
+
+# What to answer: a plain function, so a test can call it.
+fn answer(request: http.Request):
+    if request.method == "GET" and request.path == "/hello":
+        let name = request.query.get("name", "you")
+        return http.Response(headers: {"Content-Type": "application/json"}, body: json.text({"hello": name}))
+    return http.Response(status: 404, body: "Not found")
+
+fn serve(port: number):
+    let server = net.listen("localhost", port)
+    print("serving at http://localhost:{port}")
+    while true:
+        let visitor = net.accept(server, 0)
+        let asked = http.read_request(visitor)
+        if asked != nothing:
+            match asked:
+                ok(request) => http.write_response(visitor, answer(request))
+                err(why) => http.write_response(visitor, http.Response(status: 400, body: why))
+        net.close(visitor)
+
+test "says hello":
+    expect answer(http.Request(path: "/hello", query: {"name": "Ada"})).body == "\{\"hello\":\"Ada\"\}"
+    expect answer(http.Request(path: "/nope")).status == 404
+```
+
+It answers one visitor at a time and speaks plain HTTP: right for a small tool
+or a local service. For a real site use the `harbor` package (see
+[web.md](web.md)).
 
 ## Time and random
 

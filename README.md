@@ -116,15 +116,30 @@ Then put `target/release` on your `PATH`. Full steps are in the
 
 [`skills/rove`](skills/rove/SKILL.md) teaches a coding agent to write Rove: how
 to work, what to write instead of Python's or JavaScript's way, and the
-mistakes to look for. It's a plain folder in the [Agent Skills](https://agentskills.io)
-format, so it works in any agent that reads skills:
+mistakes to look for. Any of these gives it to your agent:
 
-```console
-$ npx skills add rove-language/rove
-```
+- **Paste this to it**, whichever agent it is:
 
-Or copy `skills/rove` into your agent's skills folder. Projects made with
-`rove new` also get a one-page guide, `AGENTS.md`.
+  ```text
+  Read https://raw.githubusercontent.com/rove-language/rove/main/skills/rove/SKILL.md and follow it to write Rove.
+  ```
+
+- **Add it to a project**, for Claude Code, Codex, Cursor and many others (needs
+  Node):
+
+  ```console
+  $ npx skills add rove-language/rove
+  ```
+
+- **Without Node**, from the project's folder (`.claude/skills` is where Claude
+  Code looks; use your agent's own skills folder):
+
+  ```console
+  $ mkdir -p .claude/skills
+  $ curl -fsSL https://github.com/rove-language/rove/archive/refs/heads/main.tar.gz | tar -xz -C .claude/skills --strip-components=2 rove-main/skills/rove
+  ```
+
+Projects made with `rove new` also get a one-page guide, `AGENTS.md`.
 
 ## The `rove` command
 
