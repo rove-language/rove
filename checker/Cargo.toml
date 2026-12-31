@@ -1,6 +1,6 @@
 [package]
 name = "rove-checker"
-version = "0.6.0"
+version = "0.7.0"
 description = "Checks a Rove syntax tree before it runs: names, settings and types"
 edition.workspace = true
 license.workspace = true

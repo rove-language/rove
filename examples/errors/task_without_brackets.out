@@ -1,0 +1,8 @@
+Home
+Stopped: a task doesn't have anything called ".title".
+  --> task_without_brackets.rv, line 8
+   |
+ 8 | print(await page.title)
+   |                  ^^^^^
+
+  Fix: wait for its answer first, in brackets: (await task).name

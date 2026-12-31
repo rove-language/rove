@@ -194,6 +194,7 @@ impl Walker<'_> {
             StmtKind::Test { body, .. } => self.block(body, |_| {}),
             StmtKind::Expect { condition } | StmtKind::Promise { condition, .. } => self.expr(condition),
             StmtKind::TryPromises { .. } => {}
+            StmtKind::Pretend { stand_in, .. } => self.use_name(&stand_in.text),
             StmtKind::Type(decl) => {
                 // A default can use the fields above it.
                 self.block(&[], |w| {

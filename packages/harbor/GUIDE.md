@@ -64,6 +64,12 @@ fn show(request) = "Note number {request.params["id"]}"
 # its route: "/notes/:id": show
 ```
 
+A part can have a slash in it, if the address writes it as `%2F`:
+`/notes/a%2Fb` gives this route the id `a/b`. In `request.path` it stays
+`%2F`, so a question asked with `harbor.before` can't take it for the
+start of a new part. An id that could lead out of a folder, like
+`../secret`, gets a 404.
+
 You can also make the app first and add routes to it one at a time, which
 is handy when another package adds some of them. Both ways are the same
 app, and the rest of this guide uses whichever is shorter:
@@ -361,6 +367,41 @@ fn shown(answer):
 being written: `hear` gets each piece as it arrives, to send on over a
 socket.
 
+### Slow routes
+
+A route can simply take its time. While it waits, for `http.get`, a program
+or `time.sleep`, the others go on, so one slow page doesn't hold up the
+rest:
+
+```
+fn weather(request):
+    let answer = http.get("https://api.example.com/pune")?
+    return harbor.html(harbor.escape(answer.body))
+```
+
+Routes that **change something**, which is every method but GET, take turns:
+one waits until the one before it is done. So this never sells the last
+ticket twice, however long the bank takes:
+
+```
+fn buy(request):
+    if left == 0:
+        return "sold out"
+    pay(request)?           # asks the bank, and waits
+    left -= 1
+    return "yours"
+```
+
+GET routes don't wait for anybody. One that waits in the middle may find
+that another route has changed something meanwhile, so change things only in
+routes with another method. `harbor.serve(app) <changes: together>` lets
+every route go on at the same time; then check again after each wait. At
+most 200 routes go on at once, and the next ones wait. Socket routes hear
+their messages in order, in the same line as the changes.
+
+Only waiting happens at the same time. A route that works something out for
+a second still holds up everybody for that second.
+
 ## 9. Putting it online
 
 harbor speaks plain HTTP. On the internet you want HTTPS, so nobody in
@@ -464,12 +505,7 @@ far as `request.ip` goes.
 
 ## What's next
 
-harbor reads and answers many requests at once (with `net.ready`), so a
-slow visitor doesn't hold up the others, but it runs routes one at a time. A route
-that takes a long time, like one fetching from a slow server, makes the
-others wait. Running routes side by side will come when Rove has
-`spawn`. Bodies sent in chunks and Windows support for `net` aren't there
-yet either.
+Bodies sent in chunks and Windows support for `net` aren't there yet.
 
 The whole example app is in
 [examples/notes](examples/notes/notes.rv).

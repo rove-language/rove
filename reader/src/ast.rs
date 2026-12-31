@@ -92,13 +92,27 @@ pub enum StmtKind {
     },
     /// `test "adding works":` and the code under it. Runs only under
     /// `rove test`.
+    /// `test "order doesn't matter" for any a, b:` has values nobody chose;
+    /// `promises.rs` makes a function of one like that.
     Test {
         name: String,
+        params: Vec<Param>,
         body: Vec<Stmt>,
     },
     /// `expect add(2, 3) == 5`, inside a test.
     Expect {
         condition: Expr,
+    },
+    /// `pretend files.read(path):` and the code under it, inside a test: until
+    /// the test ends, every call to `files.read` runs that code instead. The
+    /// code is kept as a function next to this, called `stand_in`.
+    Pretend {
+        /// `files.read`, or a function of the program's own.
+        target: Name,
+        /// `pretend files.read`: no ordinary name has a space.
+        stand_in: Name,
+        /// How many values the code takes.
+        takes: usize,
     },
     /// `needs marks.length > 0` or `promises result >= 0`, at the top of a
     /// function: what has to be true when it's called, and what is true of
@@ -162,6 +176,11 @@ impl Function {
     /// of value goes in one of its parameters.
     pub fn has_needs(&self) -> bool {
         self.needs_line() || self.params.iter().any(Param::checks)
+    }
+
+    /// Is it a test that takes values nobody chose? See `promises.rs`.
+    pub fn is_rule(&self) -> bool {
+        self.name.text.starts_with('"')
     }
 
     pub fn needs_line(&self) -> bool {

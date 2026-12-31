@@ -103,7 +103,12 @@ fn files_beside(folder, loaded):
             paths.add(path)
     var out = []
     for path in take(paths, MOST_FILES):
-        match attempt(fn() = load.read_text(path, files.read(path))):
+        fn read():
+            let text = files.read(path)
+            if not text.is_text():
+                stop("it isn't text")
+            return load.read_text(path, text)
+        match attempt(read):
             ok(program) => out.add(program)
             err(_) => problems.forget()
     return out

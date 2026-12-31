@@ -190,6 +190,33 @@ match quarter(12):
     err(why) => print("couldn't: {why}")
 ```
 
+Do slow things at the same time with tasks. `spawn` starts a call and goes
+on, `await` waits for its answer (or stops with the task's own error):
+
+```rove
+use time
+
+fn load(name):
+    time.sleep(0.01)
+    return "the {name} page"
+
+let one = spawn load("home")
+print(await one)
+
+let pages = await map(["shop", "about"], fn(name) = spawn load(name))
+print(pages)
+
+print(await first([spawn load("near"), spawn time.sleep(5)]))
+```
+
+`await` on a list gives a list; `await first(tasks)` cancels the others. A
+function waits for its tasks before it ends, so don't `return spawn ...`:
+spawn where the function is called. Only waiting overlaps (network,
+`system.run`, `time.sleep`), not computing, so shared lists are safe without
+locks. `await t?` passes an `err` on. In a browser and with `--js`, tasks
+run one after another, so `await first` gives the first one in the list: it's
+no time limit there.
+
 Tests sit next to the code, and `rove test FILE.rv` runs them. A test
 without an `expect` is a checker mistake:
 
@@ -198,6 +225,50 @@ fn add(a, b) = a + b
 
 test "adding works":
     expect add(2, 3) == 5
+```
+
+Never let a test touch a real file, the clock, the network or a payment.
+`pretend` inside a test makes a function do something else until the test
+ends, wherever it's called from, so the code under test needs no changes. It
+works for library and package functions, your own top-level functions and
+`input` (not `math`). A stand-in may take fewer values than the real one, can
+fail with `stop("...")`, and inside it the name means the real function:
+
+```rove
+use files
+
+fn page_size() = number(files.read("page_size.txt").trim())
+
+test "the page size comes from a file":
+    pretend files.read(path) = "50\n"
+    expect page_size() == 50
+
+test "a missing file stops it":
+    pretend files.read(path):
+        stop("there's no file called {path}")
+    expect attempt(page_size) == err("there's no file called page_size.txt")
+```
+
+A test can be about any values: `for any` and up to 4 names, each with a
+kind if it isn't a number. `rove check` proves it for every whole number or
+shows numbers it fails for, and `rove test` tries the rest 200 times. Prefer
+these for code that works things out (rounding, splitting, sorting, turning
+something into text and back). `needs` lines leave values out. No files,
+network, clock or `pretend` in them:
+
+```rove
+use math
+
+fn boxes(eggs, size):
+    needs eggs >= 0 and size > 0
+    return math.ceil(eggs / size)
+
+test "every egg has a box" for any eggs:
+    needs eggs >= 0
+    expect boxes(eggs, 6) * 6 >= eggs
+
+test "sorting again changes nothing" for any xs: list of number:
+    expect sort(sort(xs)) == sort(xs)
 ```
 
 Say what a function needs and promises in its first lines. Both are
@@ -460,6 +531,8 @@ like `nn.Linear`; `tensor.layer(x, w)` takes `[in, out]`. NumPy files:
 `use c "lib.h" <link: lib>`, then a line for each function:
 `c fn open_it(path: text) -> pointer <free: close_it>`. With `<free: ...>`
 Rove calls `close_it` once nothing holds the pointer.
+`use c "lib.h" <web: "lib.js">` makes the same file work in a browser: there,
+each function is the one with the same name in `lib.js`.
 
 ## Commands
 

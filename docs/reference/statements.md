@@ -166,11 +166,27 @@ block, or in the section. See [Settings](settings.md).
 ## `test` and `expect`
 
 > `test` *"name"* `:` *block*
+> `test` *"name"* `for any` *name*[`:` *kind*]`,` ... `:` *block*
 > `expect` *condition*
 
 A test block runs only under `rove test`. Each `expect` checks that its
 condition is true; a false one fails the test and shows the values
 involved. See [Testing](../using/testing.md).
+
+With `for any`, the test is about every value the names can have. It may start
+with `needs` lines, which leave values out. Rove proves it or tries it with
+made-up values: see [Tests for any
+values](../using/testing.md#tests-for-any-values).
+
+## `pretend`
+
+> `pretend` *function* `(` *parameters* `)` `:` *block* \
+> `pretend` *function* `(` *parameters* `)` `=` *value*
+
+Inside a test, makes *function* do something else from that line until the
+test ends, wherever it's called from. *function* is one of a library or a
+package, like `files.read`, one from the top level of the file, or `input`.
+See [Testing](../using/testing.md#pretend).
 
 ## `needs` and `promises`
 

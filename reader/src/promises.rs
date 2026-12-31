@@ -28,6 +28,14 @@
 //! That way a promise can only talk about the parameters and `result`, not
 //! about names made inside the function. `a and b` is checked as two
 //! promises, so a report can say which one was broken.
+//!
+//! A test with values nobody chose becomes a function that takes them, named
+//! `"order doesn't matter"`, quotes and all, which is tried the same way:
+//!
+//! ```text
+//! test "order doesn't matter" for any a, b:
+//!     expect bigger(a, b) == bigger(b, a)
+//! ```
 
 use crate::ast::*;
 use crate::error::RoveError;
@@ -35,24 +43,62 @@ use crate::lower::{blocks, blocks_mut};
 use crate::span::Span;
 
 pub fn lower(program: &mut Program) -> Result<(), RoveError> {
+    for stmt in &mut program.statements {
+        let StmtKind::Test { name, params, body } = &mut stmt.kind else { continue };
+        if !params.is_empty() {
+            no_pretending(body)?;
+            let name = Name { text: format!("\"{name}\""), span: stmt.span };
+            let (params, body) = (std::mem::take(params), std::mem::take(body));
+            stmt.kind = StmtKind::Function(Function {
+                name,
+                params,
+                settings: Vec::new(),
+                body,
+                one_line: false,
+                server: false,
+            });
+        }
+    }
     only_in_functions(&program.statements)?;
     let mut tries = Vec::new();
     for stmt in &program.statements {
         let StmtKind::Function(f) = &stmt.kind else { continue };
-        let first = f.body.iter().find(|s| is_promise(s));
-        if let Some(first) = first {
+        let rule = f.is_rule();
+        if let (true, Some(promise)) =
+            (rule, f.body.iter().find(|s| matches!(s.kind, StmtKind::Promise { needs: false, .. })))
+        {
+            return Err(RoveError::new("a test expects things, and a function promises them.", promise.span)
+                .with_fix("write expect here."));
+        }
+        let first = f.body.iter().find(|s| is_promise(s)).map(|s| s.span).or(rule.then_some(stmt.span));
+        if let Some(span) = first {
             tries.push(Stmt {
                 kind: StmtKind::TryPromises {
                     function: f.name.clone(),
-                    params: f.params.iter().map(|p| p.name.text.clone()).collect(),
-                    promises: f.body.iter().any(|s| matches!(s.kind, StmtKind::Promise { needs: false, .. })),
+                    params: f.params.iter().map(|p| if rule { p.said() } else { p.name.text.clone() }).collect(),
+                    promises: rule || f.body.iter().any(|s| matches!(s.kind, StmtKind::Promise { needs: false, .. })),
                 },
-                span: first.span,
+                span,
             });
         }
     }
     lower_block(&mut program.statements)?;
     program.statements.append(&mut tries);
+    Ok(())
+}
+
+/// Values nobody chose only go to code that works things out, so there's
+/// nothing to stand in for.
+fn no_pretending(body: &[Stmt]) -> Result<(), RoveError> {
+    for stmt in body {
+        if matches!(stmt.kind, StmtKind::Pretend { .. }) {
+            return Err(RoveError::new("pretend doesn't work in a test for any values.", stmt.span)
+                .with_fix("use it in a test with values of your own, without for any."));
+        }
+        for block in blocks(stmt) {
+            no_pretending(block)?;
+        }
+    }
     Ok(())
 }
 
@@ -79,6 +125,12 @@ fn only_in_functions(statements: &[Stmt]) -> Result<(), RoveError> {
             .with_fix(
                 "like this:\n    fn mean(marks):\n        needs marks.length > 0\n        return sum(marks) / marks.length",
             ));
+        }
+        if let StmtKind::Test { params, .. } = &stmt.kind {
+            if !params.is_empty() {
+                return Err(RoveError::new("a test for any values goes at the top level of the file.", stmt.span)
+                    .with_fix("move it out of what it's in, to the left edge of the file."));
+            }
         }
         for block in blocks(stmt) {
             // A section became a function too, but isn't called like one.

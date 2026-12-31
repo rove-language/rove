@@ -1,0 +1,8 @@
+# `await page.title` waits for `page.title`, but a task has no title: its
+# answer does, so the await goes in brackets.
+type Page:
+    title: text
+fn load() = Page("Home")
+let page = spawn load()
+print((await page).title)
+print(await page.title)

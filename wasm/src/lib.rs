@@ -50,6 +50,7 @@ pub fn compile(filename: &str, source: &str) -> Result<String, String> {
     let units: Vec<Unit> = done
         .iter()
         .map(|l| Unit {
+            web: Vec::new(),
             program: &l.program,
             checked: &l.checked,
             resolved: &l.resolved,

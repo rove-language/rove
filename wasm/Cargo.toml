@@ -1,6 +1,6 @@
 [package]
 name = "rove-wasm"
-version = "0.6.0"
+version = "0.7.0"
 description = "The Rove compiler for web pages: Rove in, JavaScript out, as WebAssembly"
 edition.workspace = true
 license.workspace = true

@@ -9,6 +9,8 @@
 # into "indent" and "dedent" tokens. The parser then never has to think
 # about spaces.
 
+use json
+use math
 use problems
 
 # Words that mean something to Rove and can't be used as names.
@@ -380,18 +382,18 @@ fn slot_end(chars, from):
 
 # The digits of a decimal written as `written`, and where its point
 # goes: [digits, exp10], meaning 0.DIGITS times ten to the power exp10,
-# with no zeros at either end of the digits. A number with more digits
-# than a decimal can hold keeps only the ones that matter.
+# with no zeros at either end of the digits.
 fn decimal_parts(written):
     var digits = ""
     var point = 0
-    let halves = written.lower().split("e")
+    let shown = fewest_digits(written)
+    let halves = shown.lower().split("e")
     for c in halves[0]:
         if c == ".":
             point = digits.length
         else:
             digits += c
-    if point == 0 and not written.contains("."):
+    if point == 0 and not shown.contains("."):
         point = digits.length
     var exp10 = point
     if halves.length > 1:
@@ -403,12 +405,52 @@ fn decimal_parts(written):
     var stop_at = digits.length
     while stop_at > start and digits[stop_at - 1] == "0":
         stop_at -= 1
-    var sig = digits.slice(start, stop_at)
+    let sig = digits.slice(start, stop_at)
     if sig.length > 15:
-        let shorter = shortest_digits(sig, exp10, number(written))
-        exp10 += shorter[1]
-        sig = shorter[0]
+        return like_rust(sig, exp10, number(written))
     return [sig, exp10]
+
+# A number with many digits can't keep them all: a decimal holds about
+# 16 of them. Rust shows the fewest digits that read back as the same
+# number, and of those the nearest to it. json.text writes the same ones,
+# except for the two cases in like_rust.
+# Up to 15 digits always fit, so those stay as they are written.
+fn fewest_digits(written):
+    if written.length <= 15:
+        return written
+    return json.text(number(written))
+
+# Two rare cases, mostly powers of two, where Rust picks other digits than
+# json.text. `sig` are the digits after "0.", and `value` is the number.
+fn like_rust(sig, exp10, value):
+    let n = number(sig)
+    # One digit fewer can be enough when it's rounded up, away from the
+    # nearest. That is the shorter one, so Rust takes it.
+    if sig.length == 17:
+        let shorter = math.floor(n / 10) + 1
+        if number("{shorter}.0e{exp10 - 16}") == value:
+            return without_zeros(shorter, exp10 - 16)
+    # Exactly halfway between two: Rust goes up, json.text to the even one.
+    # Halfway means that one more digit, a 5, says exactly `value`. Then
+    # half / 10^places is value. So 5^places goes into `half`, and leaves
+    # an odd number that a decimal can hold: one below 2^53.
+    let half = n * 10 + 5
+    let places = sig.length + 1 - exp10
+    if places > 0 and places <= 25:
+        let fives = math.pow(5, places)
+        let odd = half / fives
+        if half % fives == 0 and odd < math.pow(2, 53) and odd / math.pow(2, places) == value:
+            return without_zeros(n + 1, exp10 - sig.length)
+    return [sig, exp10]
+
+# The whole number n times ten to the power `power`, as decimal_parts
+# gives it.
+fn without_zeros(n, power):
+    let digits = "{n}"
+    var stop_at = digits.length
+    while digits[stop_at - 1] == "0":
+        stop_at -= 1
+    return [digits.slice(0, stop_at), digits.length + power]
 
 # A decimal, written as `written` in the program, shown the way Rust's
 # {:?} shows the number: 2.5, 1.0, 1e16, 1.5e-7.
@@ -444,57 +486,6 @@ fn rust_plain(written):
     if sig.length <= exp10:
         return sig + "0".repeat(exp10 - sig.length)
     return sig.slice(0, exp10) + "." + sig.slice(exp10, sig.length)
-
-# A number with many digits can't keep them all: a decimal holds about
-# 16 of them. Rust shows the fewest digits that still read back as the
-# same number, so this finds those. `sig` are the digits after "0.", and
-# the answer is [the digits, how much the power of ten went up].
-fn shortest_digits(sig, exp10, value):
-    var keep = 1
-    while keep < sig.length:
-        # The nearest one first. The other one can be right too, when the
-        # number as written is a little off from the decimal it stands for.
-        let up = sig[keep] >= "5"
-        for try_up in [up, not up]:
-            let rounded = round_digits(sig, keep, try_up)
-            if same_decimal(rounded[0], exp10 + rounded[1], value):
-                return rounded
-        keep += 1
-    return [sig, 0]
-
-fn same_decimal(digits, exp10, value):
-    # Written out as a decimal and read back, is it the very same number?
-    var text = ""
-    if exp10 <= 0:
-        text = "0." + "0".repeat(0 - exp10) + digits
-    else if digits.length <= exp10:
-        text = digits + "0".repeat(exp10 - digits.length) + ".0"
-    else:
-        text = digits.slice(0, exp10) + "." + digits.slice(exp10, digits.length)
-    return number(text) == value
-
-# The first `keep` digits of `sig`, rounded up or down, without zeros at
-# the end. A carry past the first digit (999 -> 1000) raises the power.
-fn round_digits(sig, keep, up):
-    var kept = characters(sig.slice(0, keep))
-    var carry = up
-    var i = keep - 1
-    while carry and i >= 0:
-        if kept[i] == "9":
-            kept[i] = "0"
-            i -= 1
-        else:
-            kept[i] = character(kept[i].code() + 1)
-            carry = false
-    var out = joined(kept, 0, kept.length)
-    var raised = 0
-    if carry:
-        out = "1" + out
-        raised = 1
-    var stop_at = out.length
-    while stop_at > 1 and out[stop_at - 1] == "0":
-        stop_at -= 1
-    return [out.slice(0, stop_at), raised]
 
 # Text written the way Rust's {:?} writes it, inside quotes.
 fn rust_text(t):
@@ -567,3 +558,11 @@ test "decimals can be shown without .0":
 test "long decimals keep only the digits that matter":
     expect rust_decimal("123456789.123456789") == "123456789.12345679"
     expect rust_decimal("0.1000000000000000000001") == "0.1"
+
+test "of the shortest ones, the nearest digits are kept":
+    expect rust_decimal("12345678901234567890.0") == "1.2345678901234567e19"
+    expect rust_plain("12345678901234567890.0") == "12345678901234567000"
+
+test "powers of two keep the digits Rust picks":
+    expect rust_decimal("0.0000000298023223876953125") == "2.9802322387695313e-8"
+    expect rust_decimal("5.6843418860808015e-14") == "5.684341886080802e-14"

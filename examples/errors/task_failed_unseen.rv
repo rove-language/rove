@@ -1,0 +1,8 @@
+# Nothing awaits this task, so what stopped it is told about here.
+fn save(name):
+    stop("there's no room for {name}")
+fn save_all(names):
+    for name in names:
+        spawn save(name)
+save_all(["notes", "photos"])
+print("all saved")

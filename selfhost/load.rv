@@ -203,6 +203,8 @@ fn load_source(path):
     if not is_file(path):
         stop_with("Error: I can't find a file called \"{path}\".")
     var text = files.read(path)
+    if not text.is_text():
+        stop_with("Error: \"{path}\" isn't saved as UTF-8 text, so I can't read it.\n\n  Fix: open it in your editor and save it again with the encoding UTF-8.")
     # Some editors start a file with an invisible byte-order mark.
     if text.starts_with("\u{feff}"):
         text = text.slice(1, text.length)

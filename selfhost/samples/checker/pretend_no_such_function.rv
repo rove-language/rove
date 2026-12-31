@@ -1,0 +1,4 @@
+use files
+test "a":
+    pretend files.raed(p) = "a"
+    expect true

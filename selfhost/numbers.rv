@@ -91,7 +91,7 @@ var own_stop = false
 var changed = true
 
 # The functions at the top of the program that can be written with plain
-# C numbers.
+# C numbers, and what each name in it holds: [the functions, the names].
 fn find(statements, given_resolved):
     resolved = given_resolved
     functions = []
@@ -118,7 +118,7 @@ fn find(statements, given_resolved):
                 any_plain = any_plain or is_plain(h)
             if any_plain and not as_value.contains(id) and only_takes_values(stmt, params):
                 plain[id] = Plain(params, given)
-    return plain
+    return [plain, holds]
 
 # Whether all a function does with its call is take its values.
 fn only_takes_values(f, params):
@@ -316,6 +316,10 @@ fn statement(stmt):
         "Test" => block(stmt.body)
         "Expect" | "Promise" => expr(stmt.condition)
         "TryPromises" => read(stmt.function.text)
+        # What a stand-in gives back can be anything.
+        "Pretend" =>
+            read(stmt.target.text)
+            read(stmt.stand_in.text)
         "TypeDecl" =>
             # What its operators do is called with anything.
             for operator in stmt.operators:

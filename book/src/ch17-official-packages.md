@@ -160,9 +160,10 @@ is a whole app made this way.
   `wire` package (`examples/poll`, a live poll).
 
 harbor reads many requests at once, so a slow visitor doesn't hold up the
-others, but it runs routes one at a time. A route that takes a long time
-makes the others wait. Running routes side by side will come with
-`spawn` (Chapter 19).
+others, and neither does a route that waits, for another website or a
+program: each one is a task (Chapter 15). Routes that change something,
+which is every method but GET, wait for each other, so two visitors can't
+both buy the last ticket.
 
 To put an app on the internet, serve it with `<mode: production, proxy:
 https>` and run a program that does HTTPS, like Caddy or nginx, in front

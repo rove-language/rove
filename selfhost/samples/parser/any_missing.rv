@@ -1,0 +1,2 @@
+test "both ways" for a, b:
+    expect a + b == b + a

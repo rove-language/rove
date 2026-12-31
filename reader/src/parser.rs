@@ -37,7 +37,7 @@ pub fn parse(tokens: Vec<Token>) -> ParseResult<Program> {
     let mut parser = Parser::new(tokens);
     let mut statements = Vec::new();
     while !matches!(parser.peek().kind, TokenKind::End) {
-        statements.push(parser.statement()?);
+        parser.statement_into(&mut statements)?;
     }
     Ok(Program { statements })
 }
@@ -54,6 +54,8 @@ struct Parser {
     /// How many expressions we're inside, like `((1))`. Capped, so a
     /// runaway program gets an error instead of crashing the compiler.
     depth: usize,
+    /// The function a `pretend` line made, to go right after it.
+    stand_in: Option<Stmt>,
 }
 
 /// The most expressions one can sit inside, like Python's limit.
@@ -65,7 +67,7 @@ const MAX_CHAIN: usize = 1000;
 impl Parser {
     fn new(tokens: Vec<Token>) -> Parser {
         assert!(matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::End)), "tokens must end with End");
-        Parser { tokens, pos: 0, in_tag: 0, in_text_slot: false, depth: 0 }
+        Parser { tokens, pos: 0, in_tag: 0, in_text_slot: false, depth: 0, stand_in: None }
     }
 
     // ---- Looking at tokens ----

@@ -1,0 +1,3 @@
+use c "sizes.h" <web: 3>
+c fn sz_corner(width: double, height: double) -> double
+print(sz_corner(3, 4))

@@ -1,0 +1,3 @@
+test "adding" for any a, b:
+    let sum = a + b
+    print(sum)

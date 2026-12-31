@@ -25,6 +25,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::fs;
+use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 use rove_library::RUNTIME_C;
@@ -142,6 +143,9 @@ fn folder(with: &With) -> PathBuf {
 
 /// The folder with the pieces, made now if this is the first time.
 fn ready(with: &With) -> Option<PathBuf> {
+    // `rove test` builds side by side: whoever comes first makes them.
+    static MAKING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = folder(with);
     if folder.join(WHOLE).exists() {
         return None;

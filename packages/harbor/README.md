@@ -86,7 +86,7 @@ template.rv   the template language for pages
 live.rv       live pages: parts that update without JavaScript
 ```
 
-Built on the standard library's http and net. harbor reads many requests at once, so a slow visitor doesn't hold up the others, and runs routes one at a time, so they never trip over each other's data.
+Built on the standard library's http and net. harbor reads many requests at once, so a slow visitor doesn't hold up the others, and a route that waits for another server or a program doesn't either. Routes that change something (every method but GET) wait for each other, so they never trip over each other's data. That needs Rove 0.7.0 or later.
 
 ### Types
 
@@ -276,7 +276,7 @@ fn weather(request):
 
 `<seconds: ...>` of http.start says how long it may take.
 
-#### `harbor.serve(routes, show = nothing) <port: number = 8000, host: text = "localhost", mode: develop | production = develop, log: requests | quiet = requests, proxy: none | https = none>`
+#### `harbor.serve(routes, show = nothing) <port: number = 8000, host: text = "localhost", mode: develop | production = develop, log: requests | quiet = requests, proxy: none | https = none, changes: one_by_one | together = one_by_one>`
 
 Start answering requests, until the program is stopped (Ctrl+C). Give it an app, or the routes to make one from, with show if you like, as for harbor.app: harbor.serve({"/": home}, page.reply). Its settings:
 
@@ -291,6 +291,9 @@ proxy     https says visitors come through a program in front that
           does HTTPS, like Caddy or nginx: cookies are then kept to
           HTTPS, and request.ip is the visitor's address, not the
           proxy's
+changes   together lets routes that change something (every method but
+          GET) go on at the same time too. As it is, one waits until
+          the one before it is done; GET routes never wait for others
 
 harbor.serve(app) <port: 3000, mode: production>
 ```

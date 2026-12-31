@@ -1,0 +1,4 @@
+use math
+test "a":
+    pretend math.sqrt(x) = 1
+    expect math.sqrt(4) == 1

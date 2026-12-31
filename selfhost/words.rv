@@ -115,7 +115,7 @@ fn style_sheets(folder, deep = 0):
                 style_sheets(path, deep + 1)
         else if load.extension(name) == "css":
             match attempt(fn() = files.read(path)):
-                ok(css) => styles(css)
+                ok(css) => styles(if css.is_text(): css else: "")
                 err(_) => nothing
 
 fn styles(css):

@@ -1,0 +1,4 @@
+use files
+test "a":
+    pretend files.read(p, q) = "a"
+    expect files.read("x") == "a"

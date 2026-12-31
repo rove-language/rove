@@ -139,6 +139,16 @@ class RvResult {
     }
 }
 
+// What spawn gives back: see "tasks".
+class RvTask {
+    constructor(from) {
+        this.value = null;
+        this.stop = null;
+        this.from = from;
+        this.looked = false;
+    }
+}
+
 class RvFunc {
     constructor(code, name, param_names, nparams, nrequired, builtin) {
         this.code = code; // (argv, settings) => value
@@ -203,6 +213,14 @@ class RvStop {
 
 // Thrown when an expect fails, back to its test block.
 class RvTestFail {}
+
+// Thrown by an expect that isn't true for the values being tried.
+class RvRuleBroken {
+    constructor(message, w) {
+        this.message = message;
+        this.w = w;
+    }
+}
 
 // Thrown by system.exit.
 class RvExit {
@@ -430,12 +448,66 @@ function rv_report(label, w, message, pointer, fix) {
 
 let rv_testing = false;
 let rv_test_only = null;
+let rv_proved = []; // what `rove test` proved, by name
+let rv_examples = []; // and numbers that should go wrong: "name 1 -2"
 let rv_in_test = false;
 let rv_tests_passed = 0;
 let rv_tests_failed = 0;
 let rv_test_name = null;
 let rv_test_held = "";
 let rv_test_saved = null;
+
+// `pretend files.read(path):` in a test. Each function that any test stands
+// in for has a number; rv_pretending says which have a stand-in now. While
+// one runs it is set aside, so it can call the real function.
+let rv_pretending = [];
+const rv_stand_ins = [];
+const rv_set_aside = [];
+const rv_pretends = (slot) => rv_pretending[slot] === true;
+
+function rv_stand_ins_back_to(count) {
+    while (rv_set_aside.length > count) rv_pretending[rv_set_aside.pop()] = true;
+}
+
+// A test's stand-ins end with it.
+function rv_stop_pretending() {
+    rv_set_aside.length = 0;
+    rv_pretending = [];
+}
+
+// From here to the end of the test, `f` stands in for function `slot`.
+function rv_start_pretending(slot, name, f) {
+    rv_stand_ins[slot] = { name, f };
+    rv_pretending[slot] = true;
+}
+
+// Call what stands in for function `slot`. `gives` is the kind of value the
+// real one always gives back, as in rove.c.
+function rv_stand_in(slot, args, gives, w) {
+    const { name, f } = rv_stand_ins[slot];
+    const given = [];
+    for (let i = 0; i < f.nparams; i++) given.push(args[i] === undefined ? null : args[i]);
+    const before = rv_set_aside.length;
+    rv_pretending[slot] = false;
+    rv_set_aside.push(slot);
+    const got = rv_call(f, given, w);
+    rv_stand_ins_back_to(before);
+    const [fits, real] = {
+        n: [rv_is_number(got), "a number"],
+        t: [typeof got === "string", "text"],
+        b: [typeof got === "boolean", "true or false"],
+        l: [got instanceof RvList, "a list"],
+        d: [got instanceof RvDict, "a dictionary"],
+        "-": [true, ""],
+    }[gives];
+    if (!fits)
+        rv_stop(
+            w,
+            'give back the same kind of value. To pretend that it failed, use stop("...").',
+            `${name} gives back ${real}, but the pretend one gave back ${rv_type_name(got)}.`
+        );
+    return got;
+}
 
 function rv_test_begin(name) {
     if (rv_test_only) {
@@ -453,13 +525,17 @@ function rv_test_begin(name) {
 }
 
 function rv_test_pass() {
+    rv_tasks_end(rv_test_saved.tasks);
     rv_in_test = false;
+    rv_stop_pretending();
     rv_tests_passed++;
     rv_test_print(`ok      ${rv_test_name}\n`);
 }
 
 function rv_test_fail(why, w) {
+    if (rv_try_rule) throw new RvRuleBroken(why, w);
     rv_in_test = false;
+    rv_stop_pretending();
     rv_tests_failed++;
     let out = `FAILED  ${rv_test_name}\n`;
     out += "        " + why.split("\n").join("\n        ") + "\n";
@@ -531,6 +607,9 @@ function rv_take_call() {
 // null), and how deep in calls it was.
 let rv_broke = null;
 let rv_broke_depth = 0;
+let rv_broke_kind = false; // a value of the wrong kind was given
+// A test for any values is being tried, by rv_try_promises.
+let rv_try_rule = false;
 
 function rv_promise_broken(needs, name, said, from, w) {
     rv_broke = needs ? "needs" : "promise";
@@ -572,6 +651,8 @@ let rv_try_until = 0; // when the call being tried has taken too long
 let rv_try_enters = 0;
 let rv_try_slow = false;
 let rv_try_seed = 1;
+let rv_try_params = ""; // a rule's values, like "a, b: number"
+let rv_try_strict = false; // any stop is a failure: the kinds are chosen
 
 // Has the call being tried taken too long? Asked by every function, and by
 // each `while` in a file with promises.
@@ -587,15 +668,20 @@ function rv_try_random(below) {
     return (rv_try_seed >>> 8) % below;
 }
 
-function rv_try_make(kind, size) {
+function rv_try_long(size) {
+    return size >= 50 && size % 10 === 9 ? 10 + rv_try_random(91) : 0;
+}
+
+function rv_try_make(kind, size, longer) {
     const most = size < 10 ? 3 : size < 50 ? 20 : size < 150 ? 100 : 1000;
-    const length = size === 0 ? 0 : rv_try_random(Math.min(Math.floor(size / 20) + 3, 9));
+    let length = size === 0 ? 0 : rv_try_random(Math.min(Math.floor(size / 20) + 3, 9));
+    if (longer) length = longer;
     if (kind === "number") return size === 0 ? 0 : rv_try_random(2 * most + 1) - most;
     if (kind === "bool") return size !== 0 && rv_try_random(2) === 1;
     const items = [];
     for (let i = 0; i < length; i++) {
         if (kind === "text") items.push(["a", "b", "c", " ", "A", "1", "\u00e9"][rv_try_random(7)]);
-        else items.push(rv_try_make(kind === "numbers" ? "number" : "text", size));
+        else items.push(rv_try_make(kind === "numbers" ? "number" : "text", size, 0));
     }
     return kind === "text" ? items.join("") : new RvList(items);
 }
@@ -605,19 +691,27 @@ function rv_try_make(kind, size) {
 function rv_try_once(name, f, values, small) {
     const saved = rv_save_state();
     const given = values.map((v) => (v instanceof RvList ? new RvList(v.items.slice()) : v));
-    const call = `${name}(${values.map((v) => rv_show(v, true)).join(", ")})`;
+    const shown = values.map((v) => rv_show(v, true));
+    let call = `${name}(${shown.join(", ")})`;
+    if (rv_try_rule) {
+        const each = rv_try_params.split(", ").map((param, i) => `${param.split(":")[0]} is ${shown[i]}`);
+        call = each.length > 1 ? `${each.slice(0, -1).join(", ")} and ${each[each.length - 1]}` : each[0];
+    }
     rv_broke = null;
+    rv_broke_kind = false;
     rv_try_slow = false;
     rv_try_until = Date.now() + (small ? 1000 : 300);
     try {
         rv_call(f, given, RV_NOWHERE);
         return { outcome: "fine", call };
     } catch (e) {
+        if (e instanceof RvRuleBroken) return { outcome: "broken", call, stop: e };
         const stop = rv_as_stop(e);
         if (!stop) throw e;
         let outcome = "wrong kind";
         if (rv_try_slow) outcome = small ? "endless" : "not allowed";
         else if (rv_broke === "needs" && rv_broke_depth === saved.depth + 1) outcome = "not allowed";
+        else if (rv_try_rule) outcome = rv_try_strict ? "crashed" : "wrong kind";
         else if (rv_broke) outcome = "broken";
         else if (/divide by zero|no item at position|kept calling itself/.test(stop.message)) outcome = "crashed";
         return { outcome, call, stop };
@@ -638,26 +732,81 @@ function rv_try_simpler(v) {
     if (typeof v === "boolean") return [false];
     if (typeof v === "string") {
         const letters = Array.from(v);
-        return letters.map((_, i) => letters.filter((_, j) => j !== i).join(""));
+        const shorter = letters.map((_, i) => letters.filter((_, j) => j !== i).join(""));
+        // As in rove.c: how long is counted in bytes, and so is half of it.
+        const bytes = letters.reduce((sum, c) => sum + (c === "\u00e9" ? 2 : 1), 0);
+        if (bytes <= 16) return shorter;
+        let half = 0;
+        for (let at = 0; at < Math.floor(bytes / 2); half++) at += letters[half] === "\u00e9" ? 2 : 1;
+        return [letters.slice(0, half).join(""), letters.slice(half).join(""), ...shorter];
     }
     const out = v.items.map((_, i) => new RvList(v.items.filter((_, j) => j !== i)));
+    if (v.items.length > 8) out.push(new RvList(v.items.map((x) => (typeof x === "string" ? "" : 0))));
+    // A long list: first keep only the first half, or the last.
+    const half = Math.floor(v.items.length / 2);
+    if (v.items.length > 16) out.unshift(new RvList(v.items.slice(0, half)), new RvList(v.items.slice(half)));
     for (let i = 0; i < v.items.length; i++)
         for (const item of rv_try_simpler(v.items[i])) out.push(new RvList(v.items.map((x, j) => (j === i ? item : x))));
     return out;
 }
 
-function rv_try_promises(name, f, n, promises, why_not, w) {
+// As in rove.c: lists that are as long as each other get shorter together.
+// Gives back how many calls it made, and whether one of them still fails.
+function rv_try_shorter_together(name, f, values, small) {
+    const lists = values.filter((v) => v instanceof RvList);
+    const alike = lists.filter((v) => v.items.length === lists[0].items.length);
+    if (alike.length < 2) return [0, false];
+    const len = alike[0].items.length;
+    const ways = alike.map(rv_try_simpler);
+    const before = values.slice();
+    let runs = 0;
+    for (let way = 0; way < len + (len > 16 ? 2 : 0); way++) {
+        before.forEach((v, i) => (values[i] = alike.includes(v) ? ways[alike.indexOf(v)][way] : v));
+        runs++;
+        if (rv_try_fails(rv_try_once(name, f, values, small).outcome)) return [runs, true];
+    }
+    before.forEach((v, i) => (values[i] = v));
+    return [runs, false];
+}
+
+// A test for any values that couldn't be tried has shown nothing.
+function rv_try_gave_up(title, w, why) {
+    rv_tests_failed++;
+    let out = `FAILED  ${title}\n        ${why}.\n`;
+    if (w[1] > 0 && rv_files[w[0]]) out += `        --> ${rv_files[w[0]].name}, line ${w[1]}\n`;
+    rv_test_print(out);
+}
+
+// What a list holds is only looked at when it's used, so go by what's said.
+function rv_try_said(param, kind) {
+    const said = param.split(": ")[1] || "";
+    if (said.startsWith("list of text")) return kind === "texts";
+    if (said.startsWith("list of number")) return kind === "numbers";
+    return !said.startsWith("list of");
+}
+
+function rv_try_promises(name, f, n, params, promises, why_not, w) {
+    const rule = name[0] === '"';
     if (rv_test_only && (rv_test_only[0] === "<" || !name.includes(rv_test_only))) return;
-    const title = `${name} ${promises ? "keeps its promises" : "works with what it needs"}`;
+    const title = rule ? name.slice(1, -1) : `${name} ${promises ? "keeps its promises" : "works with what it needs"}`;
     if (n > 4) why_not = "it takes more than 4 values";
+    if (rule && why_not) {
+        rv_try_gave_up(title, w, `a test for any values can only call what works things out, but ${why_not}`);
+        return;
+    }
     if (why_not) {
         rv_test_print(`skipped ${title}: ${why_not}, so it isn't called with made-up values\n`);
         return;
     }
     rv_try_seed = 1;
+    rv_try_params = params;
+    rv_try_strict = false;
+    rv_try_rule = rule;
     const all = ["number", "numbers", "text", "texts", "bool"];
     let started = Date.now();
     let kinds = null;
+    let best = null;
+    let best_good = -1;
     let fits = false;
     let most = 200; // the biggest values that don't take too long
     // Nothing says what kind of value each parameter takes, so find the
@@ -665,19 +814,39 @@ function rv_try_promises(name, f, n, promises, why_not, w) {
     for (let way = 0; way < all.length ** n && !kinds && Date.now() - started < 5000; way++) {
         const these = [];
         for (let i = n - 1, rest = way; i >= 0; i--, rest = Math.floor(rest / all.length)) these[i] = all[rest % all.length];
+        if (rule && !these.every((kind, i) => rv_try_said(params.split(", ")[i], kind))) continue;
         let good = 0;
         let bad = 0;
         for (let t = 0; t < 20; t++) {
             const size = Math.min(t * 10, most);
-            const values = these.map((kind) => rv_try_make(kind, size));
+            const values = these.map((kind) => rv_try_make(kind, size, 0));
             const { outcome } = rv_try_once(name, f, values, size < 10);
             if (rv_try_slow) most = Math.floor(size / 2);
             if (outcome === "fine" || rv_try_fails(outcome)) good++;
             if (outcome === "wrong kind") bad++;
-            if (outcome === "not allowed") fits = true;
+            if (outcome === "not allowed" && !(rule && rv_broke_kind)) fits = true;
             if (outcome === "endless") break;
         }
-        if (good > 0 && good >= bad) kinds = these;
+        if (good > 0 && (rule ? bad === 0 : good >= bad)) kinds = these;
+        if (rule && good + bad === 0 && fits) break;
+        if (good + bad > 0 && good > best_good) {
+            best = these;
+            best_good = good;
+        }
+    }
+    // Nothing works every time, so the test is wrong for some values.
+    if (rule && !kinds && !(fits && best_good === 0)) kinds = best;
+    rv_try_strict = rule;
+    if (rule && !kinds) {
+        rv_try_rule = false;
+        rv_try_gave_up(
+            title,
+            w,
+            fits
+                ? "none of the values I made up fit what it needs"
+                : "I can only make up numbers, text, true or false, and lists of numbers or text"
+        );
+        return;
     }
     if (!kinds) {
         const why = fits ? "fit what it needs" : "it can work with";
@@ -685,12 +854,19 @@ function rv_try_promises(name, f, n, promises, why_not, w) {
         return;
     }
     let fine = 0;
+    let long_ones = true; // until one of them takes too long
     started = Date.now();
     for (let t = 0; t < 1000 && fine < 200 && Date.now() - started < 3000; t++) {
         const size = Math.min(t % 200, most);
-        const values = kinds.map((kind) => rv_try_make(kind, size));
+        const longer = long_ones ? rv_try_long(size) : 0;
+        const values = kinds.map((kind) => rv_try_make(kind, size, longer));
+        if (t === 0 && kinds.every((kind) => kind === "number")) {
+            const example = rv_examples.find((line) => line.startsWith(`${name} `));
+            if (example) example.slice(name.length + 1).split(" ").forEach((value, i) => (values[i] = Number(value)));
+        }
         let tried = rv_try_once(name, f, values, size < 10);
-        if (rv_try_slow) most = Math.floor(size / 2);
+        if (rv_try_slow && longer) long_ones = false;
+        else if (rv_try_slow) most = Math.floor(size / 2);
         if (tried.outcome === "fine") fine++;
         if (n === 0 && tried.outcome === "fine") break;
         if (!rv_try_fails(tried.outcome)) continue;
@@ -699,7 +875,9 @@ function rv_try_promises(name, f, n, promises, why_not, w) {
         const small = tried.outcome === "endless";
         started = Date.now();
         for (let runs = 0; simpler && runs < 2000 && Date.now() - started < 5000; ) {
-            simpler = false;
+            const [calls, worked] = rv_try_shorter_together(name, f, values, small);
+            runs += calls;
+            simpler = worked;
             for (let i = 0; i < n && !simpler; i++) {
                 const before = values[i];
                 for (const next of rv_try_simpler(before)) {
@@ -718,7 +896,15 @@ function rv_try_promises(name, f, n, promises, why_not, w) {
         rv_tests_failed++;
         const { call, stop } = tried;
         let out = `FAILED  ${title}\n`;
-        if (tried.outcome === "crashed")
+        rv_try_rule = false;
+        if (rule) {
+            out += `        when ${call}`;
+            if (tried.outcome === "endless") out += ", it was still running after a second";
+            else if (tried.outcome === "crashed") out += `, it stopped: ${stop.message}`;
+            else out += `:\n        ${stop.message.split("\n").join("\n        ")}`;
+            out += "\n";
+            if (tried.outcome !== "broken") out += "        If those values should never get there, say so with a needs line.\n";
+        } else if (tried.outcome === "crashed")
             out += `        ${call} stopped: ${stop.message}\n        If it should never be called like that, say so with a needs line.\n`;
         else if (tried.outcome === "endless")
             out += `        ${call} was still running after a second.\n        If it should never be called like that, say so with a needs line.\n`;
@@ -729,8 +915,15 @@ function rv_try_promises(name, f, n, promises, why_not, w) {
         rv_test_print(out);
         return;
     }
+    rv_try_rule = false;
+    if (rule && fine === 0) {
+        rv_try_gave_up(title, w, "none of the values I made up fit what it needs");
+        return;
+    }
     rv_tests_passed++;
-    rv_test_print(`ok      ${title} (tried ${fine} ${fine === 1 ? "call" : "calls"})\n`);
+    const calls = rule ? "time" : "call";
+    const how = rv_proved.includes(name) ? "proved" : `tried ${fine} ${fine === 1 ? calls : `${calls}s`}`;
+    rv_test_print(`ok      ${title} (${how})\n`);
 }
 
 // ------------------------------------------------------------ stopping
@@ -741,6 +934,8 @@ function rv_save_state() {
         calls: rv_calls.length,
         sections: rv_section_stack.length,
         library: rv_library_calls.length,
+        set_aside: rv_set_aside.length,
+        tasks: rv_tasks.length,
     };
 }
 
@@ -749,6 +944,8 @@ function rv_restore_state(s) {
     rv_calls.length = s.calls;
     rv_section_stack.length = s.sections;
     rv_library_calls.length = s.library;
+    rv_tasks.length = s.tasks;
+    rv_stand_ins_back_to(s.set_aside);
 }
 
 // Stop the program with a report. `fix` may be null.
@@ -799,6 +996,7 @@ function rv_type_name(v) {
     if (v instanceof RvDict) return "a dictionary";
     if (v instanceof RvResult) return v.ok ? "an ok(...) result" : "an err(...) result";
     if (v instanceof RvFunc) return "a function";
+    if (v instanceof RvTask) return "a task";
     if (v instanceof RvRecord) return v.type.described;
     if (v instanceof RvHandle) return "a JavaScript object";
     return "a value";
@@ -1235,6 +1433,8 @@ function rv_show_into(parts, v, inside) {
         rv_showing.delete(v);
     } else if (v instanceof RvFunc) {
         parts.push((v.builtin ? "<built-in " : "<fn ") + v.name + ">");
+    } else if (v instanceof RvTask) {
+        parts.push("<task>");
     } else if (v instanceof RvHandle) {
         parts.push("<JavaScript object>");
     } else {
@@ -1916,6 +2116,7 @@ function rv_keeps_kind(v, k, name, w) {
 function rv_wrong_kind(name, param, k, v, from, w) {
     rv_broke = "needs";
     rv_broke_depth = rv_depth;
+    rv_broke_kind = true;
     rv_stop(from ? from : w, null, `${name} needs ${rv_kind_word(k)} for ${param}, but it was given ${rv_brief(v)}${rv_why_not(v, k)}.`);
 }
 
@@ -1933,6 +2134,8 @@ function rv_record_new(t, values, w) {
 
 function rv_no_field(v, name, w) {
     if (v instanceof RvRecord) rv_stop(w, null, `${v.type.described} doesn't have a field called "${name}".`);
+    if (v instanceof RvTask)
+        rv_stop(w, "wait for its answer first, in brackets: (await task).name", `a task doesn't have anything called ".${name}".`);
     const counts = ["len", "size", "count"].includes(name) && (v instanceof RvList || typeof v === "string");
     rv_stop(
         w,
@@ -2012,6 +2215,7 @@ function rv_length(v, w) {
     if (v instanceof RvList) return v.items.length;
     if (v instanceof RvDict) return v.size;
     if (typeof v === "string") return rv_char_count(v);
+    if (v instanceof RvTask) rv_no_field(v, "length", w);
     rv_stop(w, null, `${rv_type_name(v)} doesn't have anything called ".length".`);
 }
 
@@ -2872,6 +3076,7 @@ function rv_kind(v) {
     if (v instanceof RvDict) return "dict";
     if (v instanceof RvResult) return "result";
     if (v instanceof RvFunc) return "function";
+    if (v instanceof RvTask) return "task";
     if (v instanceof RvRecord) return v.type.name;
     return "pointer";
 }
@@ -2901,6 +3106,9 @@ const rvb_input = (a) => rv_input(a.length, a.length ? a[0] : null);
 const rvb_ok = (a) => rv_ok(a[0]);
 const rvb_err = (a) => rv_err(a[0]);
 const rvb_attempt = (a) => rv_attempt(a[0], 0, RV_NOWHERE);
+const rvb_spawn = (a) => rv_spawn(a[0], RV_NOWHERE);
+const rvb_await = (a) => rv_await(a[0], RV_NOWHERE);
+const rvb_await_first = (a) => rv_await_first(a[0], RV_NOWHERE);
 
 // ------------------------------------------------------------ errors as values
 
@@ -2971,6 +3179,86 @@ function rv_attempt(f, show_place, w) {
         return rv_err(stop.message + place);
     }
     return got instanceof RvResult ? got : rv_ok(got);
+}
+
+// ------------------------------------------------------------ tasks
+
+// JavaScript can't stop in the middle of a function to let another go on,
+// so a task runs from start to end where it's started. Its answer, or what
+// stopped it, waits for await, as in rove.c.
+
+// The tasks that the functions running now started, and still look after.
+const rv_tasks = [];
+const rv_task_mark = () => rv_tasks.length;
+
+// spawn fetch(url): `f` makes the call.
+function rv_spawn(f, w) {
+    if (!(f instanceof RvFunc)) rv_stop(w, "like: spawn fetch(url)", `spawn starts a call, but got ${rv_type_name(f)}.`);
+    const t = new RvTask(w);
+    const saved = rv_save_state();
+    try {
+        t.value = rv_call(f, [], w);
+    } catch (e) {
+        t.stop = rv_as_stop(e);
+        if (!t.stop) throw e;
+        rv_restore_state(saved);
+    }
+    if (t.stop || rv_is_result(t.value, false)) rv_tasks.push(t);
+    return t;
+}
+
+// What a task gave back. If it stopped, so does this.
+function rv_task_value(t, w) {
+    t.looked = true;
+    if (t.stop) throw new RvStop(t.stop.message, t.stop.w[1] > 0 ? t.stop.w : w, t.stop.fix);
+    return t.value;
+}
+
+function rv_task_of(v, what, w) {
+    if (!(v instanceof RvTask))
+        rv_stop(w, "start one with spawn, like: let page = spawn fetch(url)", `${what} needs a task, but got ${rv_type_name(v)}.`);
+    return v;
+}
+
+function rv_await(what, w) {
+    if (!(what instanceof RvList)) return rv_task_value(rv_task_of(what, "await", w), w);
+    for (const t of what.items) rv_task_of(t, "await", w).looked = true;
+    return new RvList(what.items.map((t) => rv_await(t, w)));
+}
+
+// The first in the list is the first that was done.
+function rv_await_first(tasks, w) {
+    if (!(tasks instanceof RvList))
+        rv_stop(w, "like: await first([a, b])", `await first needs a list of tasks, but got ${rv_type_name(tasks)}.`);
+    if (!tasks.items.length) rv_stop(w, null, "await first needs at least one task, but the list is empty.");
+    for (const t of tasks.items) rv_task_of(t, "await first", w);
+    for (const t of tasks.items) t.looked = true;
+    return rv_task_value(tasks.items[0], w);
+}
+
+// `await task` as a line of its own: an err(...) would go unseen.
+function rv_await_line(got, w) {
+    if (!rv_is_result(got, false)) return;
+    rv_stop(
+        w,
+        "look at it with match, or pass it up with: (await task)?",
+        `the task gave back err(${rv_brief(got.value)}), and nothing looks at it.`
+    );
+}
+
+// The end of whatever started tasks: one that failed, and that nothing
+// waited for, is told about here.
+function rv_tasks_end(mark) {
+    if (rv_tasks.length === mark) return;
+    const failed = rv_tasks.slice(mark).find((t) => !t.looked);
+    rv_tasks.length = mark;
+    if (!failed) return;
+    if (failed.stop) rv_task_value(failed, failed.from);
+    rv_stop(
+        failed.from,
+        "look at what it gives back, with await.",
+        `this task gave back err(${rv_brief(failed.value.value)}), and nothing waited for it.`
+    );
 }
 
 // ------------------------------------------------------------ math
@@ -3822,6 +4110,8 @@ let rv_main_ignoring = 0;
 function rv_child_env(env) {
     const copy = Object.assign({}, env || process.env);
     delete copy.ROVE_TESTING;
+    delete copy.ROVE_PROVED;
+    delete copy.ROVE_EXAMPLES;
     delete copy.ROVE_TEST_ONLY;
     return copy;
 }
@@ -4505,6 +4795,46 @@ const rv_net_websocket = rv_net_missing("websocket");
 const rv_net_send_message = rv_net_missing("send_message");
 const rv_net_receive_message = rv_net_missing("receive_message");
 
+// ------------------------------------------------------------ c fn, in JavaScript
+//
+// `use c "draw.h" <web: "draw.js">`: a program that runs as JavaScript calls
+// the functions of draw.js where C would be called. Values are checked as
+// rove.c checks them for C.
+
+const RV_C_WHOLES = {
+    int: [-2147483648n, 2147483647n],
+    long: [-(2n ** 63n), 2n ** 63n - 1n],
+    int64: [-(2n ** 63n), 2n ** 63n - 1n],
+    uint: [0n, 4294967295n],
+    uint8: [0n, 255n],
+};
+
+function rv_c_whole(v, type, what, w) {
+    const n = v === (v | 0) ? v : rv_whole_or_undefined(v);
+    if (n === undefined) rv_stop(w, null, `${what} is a C ${type}, which needs a whole number, but got ${rv_brief(v)}.`);
+    const [low, high] = RV_C_WHOLES[type];
+    if (n < low || n > high) rv_stop(w, null, `${what} is a C ${type}, which holds ${low} to ${high}, but got ${n}.`);
+    return Number(n);
+}
+
+function rv_c_double(v, what, w) {
+    if (typeof v === "number") return v;
+    if (!rv_is_number(v)) rv_stop(w, null, `${what} needs a number, but got ${rv_brief(v)}.`);
+    return rv_as_double(v);
+}
+
+function rv_c_bool(v, what, w) {
+    if (typeof v !== "boolean") rv_stop(w, null, `${what} needs true or false, but got ${rv_brief(v)}.`);
+    return v;
+}
+
+function rv_c_text(v, what, w) {
+    if (typeof v !== "string") rv_stop(w, null, `${what} needs text, but got ${rv_brief(v)}.`);
+    return v;
+}
+
+const rv_from_js_text = (v) => (v === null || v === undefined ? null : String(v));
+
 // ------------------------------------------------------------ js: the browser
 //
 // The page (rove-web.js) and the program talk the way the WebAssembly
@@ -4653,6 +4983,7 @@ let rv_exited = false;
 function rv_guard(body) {
     try {
         body();
+        rv_tasks_end(0);
         return 0;
     } catch (e) {
         if (e instanceof RvExit) {
@@ -4684,6 +5015,8 @@ function rv_setup(files, args) {
     if (env.ROVE_TESTING) {
         rv_testing = true;
         rv_test_only = env.ROVE_TEST_ONLY || null;
+        rv_proved = (env.ROVE_PROVED || "").split("\n");
+        rv_examples = (env.ROVE_EXAMPLES || "").split("\n");
     }
 }
 

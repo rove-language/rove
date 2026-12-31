@@ -3,6 +3,13 @@
 
 use super::*;
 
+/// Is this `await ...` on a line of its own? Then a task that gave an
+/// `err(...)` stops the program: nothing else looks at it.
+pub(super) fn waits(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Call { func, .. }
+        if matches!(&func.kind, ExprKind::Name(name) if name == "await" || name == "await first"))
+}
+
 impl<'a> Gen<'a> {
     /// The file's top-level code, as pieces that run one after another.
     /// Top-level names are C globals and each statement keeps its own C
@@ -186,8 +193,14 @@ impl<'a> Gen<'a> {
             out.line(format!("{place} = {make};"));
         }
 
-        for stmt in statements {
-            self.statement_with(stmt, out, &early);
+        let mut rest = statements;
+        while !rest.is_empty() {
+            let (count, written) = self.straight_lines(rest, out, &early);
+            let (now, later) = rest.split_at(count.max(1));
+            if !written {
+                now.iter().for_each(|stmt| self.statement_with(stmt, out, &early));
+            }
+            rest = later;
         }
         for (function, code) in functions {
             self.function(function, code);
@@ -237,6 +250,9 @@ impl<'a> Gen<'a> {
                 } else if let Some(cell) = early.get(&decl) {
                     out.line(format!("*{cell} = {};", value.code));
                     self.bind(&name.text, decl, Storage::Cell(cell.clone()));
+                } else if let Some(local) = self.ready.remove(&decl) {
+                    out.line(format!("{local} = {};", value.code));
+                    self.bind(&name.text, decl, Storage::Local(local));
                 } else {
                     let local = self.fresh(&format!("v_{}_", c::ident(&name.text)));
                     out.line(format!("RV {local} = {};", value.code));
@@ -272,7 +288,7 @@ impl<'a> Gen<'a> {
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, stmt.span, out),
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
             StmtKind::Test { .. } | StmtKind::TryPromises { .. } if !self.writes_tests() => {}
-            StmtKind::Test { name, body } => {
+            StmtKind::Test { name, body, .. } => {
                 // Only under `rove test`; a failed expect jumps back here.
                 out.open(format!("if (rv_testing && rv_test_begin({})) {{", c::string(name)));
                 out.open("if (setjmp(rv_test_jump) == 0) {");
@@ -289,12 +305,20 @@ impl<'a> Gen<'a> {
                 let why = rove_checker::why_not_try(self.program, &function.text);
                 let value = self.read_name(&function.text, function.span).code;
                 out.line(format!(
-                    "if (rv_testing) rv_try_promises({}, {value}, {}, {promises}, {}, {});",
+                    "if (rv_testing) rv_try_promises({}, {value}, {}, {}, {promises}, {}, {});",
                     c::string(&function.text),
                     params.len(),
+                    c::string(&params.join(", ")),
                     why.map_or("NULL".into(), |why| c::string(&why)),
                     self.rw(function.span)
                 ));
+            }
+            StmtKind::Pretend { .. } if !self.writes_tests() => {}
+            StmtKind::Pretend { target, stand_in, .. } => {
+                let callee = &self.checked.pretended[&key(stmt.span)];
+                let slot = self.stand_ins.iter().position(|c| c == callee).expect("the checker listed it");
+                let value = self.read_name(&stand_in.text, stand_in.span).code;
+                out.line(format!("rv_start_pretending({slot}, {}, {value});", c::string(&target.text)));
             }
             StmtKind::Type(_) => {}     // described once, at the top of the file
             StmtKind::Function(_) => {} // made at the top of its block
@@ -320,9 +344,12 @@ impl<'a> Gen<'a> {
             }
             StmtKind::Expr(expr) => {
                 let unseen = self.checked.result_unseen(expr);
+                let waits = waits(expr);
                 let w = self.rw(expr.span);
                 let expr = self.expr(expr);
-                if unseen {
+                if waits {
+                    out.line(format!("rv_await_line({}, {w});", expr.code));
+                } else if unseen {
                     out.line(format!("rv_heard({}, {w});", expr.code));
                 } else {
                     out.line(format!("(void)({});", expr.code));

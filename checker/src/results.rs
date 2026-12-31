@@ -118,6 +118,25 @@ fn passes_up(expr: &Expr, info: &Checked, held: &HashSet<String>) -> bool {
     parts(expr).iter().any(|e| passes_up(e, info, held))
 }
 
+/// Does this function start tasks itself, or in a function without a name?
+/// Then it waits for them before it ends.
+pub fn starts_tasks(statements: &[Stmt]) -> bool {
+    fn spawns(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Call { func, .. } if matches!(&func.kind, ExprKind::Name(name) if name == "spawn") => true,
+            ExprKind::Lambda { body, .. } => spawns(body),
+            _ => parts(expr).into_iter().any(spawns),
+        }
+    }
+    statements.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Function(_) | StmtKind::Test { .. } => false,
+        _ => {
+            expressions(stmt).into_iter().any(spawns)
+                || rove_reader::lower::blocks(stmt).into_iter().any(|b| starts_tasks(b))
+        }
+    })
+}
+
 /// The expressions written straight in a statement, not in its blocks.
 pub fn expressions(stmt: &Stmt) -> Vec<&Expr> {
     match &stmt.kind {

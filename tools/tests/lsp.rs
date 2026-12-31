@@ -318,3 +318,51 @@ print(larger(1, 2), half_off(10), discount(20))
     assert!(none.contains(r#""diagnostics":[]"#), "{none}");
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn knows_what_a_test_pretends() {
+    let folder = std::env::temp_dir().join(format!("rove-lsp-pretend-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("sizes.rv");
+    let program = "\
+use files
+
+fn size() = number(files.read(\"size.txt\"))
+
+test \"fifty\":
+    pretend files.read(path) = \"50\"
+    expect size() == 50
+    pretend size() = 7
+    expect size() == 7
+";
+    std::fs::write(&file, program).unwrap();
+    let uri = format!("file://{}", file.display());
+
+    let mut editor = Editor::start();
+    editor.ask("initialize", r#"{"capabilities":{}}"#);
+    editor.tell("initialized", "{}");
+    let open = format!(
+        r#"{{"textDocument":{{"uri":"{uri}","languageId":"rove","version":1,"text":"{}"}}}}"#,
+        quoted(program)
+    );
+    editor.tell("textDocument/didOpen", &open);
+    let none = editor.mistakes();
+    assert!(none.contains(r#""diagnostics":[]"#), "{none}");
+
+    // The word itself, a library's function, and one of the file's own.
+    let word = editor.ask("textDocument/hover", &at(&uri, 5, 6));
+    assert!(word.contains("in place of a function"), "{word}");
+    let read = editor.ask("textDocument/hover", &at(&uri, 5, 19));
+    assert!(read.contains("files.read"), "{read}");
+    let size = editor.ask("textDocument/definition", &at(&uri, 7, 13));
+    assert!(size.contains(r#""line":2"#), "{size}");
+
+    // The outline has the function once, and not what stands in for it.
+    let outline = editor.ask("textDocument/documentSymbol", &format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#));
+    assert!(outline.contains(r#""name":"size""#) && !outline.contains("pretend"), "{outline}");
+
+    editor.ask("shutdown", "null");
+    editor.tell("exit", "null");
+    assert!(editor.server.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&folder);
+}

@@ -233,7 +233,7 @@ fn compile_all(jobs: &[Job], output: &Path, pieces: &Path, with: &With) -> bool 
 /// It is made under a temporary name first, so another `rove run` at the same
 /// moment never sees half of one.
 fn compile_one(i: usize, job: &Job, output: &Path, pieces: &Path, with: &With) -> bool {
-    let id = std::process::id();
+    let id = crate::compile::own_id();
     let (source, object) = (beside(output, &format!("-{id}-{i}.c")), beside(&job.object, &format!("-{id}")));
     let done = fs::write(&source, &job.text).is_ok()
         && quietly(

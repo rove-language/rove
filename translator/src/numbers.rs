@@ -102,8 +102,8 @@ pub struct Plain {
 }
 
 /// The functions at the top of the program that can be written with plain
-/// C numbers.
-pub fn find(program: &Program, resolved: &Resolved) -> HashMap<FnId, Plain> {
+/// C numbers, and what each name in it holds.
+pub fn find(program: &Program, resolved: &Resolved) -> (HashMap<FnId, Plain>, HashMap<DeclId, Holds>) {
     let mut walker = Walker {
         resolved,
         scopes: Vec::new(),
@@ -132,7 +132,7 @@ pub fn find(program: &Program, resolved: &Resolved) -> HashMap<FnId, Plain> {
             plain.insert(id, Plain { params, gives });
         }
     }
-    plain
+    (plain, walker.holds)
 }
 
 /// Whether all a function does with its call is take its values.
@@ -357,6 +357,11 @@ impl Walker<'_> {
             }
             StmtKind::TryPromises { function, .. } => {
                 self.read(&function.text);
+            }
+            // What a stand-in gives back can be anything.
+            StmtKind::Pretend { target, stand_in, .. } => {
+                self.read(&target.text);
+                self.read(&stand_in.text);
             }
             StmtKind::Type(decl) => {
                 // What its operators do is called with anything.

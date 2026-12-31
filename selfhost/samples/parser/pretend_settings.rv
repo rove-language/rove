@@ -1,0 +1,4 @@
+test "a":
+    pretend files.list(p) <deep: yes>:
+        return []
+    expect true

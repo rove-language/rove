@@ -1,0 +1,2 @@
+fn f(x) = x
+spawn f(3)?

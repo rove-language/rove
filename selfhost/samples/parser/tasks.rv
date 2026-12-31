@@ -1,0 +1,9 @@
+fn f(x) = x
+let a = spawn f(1)
+let b = spawn f("a".upper()) <by: 2>
+print(await a + 1, await [a, b], await all([a, b])?, await first([a, b])?, -await a)
+print("{await a} and {await spawn f(3)}", await a?, (await a).name, await b?.x)
+await a |> f()
+let first = 3
+print(await first)
+spawn sort([1])

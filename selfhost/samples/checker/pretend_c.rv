@@ -1,0 +1,4 @@
+c fn abs(n: int) -> int
+test "a":
+    pretend abs(n) = 1
+    expect abs(1) == 1

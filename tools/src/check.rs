@@ -108,6 +108,16 @@ fn proved_line(proved: &[rove_checker::Proof]) -> Option<String> {
     Some(format!("{list} keep their promises, whatever {given} they're given."))
 }
 
+/// The same for tests for any values.
+fn passes_line(tests: &[rove_checker::Proof]) -> Option<String> {
+    let given = given_words(tests.iter().any(|p| p.lists));
+    match tests {
+        [] => None,
+        [one] => Some(format!("The test {} passes, whatever {given} it's given.", one.name)),
+        _ => Some(format!("{} tests pass, whatever {given} they're given.", tests.len())),
+    }
+}
+
 type Looked = Result<compile::Looked, Failure>;
 
 /// Checks the files side by side, and gives back what was found in order.
@@ -174,7 +184,8 @@ impl Found {
         };
         if problems.is_empty() {
             println!("No mistakes found in {checked}.");
-            if let Some(line) = proved_line(&self.proved) {
+            let (tests, functions): (Vec<_>, Vec<_>) = self.proved.iter().cloned().partition(|p| p.rule);
+            for line in [proved_line(&functions), passes_line(&tests)].into_iter().flatten() {
                 println!("{line}");
             }
             return;

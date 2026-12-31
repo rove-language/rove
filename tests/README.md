@@ -31,6 +31,13 @@ makes up functions with `needs` and `promises`, asks `rove check` which
 ones hold, and runs what it said: a proved function may never break a
 promise, and every example has to.
 
+    node tests/straight.js 40
+
+makes up lines of sums on decimals, whole numbers and other values, which
+the C holds twice (see `translator/src/straight.rs`), and builds each
+program with the quick way and without it. Both have to print the same, to
+the last bit of every number.
+
 ## On a board, without a board
 
     tests/board/run.sh examples/board/blink.rv

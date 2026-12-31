@@ -565,6 +565,9 @@ pub fn keyword_about(word: &str) -> Option<&'static str> {
         "type" => "Makes a new kind of value with named fields: `type Player:`, then one field on each line.",
         "test" => "A test: `test \"adding works\":` and code under it. It runs only under `rove test`.",
         "expect" => "In a test: checks that something is true, like `expect add(2, 3) == 5`.",
+        "pretend" => "In a test: does something else in place of a function, until the test ends. `pretend time.now() = 0`, or `pretend files.read(path):` and code under it.",
+        "spawn" => "Starts a call as a task, and goes on without waiting for its answer: `let page = spawn fetch(url)`, then `await page`.",
+        "await" => "Waits for a task and gives what it gave back. With a list of tasks it gives a list; `await first(tasks)` gives the first one that's done, and cancels the others.",
         "needs" => "At the top of a function: what has to be true when it's called, like `needs marks.length > 0`. A call that gets it wrong stops there.",
         "promises" => "At the top of a function: what's true of the value it gives back, called `result`, like `promises result >= 0`. `rove test` looks for values that break it.",
         _ => return None,
@@ -827,10 +830,11 @@ pub fn completion(doc: &Document, line: usize, col: usize) -> Json {
             items.push(item(name, kind::MODULE, about, ""));
         }
     }
-    for b in rove_library::BUILTINS {
+    // `spawn` and `await` are below, with the other words of the language.
+    for b in rove_library::BUILTINS.iter().filter(|b| !["spawn", "await", "await first"].contains(&b.name)) {
         items.push(item(b.name, kind::FUNCTION, &builtin_signature(b), &describe_builtin(b)));
     }
-    for word in rove_reader::token::KEYWORDS.iter().chain(&["test", "expect", "needs", "promises"]) {
+    for word in rove_reader::token::KEYWORDS.iter().chain(&["test", "expect", "pretend", "needs", "promises", "spawn", "await"]) {
         items.push(item(word, kind::KEYWORD, "", keyword_about(word).unwrap_or("")));
     }
     Json::List(items)

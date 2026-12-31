@@ -73,6 +73,6 @@ If you hit a confusing message, that's a bug worth fixing.
 ## Not yet
 
 From the design doc: named sections (`<name>:`), `set`, `match`, types,
-maybe-values, `spawn`/`await`, tests, imports, and units like `5s`.
+maybe-values, tests, imports, and units like `5s`.
 
 For what happens after reading, see [docs/compiler.md](../docs/compiler.md).

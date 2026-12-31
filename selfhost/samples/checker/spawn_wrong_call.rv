@@ -1,0 +1,4 @@
+fn f(x) = x
+let a = spawn f(1, 2)
+let b = spawn nope(1)
+print(await a, await b)

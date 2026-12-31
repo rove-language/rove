@@ -281,3 +281,25 @@ fn the_whole_project_at_once() {
     let (fine, said) = run(&["check", "--json"]);
     assert!(!fine && said.starts_with("{\"ok\":false") && said.lines().count() == 1, "{said}");
 }
+
+/// A file saved in another encoding is refused by name, whether it's the
+/// program, a library or one of many. Beside the program, it's left out.
+#[test]
+fn files_that_are_not_utf_8() {
+    let project = Project::new("latin", &[
+        ("app.rv", "use cafe\n\nprint(cafe.name())\n"),
+        ("alone.rv", "use page\n\nprint(1)\n"),
+        ("page.rv", "fn box() = 1\n"),
+    ]);
+    std::fs::write(project.0.join("cafe.rv"), b"fn name() = \"caf\xe9\"\n").unwrap();
+    std::fs::write(project.0.join("look.css"), b".caf\xe9 { color: red }\n").unwrap();
+    let refused = "Error: \"cafe.rv\" isn't saved as UTF-8 text, so I can't read it.\n\n  \
+                   Fix: open it in your editor and save it again with the encoding UTF-8.\n";
+    let run = |args: &[&str]| project.run(args);
+    assert_eq!(run(&["check", "cafe.rv"]), (false, refused.to_string()));
+    assert_eq!(run(&["check", "app.rv"]), (false, refused.replace("cafe.rv", "./cafe.rv")));
+    assert_eq!(run(&["check", "alone.rv"]), (true, "No mistakes found in alone.rv.\n".to_string()));
+    std::fs::remove_file(project.0.join("app.rv")).unwrap();
+    let (fine, said) = run(&["check"]);
+    assert!(!fine && said.matches(refused).count() == 1 && said.ends_with("\n1 mistake in 3 files.\n"), "{said}");
+}

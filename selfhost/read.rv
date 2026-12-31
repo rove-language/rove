@@ -44,6 +44,9 @@ fn main():
         print("Couldn't open {path}: it isn't there") <to: errors>
         system.exit(2)
     let source = files.read(path)
+    if not source.is_text():
+        print("Couldn't open {path}: stream did not contain valid UTF-8") <to: errors>
+        system.exit(2)
 
     var result = nothing
     if tokens_only:

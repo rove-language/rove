@@ -1,0 +1,7 @@
+Error: a function waits for the tasks it starts, so this one would be over before it's given back.
+  --> task_given_back.rv, line 3
+   |
+ 3 | fn load(name) = spawn slowly(name)
+   |                 ^^^^^
+
+  Fix: give back the answer instead, and write spawn where this function is called.

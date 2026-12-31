@@ -102,6 +102,9 @@ impl Walk<'_> {
                 _ => {}
             }
         }
+        if matches!(name, "spawn" | "await" | "await first") {
+            self.no("it uses tasks".into());
+        }
         if name == "input" && !bound {
             self.no("it asks for input".into());
         }

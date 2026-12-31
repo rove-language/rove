@@ -207,10 +207,9 @@ impl<'a> Gen<'a> {
                 let f = m.function(&name.text).expect("the checker found it");
                 let var = format!("B_{}{}_{}", self.tag, m.name, f.name);
                 if !self.builtin_values.iter().any(|(v, _)| *v == var) {
+                    let code = self.builtin_code(f, format!("rvb_{}_{}", m.name, f.name));
                     let init = format!(
-                        "rv_builtin(rvb_{}_{}, {}, {}, {}, {})",
-                        m.name,
-                        f.name,
+                        "rv_builtin({code}, {}, {}, {}, {})",
                         c::string(&format!("{}.{}", m.name, f.name)),
                         c::string(&f.param_names()),
                         f.params.len(),

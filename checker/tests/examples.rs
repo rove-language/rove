@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use rove_checker::{check_with, Import, Imports};
 use rove_reader::read;
 
-const CHECKER_ERRORS: [&str; 15] = [
+const CHECKER_ERRORS: [&str; 16] = [
     "key_not_listed.rv",
     "word_not_listed.rv",
     "or_else_not_needed.rv",
@@ -25,15 +25,16 @@ const CHECKER_ERRORS: [&str; 15] = [
     "method_is_builtin.rv",
     "saved_name.rv",
     "setting_typo.rv",
+    "task_given_back.rv",
     "text_plus_number.rv",
     "unknown_setting.rv",
 ];
 /// Its report shows several mistakes; `rove test examples` checks it whole.
 const SEVERAL_MISTAKES: [&str; 2] = ["several_mistakes.rv", "wrong_kind.rv"];
-const READER_ERRORS: [&str; 2] = ["missing_colon.rv", "if_without_else.rv"];
+const READER_ERRORS: [&str; 3] = ["missing_colon.rv", "if_without_else.rv", "task_without_call.rv"];
 /// Programs that use libraries written in Rove, which need the whole
 /// loader: `rove test examples` checks them.
-const USE_ROVE_LIBRARIES: [&str; 1] = ["checker.rv"];
+const USE_ROVE_LIBRARIES: [&str; 2] = ["checker.rv", "pretending.rv"];
 /// This test gives every program every built-in library, as if each were
 /// used; these are about a missing `use`, so `rove test examples` checks them.
 const NEED_REAL_USES: [&str; 1] = ["missing_use.rv"];

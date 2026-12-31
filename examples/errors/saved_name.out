@@ -1,7 +1,7 @@
-Error: "await" is saved for a part of Rove that's still to come (tasks that run at the same time), so it can't be a name.
+Error: "import" is saved for a part of Rove that's still to come (reading C headers and Python libraries directly), so it can't be a name.
   --> saved_name.rv, line 4
    |
- 4 | let await = 3
-   |     ^^^^^
+ 4 | let import = 3
+   |     ^^^^^^
 
-  Fix: pick a different name, like my_await
+  Fix: pick a different name, like my_import

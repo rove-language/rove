@@ -1,0 +1,14 @@
+# One program for the computer and the browser. Each function below is
+# written twice: in C in sizes.h, and in JavaScript in sizes.js. A program
+# built for this computer calls the C, and one built for a page calls the
+# JavaScript. The rest of the program doesn't know which.
+use c "sizes.h" <link: m, web: "sizes.js">
+
+c fn sz_corner(width: double, height: double) -> double as corner
+c fn sz_words(steps: int) -> text as words
+c fn sz_fits(size: int, room: int) -> bool as fits
+
+print("corner to corner: {corner(3, 4)}")
+for steps in [1, 2, 9]:
+    print("{steps}: {words(steps) or "too many to name"}")
+print(fits(3, 4), fits(5, 4))

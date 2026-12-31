@@ -273,7 +273,7 @@ impl Gen<'_> {
     }
 
     /// Where a name in this function, or at the top of the file, is.
-    fn place_of_value(&self, name: &str) -> Option<String> {
+    pub(super) fn place_of_value(&self, name: &str) -> Option<String> {
         let decl = self.lookup(name)?;
         let binding = &self.bindings[&decl];
         let here = matches!(binding.storage, Storage::Local(_)) && binding.depth == self.depth();

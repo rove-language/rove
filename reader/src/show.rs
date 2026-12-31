@@ -81,13 +81,17 @@ fn show_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
             let word = if f.cpp { "cpp" } else { "c" };
             line(depth, &format!("{word} fn {}({}){returns}{free}{alias}", f.name.text, params.join(", ")), out);
         }
-        StmtKind::Test { name, body } => {
-            line(depth, &format!("test \"{}\":", escape(name)), out);
+        StmtKind::Test { name, params, body } => {
+            let any: Vec<String> = params.iter().map(Param::said).collect();
+            let any = if any.is_empty() { String::new() } else { format!(" for any {}", any.join(", ")) };
+            line(depth, &format!("test \"{}\"{any}:", escape(name)), out);
             show_block(body, depth + 1, out);
         }
         StmtKind::Expect { condition } => {
             line(depth, &format!("expect {}", show_condition(condition)), out)
         }
+        // The function after it, called `pretend files.read`, says it all.
+        StmtKind::Pretend { .. } => {}
         StmtKind::Promise { needs, condition, .. } => {
             let word = if *needs { "needs" } else { "promises" };
             line(depth, &format!("{word} {}", show_condition(condition)), out)
@@ -186,7 +190,8 @@ fn show_if(
 }
 
 fn show_function(function: &Function, depth: usize, out: &mut String) {
-    let mut head = format!("fn {}({})", function.name.text, show_params(&function.params));
+    let word = if function.name.text.starts_with("pretend ") { "" } else { "fn " };
+    let mut head = format!("{word}{}({})", function.name.text, show_params(&function.params));
     if !function.settings.is_empty() {
         let settings: Vec<String> = function
             .settings
@@ -288,6 +293,11 @@ pub fn show_expr(expr: &Expr) -> String {
             (ExprKind::Name(name), [data]) if name.starts_with('<') => {
                 format!("({} |> {name})", show_expr(data))
             }
+            (ExprKind::Name(name), [Expr { kind: ExprKind::Lambda { body, .. }, .. }]) if name == "spawn" => {
+                format!("spawn {}", show_expr(body))
+            }
+            (ExprKind::Name(name), [task]) if name == "await" => format!("(await {})", show_expr(task)),
+            (ExprKind::Name(name), [tasks]) if name == "await first" => format!("(await first({}))", show_expr(tasks)),
             _ => format!("{}({})", show_expr(func), show_list(args)),
         },
         ExprKind::Index { target, index } => format!("{}[{}]", show_expr(target), show_expr(index)),

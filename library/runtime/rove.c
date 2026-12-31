@@ -198,6 +198,7 @@ typedef enum {
     RV_RECORD,
     RV_POINTER, /* something a C function gave back, kept for passing to C again */
     RV_OWNED,   /* the same, and Rove frees it: see rv_from_c_owned */
+    RV_TASK,    /* what spawn gives back, for await: see "tasks" */
 } RvKind;
 
 typedef struct RvText RvText;
@@ -208,6 +209,7 @@ typedef struct RvFunc RvFunc;
 typedef struct RvRecord RvRecord;
 typedef struct RvType RvType;
 typedef struct RvOwned RvOwned;
+typedef struct RvTask RvTask;
 
 typedef struct {
     /* An RvKind, as wide as the value beside it: with four unused bytes in
@@ -225,6 +227,7 @@ typedef struct {
         RvRecord *r;
         void *p;
         RvOwned *own;
+        RvTask *task;
     } as;
 } RV;
 
@@ -347,8 +350,23 @@ static inline RV rv_list_value(RvList *l) { RV v; v.kind = RV_LIST; v.as.l = l; 
 static inline RV rv_func_value(RvFunc *f) { RV v; v.kind = RV_FUNC; v.as.f = f; return v; }
 static inline RV rv_unset(void) { RV v; v.kind = RV_UNSET; v.as.i = 0; return v; }
 
+
+/* Whether lines of sums on decimals are also written the quick way, with
+ * plain C numbers. That takes room, which a board has little of. */
+#ifndef RV_QUICK
+#ifdef RV_BOARD
+#define RV_QUICK 0
+#else
+#define RV_QUICK 1
+#endif
+#endif
+
 static inline bool rv_is_number(RV v) { return v.kind == RV_WHOLE || v.kind == RV_DECIMAL; }
 static inline double rv_as_double(RV v) { return v.kind == RV_WHOLE ? (double)v.as.i : v.as.d; }
+/* The same, for where it's nearly always a decimal. */
+static inline double rv_mostly_double(RV v) {
+    return __builtin_expect(v.kind == RV_DECIMAL, 1) ? v.as.d : (double)v.as.i;
+}
 
 /* How likely a check is to be true, and functions to keep out of the way of
  * the short ones that call them. */
@@ -1048,6 +1066,88 @@ static void rv_mark_copies(void) {
         }
 }
 
+/* ---- Tasks: what the collector has to know ----
+ *
+ * `spawn fetch(url)` runs a call as a task, and `await` waits for what it
+ * gives back. Each task has a thread of its own, but only one thread at a
+ * time runs Rove code: the one that has the turn. It hands the turn on only
+ * where it waits for something (a website, a program, time.sleep, another
+ * task), so two tasks can never change a list at the same moment, and
+ * everything else in this file can go on as if there were one thread. */
+#if !defined(_WIN32) && !defined(RV_WEB) && !defined(RV_BOARD)
+#define RV_TASKS
+#endif
+
+struct RvTask {
+    RV f, value;
+    bool done;      /* it gave something back, stopped or was cancelled */
+    bool stopped;   /* and `message` says why */
+    bool cancelled;
+    bool looked;    /* something waited for it, so it's that one's to handle */
+    int64_t number; /* counts up: later ones were started later */
+    const char *message, *fix;
+    RvWhere where, from; /* of the stop, and of the spawn */
+    struct RvRunner *runner;
+};
+
+/* What runs Rove code: the program itself, or a task. */
+typedef struct RvRunner {
+    RvTask *task;               /* NULL for the program */
+    RvTask **started;           /* the tasks it started that need looking after */
+    size_t started_count, started_cap;
+    struct RvRunner *next;      /* of all of them */
+#ifdef RV_TASKS
+    struct RvRunner *after;     /* in line for the turn */
+    pthread_cond_t my_turn;
+    bool waiting;               /* for a task: waiting_for, or any if NULL */
+    RvTask *waiting_for;
+    char *stack_top, *stack_bottom; /* while it hasn't got the turn */
+    jmp_buf registers;
+    void *frame;                /* one register that setjmp may hide */
+    /* What these were when it handed the turn on. */
+    int depth, library_depth, set_aside_count;
+    RvWhere *library_calls;
+    int library_cap;
+    int *set_aside;
+    int set_aside_cap;
+    struct RvSection **section_stack;
+    size_t section_depth, section_cap;
+    struct RvAttempt *attempts;
+    struct RvLines *open_lines;
+    RvWhere called_from;
+    bool in_test;
+#endif
+} RvRunner;
+
+#ifdef RV_TASKS
+/* All zeros would do on Linux, but on macOS waiting on that fails at once. */
+static RvRunner rv_program_runner = {.my_turn = PTHREAD_COND_INITIALIZER};
+#else
+static RvRunner rv_program_runner;
+#endif
+static RvRunner *rv_runner = &rv_program_runner;  /* the one with the turn */
+static RvRunner *rv_runners = &rv_program_runner; /* all of them */
+static int64_t rv_task_number = 0;
+static int rv_tasks_alive = 0; /* threads besides the program's own */
+
+static void rv_tasks_cancel(int64_t mark);
+static void rv_tasks_end(int64_t mark);
+/* Tasks started from here on have a higher number than this. */
+static inline int64_t rv_task_mark(void) { return rv_task_number; }
+
+static void rv_mark_runners(void) {
+    for (RvRunner *r = rv_runners; r; r = r->next) {
+        rv_mark_word((uintptr_t)r->task);
+        for (size_t i = 0; i < r->started_count; i++) rv_mark_word((uintptr_t)r->started[i]);
+#ifdef RV_TASKS
+        if (r == rv_runner) continue; /* its stack is looked through as always */
+        rv_mark_word((uintptr_t)r->frame);
+        rv_mark_range(&r->registers, &r->registers + 1);
+        if (r->stack_bottom) rv_mark_range(r->stack_bottom, r->stack_top);
+#endif
+    }
+}
+
 static void __attribute__((noinline)) rv_collect_here(void) {
 #ifndef RV_WEB
 #if defined(RV_BOARD) && defined(__XTENSA__)
@@ -1066,6 +1166,7 @@ static void __attribute__((noinline)) rv_collect_here(void) {
     for (size_t i = 0; i < rv_root_count; i++)
         rv_mark_range(rv_roots[i].start, (char *)rv_roots[i].start + rv_roots[i].bytes);
     rv_mark_copies();
+    rv_mark_runners();
     rv_mark_everything();
     rv_free_owned();
     rv_sweep();
@@ -1307,6 +1408,31 @@ static size_t rv_test_held_len = 0, rv_test_held_cap = 0;
 static int rv_test_saved_depth;
 static size_t rv_test_saved_sections;
 static int rv_test_saved_library_depth;
+static int64_t rv_test_saved_tasks;
+
+/* `pretend files.read(path):` in a test. Each function that any test stands
+ * in for has a number, and rv_stand_ins holds what stands in for it now.
+ * While a stand-in runs, it is set aside, so it can call the real one;
+ * rv_set_aside lists those, for a stop that jumps out of them. */
+#define RV_MOST_STAND_INS 64
+static bool rv_pretending[RV_MOST_STAND_INS];
+static RV rv_stand_ins[RV_MOST_STAND_INS];
+static const char *rv_stand_in_names[RV_MOST_STAND_INS];
+static int rv_set_aside[RV_MOST_STAND_INS];
+static int rv_set_aside_count = 0;
+#define RV_RARELY(test) __builtin_expect(!!(test), 0)
+static inline bool rv_pretends(int slot) { return RV_RARELY(rv_pretending[slot]); }
+
+/* Back to how many were set aside before: those after it stand in again. */
+static void rv_stand_ins_back_to(int count) {
+    while (rv_set_aside_count > count) rv_pretending[rv_set_aside[--rv_set_aside_count]] = true;
+}
+
+/* A test's stand-ins end with it. */
+static void rv_stop_pretending(void) {
+    rv_set_aside_count = 0;
+    memset(rv_pretending, 0, sizeof rv_pretending);
+}
 
 static void rv_test_hold(const char *data, size_t n) {
     if (!rv_in_test) return; /* printing outside tests is dropped */
@@ -1343,18 +1469,27 @@ static bool rv_test_begin(const char *name) {
     rv_test_saved_depth = rv_depth;
     rv_test_saved_sections = rv_section_depth;
     rv_test_saved_library_depth = rv_library_depth;
+    rv_test_saved_tasks = rv_task_mark();
     return true;
 }
 
 static void rv_test_pass(void) {
+    rv_tasks_end(rv_test_saved_tasks); /* one that failed fails the test */
     rv_in_test = false;
+    rv_stop_pretending();
     rv_tests_passed++;
     printf("ok      %s\n", rv_test_name);
 }
 
+/* A test for any values is tried by rv_try_promises, further down. */
+static bool rv_try_rule = false;
+static void rv_rule_broken(const char *why, RvWhere w);
+
 /* The test failed: say why, show what it printed, and jump out of it. */
 static void rv_test_fail(const char *why, RvWhere w) {
+    if (rv_try_rule) rv_rule_broken(why, w);
     rv_in_test = false;
+    rv_stop_pretending();
     rv_tests_failed++;
     printf("FAILED  %s\n", rv_test_name);
     for (const char *p = why; *p; p++) {
@@ -1376,6 +1511,7 @@ static void rv_test_fail(const char *why, RvWhere w) {
     rv_section_depth = rv_test_saved_sections;
     rv_library_depth = rv_test_saved_library_depth;
     rv_lines_close_to(NULL);
+    rv_tasks_cancel(rv_test_saved_tasks);
     longjmp(rv_test_jump, 1);
 }
 
@@ -1413,7 +1549,6 @@ static void rv_expect_check(const char *code, RV value, RvWhere w) {
 
 /* The call being made to a function that can refuse it, so a report can
  * point at the call instead of at the function. */
-#define RV_RARELY(test) __builtin_expect(!!(test), 0)
 static RvWhere rv_called_from = {0, 0, 0, 0};
 static RvWhere rv_take_call(void) {
     RvWhere from = rv_called_from;
@@ -1425,6 +1560,7 @@ static RvWhere rv_take_call(void) {
 enum { RV_BROKE_NOTHING, RV_BROKE_NEEDS, RV_BROKE_PROMISE };
 static int rv_broke = RV_BROKE_NOTHING;
 static int rv_broke_depth = 0;
+static bool rv_broke_kind = false; /* a value of the wrong kind was given */
 static volatile bool rv_try_slow = false; /* the call was stopped for taking too long */
 static RvWhere rv_stopped_at = {0, 0, 0, 0};
 
@@ -1433,9 +1569,11 @@ static RvWhere rv_stopped_at = {0, 0, 0, 0};
 typedef struct RvAttempt {
     jmp_buf jump;
     struct RvAttempt *outer;
-    int depth, library_depth;
+    int depth, library_depth, set_aside;
     size_t sections;
     RvLines *lines;
+    int64_t tasks;     /* those started after it are cancelled with it */
+    RvTask *task;      /* a task as a whole: what stops it is kept in this */
     bool show_place;   /* <place: shown> */
     char message[1024];
     char place[512];   /* like " (shop.rv, line 12)", when it's shown */
@@ -1460,6 +1598,26 @@ static void rv_say_place(char *out, size_t size, RvWhere w) {
         snprintf(out, size, " (%s, line %d)", rv_files[w.file].name, w.line);
 }
 
+#if defined(RV_WEB) || defined(RV_BOARD)
+static void rv_rule_broken(const char *why, RvWhere w) { (void)why; (void)w; }
+#else
+/* An expect that isn't true for the values being tried. An attempt(...) in
+ * between doesn't get to see it. */
+static RvAttempt rv_try_attempt;
+static void rv_rule_broken(const char *why, RvWhere w) {
+    rv_broke = RV_BROKE_PROMISE;
+    rv_stopped_at = w;
+    snprintf(rv_try_attempt.message, sizeof rv_try_attempt.message, "%s", why);
+    longjmp(rv_try_attempt.jump, 1);
+}
+#endif
+
+/* Some words in the collector's memory. */
+static const char *rv_kept_words(const char *words) {
+    size_t n = strlen(words) + 1;
+    return memcpy(rv_gc_alloc_zero(n, true, false), words, n);
+}
+
 static void rv_stop(RvWhere w, const char *fix, const char *fmt, ...) {
     char message[1024];
     va_list args;
@@ -1469,6 +1627,10 @@ static void rv_stop(RvWhere w, const char *fix, const char *fmt, ...) {
     rv_stopped_at = w;
     if (rv_attempts) { /* attempt(...) turns the stop into err(message) */
         memcpy(rv_attempts->message, message, sizeof message);
+        if (rv_attempts->task) {
+            rv_attempts->task->where = rv_your_line(w);
+            rv_attempts->task->fix = fix ? rv_kept_words(fix) : NULL;
+        }
         if (rv_attempts->show_place) rv_say_place(rv_attempts->place, sizeof rv_attempts->place, w);
         longjmp(rv_attempts->jump, 1);
     }
@@ -1505,6 +1667,7 @@ static const char *rv_type_name(RV v) {
     case RV_RECORD: return v.as.r->type->described;
     case RV_POINTER:
     case RV_OWNED: return "a C pointer";
+    case RV_TASK: return "a task";
     default: return "a value";
     }
 }
@@ -2443,6 +2606,7 @@ static void rv_show_into(RvBuf *b, RV v, bool inside) {
         rv_buf_cstr(b, at);
         break;
     }
+    case RV_TASK: rv_buf_cstr(b, "<task>"); break;
     }
 }
 
@@ -2601,6 +2765,7 @@ static inline bool rv_truthy(RV v) {
     case RV_DICT: return v.as.dict->len - v.as.dict->dead != 0;
     case RV_RESULT: return v.as.res->ok;
     case RV_FUNC:
+    case RV_TASK:
     case RV_RECORD: return true;
     case RV_POINTER: return v.as.p != NULL;
     case RV_OWNED: return v.as.own->p != NULL;
@@ -2910,6 +3075,7 @@ static bool rv_equal_inside(RV a, RV b, RvPairsSeen *seen, int depth) {
     case RV_FUNC: return a.as.f == b.as.f;
     case RV_POINTER: return a.as.p == b.as.p;
     case RV_OWNED: return a.as.own == b.as.own;
+    case RV_TASK: return a.as.task == b.as.task;
     case RV_RECORD:
         if (a.as.r->type != b.as.r->type) return false;
         for (int i = 0; i < a.as.r->type->nfields; i++)
@@ -3581,6 +3747,7 @@ static inline RV rv_keeps_kind(RV v, RvFieldKind k, const char *name, RvWhere w)
 static RV_SLOW void rv_wrong_kind(const char *function, const char *param, RvFieldKind k, RV v, RvWhere from, RvWhere w) {
     rv_broke = RV_BROKE_NEEDS;
     rv_broke_depth = rv_depth;
+    rv_broke_kind = true;
     rv_stop(from.line > 0 ? from : w, NULL, "%s needs %s for %s, but it was given %s%s.", function, rv_kind_word(k), param,
             rv_brief(v), rv_why_not(v, k));
 }
@@ -3610,6 +3777,8 @@ static inline int rv_field_index(RV v, const char *name) {
 static void rv_no_field(RV v, const char *name, RvWhere w) {
     if (v.kind == RV_RECORD)
         rv_stop(w, NULL, "%s doesn't have a field called \"%s\".", v.as.r->type->described, name);
+    if (v.kind == RV_TASK)
+        rv_stop(w, "wait for its answer first, in brackets: (await task).name", "a task doesn't have anything called \".%s\".", name);
     bool counts = strcmp(name, "len") == 0 || strcmp(name, "size") == 0 || strcmp(name, "count") == 0;
     rv_stop(w, counts && (v.kind == RV_LIST || v.kind == RV_TEXT) ? "lists, text and dictionaries have .length" : NULL,
             "%s doesn't have anything called \".%s\".", rv_type_name(v), name);
@@ -3784,6 +3953,7 @@ static RV_SLOW RV rv_length_slow(RV v, RvWhere w) {
     if (v.kind == RV_RECORD) return rv_get_field(v, "length", w);
     if (v.kind == RV_DICT) return rv_whole(v.as.dict->len - v.as.dict->dead);
     if (v.kind == RV_TEXT) return rv_whole(rv_utf8_count(v.as.t->data, v.as.t->len));
+    if (v.kind == RV_TASK) rv_get_field(v, "length", w);
     rv_stop(w, NULL, "%s doesn't have anything called \".length\".", rv_type_name(v));
     return rv_nothing();
 }
@@ -5360,6 +5530,7 @@ static RV rv_kind(RV v) {
     case RV_RECORD: return rv_text(v.as.r->type->name);
     case RV_POINTER:
     case RV_OWNED: return rv_text("pointer");
+    case RV_TASK: return rv_text("task");
     default: return rv_text("nothing");
     }
 }
@@ -5462,8 +5633,11 @@ static RV rv_attempt(RV f, int show_place, RvWhere w) {
     a->outer = rv_attempts;
     a->depth = rv_depth;
     a->library_depth = rv_library_depth;
+    a->set_aside = rv_set_aside_count;
     a->sections = rv_section_depth;
     a->lines = rv_open_lines;
+    a->tasks = rv_task_mark();
+    a->task = NULL;
     rv_attempts = a;
 #ifdef RV_WEB
     RvAttemptCall *call = rv_alloc(sizeof(RvAttemptCall));
@@ -5473,8 +5647,10 @@ static RV rv_attempt(RV f, int show_place, RvWhere w) {
         rv_attempts = a->outer;
         rv_depth = a->depth;
         rv_library_depth = a->library_depth;
+        rv_stand_ins_back_to(a->set_aside);
         rv_section_depth = a->sections;
         rv_lines_close_to(a->lines);
+        rv_tasks_cancel(a->tasks);
         return rv_attempt_failed(a);
     }
     rv_attempts = a->outer;
@@ -5484,13 +5660,593 @@ static RV rv_attempt(RV f, int show_place, RvWhere w) {
         rv_attempts = a->outer;
         rv_depth = a->depth;
         rv_library_depth = a->library_depth;
+        rv_stand_ins_back_to(a->set_aside);
         rv_section_depth = a->sections;
         rv_lines_close_to(a->lines);
+        rv_tasks_cancel(a->tasks);
         return rv_attempt_failed(a);
     }
     RV got = rv_call(f, 0, NULL, w);
     rv_attempts = a->outer;
     return got.kind == RV_RESULT ? got : rv_ok(got);
+}
+
+/* ------------------------------------------------------------- tasks */
+
+/* Keep a new task with the one that started it. */
+static void rv_task_keep(RvTask *t) {
+    RvRunner *me = rv_runner;
+    if (me->started_count == me->started_cap) {
+        me->started_cap = me->started_cap ? me->started_cap * 2 : 16;
+        me->started = rv_malloc_realloc(me->started, me->started_cap * sizeof(RvTask *));
+    }
+    me->started[me->started_count++] = t;
+}
+
+/* A task that ended well needs no looking after, nor does one that
+ * something waited for. */
+static void rv_tasks_tidy(RvRunner *r) {
+    size_t kept = 0;
+    for (size_t i = 0; i < r->started_count; i++) {
+        RvTask *t = r->started[i];
+        bool well = t->done && (t->looked || t->cancelled || (!t->stopped && !(t->value.kind == RV_RESULT && !t->value.as.res->ok)));
+        if (!well) r->started[kept++] = t;
+    }
+    r->started_count = kept;
+}
+
+/* Run a task's call, here and now. Whatever stops it stays in the task. */
+static void rv_task_run(RvTask *t) {
+    RvAttempt *a = rv_alloc(sizeof(RvAttempt));
+    a->show_place = false;
+    a->place[0] = 0;
+    a->outer = rv_attempts;
+    a->depth = rv_depth;
+    a->library_depth = rv_library_depth;
+    a->set_aside = rv_set_aside_count;
+    a->sections = rv_section_depth;
+    a->lines = rv_open_lines;
+    a->tasks = rv_task_mark();
+    a->task = t;
+    rv_attempts = a;
+    bool stopped;
+#ifdef RV_WEB
+    RvAttemptCall *call = rv_alloc(sizeof(RvAttemptCall));
+    call->f = t->f;
+    call->w = t->from;
+    stopped = rv_web_attempt(call) != 0;
+    if (!stopped) t->value = call->got;
+#else
+    stopped = setjmp(a->jump) != 0;
+    if (!stopped) t->value = rv_call(t->f, 0, NULL, t->from);
+#endif
+    rv_attempts = a->outer;
+    if (stopped) {
+        rv_depth = a->depth;
+        rv_library_depth = a->library_depth;
+        rv_stand_ins_back_to(a->set_aside);
+        rv_section_depth = a->sections;
+        rv_lines_close_to(a->lines);
+        rv_tasks_cancel(a->tasks);
+        t->stopped = !t->cancelled;
+        t->message = rv_kept_words(a->message);
+    }
+}
+
+#ifdef RV_TASKS
+/* How deep functions in a task can call each other: its stack is smaller
+ * than the program's own, by as much. */
+#define RV_TASK_DEPTH (RV_MAX_DEPTH / 16)
+#define RV_TASK_STACK ((size_t)1 << 26)
+
+static pthread_mutex_t rv_turn_lock = PTHREAD_MUTEX_INITIALIZER;
+static RvRunner *rv_has_turn = &rv_program_runner; /* or NULL: everyone waits for something */
+static RvRunner *rv_line_first = NULL, *rv_line_last = NULL;
+static int rv_waiting_outside = 0; /* for something that isn't a task */
+static bool rv_program_over = false;
+
+/* These have rv_turn_lock. */
+static void rv_turn_join(RvRunner *r) {
+    r->after = NULL;
+    if (rv_line_last) rv_line_last->after = r;
+    else rv_line_first = r;
+    rv_line_last = r;
+}
+
+static void rv_turn_give(void) {
+    /* If all that's left waits for a task, wake one, which then says so. */
+    if (!rv_line_first && !rv_waiting_outside)
+        for (RvRunner *r = rv_runners; r && !rv_line_first; r = r->next)
+            if (r->waiting) {
+                r->waiting = false;
+                rv_turn_join(r);
+            }
+    RvRunner *r = rv_line_first;
+    __atomic_store_n(&rv_has_turn, r, __ATOMIC_RELEASE);
+    if (!r) return;
+    rv_line_first = r->after;
+    if (!rv_line_first) rv_line_last = NULL;
+    pthread_cond_signal(&r->my_turn);
+}
+
+/* The turn often comes back within microseconds, as when a task never waits.
+ * Waking a thread on another processor core takes longer than that, so this
+ * looks for a moment before it sleeps. */
+static void rv_turn_wait(RvRunner *me) {
+    static int cores = 0;
+    if (!cores) cores = (int)sysconf(_SC_NPROCESSORS_ONLN);
+    if (cores > 1 && rv_has_turn != me) {
+        pthread_mutex_unlock(&rv_turn_lock);
+        for (int i = 0; i < 4000 && __atomic_load_n(&rv_has_turn, __ATOMIC_ACQUIRE) != me; i++) {
+#if defined(__x86_64__)
+            __asm__ volatile("pause");
+#elif defined(__aarch64__)
+            __asm__ volatile("isb");
+#endif
+        }
+        pthread_mutex_lock(&rv_turn_lock);
+    }
+    while (rv_has_turn != me) pthread_cond_wait(&me->my_turn, &rv_turn_lock);
+}
+
+/* Put away what belongs to this one, before another gets the turn. What
+ * its functions keep on the stack or in registers stays where the
+ * collector finds it. */
+static void __attribute__((noinline)) rv_runner_leaves(RvRunner *me) {
+    volatile char here = 0;
+    me->stack_bottom = (char *)&here;
+#if defined(__x86_64__)
+    __asm__ volatile("movq %%rbp, %0" : "=r"(me->frame));
+#endif
+    setjmp(me->registers);
+    me->stack_top = rv_stack_top;
+    me->depth = rv_depth;
+    me->library_depth = rv_library_depth;
+    int calls = rv_library_depth < RV_MAX_LIBRARY_CALLS ? rv_library_depth : RV_MAX_LIBRARY_CALLS;
+    if (calls > me->library_cap) {
+        me->library_cap = calls * 2;
+        me->library_calls = rv_malloc_realloc(me->library_calls, (size_t)me->library_cap * sizeof(RvWhere));
+    }
+    if (calls) memcpy(me->library_calls, rv_library_calls, (size_t)calls * sizeof(RvWhere));
+    /* What it set aside stands in again for the others. */
+    int aside = rv_set_aside_count;
+    if (aside > me->set_aside_cap) {
+        me->set_aside_cap = aside * 2;
+        me->set_aside = rv_malloc_realloc(me->set_aside, (size_t)me->set_aside_cap * sizeof(int));
+    }
+    if (aside) memcpy(me->set_aside, rv_set_aside, (size_t)aside * sizeof(int));
+    me->set_aside_count = aside;
+    rv_stand_ins_back_to(0);
+    me->section_stack = rv_section_stack;
+    me->section_depth = rv_section_depth;
+    me->section_cap = rv_section_cap;
+    me->attempts = rv_attempts;
+    me->open_lines = rv_open_lines;
+    me->called_from = rv_called_from;
+    me->in_test = rv_in_test;
+}
+
+static void rv_runner_returns(RvRunner *me) {
+    rv_runner = me;
+    rv_stack_top = me->stack_top;
+    rv_depth = me->depth;
+    rv_library_depth = me->library_depth;
+    int calls = rv_library_depth < RV_MAX_LIBRARY_CALLS ? rv_library_depth : RV_MAX_LIBRARY_CALLS;
+    if (calls) memcpy(rv_library_calls, me->library_calls, (size_t)calls * sizeof(RvWhere));
+    for (int i = 0; i < me->set_aside_count; i++) {
+        rv_set_aside[i] = me->set_aside[i];
+        rv_pretending[me->set_aside[i]] = false;
+    }
+    rv_set_aside_count = me->set_aside_count;
+    rv_section_stack = me->section_stack;
+    rv_section_depth = me->section_depth;
+    rv_section_cap = me->section_cap;
+    rv_attempts = me->attempts;
+    rv_open_lines = me->open_lines;
+    rv_called_from = me->called_from;
+    /* What a task prints during a test belongs to the test. */
+    if (!me->task) rv_in_test = me->in_test;
+}
+
+/* A task that was cancelled ends at the first place where it would get the
+ * turn back: straight to the end of rv_task_run, past any attempt(...). */
+static void rv_task_check_cancelled(void) {
+    RvTask *t = rv_runner->task;
+    if (!t || !t->cancelled) return;
+    while (rv_attempts->task != t) rv_attempts = rv_attempts->outer;
+    longjmp(rv_attempts->jump, 1);
+}
+
+/* Before waiting for something outside the program, let another task run.
+ * Gives back whether it did, for rv_turn_back. In between, nothing may
+ * touch a Rove value or anything in this file that can change. */
+static bool rv_turn_away(void) {
+    if (!rv_tasks_alive || rv_program_over) return false;
+    rv_runner_leaves(rv_runner);
+    pthread_mutex_lock(&rv_turn_lock);
+    rv_waiting_outside++;
+    rv_turn_give();
+    pthread_mutex_unlock(&rv_turn_lock);
+    return true;
+}
+
+/* The same, for one that has something to clean up when it's cancelled. */
+static void rv_turn_back_first(bool went, RvRunner *me) {
+    if (!went) return;
+    pthread_mutex_lock(&rv_turn_lock);
+    rv_waiting_outside--;
+    rv_turn_join(me);
+    if (!rv_has_turn) rv_turn_give();
+    rv_turn_wait(me);
+    pthread_mutex_unlock(&rv_turn_lock);
+    rv_runner_returns(me);
+}
+
+static void rv_turn_back(bool went, RvRunner *me) {
+    int why = errno;
+    rv_turn_back_first(went, me);
+    if (went) rv_task_check_cancelled();
+    errno = why;
+}
+
+/* nanosleep and poll, with the others going on meanwhile. */
+static void rv_wait_time(double seconds) {
+    struct timespec t;
+    t.tv_sec = (time_t)seconds;
+    t.tv_nsec = (long)((seconds - (double)t.tv_sec) * 1e9);
+    RvRunner *me = rv_runner;
+    bool went = rv_turn_away();
+    while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+    rv_turn_back(went, me);
+}
+
+static int rv_wait_poll(struct pollfd *watch, nfds_t n, int ms) {
+    RvRunner *me = rv_runner;
+    bool went = ms != 0 && rv_turn_away();
+    int got = poll(watch, n, ms);
+    rv_turn_back(went, me);
+    return got;
+}
+
+/* Wait until a task is done: this one, or any if it's NULL. False when that
+ * can never happen, as everything left waits for a task too. */
+static bool rv_wait_task(RvTask *t) {
+    RvRunner *me = rv_runner;
+    fflush(stdout); /* show what was printed before waiting */
+    rv_runner_leaves(me);
+    pthread_mutex_lock(&rv_turn_lock);
+    if (!rv_line_first && !rv_waiting_outside) {
+        pthread_mutex_unlock(&rv_turn_lock);
+        rv_runner_returns(me);
+        return false;
+    }
+    me->waiting = true;
+    me->waiting_for = t;
+    rv_turn_give();
+    rv_turn_wait(me);
+    pthread_mutex_unlock(&rv_turn_lock);
+    rv_runner_returns(me);
+    rv_task_check_cancelled();
+    return true;
+}
+
+static void rv_net_drop_task(int64_t number);
+static void rv_jobs_drop_task(RvTask *t);
+
+/* Threads whose task is done, waiting for another: starting a thread takes
+ * longer than many tasks do. Linked by `after`. */
+#define RV_MOST_IDLE 64
+static RvRunner *rv_idle = NULL;
+static int rv_idle_count = 0;
+
+static void __attribute__((noinline)) rv_task_go(RvRunner *me, char *top) {
+    rv_runner = me;
+    rv_stack_top = me->stack_top = top;
+    rv_depth = RV_MAX_DEPTH - RV_TASK_DEPTH;
+    rv_library_depth = 0;
+    rv_section_stack = NULL;
+    rv_section_depth = rv_section_cap = 0;
+    rv_attempts = NULL;
+    rv_open_lines = NULL;
+    rv_called_from = RV_NOWHERE;
+    RvTask *t = me->task;
+    rv_task_run(t);
+    if (t->cancelled) rv_net_drop_task(t->number);
+    t->done = true;
+    t->f = rv_nothing();
+    t->runner = NULL;
+
+    free(rv_section_stack);
+    free(me->started);
+    me->started = NULL;
+    me->started_count = me->started_cap = 0;
+    pthread_mutex_lock(&rv_turn_lock);
+    for (RvRunner **at = &rv_runners; *at; at = &(*at)->next)
+        if (*at == me) { *at = me->next; break; }
+    for (RvRunner *r = rv_runners; r; r = r->next)
+        if (r->waiting && (!r->waiting_for || r->waiting_for == t)) {
+            r->waiting = false;
+            rv_turn_join(r);
+        }
+    rv_tasks_alive--;
+}
+
+static void *rv_task_main(void *runner) {
+    RvRunner *me = runner;
+    volatile char top = 0;
+    while (true) {
+        rv_task_go(me, (char *)&top + sizeof top); /* leaves with rv_turn_lock */
+        if (rv_idle_count >= RV_MOST_IDLE) break;
+        me->task = NULL;
+        me->after = rv_idle;
+        rv_idle = me;
+        rv_idle_count++;
+        rv_turn_give();
+        rv_turn_wait(me);
+        pthread_mutex_unlock(&rv_turn_lock);
+    }
+    pthread_cond_destroy(&me->my_turn);
+    free(me->library_calls);
+    free(me->set_aside);
+    free(me);
+    rv_turn_give();
+    pthread_mutex_unlock(&rv_turn_lock);
+    return NULL;
+}
+
+static void rv_task_cancel(RvTask *t) {
+    if (t->done || t->cancelled) return;
+    RvRunner *r = t->runner;
+    t->cancelled = true;
+    rv_jobs_drop_task(t);
+    for (size_t i = 0; i < r->started_count; i++) rv_task_cancel(r->started[i]);
+    pthread_mutex_lock(&rv_turn_lock);
+    if (r->waiting) {
+        r->waiting = false;
+        rv_turn_join(r);
+    }
+    pthread_mutex_unlock(&rv_turn_lock);
+}
+
+/* The new task runs at once. The one that started it goes on as soon as the
+ * task waits for something, before anyone else in line. */
+static void rv_task_start(RvTask *t, RvWhere w) {
+    RvRunner *me = rv_runner, *r = rv_idle;
+    if (!r) {
+        r = rv_malloc(sizeof *r);
+        memset(r, 0, sizeof *r);
+        pthread_cond_init(&r->my_turn, NULL);
+    }
+    rv_runner_leaves(me);
+    pthread_mutex_lock(&rv_turn_lock);
+    bool again = r == rv_idle;
+    if (again) {
+        rv_idle = r->after;
+        rv_idle_count--;
+    }
+    r->task = t;
+    t->runner = r;
+    me->after = rv_line_first;
+    rv_line_first = me;
+    if (!rv_line_last) rv_line_last = me;
+    r->next = rv_runners;
+    rv_runners = r;
+    rv_tasks_alive++;
+    __atomic_store_n(&rv_has_turn, r, __ATOMIC_RELEASE);
+    int failed = 0;
+    if (again) {
+        pthread_cond_signal(&r->my_turn);
+    } else {
+        pthread_attr_t attr;
+        pthread_t thread;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, RV_TASK_STACK);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        failed = pthread_create(&thread, &attr, rv_task_main, r);
+        pthread_attr_destroy(&attr);
+    }
+    if (failed) {
+        rv_runners = r->next;
+        rv_tasks_alive--;
+        rv_turn_give(); /* to me: first in line */
+    } else {
+        rv_turn_wait(me);
+    }
+    pthread_mutex_unlock(&rv_turn_lock);
+    rv_runner_returns(me);
+    if (failed) {
+        pthread_cond_destroy(&r->my_turn);
+        free(r);
+        t->done = t->cancelled = true;
+        rv_stop(w, "await some of them before you start more.", "the computer couldn't start another task: %d are going on already.",
+                rv_tasks_alive);
+    }
+    rv_task_check_cancelled();
+}
+#else
+static bool rv_wait_task(RvTask *t) { (void)t; return false; }
+static void rv_task_cancel(RvTask *t) { (void)t; }
+#ifndef RV_BOARD
+static void __attribute__((unused)) rv_wait_time(double seconds) {
+    struct timespec t;
+    t.tv_sec = (time_t)seconds;
+    t.tv_nsec = (long)((seconds - (double)t.tv_sec) * 1e9);
+    while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+}
+#endif
+
+/* Here a task can't go on while something else does, so it runs from start
+ * to end where it's started. */
+static void rv_task_start(RvTask *t, RvWhere w) {
+    (void)w;
+    rv_task_run(t);
+    t->done = true;
+    t->f = rv_nothing();
+}
+#endif
+
+/* spawn fetch(url): `f` makes the call. */
+static RV rv_spawn(RV f, RvWhere w) {
+    if (f.kind != RV_FUNC) rv_stop(w, "like: spawn fetch(url)", "spawn starts a call, but got %s.", rv_type_name(f));
+    RvTask *t = rv_alloc(sizeof(RvTask));
+    memset(t, 0, sizeof *t);
+    t->f = f;
+    t->value = rv_nothing();
+    t->from = w;
+    t->number = ++rv_task_number;
+    if (rv_runner->started_count >= 64 && (rv_runner->started_count & (rv_runner->started_count - 1)) == 0) rv_tasks_tidy(rv_runner);
+    rv_task_keep(t);
+    rv_task_start(t, w);
+    RV v;
+    v.kind = RV_TASK;
+    v.as.task = t;
+    return v;
+}
+
+/* What a task that's done gave back. If it stopped, so does this. */
+static RV rv_task_value(RvTask *t, RvWhere w) {
+    t->looked = true;
+    if (t->cancelled) rv_stop(w, NULL, "this task was cancelled, so it has nothing to give back.");
+    if (t->stopped) rv_stop(t->where.line > 0 ? t->where : w, t->fix, "%s", t->message);
+    return t->value;
+}
+
+static RvTask *rv_task_of(RV v, const char *what, RvWhere w) {
+    if (v.kind != RV_TASK)
+        rv_stop(w, "start one with spawn, like: let page = spawn fetch(url)", "%s needs a task, but got %s.", what, rv_type_name(v));
+    return v.as.task;
+}
+
+static RV_RARE void rv_waits_for_itself(RvWhere w) {
+    rv_stop(w, "a task can't wait for itself, or for one that waits for it.", "this would wait forever: every task is waiting for another.");
+}
+
+/* await task, or await tasks: what it gives back, or a list of what each
+ * of them does. */
+static RV rv_await(RV what, RvWhere w) {
+    if (what.kind == RV_LIST) {
+        int64_t n = what.as.l->len;
+        for (int64_t i = 0; i < n; i++) rv_task_of(rv_item(what.as.l, i), "await", w)->looked = true;
+        RvList *out = rv_list_new(n);
+        for (int64_t i = 0; i < n && i < what.as.l->len; i++) rv_list_push(out, rv_await(rv_item(what.as.l, i), w));
+        return rv_list_value(out);
+    }
+    RvTask *t = rv_task_of(what, "await", w);
+    t->looked = true;
+    while (!t->done)
+        if (!rv_wait_task(t)) rv_waits_for_itself(w);
+    return rv_task_value(t, w);
+}
+
+/* await first(tasks): what the first to be done gives back. The others are
+ * cancelled. */
+static RV rv_await_first(RV tasks, RvWhere w) {
+    if (tasks.kind != RV_LIST)
+        rv_stop(w, "like: await first([a, b])", "await first needs a list of tasks, but got %s.", rv_type_name(tasks));
+    int64_t n = tasks.as.l->len;
+    if (n == 0) rv_stop(w, NULL, "await first needs at least one task, but the list is empty.");
+    for (int64_t i = 0; i < n; i++) rv_task_of(rv_item(tasks.as.l, i), "await first", w);
+    RvTask *first = NULL;
+    while (!first) {
+        for (int64_t i = 0; i < n && i < tasks.as.l->len && !first; i++)
+            if (rv_item(tasks.as.l, i).as.task->done) first = rv_item(tasks.as.l, i).as.task;
+        if (!first && !rv_wait_task(NULL)) rv_waits_for_itself(w);
+    }
+    for (int64_t i = 0; i < n && i < tasks.as.l->len; i++) {
+        rv_item(tasks.as.l, i).as.task->looked = true;
+        rv_task_cancel(rv_item(tasks.as.l, i).as.task);
+    }
+    return rv_task_value(first, w);
+}
+
+/* `await task` as a line of its own: an err(...) would go unseen. */
+static void rv_await_line(RV got, RvWhere w) {
+    if (got.kind != RV_RESULT || got.as.res->ok) return;
+    rv_stop(w, "look at it with match, or pass it up with: (await task)?", "the task gave back err(%s), and nothing looks at it.",
+            rv_brief(got.as.res->value));
+}
+
+/* Cancel the tasks started after `mark` that are still going. */
+static void rv_tasks_cancel(int64_t mark) {
+    RvRunner *me = rv_runner;
+    if (rv_task_number == mark) return;
+    while (me->started_count && me->started[me->started_count - 1]->number > mark) {
+        RvTask *t = me->started[--me->started_count];
+        rv_task_cancel(t);
+    }
+}
+
+/* Every function that starts tasks ends with this, and so do a test and the
+ * program: wait for those that nothing waited for. One that failed is told
+ * about here, or nobody would ever know. */
+static void rv_tasks_end(int64_t mark) {
+    RvRunner *me = rv_runner;
+    if (rv_task_number == mark) return;
+    size_t at = 0;
+    while (at < me->started_count && me->started[at]->number <= mark) at++;
+    while (at < me->started_count) {
+        RvTask *t = me->started[at];
+        while (!t->done && !t->cancelled)
+            if (!rv_wait_task(t)) rv_waits_for_itself(t->from);
+        memmove(me->started + at, me->started + at + 1, (--me->started_count - at) * sizeof(RvTask *));
+        if (t->looked || t->cancelled) continue;
+        t->looked = true;
+        if (t->stopped) {
+            rv_tasks_cancel(mark);
+            rv_task_value(t, t->from);
+        }
+        if (t->value.kind == RV_RESULT && !t->value.as.res->ok) {
+            rv_tasks_cancel(mark);
+            rv_stop(t->from, "look at what it gives back, with await.", "this task gave back err(%s), and nothing waited for it.",
+                    rv_brief(t->value.as.res->value));
+        }
+    }
+}
+
+static RV rvb_spawn(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_spawn(argv[0], RV_NOWHERE); }
+static RV rvb_await(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_await(argv[0], RV_NOWHERE); }
+static RV rvb_await_first(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_await_first(argv[0], RV_NOWHERE); }
+
+/* From here to the end of the test, `f` stands in for function `slot`. */
+static void rv_start_pretending(int slot, const char *name, RV f) {
+    static bool kept = false;
+    if (!kept) rv_add_root(rv_stand_ins, sizeof rv_stand_ins);
+    kept = true;
+    rv_stand_ins[slot] = f;
+    rv_stand_in_names[slot] = name;
+    rv_pretending[slot] = true;
+}
+
+/* Call what stands in for function `slot`. Values the call left out are
+ * nothing. `gives` is the kind of value the real one always gives back, as
+ * the rest of the program counts on it: 'n' a number, 't' text, 'b' true or
+ * false, 'l' a list, 'd' a dictionary, '-' anything. */
+static RV rv_stand_in(int slot, int argc, RV *argv, char gives, RvWhere w) {
+    RV f = rv_stand_ins[slot];
+    int n = f.as.f->nparams;
+    RV given[n > 0 ? n : 1];
+    for (int i = 0; i < n; i++) given[i] = i < argc && argv[i].kind != RV_UNSET ? argv[i] : rv_nothing();
+    int before = rv_set_aside_count;
+    rv_pretending[slot] = false;
+    rv_set_aside[rv_set_aside_count++] = slot;
+    RV got = rv_call(f, n, given, w);
+    rv_stand_ins_back_to(before);
+    bool fits = gives == 'n'   ? got.kind == RV_WHOLE || got.kind == RV_DECIMAL
+                : gives == 't' ? got.kind == RV_TEXT
+                : gives == 'b' ? got.kind == RV_BOOL
+                : gives == 'l' ? got.kind == RV_LIST
+                : gives == 'd' ? got.kind == RV_DICT
+                               : true;
+    if (!fits) {
+        const char *real = gives == 'n'   ? "a number"
+                           : gives == 't' ? "text"
+                           : gives == 'b' ? "true or false"
+                           : gives == 'l' ? "a list"
+                                          : "a dictionary";
+        rv_stop(w, "give back the same kind of value. To pretend that it failed, use stop(\"...\").",
+                "%s gives back %s, but the pretend one gave back %s.", rv_stand_in_names[slot], real, rv_type_name(got));
+    }
+    return got;
 }
 
 /* ok, err and attempt handed around as values, like map(xs, ok). */
@@ -6085,8 +6841,7 @@ static RV rv_files_wait_for_change(RV paths, RV seconds, RvWhere w) {
     RvDict *before = rv_snapshot_paths(paths);
     for (;;) {
         fflush(stdout);
-        struct timespec pause = {0, 100 * 1000 * 1000};
-        nanosleep(&pause, NULL);
+        rv_wait_time(0.1);
         RvDict *now = rv_snapshot_paths(paths);
         RvList *changed = rv_list_new(4);
         for (int64_t i = 0; i < now->len; i++) {
@@ -6169,10 +6924,7 @@ static RV rv_time_sleep(RV seconds, RvWhere w) {
     }
     while (rv_now() < until) {}
 #else
-    struct timespec t;
-    t.tv_sec = (time_t)d;
-    t.tv_nsec = (long)((d - (double)t.tv_sec) * 1e9);
-    while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+    rv_wait_time(d);
 #endif
     return rv_nothing();
 }
@@ -6841,6 +7593,8 @@ static void rv_job_end_input(RvJob *job) {
  * mark again.) */
 static void rv_child_not_a_test(void) {
     unsetenv("ROVE_TESTING");
+    unsetenv("ROVE_PROVED");
+    unsetenv("ROVE_EXAMPLES");
     unsetenv("ROVE_TEST_ONLY");
 }
 
@@ -7164,7 +7918,40 @@ static void rv_job_step(RvJob *job, struct pollfd *fds) {
 }
 
 /* Run every job, at most `at_once` at a time, until all have ended. */
+typedef struct RvTaskJobs {
+    RvTask *task;
+    RvJob *jobs;
+    int64_t n;
+    struct RvTaskJobs *next;
+} RvTaskJobs;
+
+/* The programs that tasks are running now. */
+static RvTaskJobs *rv_task_jobs = NULL;
+
+/* End the programs of this task, which is cancelled, or of all of them. */
+static void rv_jobs_drop_task(RvTask *t) {
+    for (RvTaskJobs *at = rv_task_jobs; at; at = at->next) {
+        if (t && at->task != t) continue;
+        for (int64_t i = 0; i < at->n; i++) {
+            RvJob *job = &at->jobs[i];
+            if (!job->running || job->pid <= 0) continue;
+            if (!job->passthrough) kill(-job->pid, SIGKILL);
+            else if (!job->ended) rv_kill_tree(job->pid);
+        }
+    }
+}
+
+static void rv_jobs_drop_all(void) { rv_jobs_drop_task(NULL); }
+
 static void rv_run_jobs(RvJob *jobs, int64_t n, int64_t at_once) {
+    RvRunner *me = rv_runner;
+    RvTaskJobs ours = {me->task, jobs, n, rv_task_jobs};
+    if (me->task) {
+        static bool at_end = false;
+        if (!at_end) atexit(rv_jobs_drop_all);
+        at_end = true;
+        rv_task_jobs = &ours;
+    }
     signal(SIGPIPE, SIG_IGN); /* a program that stops reading early is fine */
     /* A program using our terminal gets Ctrl-C, and we shouldn't stop too. */
     bool shares_terminal = false;
@@ -7199,7 +7986,14 @@ static void rv_run_jobs(RvJob *jobs, int64_t n, int64_t at_once) {
         }
         /* Short waits, so a program ending is noticed even while something
          * it started holds its pipes open. */
-        if (poll(fds, (nfds_t)(3 * count), 20) < 0 && errno != EINTR) break;
+        bool went = rv_turn_away();
+        int got = poll(fds, (nfds_t)(3 * count), 20), why = errno;
+        rv_turn_back_first(went, me);
+        if (me->task && me->task->cancelled) {
+            for (int i = 0; i < count; i++) watched[i]->limit = 1e-9;
+            next = n;
+        }
+        if (got < 0 && why != EINTR) break;
         for (int i = 0; i < count; i++) {
             RvJob *job = watched[i];
             rv_job_step(job, &fds[3 * i]);
@@ -7208,6 +8002,12 @@ static void rv_run_jobs(RvJob *jobs, int64_t n, int64_t at_once) {
     }
     free(fds);
     free(watched);
+    if (me->task)
+        for (RvTaskJobs **at = &rv_task_jobs; *at; at = &(*at)->next)
+            if (*at == &ours) {
+                *at = ours.next;
+                break;
+            }
     for (int64_t i = 0; i < n; i++) {
         RvJob *job = &jobs[i];
         rv_job_close(&job->to_child);
@@ -7224,6 +8024,7 @@ static void rv_run_jobs(RvJob *jobs, int64_t n, int64_t at_once) {
         sigaction(SIGINT, &kept_interrupt, NULL);
         sigaction(SIGQUIT, &kept_quit, NULL);
     }
+    rv_task_check_cancelled();
 }
 
 static RV rv_system_run(RV command, RV options, RvWhere w) {
@@ -7451,7 +8252,7 @@ static int rv_wiring_open(const char *path, bool writing, bool append, RvWhere w
 /* Start one program with these as its input, output and errors, in
  * process group `group` (0: a group of its own). Gives back its pid, or
  * -1 with the reason in `why` if it couldn't start. */
-static pid_t rv_spawn(char **words, int in, int out, int err, pid_t group, const RvWiring *wiring, char *why, size_t why_size) {
+static pid_t rv_launch(char **words, int in, int out, int err, pid_t group, const RvWiring *wiring, char *why, size_t why_size) {
     int failed[2];
     if (pipe(failed) != 0) {
         snprintf(why, why_size, "there are too many files open");
@@ -7594,7 +8395,7 @@ static RvBackground *rv_job_spawn(char ***words, int64_t n, int first_in, int la
         }
         int err = wiring->errors_with_output ? out : errors;
         char why[600];
-        job->pids[i] = rv_spawn(words[i], in, out, err, job->group, wiring, why, sizeof why);
+        job->pids[i] = rv_launch(words[i], in, out, err, job->group, wiring, why, sizeof why);
         if (job->pids[i] < 0) {
             /* As a shell does: say so, and the rest still run. */
             rv_buf_cstr(problems, why);
@@ -7668,7 +8469,7 @@ static bool rv_job_wait(RvBackground *job, double limit) {
     for (;;) {
         rv_job_check(job);
         if (job->ended || job->stopped) return true;
-        if (limit == 0) {
+        if (limit == 0 && !rv_tasks_alive) {
             int status;
             pid_t got = waitpid(-job->group, &status, WUNTRACED);
             if (got > 0) rv_job_note(job, got, status);
@@ -7678,9 +8479,8 @@ static bool rv_job_wait(RvBackground *job, double limit) {
             }
             continue;
         }
-        if (rv_now() >= until) return false;
-        struct timespec pause = {0, 10 * 1000 * 1000};
-        nanosleep(&pause, NULL);
+        if (limit > 0 && rv_now() >= until) return false;
+        rv_wait_time(0.01);
     }
 }
 
@@ -7870,8 +8670,7 @@ static RV rv_system_end(RV job_number, RvWhere w) {
                 kill(-job->group, SIGKILL);
                 until = rv_now() + 5;
             }
-            struct timespec pause = {0, 10 * 1000 * 1000};
-            nanosleep(&pause, NULL);
+            rv_wait_time(0.01);
         }
     }
     return rv_background_result(job);
@@ -7944,6 +8743,7 @@ static RV rv_system_ignore_interrupts(RV on, RvWhere w) { (void)on; return rv_sy
 static RV rv_system_pipeline(RV commands, RV options, RvWhere w) { (void)commands; (void)options; return rv_system_missing("system.pipeline", w); }
 static RV rv_system_start(RV command, RV options, RvWhere w) { (void)command; (void)options; return rv_system_missing("system.start", w); }
 static RV rv_system_wait(RV job, RV seconds, RvWhere w) { (void)job; (void)seconds; return rv_system_missing("system.wait", w); }
+static void rv_jobs_drop_task(RvTask *t) { (void)t; }
 static RV rv_system_end(RV job, RvWhere w) { (void)job; return rv_system_missing("system.end", w); }
 static RV rv_system_resume(RV job, RV front, RvWhere w) { (void)job; (void)front; return rv_system_missing("system.resume", w); }
 static RV rv_system_jobs(RvWhere w) { return rv_system_missing("system.jobs", w); }
@@ -8353,6 +9153,7 @@ typedef struct {
     size_t in_len, in_room, message_len;
     char peer[INET6_ADDRSTRLEN]; /* who it is, once net.peer was asked */
     pid_t program;        /* from net.run: the program at the other end */
+    int64_t task;         /* the number of the task that opened it, or 0 */
     int errors;           /* the file its errors go to */
     RvAsk *ask;           /* from net.ask: the website at the other end */
 } RvLine;
@@ -8452,6 +9253,21 @@ static void rv_net_forget(int fd) {
     memset(l, 0, sizeof *l);
 }
 
+/* A task that is cancelled can't close what it opened, so it's kept in mind
+ * whose this is. */
+static void rv_net_opened(int fd) {
+    if (rv_runner->task) rv_net_line(fd)->task = rv_runner->task->number;
+    else if (fd < rv_net_lines_size) rv_net_lines[fd].task = 0;
+}
+
+static void rv_net_drop_task(int64_t number) {
+    for (int fd = 0; fd < rv_net_lines_size; fd++)
+        if (rv_net_lines[fd].task == number) {
+            rv_net_forget(fd);
+            close(fd);
+        }
+}
+
 /* Stop sending to a connection that takes nothing. If the program still
  * has it open, it finds out as with any hang-up: receive gives "". */
 static void rv_net_give_up(int fd) {
@@ -8527,7 +9343,7 @@ static int rv_net_poll(struct pollfd *watch, int n, int ms) {
     int got;
     if (!rv_net_sending_len) {
         double end = ms > 0 ? rv_net_now() + ms / 1000.0 : 0;
-        while ((got = poll(watch, (nfds_t)n, ms)) < 0 && errno == EINTR)
+        while ((got = rv_wait_poll(watch, (nfds_t)n, ms)) < 0 && errno == EINTR)
             if (ms > 0) {
                 double left = end - rv_net_now();
                 ms = left > 0 ? (int)(left * 1000) + 1 : 0;
@@ -8546,14 +9362,15 @@ static int rv_net_poll(struct pollfd *watch, int n, int ms) {
         }
         double left = ms < 0 ? 1e9 : (end - rv_net_now()) * 1000;
         if (extra && left > 1000) left = 1000; /* to notice who has stalled */
-        got = poll(all, (nfds_t)(n + extra), left <= 0 ? 0 : left > 2e9 ? 2000000000 : (int)left + 1);
+        got = rv_wait_poll(all, (nfds_t)(n + extra), left <= 0 ? 0 : left > 2e9 ? 2000000000 : (int)left + 1);
         int ready = 0;
         if (got >= 0) {
             for (int i = 0; i < n; i++) {
                 watch[i].revents = all[i].revents;
                 if (watch[i].revents) ready++;
             }
-            for (int i = 0; i < extra; i++) rv_net_take_turn(all[n + i].fd, all[n + i].revents);
+            for (int i = 0; i < extra; i++) /* another task may have closed it meanwhile */
+                if (rv_net_lines[all[n + i].fd].sending) rv_net_take_turn(all[n + i].fd, all[n + i].revents);
             int kept = 0;
             for (int i = 0; i < rv_net_sending_len; i++)
                 if (rv_net_lines[rv_net_sending[i]].sending) rv_net_sending[kept++] = rv_net_sending[i];
@@ -8569,6 +9386,7 @@ static int rv_net_poll(struct pollfd *watch, int n, int ms) {
 
 /* A program that ends first sends what is left, to those still taking it. */
 static void rv_net_finish(void) {
+    rv_program_over = true;
     double end = rv_net_now() + 5;
     int64_t before = -1;
     while (rv_net_sending_len) {
@@ -8619,10 +9437,16 @@ static bool rv_net_send_all(int fd, const char *data, size_t left) {
     bool behind = fd < rv_net_lines_size && rv_net_lines[fd].first;
     while (left > 0) {
         ssize_t sent = behind ? -1
-                       : rv_net_many ? rv_net_send_now(fd, data, left)
+                       : rv_net_many || rv_tasks_alive ? rv_net_send_now(fd, data, left)
                        : send(fd, data, left, RV_NET_FLAGS);
         if (sent < 0) {
             if (!behind && errno == EINTR) continue;
+            if (!behind && !rv_net_many && rv_tasks_alive && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                /* The one who reads this may be a task: let it. */
+                struct pollfd p = {fd, POLLOUT, 0};
+                rv_wait_poll(&p, 1, 1000);
+                continue;
+            }
             if (!behind && !(rv_net_many && (errno == EAGAIN || errno == EWOULDBLOCK))) return false;
             char *copy = malloc(left);
             if (!copy) rv_out_of_memory();
@@ -8664,7 +9488,10 @@ static struct addrinfo *rv_net_lookup(const char *host, int port, bool for_serve
     if (for_server) hints.ai_flags = AI_PASSIVE;
     char service[16];
     snprintf(service, sizeof service, "%d", port);
+    RvRunner *me = rv_runner;
+    bool went = rv_turn_away();
     int failed = getaddrinfo(*host ? host : NULL, service, &hints, &found);
+    rv_turn_back(went, me);
     if (failed)
         rv_stop(w, "check the spelling, and that this computer is online.", "net.%s couldn't find \"%s\": %s.", fn,
                 host, gai_strerror(failed));
@@ -8714,6 +9541,7 @@ static RV rv_net_accept(RV server, RV seconds, RvWhere w) {
         int conn = accept(fd, NULL, NULL);
         if (conn >= 0) {
             if (conn < rv_net_lines_size) rv_net_lines[conn].peer[0] = 0;
+            rv_net_opened(conn);
             fcntl(conn, F_SETFD, FD_CLOEXEC);
             int yes = 1; /* send small replies at once */
             setsockopt(conn, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes);
@@ -8727,8 +9555,7 @@ static RV rv_net_accept(RV server, RV seconds, RvWhere w) {
         if (errno == EBADF || errno == EINVAL || errno == ENOTSOCK)
             rv_stop(w, NULL, "net.accept needs a server from net.listen, but %d isn't one (or it was closed).", fd);
         if (errno == EMFILE || errno == ENFILE) { /* too many open: give the others time to finish */
-            struct timespec t = {0, 10000000};
-            nanosleep(&t, NULL);
+            rv_wait_time(0.01);
             /* Only the program can close the ones it has open. */
             if (rv_net_many) return rv_nothing();
             continue;
@@ -8749,6 +9576,7 @@ static RV rv_net_connect(RV host, RV port, RV seconds, RvWhere w) {
     for (a = found; a; a = a->ai_next) {
         fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (fd < 0) { err = errno; continue; }
+        rv_net_opened(fd);
         /* Connect without blocking, so the wait can have a time limit. */
         int flags = fcntl(fd, F_GETFL);
         fcntl(fd, F_SETFL, flags | O_NONBLOCK);
@@ -8756,7 +9584,7 @@ static RV rv_net_connect(RV host, RV port, RV seconds, RvWhere w) {
         if (done != 0 && errno == EINPROGRESS) {
             struct pollfd pf = {fd, POLLOUT, 0};
             int got;
-            while ((got = poll(&pf, 1, ms)) < 0 && errno == EINTR) {}
+            while ((got = rv_wait_poll(&pf, 1, ms)) < 0 && errno == EINTR) {}
             socklen_t len = sizeof err;
             if (got == 0) err = ETIMEDOUT;
             else getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
@@ -8774,6 +9602,7 @@ static RV rv_net_connect(RV host, RV port, RV seconds, RvWhere w) {
 #endif
             break;
         }
+        if (fd < rv_net_lines_size) rv_net_lines[fd].task = 0;
         close(fd);
         fd = -1;
     }
@@ -8898,7 +9727,7 @@ static RV rv_net_run(RV command, RV options, RvWhere w) {
     wiring.folder = job.folder;
     wiring.env = job.env;
     char why[1024];
-    pid_t pid = rv_spawn(job.words, has_input ? in : ends[1], ends[1], errors, 0, &wiring, why, sizeof why);
+    pid_t pid = rv_launch(job.words, has_input ? in : ends[1], ends[1], errors, 0, &wiring, why, sizeof why);
     close(ends[1]);
     if (in >= 0) close(in);
     if (pid < 0) {
@@ -8909,6 +9738,7 @@ static RV rv_net_run(RV command, RV options, RvWhere w) {
     RvLine *l = rv_net_line(ends[0]);
     l->peer[0] = 0;
     l->program = pid;
+    rv_net_opened(ends[0]);
     l->errors = errors;
     return rv_whole(ends[0]);
 }
@@ -9266,6 +10096,7 @@ static RV rv_net_ask(RV options, RvWhere w) {
     RvLine *l = rv_net_line(ends[0]);
     l->peer[0] = 0;
     l->ask = a;
+    rv_net_opened(ends[0]);
     pthread_mutex_lock(&rv_curl.lock);
     a->next = rv_curl.fresh;
     rv_curl.fresh = a;
@@ -9306,10 +10137,11 @@ static RV rv_net_outcome(RV conn, RvWhere w) {
     int status = 0;
     double end = rv_net_now() + 5;
     while (true) {
+        l = &rv_net_lines[fd]; /* it can move while others go on */
         pid_t got = waitpid(l->program, &status, WNOHANG);
         if (got == l->program || (got < 0 && errno != EINTR)) break;
         if (rv_net_now() > end) kill(-l->program, SIGKILL);
-        usleep(500);
+        rv_wait_time(0.0005);
     }
     RvBuf said;
     rv_buf_init(&said);
@@ -9664,7 +10496,11 @@ static RV rv_net_receive_message(RV conn, RV seconds, RvWhere w) {
         /* The rest is still to come. With others to serve, come back for it
          * later; otherwise each piece has 10 seconds. */
         if (read && rv_net_many) return rv_nothing();
-        if (read && !rv_net_wait_for(fd, 10000)) goto gone;
+        if (read && !rv_net_wait_for(fd, 10000)) {
+            l = &rv_net_lines[fd];
+            goto gone;
+        }
+        l = &rv_net_lines[fd]; /* it can move while others go on */
         if (l->in_room - l->in_len < 1 << 14) {
             size_t room = l->in_room ? l->in_room * 2 : 1 << 15;
             char *bigger = realloc(l->in, room);
@@ -9773,7 +10609,8 @@ static void rv_web_write(RvBuf *b, RV v, int depth, RvWhere w) {
     case RV_NOTHING:
     case RV_UNSET:
     case RV_POINTER:
-    case RV_OWNED: rv_buf_cstr(b, "null"); break;
+    case RV_OWNED:
+    case RV_TASK: rv_buf_cstr(b, "null"); break;
     case RV_BOOL: rv_buf_cstr(b, v.as.b ? "true" : "false"); break;
     case RV_WHOLE:
     case RV_DECIMAL:
@@ -10012,6 +10849,7 @@ RV_WEB_EXPORT("rove_call") int32_t rove_call(int32_t id, int32_t len) {
         if (f.as.f->nparams >= 0 && argc > f.as.f->nparams) argc = f.as.f->nparams;
         got = rv_call(f, argc, argc ? rv_items(args.as.l) : NULL, RV_NOWHERE);
     }
+    rv_tasks_end(0);
     if (rv_web_out_ready) rv_buf_free(&rv_web_out);
     rv_buf_init(&rv_web_out);
     rv_web_out_ready = true;
@@ -10062,14 +10900,17 @@ RV_LIB2(random, number) RV_LIB2(random, whole) RV_LIB1(random, pick) RV_LIB1(ran
 
 /* Under `rove test`, every function at the top of a file that needs or
  * promises something is called with made-up values, to look for some that
- * break a promise or make it stop. The values come from a fixed list of
+ * break a promise or make it stop. A test for any values is a function too,
+ * whose name is the test's in quotes ("rule" below): it's called the same
+ * way, and any stop fails it. The values come from a fixed list of
  * "random" numbers, so a run always finds the same thing. What breaks it
  * is then made as simple as it can be. */
 #if defined(RV_WEB) || defined(RV_BOARD)
-#define rv_try_promises(name, f, n, promises, why_not, w) ((void)(f))
+#define rv_try_promises(name, f, n, params, promises, why_not, w) ((void)(f))
 #else
 #define RV_TRY_MOST 4        /* the most parameters it makes up values for */
 #define RV_TRY_TIMES 200     /* how many calls to make */
+#define RV_TRY_SHORT 16      /* longer than this, a list is halved first to make it simpler */
 enum { RV_TRY_NUMBER, RV_TRY_NUMBERS, RV_TRY_TEXT, RV_TRY_TEXTS, RV_TRY_BOOL, RV_TRY_KINDS };
 enum { RV_TRY_FINE, RV_TRY_NOT_ALLOWED, RV_TRY_BROKEN, RV_TRY_CRASHED, RV_TRY_ENDLESS, RV_TRY_WRONG_KIND };
 
@@ -10079,10 +10920,18 @@ static int rv_try_random(int below) {
     return (int)((rv_try_seed >> 8) % (uint32_t)below);
 }
 
-static RV rv_try_make(int kind, int size) {
+/* Most made-up lists and texts have 8 items at most, which finds mistakes
+ * fast and shows them small. Every tenth call past the first 50 gets long
+ * ones, for what only goes wrong there. They're all as long as each other,
+ * since a function often wants two lists that are. */
+static int rv_try_long(int size) { return size >= 50 && size % 10 == 9 ? 10 + rv_try_random(91) : 0; }
+
+/* `longer` is how long a list or text is, or 0 for any short one. */
+static RV rv_try_make(int kind, int size, int longer) {
     static const char *const letters[] = {"a", "b", "c", " ", "A", "1", "\303\251"};
     int most = size < 10 ? 3 : size < 50 ? 20 : size < 150 ? 100 : 1000;
     int length = size == 0 ? 0 : rv_try_random(size / 20 + 3 > 9 ? 9 : size / 20 + 3);
+    if (longer) length = longer;
     switch (kind) {
     case RV_TRY_NUMBER: return rv_whole(size == 0 ? 0 : rv_try_random(2 * most + 1) - most);
     case RV_TRY_BOOL: return rv_bool(size != 0 && rv_try_random(2) == 1);
@@ -10098,7 +10947,7 @@ static RV rv_try_make(int kind, int size) {
     default: {
         RV list = rv_list_of(0, NULL);
         for (int i = 0; i < length; i++)
-            rv_list_push(list.as.l, rv_try_make(kind == RV_TRY_NUMBERS ? RV_TRY_NUMBER : RV_TRY_TEXT, size));
+            rv_list_push(list.as.l, rv_try_make(kind == RV_TRY_NUMBERS ? RV_TRY_NUMBER : RV_TRY_TEXT, size, 0));
         return list;
     }
     }
@@ -10108,6 +10957,45 @@ static volatile int rv_try_ticks = 0;
 static int rv_try_patience = 3; /* how many ticks a call gets */
 static const char *rv_try_name;
 static char rv_try_call[600]; /* the call being tried, like mean([]) */
+static const char *rv_try_params; /* a rule's values, like "a, b: number" */
+static bool rv_try_strict = false; /* any stop is a failure: the kinds are chosen */
+
+/* Which value of a rule this is, and the kind it says it is, or "". */
+static int rv_try_param(int nth, const char **name, const char **kind, int *kind_length) {
+    const char *at = rv_try_params;
+    for (; nth > 0; nth--) at = strstr(at, ", ") + 2;
+    const char *end = strstr(at, ", ");
+    if (!end) end = at + strlen(at);
+    int length = (int)strcspn(at, ":,");
+    *name = at;
+    *kind = at + length < end ? at + length + 2 : end;
+    *kind_length = (int)(end - *kind);
+    return length;
+}
+
+/* What a list holds is only looked at when it's used, so go by what's said. */
+static bool rv_try_said(int nth, int kind) {
+    const char *name, *said;
+    int length;
+    rv_try_param(nth, &name, &said, &length);
+    if (length >= 12 && strncmp(said, "list of text", 12) == 0) return kind == RV_TRY_TEXTS;
+    if (length >= 14 && strncmp(said, "list of number", 14) == 0) return kind == RV_TRY_NUMBERS;
+    if (length >= 7 && strncmp(said, "list of", 7) == 0) return false;
+    return true;
+}
+
+/* Did `rove test` prove this one? It gives their names, one on each line. */
+static bool rv_try_proved(const char *name) {
+    const char *at = getenv("ROVE_PROVED");
+    size_t length = strlen(name);
+    while (at && *at) {
+        const char *end = strchr(at, '\n');
+        size_t here = end ? (size_t)(end - at) : strlen(at);
+        if (here == length && strncmp(at, name, length) == 0) return true;
+        at = end ? end + 1 : NULL;
+    }
+    return false;
+}
 
 /* Runs ten times a second during a call. One that takes too long is ended
  * at the next function it calls or turn of a `while`; one that never gets
@@ -10134,33 +11022,63 @@ static void rv_try_timer(bool on) {
     setitimer(ITIMER_REAL, &timer, NULL);
 }
 
+/* Numbers that should go wrong, going by the same proofs: "name 1 -2". */
+static bool rv_try_example(const char *name, int n, RV *values) {
+    const char *at = getenv("ROVE_EXAMPLES");
+    size_t length = strlen(name);
+    while (at && *at) {
+        if (strncmp(at, name, length) == 0 && at[length] == ' ') {
+            char *next = (char *)at + length;
+            for (int i = 0; i < n; i++) values[i] = rv_whole(strtoll(next, &next, 10));
+            return true;
+        }
+        at = strchr(at, '\n');
+        if (at) at++;
+    }
+    return false;
+}
+
 /* Call f with these values (copies of them: it may change a list). With
  * `small` values a call that takes a whole second is one that never ends;
  * with bigger ones it may only have a lot to do. */
-static RvAttempt rv_try_attempt;
 static int rv_try_once(const char *name, RV f, int n, const RV *values, bool small) {
     RV given[RV_TRY_MOST];
     RvBuf b;
     rv_buf_init(&b);
-    rv_buf_add(&b, name, (int64_t)strlen(name));
-    rv_buf_add(&b, "(", 1);
+    if (!rv_try_rule) {
+        rv_buf_add(&b, name, (int64_t)strlen(name));
+        rv_buf_add(&b, "(", 1);
+    }
     for (int i = 0; i < n; i++) {
         given[i] = values[i].kind == RV_LIST ? rv_list_value(rv_list_part(values[i].as.l, 0, values[i].as.l->len)) : values[i];
         RV shown = rv_show(values[i], true);
-        if (i) rv_buf_add(&b, ", ", 2);
+        if (rv_try_rule) {
+            const char *param, *kind;
+            int length, param_length = rv_try_param(i, &param, &kind, &length);
+            const char *before = i == 0 ? "" : i == n - 1 ? " and " : ", ";
+            rv_buf_add(&b, before, (int64_t)strlen(before));
+            rv_buf_add(&b, param, param_length);
+            rv_buf_add(&b, " is ", 4);
+        } else if (i) {
+            rv_buf_add(&b, ", ", 2);
+        }
         rv_buf_add(&b, shown.as.t->data, shown.as.t->len);
     }
-    rv_buf_add(&b, ")", 1);
+    if (!rv_try_rule) rv_buf_add(&b, ")", 1);
     snprintf(rv_try_call, sizeof rv_try_call, "%s", rv_buf_done(&b).as.t->data);
 
     RvAttempt *a = &rv_try_attempt;
     a->outer = NULL;
     a->depth = rv_depth;
     a->library_depth = rv_library_depth;
+    a->set_aside = rv_set_aside_count;
     a->sections = rv_section_depth;
     a->lines = rv_open_lines;
+    a->tasks = rv_task_mark();
+    a->task = NULL;
     rv_attempts = a;
     rv_broke = RV_BROKE_NOTHING;
+    rv_broke_kind = false;
     rv_try_slow = false;
     rv_try_patience = small ? 10 : 3;
     if (setjmp(a->jump) == 0) {
@@ -10175,11 +11093,14 @@ static int rv_try_once(const char *name, RV f, int n, const RV *values, bool sma
     rv_attempts = NULL;
     rv_depth = a->depth;
     rv_library_depth = a->library_depth;
+    rv_stand_ins_back_to(a->set_aside);
     rv_section_depth = a->sections;
     rv_lines_close_to(a->lines);
+    rv_tasks_cancel(a->tasks);
     if (rv_try_slow) return small ? RV_TRY_ENDLESS : RV_TRY_NOT_ALLOWED;
     /* Its own needs weren't met: these values were never meant for it. */
     if (rv_broke == RV_BROKE_NEEDS && rv_broke_depth == a->depth + 1) return RV_TRY_NOT_ALLOWED;
+    if (rv_try_rule && rv_broke != RV_BROKE_PROMISE) return rv_try_strict ? RV_TRY_CRASHED : RV_TRY_WRONG_KIND;
     if (rv_broke != RV_BROKE_NOTHING) return RV_TRY_BROKEN;
     if (strstr(a->message, "divide by zero") || strstr(a->message, "no item at position") ||
         strstr(a->message, "kept calling itself"))
@@ -10202,6 +11123,20 @@ static bool rv_try_simpler(RV v, int nth, RV *out) {
         *out = rv_bool(false);
         return nth == 0;
     }
+    /* A long list or text: first keep only the first half, or the last. */
+    bool is_long = v.kind == RV_TEXT ? v.as.t->len > RV_TRY_SHORT : v.as.l->len > RV_TRY_SHORT;
+    if (is_long && nth < 2) {
+        if (v.kind == RV_LIST) {
+            int64_t half = v.as.l->len / 2;
+            *out = rv_list_value(nth == 0 ? rv_list_part(v.as.l, 0, half) : rv_list_part(v.as.l, half, v.as.l->len - half));
+            return true;
+        }
+        int64_t half = v.as.t->len / 2;
+        while (((unsigned char)v.as.t->data[half] & 0xc0) == 0x80) half++;
+        *out = nth == 0 ? rv_text_n(v.as.t->data, half) : rv_text_n(v.as.t->data + half, v.as.t->len - half);
+        return true;
+    }
+    if (is_long) nth -= 2;
     if (v.kind == RV_TEXT) { /* leave out one character */
         int64_t at = 0;
         const char *data = v.as.t->data;
@@ -10229,6 +11164,12 @@ static bool rv_try_simpler(RV v, int nth, RV *out) {
         return true;
     }
     int rest = nth - (int)len;
+    if (len > 8 && rest-- == 0) { /* what most of them hold often doesn't matter */
+        bool texts = rv_item(v.as.l, 0).kind == RV_TEXT;
+        for (int64_t i = 0; i < len; i++) rv_list_push(list.as.l, texts ? rv_text("") : rv_whole(0));
+        *out = list;
+        return true;
+    }
     for (int64_t i = 0; i < len; i++) {
         RV item;
         for (int way = 0; rv_try_simpler(rv_item(v.as.l, i), way, &item); way++) {
@@ -10242,22 +11183,64 @@ static bool rv_try_simpler(RV v, int nth, RV *out) {
     return false;
 }
 
-static void rv_try_promises(const char *name, RV f, int n, bool promises, const char *why_not, RvWhere w) {
+/* Two lists that have to be as long as each other get shorter only when the
+ * same is left out of both. True when that worked. */
+static bool rv_try_shorter_together(const char *name, RV f, int n, RV *values, bool small, int *runs) {
+    int64_t len = -1;
+    int alike = 0;
+    for (int i = 0; i < n; i++) {
+        if (values[i].kind != RV_LIST) continue;
+        if (len < 0) len = values[i].as.l->len;
+        if (values[i].as.l->len == len) alike++;
+    }
+    if (alike < 2) return false;
+    int ways = (int)len + (len > RV_TRY_SHORT ? 2 : 0);
+    for (int way = 0; way < ways; way++) {
+        RV before[RV_TRY_MOST];
+        for (int i = 0; i < n; i++) {
+            before[i] = values[i];
+            if (before[i].kind == RV_LIST && before[i].as.l->len == len) rv_try_simpler(before[i], way, &values[i]);
+        }
+        ++*runs;
+        if (rv_try_fails(rv_try_once(name, f, n, values, small))) return true;
+        for (int i = 0; i < n; i++) values[i] = before[i];
+    }
+    return false;
+}
+
+/* A test for any values that couldn't be tried has shown nothing. */
+static void rv_try_gave_up(const char *title, RvWhere w, const char *why, const char *more) {
+    rv_tests_failed++;
+    printf("FAILED  %s\n        %s%s.\n", title, why, more);
+    if (w.line > 0 && w.file < rv_file_count) printf("        --> %s, line %d\n", rv_files[w.file].name, w.line);
+}
+
+static void rv_try_promises(const char *name, RV f, int n, const char *params, bool promises, const char *why_not,
+                            RvWhere w) {
+    bool rule = name[0] == '"';
     if (rv_test_only && (rv_test_only[0] == '<' || !strstr(name, rv_test_only))) return;
     char title[300];
-    snprintf(title, sizeof title, promises ? "%s keeps its promises" : "%s works with what it needs", name);
+    if (rule) snprintf(title, sizeof title, "%.*s", (int)strlen(name) - 2, name + 1);
+    else snprintf(title, sizeof title, promises ? "%s keeps its promises" : "%s works with what it needs", name);
     if (n > RV_TRY_MOST) why_not = "it takes more than 4 values";
+    if (rule && why_not) {
+        rv_try_gave_up(title, w, "a test for any values can only call what works things out, but ", why_not);
+        return;
+    }
     if (why_not) {
         printf("skipped %s: %s, so it isn't called with made-up values\n", title, why_not);
         return;
     }
     rv_try_name = title;
+    rv_try_params = params;
+    rv_try_strict = false;
+    rv_try_rule = rule;
     rv_try_seed = 1;
     signal(SIGALRM, rv_try_tick);
     double started = rv_now();
     RV values[RV_TRY_MOST];
     int kinds[RV_TRY_MOST] = {0};
-    int ways = 1, chosen = -1;
+    int ways = 1, chosen = -1, best = -1, best_good = -1;
     bool fits = false;
     int most = RV_TRY_TIMES; /* the biggest values that don't take too long */
     for (int i = 0; i < n; i++) ways *= RV_TRY_KINDS;
@@ -10266,30 +11249,56 @@ static void rv_try_promises(const char *name, RV f, int n, bool promises, const 
     for (int way = 0; way < ways && chosen < 0 && rv_now() - started < 5; way++) {
         int good = 0, bad = 0;
         for (int i = n - 1, rest = way; i >= 0; i--, rest /= RV_TRY_KINDS) kinds[i] = rest % RV_TRY_KINDS;
+        bool said = true;
+        for (int i = 0; rule && i < n; i++) said = said && rv_try_said(i, kinds[i]);
+        if (!said) continue;
         for (int t = 0; t < 20; t++) {
             int size = t * 10 < most ? t * 10 : most;
-            for (int i = 0; i < n; i++) values[i] = rv_try_make(kinds[i], size);
+            for (int i = 0; i < n; i++) values[i] = rv_try_make(kinds[i], size, 0);
             int outcome = rv_try_once(name, f, n, values, size < 10);
             if (rv_try_slow) most = size / 2;
             rv_try_slow = false;
             if (outcome == RV_TRY_FINE || rv_try_fails(outcome)) good++;
             if (outcome == RV_TRY_WRONG_KIND) bad++;
-            if (outcome == RV_TRY_NOT_ALLOWED) fits = true;
+            if (outcome == RV_TRY_NOT_ALLOWED && !(rule && rv_broke_kind)) fits = true;
             if (outcome == RV_TRY_ENDLESS) break;
         }
-        if (good > 0 && good >= bad) chosen = way;
+        if (good > 0 && (rule ? bad == 0 : good >= bad)) chosen = way;
+        if (rule && good + bad == 0 && fits) break;
+        if (good + bad > 0 && good > best_good) {
+            best = way;
+            best_good = good;
+        }
+    }
+    if (rule && chosen < 0 && best >= 0 && !(fits && best_good == 0)) {
+        /* Nothing works every time, so the test is wrong for some values. */
+        chosen = best;
+        for (int i = n - 1, rest = best; i >= 0; i--, rest /= RV_TRY_KINDS) kinds[i] = rest % RV_TRY_KINDS;
+    }
+    rv_try_strict = rule;
+    if (rule && chosen < 0) {
+        rv_try_rule = false;
+        if (fits) rv_try_gave_up(title, w, "none of the values I made up fit what it needs", "");
+        else rv_try_gave_up(title, w, "I can only make up numbers, text, true or false, and lists of numbers or text", "");
+        return;
     }
     if (chosen < 0) {
         printf("skipped %s: I couldn't make up values that %s\n", title, fits ? "fit what it needs" : "it can work with");
         return;
     }
     int fine = 0;
+    bool long_ones = true; /* until one of them takes too long */
+    bool numbers = n > 0;
+    for (int i = 0; i < n; i++) numbers = numbers && kinds[i] == RV_TRY_NUMBER;
     started = rv_now();
     for (int t = 0; t < RV_TRY_TIMES * 5 && fine < RV_TRY_TIMES && rv_now() - started < 3; t++) {
         int size = t % RV_TRY_TIMES < most ? t % RV_TRY_TIMES : most;
-        for (int i = 0; i < n; i++) values[i] = rv_try_make(kinds[i], size);
+        int longer = long_ones ? rv_try_long(size) : 0;
+        for (int i = 0; i < n; i++) values[i] = rv_try_make(kinds[i], size, longer);
+        if (t == 0 && numbers) rv_try_example(name, n, values);
         int outcome = rv_try_once(name, f, n, values, size < 10);
-        if (rv_try_slow) most = size / 2;
+        if (rv_try_slow && longer) long_ones = false;
+        else if (rv_try_slow) most = size / 2;
         rv_try_slow = false;
         if (outcome == RV_TRY_FINE) fine++;
         if (n == 0 && outcome == RV_TRY_FINE) break;
@@ -10298,7 +11307,7 @@ static void rv_try_promises(const char *name, RV f, int n, bool promises, const 
         bool simpler = true, small = outcome == RV_TRY_ENDLESS;
         started = rv_now();
         for (int runs = 0; simpler && runs < 2000 && rv_now() - started < 5;) {
-            simpler = false;
+            simpler = rv_try_shorter_together(name, f, n, values, small, &runs);
             for (int i = 0; i < n && !simpler; i++) {
                 RV before = values[i], next;
                 for (int way = 0; !simpler && rv_try_simpler(before, way, &next); way++) {
@@ -10313,7 +11322,19 @@ static void rv_try_promises(const char *name, RV f, int n, bool promises, const 
         outcome = rv_try_once(name, f, n, values, small);
         rv_tests_failed++;
         printf("FAILED  %s\n", title);
-        if (outcome == RV_TRY_CRASHED)
+        rv_try_rule = false;
+        if (rule) {
+            printf("        when %s", rv_try_call);
+            if (outcome == RV_TRY_ENDLESS) printf(", it was still running after a second");
+            else if (outcome == RV_TRY_CRASHED) printf(", it stopped: %s", rv_try_attempt.message);
+            else
+                for (const char *p = rv_try_attempt.message; *p; p++) {
+                    if (p == rv_try_attempt.message || p[-1] == '\n') fputs(p == rv_try_attempt.message ? ":\n        " : "        ", stdout);
+                    fputc(*p, stdout);
+                }
+            fputc('\n', stdout);
+            if (outcome != RV_TRY_BROKEN) printf("        If those values should never get there, say so with a needs line.\n");
+        } else if (outcome == RV_TRY_CRASHED)
             printf("        %s stopped: %s\n        If it should never be called like that, say so with a needs line.\n",
                    rv_try_call, rv_try_attempt.message);
         else if (outcome == RV_TRY_ENDLESS)
@@ -10326,8 +11347,15 @@ static void rv_try_promises(const char *name, RV f, int n, bool promises, const 
         if (at.line > 0 && at.file < rv_file_count) printf("        --> %s, line %d\n", rv_files[at.file].name, at.line);
         return;
     }
+    rv_try_rule = false;
+    if (rule && fine == 0) {
+        rv_try_gave_up(title, w, "none of the values I made up fit what it needs", "");
+        return;
+    }
     rv_tests_passed++;
-    printf("ok      %s (tried %d %s)\n", title, fine, fine == 1 ? "call" : "calls");
+    if (rv_try_proved(name)) printf("ok      %s (proved)\n", title);
+    else if (rule) printf("ok      %s (tried %d %s)\n", title, fine, fine == 1 ? "time" : "times");
+    else printf("ok      %s (tried %d %s)\n", title, fine, fine == 1 ? "call" : "calls");
 }
 #endif
 
@@ -10366,6 +11394,7 @@ static void rv_web_start(const RvFile *files, int count, void (*program)(void)) 
     rv_stack_top = (char *)&top; /* only used to tell that the program has started */
     rv_web_enter();
     program();
+    rv_tasks_end(0);
     rv_web_leave();
 }
 #endif
@@ -10374,6 +11403,7 @@ static void *rv_thread_main(void *program) {
     volatile char top = 0;
     rv_stack_top = (char *)&top + sizeof top;
     ((void (*)(void))program)();
+    rv_tasks_end(0);
     return NULL;
 }
 
