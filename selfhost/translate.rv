@@ -98,6 +98,7 @@ type Context:
     captures: list
     section
     gives: text = "anything"
+    tasks: bool = false
 
 # A C expression, and how careful we must be about when it's worked out.
 # `constant` can be worked out at any time; `simple` reads a variable or
@@ -121,6 +122,8 @@ var resolved = nothing
 var caps = nothing
 # The functions written with plain C numbers.
 var plain = {}
+# What each name holds, when that's certain. Nothing for a library.
+var holds = {}
 # Put in front of this file's C names: "" for the program, "robot__"
 # for the robot library.
 var tag = ""
@@ -161,6 +164,11 @@ var packed = nothing
 var places = {}
 # The locals whose type is in a C variable beside them.
 var typed = {}
+# Locals that have their C name before the line that makes them (see
+# "Lines of sums").
+var ready = {}
+# What the program's tests stand in for, as checker.stand_in_id says it.
+var stand_ins = []
 
 # Translate a program and its libraries into one C file. `units` are in
 # the order their top-level code runs: every library before the files
@@ -185,6 +193,7 @@ fn translate_all(units, runtime):
     for u in units:
         if u.checked.operators:
             operators = true
+    stand_ins = units[-1].checked.stand_ins
     var parts = []
     var i = 0
     while i < units.length:
@@ -194,7 +203,9 @@ fn translate_all(units, runtime):
         resolved = unit.resolved
         caps = captures.find(unit.program, unit.resolved)
         # What a library's functions are handed depends on other files.
-        plain = if i == units.length - 1: numbers.find(unit.program, unit.resolved) else: {}
+        let known = if i == units.length - 1: numbers.find(unit.program, unit.resolved) else: [{}, {}]
+        plain = known[0]
+        holds = known[1]
         tag = all_tags[i]
         tags = all_tags
         file_id = i
@@ -222,6 +233,7 @@ fn translate_all(units, runtime):
         packed = nothing
         places = likely.find(units, all_tags, i)
         typed = {}
+        ready = {}
         let chunks = top_block(unit.program)
         parts.add(finish(chunks))
         i += 1
@@ -321,9 +333,50 @@ fn builtin_value(name):
         var most = catalog.max_args(b)
         if most == nothing:
             most = -1
-        let init = "rv_builtin(rvb_{b.name}, {ccode.string(b.name)}, {ccode.string(catalog.param_names(b))}, {most}, {catalog.required_args(b)})"
+        let code = builtin_code(b, b.name.replace(" ", "_"))
+        let init = "rv_builtin({code}, {ccode.string(b.name)}, {ccode.string(catalog.param_names(b))}, {most}, {catalog.required_args(b)})"
         builtin_values.add([v, init])
     return v
+
+# ---- Stand-ins ----
+#
+# `pretend files.read(path):` in a test: calls that may run a stand-in. Only
+# the functions that the program's tests stand in for get the extra
+# question. A function written in Rove asks when it starts, so it doesn't
+# matter who calls it or how. One that comes with Rove is C, so its calls
+# ask.
+
+# The number of a built-in that something may stand in for, or nothing.
+fn builtin_slot(b) = stand_ins.find(checker.stand_in_id(checker.Callee("builtin", b)))
+
+# The kind of value it always gives back, as rv_stand_in takes it.
+fn always_gives(b):
+    match b.returns:
+        "number" => return "n"
+        "text" => return "t"
+        "bool" => return "b"
+        "list" | "same_list" => return "l"
+        "dict" => return "d"
+        _ => return "-"
+
+fn may_pretend(b, given, w, real):
+    let slot = builtin_slot(b)
+    if slot == nothing:
+        return real
+    let argv = if given.length == 0: "NULL" else: "(RV[])\{{joined(given)}\}"
+    return "(rv_pretends({slot}) ? rv_stand_in({slot}, {given.length}, {argv}, '{always_gives(b)}', {w}) : {real})"
+
+# The C function for a built-in used as a value, like `map(paths,
+# files.read)`: the real one, or one that first looks for a stand-in.
+fn builtin_code(b, name):
+    let slot = builtin_slot(b)
+    if slot == nothing:
+        return "rvb_{name}"
+    let code = "rvp_{name}{tag}"
+    let signature = "static RV {code}(RvFunc *self, int argc, RV *argv, const RV *s)"
+    prototypes.add("{signature};")
+    functions.add("{signature} \{\n    if (rv_pretends({slot})) return rv_stand_in({slot}, argc, argv, '{always_gives(b)}', RV_NOWHERE);\n    return rvb_{name}(self, argc, argv, s);\n\}\n")
+    return code
 
 # The pointer to a captured variable's cell, as seen from here, to hand
 # to a function being made here.
@@ -738,8 +791,14 @@ fn block_in_scope(statements, out):
         let make = make_function_value(f, pair[1], key(f.name.span))
         ccode.line(out, "{place(key(f.name.span))} = {make};")
 
-    for stmt in statements:
-        statement(stmt, out, early)
+    var at = 0
+    while at < statements.length:
+        let tried = straight_lines(statements, at, out, early)
+        let next = at + max([tried[0], 1])
+        while at < next:
+            if not tried[1]:
+                statement(statements[at], out, early)
+            at += 1
     for pair in fns:
         function(pair[0], pair[1])
 
@@ -787,7 +846,13 @@ fn statement(stmt, out, early):
             if why != nothing:
                 reason = ccode.string(why)
             let value = read_name(name.text, name.span).code
-            ccode.line(out, "if (rv_testing) rv_try_promises({ccode.string(name.text)}, {value}, {stmt.params.length}, {stmt.promises}, {reason}, {rw(name.span)});")
+            ccode.line(out, "if (rv_testing) rv_try_promises({ccode.string(name.text)}, {value}, {stmt.params.length}, {ccode.string(join(stmt.params) <with: ", ">)}, {stmt.promises}, {reason}, {rw(name.span)});")
+        "Pretend" =>
+            if file_id < tags.length - 1:
+                return nothing
+            let slot = stand_ins.find(checked.pretended[key(stmt.span)])
+            let value = read_name(stmt.stand_in.text, stmt.stand_in.span).code
+            ccode.line(out, "rv_start_pretending({slot}, {ccode.string(stmt.target.text)}, {value});")
         "Return" =>
             var value = "rv_nothing()"
             if stmt.value != nothing:
@@ -804,8 +869,11 @@ fn statement(stmt, out, early):
         "ExprStmt" =>
             let unseen = checker.result_unseen(checked, stmt.expr)
             let w = rw(stmt.expr.span)
+            let waits = kind(stmt.expr) == "Call" and kind(stmt.expr.func) == "Var" and ["await", "await first"].contains(stmt.expr.func.name)
             let e = expr(stmt.expr)
-            if unseen:
+            if waits:
+                ccode.line(out, "rv_await_line({e.code}, {w});")
+            else if unseen:
                 ccode.line(out, "rv_heard({e.code}, {w});")
             else:
                 ccode.line(out, "(void)({e.code});")
@@ -854,6 +922,9 @@ fn let_statement(stmt, out, early):
         let cell = early[decl]
         ccode.line(out, "*{cell} = {value};")
         bind(name.text, decl, Storage("cell", cell))
+    else if ready.contains(decl):
+        ccode.line(out, "{ready[decl]} = {value};")
+        bind(name.text, decl, Storage("local", ready[decl]))
     else:
         let local = fresh("v_{ccode.ident(name.text)}_")
         ccode.line(out, "RV {local} = {value};")
@@ -911,6 +982,250 @@ fn assign(target, op, value_expr, out):
             let current = read_field(target.target, "_rec", target.name)
             ccode.line(out, set_field(target.target, target.name, combine(op, current, "_v", w)))
             ccode.close(out, "\}")
+
+# ---- Lines of sums on decimals, one after another ----
+#
+# The Rove version of translator/src/straight.rs.
+#
+#     let dx = a.x - b.x
+#     let far = dx * dx + dy * dy
+#     a.vx -= dx * b.mass * pull
+#
+# What kind each value is gets asked once, before the first line, and then
+# the lines are written with plain C numbers. When one isn't what these
+# lines need, they're done the way they're always written.
+#
+# Both ways do exactly the same. For that, each operator needs a side
+# that's certain to be a decimal, because two whole numbers would give a
+# whole number, and stop the program when it gets too big.
+
+# Fewer operators than this aren't worth writing the lines twice.
+let ENOUGH = 4
+
+# The parts of math that give a decimal for any decimal.
+let GIVES_DECIMAL = ["sqrt", "sin", "cos", "tan"]
+
+# A number in one of the lines: its C, whether it's certainly a decimal,
+# where it's read from (or nothing, when it's worked out or written there)
+# and what's known to be in that place.
+type Number:
+    code
+    is_decimal
+    from = nothing
+    held = "anything"
+
+# One go at writing the lines.
+type Quick:
+    # The C name of each local these lines make, once it has one.
+    locals
+    # The places that have to hold a decimal, not just any number.
+    decimals
+    # The places read, in order: [the place, the C number for a name].
+    read = []
+    # What else has to be true: each record's type, and that it can change.
+    tests = []
+    # The names these lines have given a value: [where it is, the C number
+    # that holds it too].
+    made = {}
+    lines = []
+    # How many C numbers there are so far.
+    count = 0
+    operators = 0
+
+# Writes as many of the lines from `start` on as go together, if that's
+# worth it. Gives back how many lines that is, and whether they're written.
+fn straight_lines(statements, start, out, early):
+    var first = Quick({}, {})
+    var end = start
+    while end < statements.length and quick_line(statements[end], first):
+        end += 1
+    if end == start:
+        return [0, false]
+    let lines = statements.slice(start, end)
+    var quick = quick_lines(lines, Quick({}, {}))
+    if quick.operators < ENOUGH:
+        return [lines.length, false]
+    for stmt in lines:
+        if kind(stmt) == "Let":
+            let local = fresh("v_{ccode.ident(stmt.name.text)}_")
+            ccode.line(out, "RV {local};")
+            quick.locals[key(stmt.name.span)] = local
+    # Once more, now that it's known what has to be a decimal.
+    quick = quick_lines(lines, quick)
+
+    var tests = ["RV_QUICK"] + quick.tests
+    for pair in quick.read:
+        tests.add(if quick.decimals.contains(pair[0]): "{pair[0]}.kind == RV_DECIMAL" else: "rv_is_number({pair[0]})")
+    ccode.open(out, "if (RV_LIKELY({join(tests) <with: " && ">})) \{")
+    for pair in quick.read:
+        if pair[1] != nothing:
+            ccode.line(out, "double {pair[1]} = {as_double(pair[0], quick)};")
+    for line in quick.lines:
+        ccode.line(out, line)
+    out.indent -= 1
+    ccode.open(out, "\} else \{")
+    for decl in quick.locals:
+        ready[decl] = quick.locals[decl]
+    for stmt in lines:
+        statement(stmt, out, early)
+    ccode.close(out, "\}")
+    return [lines.length, true]
+
+# Writes lines that are known to fit.
+fn quick_lines(lines, before):
+    var quick = Quick(before.locals, before.decimals)
+    for stmt in lines:
+        quick_line(stmt, quick)
+    return quick
+
+# One line with plain C numbers. False when it can't be.
+fn quick_line(stmt, quick):
+    if kind(stmt) == "Let":
+        let decl = key(stmt.name.span)
+        if stmt.kind != nothing or caps.captured.contains(decl) or caps.fields.contains(decl):
+            return false
+        return quick_name(stmt.name.text, quick.locals.get(decl, ""), quick_number(stmt.value, quick), quick)
+    if kind(stmt) != "Assign":
+        return false
+    let target = stmt.target
+    var value = quick_number(stmt.value, quick)
+    if value == nothing:
+        return false
+    if stmt.op != "=":
+        let before = quick_number(target, quick)
+        if before == nothing:
+            return false
+        value = quick_operator(stmt.op.slice(0, 1), before, value, rw(target.span), quick)
+    if kind(target) == "Var":
+        if quick.made.contains(target.name):
+            return quick_name(target.name, quick.made[target.name][0], value, quick)
+        let at = place_of_value(target.name)
+        if at == nothing or keeps.contains(lookup(target.name)):
+            return false
+        return quick_name(target.name, at, value, quick)
+    if kind(target) != "Field" or value == nothing or not value.is_decimal:
+        return false
+    let at = quick_field(target.target, target.name, quick)
+    if at == nothing or not places[target.name.text].takes_numbers:
+        return false
+    quick_test("!{at[0]}.as.r->locked", quick)
+    quick.lines.add("{at[1]} = rv_decimal({value.code});")
+    return true
+
+# Gives a name its value.
+fn quick_name(name, at, value, quick):
+    if value == nothing or not value.is_decimal:
+        return false
+    let number = quick_keep(value.code, quick)
+    quick.lines.add("{at} = rv_decimal({number});")
+    quick.made[name] = [at, number]
+    return true
+
+fn quick_number(e, quick):
+    match kind(e):
+        "Decimal" => return Number(ccode.double(e.written), true)
+        "Whole" => return Number("(double){e.value}LL", false)
+        "Var" =>
+            if quick.made.contains(e.name):
+                return Number(quick.made[e.name][1], true)
+            let at = place_of_value(e.name)
+            if at == nothing:
+                return nothing
+            var number = nothing
+            for pair in quick.read:
+                if pair[0] == at:
+                    number = pair[1]
+            if number == nothing:
+                number = next_number(quick)
+                quick.read.add([at, number])
+            return Number(number, quick.decimals.contains(at), at, holds.get(lookup(e.name), "anything"))
+        "Field" =>
+            let at = quick_field(e.target, e.name, quick)
+            if at == nothing:
+                return nothing
+            if not quick.read.contains([at[1], nothing]):
+                quick.read.add([at[1], nothing])
+            return Number(as_double(at[1], quick), quick.decimals.contains(at[1]), at[1])
+        "Unary" =>
+            let number = if e.op == "-": quick_number(e.operand, quick) else: nothing
+            if number == nothing or not insist(number, quick):
+                return nothing
+            quick.operators += 1
+            return Number("(-{number.code})", true)
+        "Binary" =>
+            let left = quick_number(e.left, quick)
+            let right = if left == nothing: nothing else: quick_number(e.right, quick)
+            return if right == nothing: nothing else: quick_operator(e.op, left, right, rw(e.span), quick)
+        "Call" =>
+            let callee = checked.calls.get(key(e.span), nothing)
+            if callee == nothing or callee.kind != "builtin" or kind(e.func) != "Field" or e.args.length != 1:
+                return nothing
+            let b = callee.builtin
+            if b.module != "math" or not GIVES_DECIMAL.contains(b.name):
+                return nothing
+            let number = quick_number(e.args[0], quick)
+            if number == nothing or not insist(number, quick):
+                return nothing
+            quick.operators += 1
+            return Number(quick_keep("rv_math_{b.name}(rv_decimal({number.code}), {rw(e.func.name.span)}).as.d", quick), true)
+        _ => return nothing
+
+fn quick_operator(op, left, right, w, quick):
+    if not ["+", "-", "*", "/"].contains(op):
+        return nothing
+    if not left.is_decimal and not right.is_decimal:
+        # One side has to be, and then the other needn't. Without knowing
+        # which, it's a fair guess for two values, but `i + 1` and `2 * n`
+        # most likely count something.
+        var one = left
+        if left.held != "decimal" and right.held == "decimal":
+            one = right
+        else if left.held != "decimal" and not (could_be_decimal(left) and could_be_decimal(right)):
+            return nothing
+        insist(one, quick)
+    quick.operators += 1
+    if op == "/":
+        return Number(quick_keep("rv_div(rv_decimal({left.code}), rv_decimal({right.code}), {w}).as.d", quick), true)
+    return Number("({left.code} {op} {right.code})", true)
+
+fn could_be_decimal(number) = number.from != nothing and number.held != "whole"
+
+# From here on this has to be a decimal. False when that's unlikely.
+fn insist(number, quick):
+    if number.is_decimal:
+        return true
+    if number.from == nothing or number.held == "whole":
+        return false
+    quick.decimals[number.from] = true
+    return true
+
+# `p.score`: the C for `p`, and for the field in it.
+fn quick_field(target, name, quick):
+    if kind(target) != "Var" or quick.made.contains(target.name):
+        return nothing
+    let record = place_of_value(target.name)
+    let likely_at = places.get(name.text, nothing)
+    if record == nothing or likely_at == nothing:
+        return nothing
+    quick_test("{its_type(target, record)} == &{likely_at.c_type}", quick)
+    return [record, "{record}.as.r->fields[{likely_at.index}]"]
+
+fn quick_test(test, quick):
+    if not quick.tests.contains(test):
+        quick.tests.add(test)
+
+fn next_number(quick):
+    quick.count += 1
+    return "_q{quick.count}"
+
+# Puts a number in a C number of its own.
+fn quick_keep(code, quick):
+    let number = next_number(quick)
+    quick.lines.add("double {number} = {code};")
+    return number
+
+# The C for the number in a place.
+fn as_double(at, quick) = if quick.decimals.contains(at): "{at}.as.d" else: "rv_mostly_double({at})"
 
 # Each case is tried in turn; the first that fits (and whose `if` holds)
 # runs, then the match is over.
@@ -1374,12 +1689,14 @@ fn function(f, code):
         type_defs.add("static RvSection {section} = \{{ccode.string(f.name.text)}, {file_id}, {f.name.span.line}, 0, 0, 0, 0, false, NULL\};")
     let as_plain = plain.get(id, nothing)
     let gives = if as_plain == nothing: "anything" else: as_plain.gives
-    contexts.add(Context(captures.of(caps, id), section, gives))
+    contexts.add(Context(captures.of(caps, id), section, gives, checker.starts_tasks(f.body)))
     scopes.add({})
     var body = ccode.code(1)
     if as_plain == nothing:
         ccode.line(body, "(void)self; (void)argc; (void)argv; (void)settings;")
     ccode.line(body, "int _depth = rv_enter({rw(f.name.span)}, {ccode.string(f.name.text)});")
+    if contexts[-1].tasks:
+        ccode.line(body, "int64_t _tasks = rv_task_mark();")
     if section != nothing:
         ccode.line(body, "rv_section_enter(&{section});")
     if checker.has_needs(f):
@@ -1392,6 +1709,14 @@ fn function(f, code):
             let at = place(key(p.name.span))
             let k = field_kind_c(p)
             ccode.line(body, "if (!rv_fits_kind({at}, (RvFieldKind){k})) rv_wrong_kind({ccode.string(f.name.text)}, {ccode.string(p.name.text)}, (RvFieldKind){k}, {at}, {from}, {rw(p.name.span)});")
+
+    if contexts.length == 2 and scopes.length == 2:
+        let own = if file_id == tags.length - 1: "user {id}" else: "module {file_id} {f.name.text}"
+        let slot = stand_ins.find(own)
+        if slot != nothing:
+            let given = map(f.params, fn(p) = place(key(p.name.span)))
+            let argv = if given.length == 0: "NULL" else: "(RV[])\{{joined(given)}\}"
+            ccode.line(body, "if (rv_pretends({slot})) \{ RV _r = rv_stand_in({slot}, {given.length}, {argv}, '-', {rw(f.name.span)}); {leave()} return _r; \}")
 
     if f.settings.length > 0:
         var defaults = []
@@ -1505,12 +1830,14 @@ fn condition_line(condition, failing, out):
 # for that at the end of the file.
 fn has_promises() = program.length > 0 and kind(program[-1]) == "TryPromises"
 
-# The C that ends a function: a section also stops its clock.
+# The C that ends a function: one that starts tasks waits for them, and a
+# section stops its clock.
 fn leave():
     let section = contexts[-1].section
+    let wait = if contexts[-1].tasks: "rv_tasks_end(_tasks); " else: ""
     if section != nothing:
-        return "rv_section_leave(&{section}); rv_leave(_depth);"
-    return "rv_leave(_depth);"
+        return "{wait}rv_section_leave(&{section}); rv_leave(_depth);"
+    return "{wait}rv_leave(_depth);"
 
 fn emit_function(code, rove_name, body):
     let signature = "static RV {code}(RvFunc *self, int argc, RV *argv, const RV *settings)"
@@ -1738,7 +2065,8 @@ fn module_member(module, module_name, name):
         let f = catalog.module_function(m, name.text)
         let v = "B_{tag}{m.name}_{f.name}"
         if not has_builtin_value(v):
-            let init = "rv_builtin(rvb_{m.name}_{f.name}, {ccode.string("{m.name}.{f.name}")}, {ccode.string(catalog.param_names(f))}, {f.params.length}, {catalog.required_args(f)})"
+            let code = builtin_code(f, "{m.name}_{f.name}")
+            let init = "rv_builtin({code}, {ccode.string("{m.name}.{f.name}")}, {ccode.string(catalog.param_names(f))}, {f.params.length}, {catalog.required_args(f)})"
             builtin_values.add([v, init])
         return constant(v)
     let g = "g_{tags[module[1]]}{ccode.ident(name.text)}"
@@ -1933,7 +2261,7 @@ fn call(c, func, args):
                 let s = settings_args(chosen, b.settings, func.span)
                 let o = in_order(parts)
                 let values = o[0] + s + [w]
-                return done(o, "{f}({joined(values)})")
+                return done(o, may_pretend(b, o[0], w, "{f}({joined(values)})"))
             return builtin_call(b, args, key(c.span), func.span, w)
         "c" => return c_call(callee, args, w)
         _ => return user_call(c, callee, func, args, shown, w)
@@ -2137,12 +2465,15 @@ fn builtin_call(b, args, call_key, at, w):
         "ok" => return done(o, "rv_ok({a[0]})")
         "err" => return done(o, "rv_err({a[0]})")
         "attempt" => return done(o, "rv_attempt({a[0]}, {s[0]}, {w})")
+        "spawn" => return done(o, "rv_spawn({a[0]}, {w})")
+        "await" => return done(o, "rv_await({a[0]}, {w})")
+        "await first" => return done(o, "rv_await_first({a[0]}, {w})")
         "stop" => return done(o, "rv_stop_with({a[0]}, {w})")
         "input" =>
             var prompt = "rv_nothing()"
             if a.length > 0:
                 prompt = a[0]
-            return done(o, "rv_input({n}, {prompt})")
+            return done(o, may_pretend(b, a, w, "rv_input({n}, {prompt})"))
         _ => stop("translator bug: no translation for the built-in {b.name}")
 
 # ---- Calling C ----

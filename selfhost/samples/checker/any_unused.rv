@@ -1,0 +1,7 @@
+test "doesn't use b" for any a, b:
+    expect a == a
+
+fn f(x) = x
+
+test "a wrong kind" for any n:
+    expect n + 1

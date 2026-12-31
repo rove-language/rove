@@ -1,0 +1,2 @@
+use files
+pretend files.read(p) = "a"

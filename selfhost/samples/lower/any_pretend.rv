@@ -1,0 +1,6 @@
+use files
+
+test "reading" for any path: text:
+    pretend files.read(p):
+        return "5"
+    expect files.read(path) == "5"

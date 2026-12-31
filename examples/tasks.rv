@@ -1,0 +1,58 @@
+# Doing several things at once. `spawn` starts a call as a task and goes
+# on; `await` waits for what it gives back. While one task waits for
+# something, like a website or a program, the others go on.
+use time
+
+# Stands in for something slow, like loading a page.
+fn fetch(name, seconds):
+    time.sleep(seconds)
+    if name == "missing":
+        stop("there's no page called \"{name}\"")
+    return "the {name} page"
+
+# Two at once: this takes as long as the slowest, not as long as both.
+let weather = spawn fetch("weather", 0.02)
+let news = spawn fetch("news", 0.01)
+print(await weather)
+print(await news)
+
+# As many as there are in a list. `await` gives a list of the answers, in
+# the order of the list.
+let names = ["home", "shop", "about"]
+let pages = map(names, fn(name) = spawn fetch(name, 0.01))
+for page in await pages:
+    print("got {page}")
+
+# The first one that's done. The others are cancelled.
+print(await first([spawn fetch("near", 0.01), spawn fetch("far", 5)]))
+
+# What stops a task stops the one that awaits it.
+let missing = spawn fetch("missing", 0.01)
+match attempt(fn() = await missing):
+    ok(page) => print(page)
+    err(why) => print("no page: {why}")
+
+# A function waits for the tasks it started before it ends, so nothing is
+# left behind, and a task that fails is never missed.
+var saved = []
+fn save(name):
+    time.sleep(0.01)
+    saved.add(name)
+fn save_all(names):
+    for name in names:
+        spawn save(name)
+save_all(names)
+print(sort(saved))
+
+fn double(n):
+    time.sleep(0.001)
+    return n * 2
+
+test "tasks give back what their call gives back":
+    let task = spawn double(4)
+    expect await task == 8
+    expect await [spawn double(1), spawn double(2)] == [2, 4]
+
+test "a task sees what a test pretends":
+    pretend fetch(name, seconds) = "a pretend {name}"
+    expect await (spawn fetch("missing", 1)) == "a pretend missing"

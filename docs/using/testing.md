@@ -48,6 +48,152 @@ main.rv
 A test that stops fails with the stop's message; the others still run. To
 check that something stops, use `attempt` and expect an `err`.
 
+## Pretend
+
+A test shouldn't need a real file, wait for a real clock or call a real
+server. `pretend` makes a function do something else until the test ends:
+
+```rove test
+use files
+use time
+
+fn page_size():
+    let text = files.read("page_size.txt").trim()
+    if text == "":
+        return 25
+    return number(text)
+
+test "the page size comes from a file":
+    pretend files.read(path) = "50\n"
+    expect page_size() == 50
+
+test "an empty file means 25":
+    pretend files.read(path) = ""
+    expect page_size() == 25
+
+fn remind(people):
+    for person in people:
+        print("Dear {person}, your book is due.")
+        time.sleep(60)
+
+test "a minute between two reminders":
+    var waited = 0
+    pretend time.sleep(seconds):
+        waited += seconds
+    remind(["Asha", "Ravi"])
+    expect waited == 120
+```
+
+```output
+main.rv
+  ok      the page size comes from a file
+  ok      an empty file means 25
+  ok      a minute between two reminders
+
+3 passed, 0 failed
+```
+
+It counts wherever the function is called from: this file, a package, or as a
+value, like `map(paths, files.read)`. After the test the real function is
+back.
+
+To see how your code takes a failure, let the stand-in fail:
+
+```rove test
+use files
+
+fn first_line(path):
+    match attempt(fn() = files.read(path)):
+        ok(text) => return text.split("\n")[0]
+        err(_) => return "(no such file)"
+
+test "a missing file":
+    pretend files.read(path):
+        stop("there's no file called {path}")
+    expect first_line("notes.txt") == "(no such file)"
+```
+
+```output
+main.rv
+  ok      a missing file
+
+1 passed, 0 failed
+```
+
+- Inside a stand-in, the name means the real function, so
+  `pretend files.read(path) = files.read("tests/" + path)` works.
+- It may take fewer parameters than the real function, not more. One the call
+  leaves out is its default, or `nothing`.
+- A stand-in for a function that comes with Rove has to give back the same
+  kind of value: `files.read` gives text, so a number stops the test.
+- It can't stand in for `math`, for what's part of the language (`print`,
+  `sort`), or for C functions. Put the call in a function of your own and
+  pretend that one.
+
+## Tests for any values
+
+A test with values you picked shows that those work. `for any` makes it about
+all of them:
+
+```rove test exit=1
+use math
+
+fn boxes(eggs, size):
+    needs eggs >= 0 and size > 0
+    return math.floor(eggs / size) + 1
+
+test "every egg has a box" for any eggs:
+    needs eggs >= 0
+    expect boxes(eggs, 6) * 6 >= eggs
+
+test "no box is empty" for any eggs:
+    needs eggs >= 0
+    expect (boxes(eggs, 6) - 1) * 6 <= eggs - 1
+
+test "sorting again changes nothing" for any xs: list of number:
+    expect sort(sort(xs)) == sort(xs)
+```
+
+```output
+main.rv
+  ok      boxes works with what it needs (tried 200 calls)
+  ok      every egg has a box (proved)
+  FAILED  no box is empty
+          when eggs is 0:
+          expected ((boxes(eggs, 6) - 1) * 6) <= (eggs - 1)
+            ((boxes(eggs, 6) - 1) * 6) is 0
+            (eggs - 1) is -1
+          --> main.rv, line 13
+  ok      sorting again changes nothing (tried 200 times)
+
+3 passed, 1 failed
+```
+
+There are three ways it can go:
+
+- **proved**: it passes for every whole number, and lists of every length.
+  [`rove check`](rove-command.md#proved-promises) says so too, without running
+  anything.
+- **tried 200 times**: Rove couldn't prove it, so it made up values. That can
+  miss some.
+- **FAILED**, with the smallest values it fails for. When the proof finds
+  numbers that go wrong, those are tried first, so one wrong number in a
+  million is found.
+
+A test is only proved when nothing in it can stop, and when it's certain to
+end: one with a `while` in it, or that calls a function with one, is tried
+instead. Numbers so big that a sum no longer fits a whole number (over nine
+quintillion) are left out of the proof: there the program stops and says so.
+
+- `needs` lines at the start leave values out.
+- Up to four names. Say the kind of one that isn't a number: `text`, `bool`,
+  `list of number` or `list of text`. Without a kind, Rove looks for one that
+  works, starting with numbers. Other kinds can't be made up yet, and nor can
+  decimals.
+- What it calls has to stay inside the program: no files, network, clock,
+  `input`, C, or top-level `var`. `pretend` doesn't work in it.
+- It goes at the top level of the file.
+
 ## Needs and promises
 
 ```rove test exit=1
@@ -72,7 +218,7 @@ main.rv
 lines say what a function needs and what it gives back. `rove test` calls
 each such function at the top level of the file up to 200 times with
 made-up values: whole numbers, text, `true` or `false`, and lists of
-numbers or text. It works out which kind each parameter takes, keeps to
+numbers or text, most of them short and some up to 100 items long. It works out which kind each parameter takes, keeps to
 what the function needs, and shows the smallest values that break a
 promise, stop with a crash, or never finish. The values are the same on
 every run.

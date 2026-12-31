@@ -286,6 +286,8 @@ impl Walker {
     fn hoist(&mut self, statements: &[Stmt]) {
         for stmt in statements {
             match &stmt.kind {
+                // What a `pretend` line does. Its name is the real function's.
+                StmtKind::Function(f) if f.name.text.contains(' ') => {}
                 StmtKind::Function(f) => {
                     let kind = DefKind::Function {
                         params: f.params.iter().map(|p| p.said()).collect(),
@@ -393,7 +395,7 @@ impl Walker {
                 }
             }
             StmtKind::Section { body, .. } => self.block(body, true),
-            StmtKind::Test { name, body } => {
+            StmtKind::Test { name, body, .. } => {
                 let shown = Name { text: name.clone(), span: Span::new(stmt.span.line, stmt.span.col, 4) };
                 let def = Def {
                     name: name.clone(),
@@ -407,6 +409,13 @@ impl Walker {
                 self.block(body, true);
             }
             StmtKind::TryPromises { .. } => {}
+            StmtKind::Pretend { target, .. } => {
+                if target.text.contains('.') {
+                    self.owner_dotted(target);
+                } else {
+                    self.owner_named(target);
+                }
+            }
             StmtKind::Expect { condition } | StmtKind::Promise { condition, .. } => {
                 self.expr(condition);
             }

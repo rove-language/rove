@@ -181,6 +181,86 @@ main.rv
 1 passed, 0 failed
 ```
 
+## Pretending
+
+Some code reaches outside the program: it reads a file, waits, asks the
+network, or takes a payment. A test shouldn't do any of that for real. In a
+test, `pretend` gives a function another job until the test ends:
+
+```rove test
+use files
+use time
+
+fn page_size():
+    let text = files.read("page_size.txt").trim()
+    if text == "":
+        return 25
+    return number(text)
+
+test "the page size comes from a file":
+    pretend files.read(path) = "50\n"
+    expect page_size() == 50
+
+test "an empty file means 25":
+    pretend files.read(path) = ""
+    expect page_size() == 25
+
+fn remind(people):
+    for person in people:
+        print("Dear {person}, your book is due.")
+        time.sleep(60)
+
+test "a minute between two reminders":
+    var waited = 0
+    pretend time.sleep(seconds):
+        waited += seconds
+    remind(["Asha", "Ravi"])
+    expect waited == 120
+```
+
+```output
+main.rv
+  ok      the page size comes from a file
+  ok      an empty file means 25
+  ok      a minute between two reminders
+
+3 passed, 0 failed
+```
+
+`page_size` and `remind` weren't changed for the tests. They call
+`files.read` and `time.sleep` as always, and get the stand-in. Write it like
+a function, without the `fn`: with `=` for one value, or with a block, which
+can use the test's own variables. That's how the last test adds up the
+waiting, without waiting two minutes.
+
+You can pretend the functions of libraries and packages, your own functions
+from the top level of the file, and `input`. Inside a stand-in, the name means
+the real one.
+
+The other thing a real file does is go missing. `stop` in a stand-in is how
+it fails:
+
+```rove test
+use files
+
+fn first_line(path):
+    match attempt(fn() = files.read(path)):
+        ok(text) => return text.split("\n")[0]
+        err(_) => return "(no such file)"
+
+test "a missing file":
+    pretend files.read(path):
+        stop("there's no file called {path}")
+    expect first_line("notes.txt") == "(no such file)"
+```
+
+```output
+main.rv
+  ok      a missing file
+
+1 passed, 0 failed
+```
+
 ## Let Rove look for the mistakes
 
 A test only checks the values you thought of. A function can also say, in
@@ -216,7 +296,7 @@ every time the function runs.
 
 Now for the good part. `rove test` calls each function that promises
 something with up to 200 sets of made-up values, looking for ones that
-break it: numbers small and big, and lists and texts from empty to 8 long. Can you see what's wrong with this function?
+break it: numbers small and big, and lists and texts from empty to 100 long. Can you see what's wrong with this function?
 
 ```rove test exit=1
 fn larger(x, y):
@@ -250,7 +330,7 @@ fn larger(x, y):
 
 ```output
 main.rv
-  ok      larger keeps its promises (tried 200 calls)
+  ok      larger keeps its promises (proved)
 
 1 passed, 0 failed
 ```
@@ -313,6 +393,52 @@ tries values as before. A few more things to know:
   `promises result <= top + 0.001`.
 - `needs` tells `rove test` which values are fair. If it calls your
   function in a way that makes no sense, add a `needs` line.
+
+### Tests for any values
+
+You can ask Rove to pick the values in a test too. Put `for any` and some names
+after the test's name, and write what should be true whatever they are:
+
+```rove test
+fn bigger(a, b):
+    if a > b:
+        return a
+    return b
+
+test "the order doesn't matter" for any a, b:
+    expect bigger(a, b) == bigger(b, a)
+
+test "a line comes back together" for any line: text:
+    let parts = line.split("a")
+    expect join(parts) <with: "a"> == line
+```
+
+```output
+main.rv
+  ok      the order doesn't matter (proved)
+  ok      a line comes back together (tried 200 times)
+
+2 passed, 0 failed
+```
+
+The first one says *proved*. Rove didn't try some numbers and hope. It followed
+every way through `bigger` and made sure that the test passes for every whole
+number there is. The second is about text, which it can't prove things about,
+so it tried 200 made-up lines.
+
+When a test like this fails, you see the smallest values it fails for. If those
+could never happen, start the test with a `needs` line, like `needs b > 0`.
+
+The hard part is finding something to say. These often work:
+
+- **There and back.** Turn something into text and read it again: is it the
+  same?
+- **Nothing gets lost.** Split a bill: do the parts add up to the whole?
+- **Twice is the same as once.** Sort a sorted list: does it stay as it is?
+- **Never outside.** Is a discount ever more than the price?
+
+A test like this can't use files, the network, the clock or `pretend`, and it
+takes at most four values.
 
 ## Where tests run, and what they can see
 
@@ -413,6 +539,8 @@ book.
 
 `test "name":` blocks with `expect` lines live next to your code, are
 skipped by `rove run`, and are run by `rove test`, which explains every
-failure. `needs` and `promises` lines at the top of a function are checked
-whenever it runs, and `rove test` looks for values that break them. Pick tests by name or by `<section>`, test whole folders, and use
+failure. `pretend` stands in for files, the clock and the network while a test
+runs. `needs` and `promises` lines at the top of a function are checked
+whenever it runs, and `rove test` looks for values that break them. A test
+`for any` values is proved for every whole number, or tried 200 times. Pick tests by name or by `<section>`, test whole folders, and use
 `.out` files to test the exact output of whole programs.

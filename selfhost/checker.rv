@@ -111,6 +111,7 @@ type CUse:
     header
     links: list
     cpp: bool
+    web
 
 type FieldInfo:
     name: text
@@ -168,6 +169,11 @@ type FnInfo:
 type Checked:
     # Every call whose function the checker could pin down, by where it is.
     calls: dict
+    # What the `pretend` lines in its tests stand in for, as stand_in_id says
+    # it. The place of each in this list is its number in the runtime.
+    stand_ins: list
+    # Which of them each `pretend` line is about, by where the line starts.
+    pretended: dict
     # What each `using` line refers to; nothing means `using text`.
     usings: dict
     # Every function written in Rove, by where its name is.
@@ -370,8 +376,8 @@ fn interface(statements, checked, unit, module):
     for stmt in statements:
         match kind(stmt):
             "Function" =>
-                # Not the checks Rove adds, like "mean's promises".
-                if not stmt.name.text.contains("'"):
+                # Not the checks Rove adds, like "mean's promises", or a test.
+                if not is_rule(stmt) and not stmt.name.text.contains("'"):
                     let info = fn_info(stmt)
                     let made = checked.functions[key(stmt.name.span)]
                     let kinds = map(kinds_of(stmt.params, checked.kind_units), fn(f) = seen_from_outside(f, module, unit, own))
@@ -485,6 +491,16 @@ fn without_repeats(sorted):
             out.add(name)
     return out
 
+# Is what this name means here made at the top of the file?
+fn at_top(name):
+    var i = scopes.length - 1
+    while i > 0:
+        if scopes[i].contains(name):
+            return false
+        i -= 1
+    return scopes[0].contains(name)
+
+# The names of every function in sight.
 fn function_names():
     var out = []
     for block in scopes:
@@ -520,6 +536,10 @@ var test_names = {}
 
 var calls = {}
 var usings = {}
+var stand_ins = []
+var pretended = {}
+# The runtime has room for this many (RV_MOST_STAND_INS).
+let MOST_STAND_INS = 64
 var functions = {}
 var imported = {}
 var types = {}
@@ -633,6 +653,8 @@ fn check(statements, given, library = false):
     test_names = {}
     calls = {}
     usings = {}
+    stand_ins = []
+    pretended = {}
     functions = {}
     imported = {}
     types = {}
@@ -691,7 +713,7 @@ fn check(statements, given, library = false):
             kept.add(m)
         mistakes = kept
         fail(mistakes[0])
-    return Checked(calls, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes, operators, fields, kind_units, keys, dicts)
+    return Checked(calls, stand_ins, pretended, usings, functions, imported, types, imported_types, patterns, c_functions, c_uses, notes, operators, fields, kind_units, keys, dicts)
 
 # Can every call to this function be seen in the file? (After check.)
 fn followed(function) = not for_others and not passed_around.contains(function)
@@ -902,6 +924,32 @@ fn parts_of(e):
         "NamedArg" => return [e.value]
         "Try" => return [e.inner]
         _ => return []
+
+# Does this function start tasks itself, or in a function without a name?
+# Then it waits for them before it ends.
+fn starts_tasks(statements):
+    for stmt in statements:
+        if kind(stmt) == "Function" or kind(stmt) == "Test":
+            continue
+        for e in expressions_of(stmt):
+            if spawns(e):
+                return true
+        for inside in blocks_of(stmt):
+            if starts_tasks(inside):
+                return true
+    return false
+
+fn is_spawn(e) = kind(e) == "Call" and kind(e.func) == "Var" and e.func.name == "spawn"
+
+fn spawns(e):
+    if kind(e) == "Lambda":
+        return spawns(e.body)
+    if is_spawn(e):
+        return true
+    for part in parts_of(e):
+        if spawns(part):
+            return true
+    return false
 
 # ---- Changing what let holds ----
 #
@@ -1760,7 +1808,7 @@ fn uses_by_call(call, sure, names):
                 return true
             match b.name:
                 # It may be there to stop.
-                "attempt" => return false
+                "attempt" | "spawn" => return false
                 "kind" =>
                     for arg in args:
                         is_unclear(arg, names)
@@ -2240,8 +2288,8 @@ fn c_type_wants(c_type):
         "pointer" => return "unknown"
         _ => return "number"
 
-# `use c "header.h" <link: name>`: only at the top of a file, and `link`
-# is its only setting.
+# `use c "header.h" <link: name, web: "same.js">`: only at the top of a
+# file. `web` is the JavaScript with the same functions, for a browser.
 fn use_c(at, header, settings, cpp):
     if in_function or depth() > 1:
         fail_at("use c goes at the top level of the file.", at)
@@ -2250,9 +2298,18 @@ fn use_c(at, header, settings, cpp):
         if bad:
             fail_at("use c needs the header's file name, like use c \"math.h\".", at)
     var links = []
+    var web = nothing
     for setting in settings:
+        if setting.name.text == "web" and not cpp:
+            let file = setting.value
+            let fine = kind(file) == "Text" and file.value.ends_with(".js") and not (file.value.contains("<") or file.value.contains(">") or file.value.contains("\n"))
+            if not fine:
+                fail_at("web takes a JavaScript file in quotes, like <web: \"draw.js\">.", file.span)
+            web = file.value
+            continue
         if setting.name.text != "link":
-            var p = problems.with_fix(error("use c doesn't have a setting called \"{setting.name.text}\".", setting.name.span), "its one setting is link, the C library to link with, like <link: m>.")
+            let known_ones = if cpp: "its one setting is link, the C library to link with, like <link: m>." else: "its settings are link, the C library to link with, like <link: m>, and web, the JavaScript file with the same functions for a browser."
+            var p = problems.with_fix(error("use c doesn't have a setting called \"{setting.name.text}\".", setting.name.span), known_ones)
             if problems.did_you_mean(setting.name.text, ["link"]) != nothing:
                 p = problems.with_pointer(p, "did you mean \"link\"?")
             fail(p)
@@ -2273,7 +2330,7 @@ fn use_c(at, header, settings, cpp):
         links.add(library)
     if header == nothing and links.length == 0:
         fail_with_fix("use c needs a header, a library to link, or both.", at, "like this:\n    use c \"math.h\" <link: m>")
-    c_uses.add(CUse(header, links, cpp))
+    c_uses.add(CUse(header, links, cpp, web))
 
 # A call to a `c fn`: the right number of values, and no value of a kind
 # its C type can't take. Gives back what the call gives back.
@@ -2487,7 +2544,7 @@ fn block_in_scope(statements):
             let k = key(stmt.name.span)
             if catalog.builtin(stmt.name.text) != nothing:
                 mistakes.add(problems.with_fix(error("\"{stmt.name.text}\" is one of Rove's built-in functions, so a function can't take its name.", stmt.name.span), "pick a different name, like my_{stmt.name.text}"))
-            keep(fn() = define(stmt.name, Entry("fn", "function", k)), nothing)
+            keep(fn() = function_name(stmt, k), nothing)
             functions[k] = fn_info(stmt)
             if stmt.server and (in_function or depth() > 1):
                 mistakes.add(problems.with_fix(error("server fn goes at the top level of the file, not inside a block.", stmt.span), "move it out, or write fn without server."))
@@ -2526,11 +2583,13 @@ fn free_function(f):
 # adding them later can't break a program that used one as a name.
 fn saved_for_later(name):
     match name:
-        "spawn" | "await" => return "tasks that run at the same time"
         "import" => return "reading C headers and Python libraries directly"
         _ => return nothing
 
 fn not_saved_for_later(name):
+    if name.text == "spawn" or name.text == "await":
+        let what = if name.text == "spawn": "starts a task" else: "waits for a task"
+        fail_with_fix("\"{name.text}\" {what} in Rove, so it can't be a name.", name.span, "pick a different name, like my_{name.text}")
     let saved = saved_for_later(name.text)
     if saved != nothing:
         fail_with_fix("\"{name.text}\" is saved for a part of Rove that's still to come ({saved}), so it can't be a name.", name.span, "pick a different name, like my_{name.text}")
@@ -2560,6 +2619,8 @@ fn define_if_allowed(name, entry):
         if existing.type_key != nothing:
             let line = existing.type_key.split(":")[0]
             fail_with_fix("\"{name.text}\" is already a type, on line {line}.", name.span, "pick a different name.")
+        if name.text.starts_with("pretend "):
+            fail_with_fix("{name.text.slice(8)} is already pretended here.", name.span, "put what both do in one pretend, or in two tests.")
         fail_with_fix("there is already something called \"{name.text}\" here.", name.span, "to change it, write {name.text} = ... (without let or var),\nor pick a different name.")
     scope_define(name.text, entry)
 
@@ -2629,14 +2690,10 @@ fn statement(stmt):
         "Test" =>
             if in_test:
                 fail_at("a test can't go inside another test.", stmt.span)
-            if test_names.contains(stmt.name):
-                let line = test_names[stmt.name]
-                fail_with_fix("there is already a test called \"{stmt.name}\", on line {line}.", stmt.span, "give each test its own name, so rove test can find it.")
-            test_names[stmt.name] = stmt.span.line
+            test_name(stmt.name, stmt.span)
             if in_function and not in_section:
                 fail_with_fix("a test goes at the top level of the file or inside a named section, not inside a function.", stmt.span, "move it out of the function, under it.")
-            if not expects_something(stmt.body):
-                mistakes.add(problems.with_fix(error("this test never checks anything, so it passes whatever the code does.", stmt.span), "say what should be true, like:\n    expect add(2, 3) == 5\nIf running without stopping is the whole test, end it with:\n    expect true"))
+            has_to_expect(stmt.body, stmt.span)
             let saved = [in_test, loop_depth]
             in_test = true
             loop_depth = 0
@@ -2658,6 +2715,7 @@ fn statement(stmt):
                     word = "needs"
                     example = "needs marks.length > 0"
                 fail_with_fix("{word} takes something true or false, but this is {shown(ty)}.", stmt.condition.span, "compare it with something, like: {example}")
+        "Pretend" => pretend_statement(stmt)
         "TypeDecl" => type_statement(stmt)
         "UseC" => use_c(stmt.span, stmt.header, stmt.settings, stmt.cpp)
         "Return" =>
@@ -2666,6 +2724,8 @@ fn statement(stmt):
             if not in_function:
                 fail_at("return can only be used inside a function.", stmt.span)
             if stmt.value != nothing:
+                if is_spawn(stmt.value):
+                    fail_with_fix("a function waits for the tasks it starts, so this one would be over before it's given back.", stmt.value.span, "give back the answer instead, and write spawn where this function is called.")
                 expr(stmt.value)
         "Break" =>
             if loop_depth == 0:
@@ -2708,7 +2768,7 @@ fn module_names(module):
     return i.offers.functions.keys() + i.offers.values + i.offers.types.keys()
 
 fn not_in_module(module, name):
-    let names = sort(module_names(module))
+    let names = sort(filter(module_names(module), fn(n) = not n.starts_with("_")))
     let p = error("{module} doesn't have anything called \"{name.text}\".", name.span)
     let guess = problems.did_you_mean(name.text, names)
     if guess != nothing:
@@ -2806,6 +2866,92 @@ fn using_target(feature):
     let p = problems.with_fix(error("I don't know a function called \"{feature.text}\".", feature.span), "using works with functions that have settings, like: using sort <order: high_first>")
     fail(with_guess(p, problems.did_you_mean(feature.text, names), "\"", "\""))
 
+# A name for a function, the same wherever it's called: "files.read", or
+# where it was made.
+fn stand_in_id(callee):
+    if callee.kind == "builtin":
+        if callee.builtin.module == nothing:
+            return callee.builtin.name
+        return "{callee.builtin.module}.{callee.builtin.name}"
+    if callee.kind == "user":
+        return "user {callee.key}"
+    return "module {callee.unit} {callee.name}"
+
+fn test_name(name, span):
+    if test_names.contains(name):
+        let line = test_names[name]
+        fail_with_fix("there is already a test called \"{name}\", on line {line}.", span, "give each test its own name, so rove test can find it.")
+    test_names[name] = span.line
+
+fn has_to_expect(body, span):
+    if not expects_something(body):
+        mistakes.add(problems.with_fix(error("this test never checks anything, so it passes whatever the code does.", span), "say what should be true, like:\n    expect add(2, 3) == 5\nIf running without stopping is the whole test, end it with:\n    expect true"))
+
+# Is it a test for any values, which is a function by now?
+fn is_rule(f) = f.name.text.starts_with("\"")
+
+fn function_name(f, k):
+    if is_rule(f):
+        test_name(f.name.text.slice(1, f.name.text.length - 1), f.span)
+        has_to_expect(f.body, f.span)
+    define(f.name, Entry("fn", "function", k))
+
+# `pretend files.read(path):`, in a test.
+fn pretend_statement(stmt):
+    let target = stmt.target
+    if not in_test:
+        fail_with_fix("pretend goes inside a test.", stmt.span, "like this:\n    test \"it works\":\n        pretend {target.text}(...):\n            return ...")
+    find(stmt.stand_in.text)
+    let callee = pretend_target(target)
+    var most = 0
+    var params = ""
+    if callee.kind == "builtin":
+        most = callee.builtin.params.length
+        params = catalog.param_names(callee.builtin)
+    else:
+        let info = function_of(callee)
+        most = info.params.length
+        params = join(info.params) <with: ", ">
+    # It can leave out the last ones, when it has no use for them.
+    if stmt.takes > most:
+        let listed = if params == "": "" else: " ({params})"
+        fail_with_fix("{target.text} only takes {values(text(most), most)}{listed}, but this one takes {stmt.takes}.", target.span, "take the same, or fewer: pretend {target.text}({params}):")
+    let id = stand_in_id(callee)
+    pretended[key(stmt.span)] = id
+    if not stand_ins.contains(id):
+        if stand_ins.length == MOST_STAND_INS:
+            fail_with_fix("the tests in one file can pretend {MOST_STAND_INS} different functions at most.", target.span, "move some of the tests to another file.")
+        stand_ins.add(id)
+
+# The function a `pretend` line stands in for.
+fn pretend_target(target):
+    let at = target.span
+    if target.text.contains("."):
+        let parts = target.text.split(".")
+        let module = parts[0]
+        let name = parser.Label(parts[1], problems.span(at.line, at.col + module.length + 1, parts[1].length))
+        if not is_module(module):
+            if find(module) != nothing:
+                fail_with_fix("\"{module}\" isn't a library, so {target.text} can't be pretended.", at, "pretend works with functions, like: pretend files.read(path):")
+            fail_with_fix("pretend {target.text} needs the library {module}, but it isn't brought in.", at, "put `use {module}` at the top of the file.")
+        if module == "math" and imports[module].kind == "builtin":
+            fail_with_fix("{target.text} always gives the same answer, so there's nothing to pretend.", at, "pretend what changes from run to run: files, time, random, net, system.")
+        return module_function(module, name)
+    let entry = find(target.text)
+    if entry != nothing:
+        if entry.made_with == "fn" and entry.function != nothing and at_top(target.text):
+            return Callee("user", nothing, entry.function)
+        if entry.made_with == "cfn":
+            fail_with_fix("{target.text} is a C function, so it can't be pretended.", at, "call it from a function of its own, and pretend that one.")
+        fail_at("\"{target.text}\" isn't a function at the top of the file, so it can't be pretended.", at)
+    let b = catalog.builtin(target.text)
+    if b != nothing:
+        if target.text == "input":
+            return Callee("builtin", b)
+        fail_with_fix("{target.text} is part of the language, so it can't be pretended.", at, "call it from a function of its own, and pretend that one.")
+    let p = error("I don't know a function called \"{target.text}\".", at)
+    fail(with_guess(p, problems.did_you_mean(target.text, function_names()), "\"", "\""))
+
 fn function_body(f):
     let saved = [in_function, loop_depth, in_section, in_test]
     in_function = true
@@ -2813,7 +2959,7 @@ fn function_body(f):
     in_section = f.name.text.starts_with("<")
     # A section runs where it's written, so one inside a test is part of
     # that test and can use expect.
-    in_test = in_section and in_test
+    in_test = is_rule(f) or in_section and in_test
     push_scope()
     function_in_scope(f)
     pop_scope()
@@ -2827,7 +2973,7 @@ fn function_in_scope(f):
     collect_reassigned(f.body, mine)
     keep(fn() = params(f.params, mine), nothing)
     # Not for the checks Rove adds, like "mean's promises".
-    if not f.name.text.contains("'"):
+    if is_rule(f) or not f.name.text.contains("'"):
         for p in f.params:
             made.add(Made(p.name, block_ids[-1], "param", false, nothing, key(f.name.span), f.name.text))
     if f.settings.length > 0:

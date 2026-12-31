@@ -55,6 +55,18 @@ js.method(button, "addEventListener", ["click", add])
 js.method(js.method(doc, "querySelector", ["#app"]), "append", [heading, button])
 ```
 
+A package that calls C can work in a page too, if it brings the same
+functions in JavaScript ([examples/calling_c_and_js](../examples/calling_c_and_js/main.rv)):
+
+```
+use c "sizes.h" <link: m, web: "sizes.js">
+c fn sz_corner(width: double, height: double) -> double as corner
+```
+
+A computer calls the C in `sizes.h`; a page calls `sz_corner` in `sizes.js`,
+a plain file of functions that needs no exports. Pointers stay on the
+computer: a function that takes or gives one can't be used in a page.
+
 ## 2. Whole apps: packages
 
 Writing the page by hand like that gets long. Rove's web packages do it

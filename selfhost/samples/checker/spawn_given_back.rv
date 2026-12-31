@@ -1,0 +1,6 @@
+fn f(x) = x
+fn g(x) = spawn f(x)
+fn h(x):
+    return spawn f(x)
+let k = fn(x) = spawn f(x)
+print(await k(1), await g(1), await h(2))

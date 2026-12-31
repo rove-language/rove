@@ -27,6 +27,8 @@ from.
 | `kind(x)` | `"number"`, `"text"`, `"bool"`, `"list"`, `"dict"`, `"nothing"`, `"function"`, `"result"`, `"pointer"` or a type's name | |
 | `ok(value)` | a result that worked | |
 | `err(why)` | a result that failed | |
+| `spawn call` | start a call as a task (Chapter 15) | |
+| `await task` | what a task gave back; a list of tasks gives a list, and `await first(tasks)` the first one done | |
 | `attempt(f)` | run `f`; `ok(what it gave back)`, or `err(why)` if it stopped | `place` |
 | `stop(message)` | stop the program with this message | |
 

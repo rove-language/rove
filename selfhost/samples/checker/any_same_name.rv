@@ -1,0 +1,8 @@
+test "adding" for any a:
+    expect a + 0 == a
+
+test "adding":
+    expect 1 + 0 == 1
+
+test "adding" for any b:
+    return b

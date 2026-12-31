@@ -102,6 +102,9 @@ pub struct CUse {
     pub links: Vec<String>,
     /// `use cpp`: the header is C++.
     pub cpp: bool,
+    /// `<web: "draw.js">`: the JavaScript with this file's `c fn`s, for a
+    /// program that runs in a browser.
+    pub web: Option<String>,
 }
 
 /// A `type`: its name and fields, in order.
@@ -318,6 +321,11 @@ pub struct Checked {
     /// Every call whose function is a plain name that the checker could
     /// pin down, keyed by the position of that name.
     pub calls: HashMap<Key, Callee>,
+    /// What the `pretend` lines in its tests stand in for. The place of each
+    /// in this list is its number in the runtime.
+    pub stand_ins: Vec<Callee>,
+    /// Which of them each `pretend` line is about, by where the line starts.
+    pub pretended: HashMap<Key, Callee>,
     /// What each `using` line refers to, keyed by the position of `using`.
     /// `None` means `using text`, the settings for values inside `{ }`.
     pub usings: HashMap<Key, Option<Callee>>,
@@ -479,8 +487,8 @@ pub fn interface(
         .collect();
     for stmt in &program.statements {
         match &stmt.kind {
-            // Not the checks Rove adds, like "mean's promises".
-            StmtKind::Function(function) if !function.name.text.contains('\'') => {
+            // Not the checks Rove adds, like "mean's promises", or a test.
+            StmtKind::Function(function) if !function.is_rule() && !function.name.text.contains('\'') => {
                 let mut info = FnInfo::new(function);
                 info.name = format!("{module}.{}", function.name.text);
                 info.find_units(function, &checked.kind_units);

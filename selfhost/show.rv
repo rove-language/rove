@@ -69,10 +69,13 @@ fn show_stmt(stmt, depth, out):
                 word = "cpp"
             line(depth, "{word} fn {stmt.name.text}({join(params) <with: ", ">}){returns}{free}{alias}", out)
         "Test" =>
-            line(depth, "test \"{escape(stmt.name)}\":", out)
+            let any = if stmt.params.length == 0: "" else: " for any {join(map(stmt.params, said)) <with: ", ">}"
+            line(depth, "test \"{escape(stmt.name)}\"{any}:", out)
             show_block(stmt.body, depth + 1, out)
         "Expect" =>
             line(depth, "expect {show_condition(stmt.condition)}", out)
+        # The function after it, called `pretend files.read`, says it all.
+        "Pretend" => return
         "Promise" =>
             var word = "promises"
             if stmt.needs:
@@ -161,7 +164,8 @@ fn show_setting_decl(s):
         _ => return "{s.name.text}: text = \"{escape(s.default)}\""
 
 fn show_function(f, depth, out):
-    var head = "{if f.server: "server " else: ""}fn {f.name.text}({show_params(f.params)})"
+    let word = if f.name.text.starts_with("pretend "): "" else: "fn "
+    var head = "{if f.server: "server " else: ""}{word}{f.name.text}({show_params(f.params)})"
     if f.settings.length > 0:
         head = "{head} <{join(map(f.settings, show_setting_decl)) <with: ", ">}>"
     if f.one_line and f.body.length == 1 and kind(f.body[0]) == "Return" and f.body[0].value != nothing:
@@ -225,11 +229,17 @@ fn show_expr(e):
         "Range" => return "({show_expr(e.start)}...{show_expr(e.end)})"
         "Call" =>
             # Running a section: `<setup>`, or `data |> <step>`.
-            if kind(e.func) == "Var" and e.func.name.starts_with("<"):
-                if e.args.length == 0:
+            if kind(e.func) == "Var":
+                if e.func.name.starts_with("<") and e.args.length == 0:
                     return e.func.name
-                if e.args.length == 1:
+                if e.func.name.starts_with("<") and e.args.length == 1:
                     return "({show_expr(e.args[0])} |> {e.func.name})"
+                if e.func.name == "spawn" and e.args.length == 1 and kind(e.args[0]) == "Lambda":
+                    return "spawn {show_expr(e.args[0].body)}"
+                if e.func.name == "await" and e.args.length == 1:
+                    return "(await {show_expr(e.args[0])})"
+                if e.func.name == "await first" and e.args.length == 1:
+                    return "(await first({show_expr(e.args[0])}))"
             return "{show_expr(e.func)}({show_list(e.args)})"
         "Index" => return "{show_expr(e.target)}[{show_expr(e.index)}]"
         "Field" => return "{show_expr(e.target)}.{e.name.text}"

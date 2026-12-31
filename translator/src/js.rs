@@ -25,7 +25,7 @@ use rove_settings::{Chosen, Value};
 
 use crate::c::{ident, Code};
 use crate::captures::{self, settings_decl, Captures, DeclId};
-use crate::{lock_for, Tests, Unit};
+use crate::{lock_for, stand_ins, Tests, Unit};
 
 /// Something in the program that can't be built as JavaScript.
 #[derive(Debug, Clone)]
@@ -65,6 +65,10 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests, small: 
         };
         tags.push(tag);
     }
+    let stand_ins = match units.last() {
+        Some(program) if tests == Tests::Keep => program.checked.stand_ins.clone(),
+        _ => Vec::new(),
+    };
     let mut parts = Vec::new();
     for (file_id, unit) in units.iter().enumerate() {
         let captures = captures::find(unit.program, unit.resolved);
@@ -84,6 +88,7 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests, small: 
             tags: tags.clone(),
             file_id,
             tests,
+            stand_ins: stand_ins.clone(),
             is_library: file_id + 1 < units.len(),
             builtin_uses,
             wheres: Vec::new(),
@@ -95,10 +100,11 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests, small: 
             keeps: HashMap::new(),
             scopes: Vec::new(),
             bindings: HashMap::new(),
-            contexts: vec![Context { section: None, passes_up: false }],
+            contexts: vec![Context { section: None, passes_up: false, tasks: false }],
             counter: 0,
             problem: None,
         };
+        gen.own_js();
         let top = gen.top_block(&unit.program.statements);
         if let Some(problem) = gen.problem {
             return Err(problem);
@@ -165,6 +171,17 @@ struct Context {
     section: Option<String>,
     /// A `value?` inside it may hand a value straight back.
     passes_up: bool,
+    /// It starts tasks, so it waits for them before it ends.
+    tasks: bool,
+}
+
+/// The JavaScript that ends a function.
+fn leave(context: &Context) -> String {
+    let wait = if context.tasks { "rv_tasks_end(_tasks); " } else { "" };
+    match &context.section {
+        Some(record) => format!("{wait}rv_section_leave({record}); rv_leave();"),
+        None => format!("{wait}rv_leave();"),
+    }
 }
 
 struct Gen<'a> {
@@ -175,6 +192,8 @@ struct Gen<'a> {
     file_id: usize,
     is_library: bool,
     tests: Tests,
+    /// What the program's tests stand in for (see stand_ins.rs).
+    stand_ins: Vec<Callee>,
     builtin_uses: Vec<String>,
     /// Places in the file reports can point at: (line, col, len).
     wheres: Vec<(usize, usize, usize)>,
@@ -238,6 +257,39 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The JavaScript that stands in for this file's C, as an object with
+    /// each `c fn` in it. Its other names stay its own.
+    fn own_js(&mut self) {
+        if self.unit.web.is_empty() {
+            return;
+        }
+        let names: Vec<&str> = self.unit.web.iter().map(|(name, _)| name.as_str()).collect();
+        let text: Vec<&str> = self.unit.web.iter().map(|(_, text)| text.as_str()).collect();
+        let text = text.join("\n");
+        let mut functions = Vec::new();
+        for stmt in &self.unit.program.statements {
+            let StmtKind::CFunction(f) = &stmt.kind else { continue };
+            let name = &f.name.text;
+            if f.params.iter().any(|(_, t)| t.text == "pointer") || f.returns.as_ref().is_some_and(|t| t.text == "pointer") {
+                self.not_here(
+                    stmt.span,
+                    &format!("{name} takes or gives a C pointer, which JavaScript doesn't have."),
+                    "keep what it points to in a list on the C side (and the JavaScript side), and give Rove its number.",
+                );
+            }
+            let made = [format!("function {name}("), format!("const {name} ="), format!("let {name} =")];
+            if !made.iter().any(|m| text.contains(m.as_str())) {
+                self.not_here(
+                    stmt.span,
+                    &format!("{} has no function called {name}.", names.join(" and ")),
+                    &format!("add it there: function {name}(...) {{ ... }}"),
+                );
+            }
+            functions.push(name.clone());
+        }
+        self.declarations.push(format!("const C_{} = (function () {{\n{text}\nreturn {{ {} }};\n}})();", self.tag, functions.join(", ")));
+    }
+
     // ---- Names ----
 
     fn bind(&mut self, name: &str, decl: DeclId, storage: Storage) {
@@ -284,9 +336,12 @@ impl<'a> Gen<'a> {
         let b = rove_library::builtin(name)
             .unwrap_or_else(|| panic!("translator bug: \"{name}\" isn't a name or a built-in"));
         let var = format!("B_{}{}", self.tag, b.name);
+        let code = match stand_ins::of_builtin(&self.stand_ins, b) {
+            Some(_) => format!("(a) => {}", self.may_pretend(b, "...a", "RV_NOWHERE", format!("rvb_{}(a)", b.name))),
+            None => format!("rvb_{}", b.name),
+        };
         let line = format!(
-            "const {var} = rv_builtin(rvb_{}, {}, {}, {}, {});",
-            b.name,
+            "const {var} = rv_builtin({code}, {}, {}, {}, {});",
             js_string(b.name),
             js_string(&b.param_names()),
             b.max_args().map_or(-1, |m| m as i64),
@@ -563,7 +618,7 @@ impl<'a> Gen<'a> {
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, stmt.span, out),
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
             StmtKind::Test { .. } | StmtKind::TryPromises { .. } if !self.writes_tests() => {}
-            StmtKind::Test { name, body } => {
+            StmtKind::Test { name, body, .. } => {
                 out.open(format!("if (rv_testing && rv_test_begin({})) {{", js_string(name)));
                 out.open("try {");
                 self.block(body, out, |_, _| {});
@@ -582,12 +637,20 @@ impl<'a> Gen<'a> {
                 let why = rove_checker::why_not_try(self.unit.program, &function.text);
                 let value = self.read_name(&function.text, function.span);
                 out.line(format!(
-                    "if (rv_testing) rv_try_promises({}, {value}, {}, {promises}, {}, {});",
+                    "if (rv_testing) rv_try_promises({}, {value}, {}, {}, {promises}, {}, {});",
                     js_string(&function.text),
                     params.len(),
+                    js_string(&params.join(", ")),
                     why.map_or("null".into(), |why| js_string(&why)),
                     self.rw(function.span)
                 ));
+            }
+            StmtKind::Pretend { .. } if !self.writes_tests() => {}
+            StmtKind::Pretend { target, stand_in, .. } => {
+                let callee = &self.checked().pretended[&key(stmt.span)];
+                let slot = self.stand_ins.iter().position(|c| c == callee).expect("the checker listed it");
+                let value = self.read_name(&stand_in.text, stand_in.span);
+                out.line(format!("rv_start_pretending({slot}, {}, {value});", js_string(&target.text)));
             }
             StmtKind::Type(_) => {}
             StmtKind::Function(_) => {}
@@ -599,10 +662,12 @@ impl<'a> Gen<'a> {
                 out.line(format!("{{ const _r = {value}; {} return _r; }}", self.leave()));
             }
             StmtKind::Use { .. } => {}
+            // The C has a JavaScript twin, written by `own_js`.
+            StmtKind::UseC { .. } if !self.unit.web.is_empty() => {}
             StmtKind::UseC { .. } => self.not_here(
                 stmt.span,
                 "a program built as JavaScript can't use C or C++ code.",
-                "build it without --js (or --web as WebAssembly), or use the js library to reach JavaScript.",
+                "build it without --js (or --web as WebAssembly), or give the same functions in JavaScript: use c \"draw.h\" <web: \"draw.js\">.",
             ),
             StmtKind::CFunction(_) => {}
             StmtKind::Break => out.line("break;"),
@@ -616,9 +681,12 @@ impl<'a> Gen<'a> {
             }
             StmtKind::Expr(expr) => {
                 let unseen = self.checked().result_unseen(expr);
+                let waits = crate::blocks::waits(expr);
                 let w = self.rw(expr.span);
                 let expr = self.expr(expr);
-                if unseen {
+                if waits {
+                    out.line(format!("rv_await_line({expr}, {w});"));
+                } else if unseen {
                     out.line(format!("rv_heard({expr}, {w});"));
                 } else {
                     out.line(format!("{expr};"));
@@ -834,7 +902,8 @@ impl<'a> Gen<'a> {
             ));
             record
         });
-        self.contexts.push(Context { section: section.clone(), passes_up: false });
+        let tasks = rove_checker::starts_tasks(&function.body);
+        self.contexts.push(Context { section: section.clone(), passes_up: false, tasks });
         self.scopes.push(HashMap::new());
         let mut body = Code { indent: out.indent + 2, ..Code::default() };
         let w = self.rw(function.name.span);
@@ -855,6 +924,14 @@ impl<'a> Gen<'a> {
                 js_string(&param.name.text),
                 self.rw(param.name.span)
             ));
+        }
+        if self.contexts.len() == 2 && self.scopes.len() == 2 {
+            let unit = self.is_library.then_some(self.file_id);
+            if let Some(slot) = stand_ins::of_function(&self.stand_ins, id, unit, &function.name.text) {
+                let values: Vec<String> =
+                    function.params.iter().map(|p| self.place(key(p.name.span))).collect();
+                body.line(format!("if (rv_pretends({slot})) return rv_stand_in({slot}, [{}], '-', {w});", values.join(", ")));
+            }
         }
         if !function.settings.is_empty() {
             let defaults: Vec<String> = function
@@ -879,6 +956,9 @@ impl<'a> Gen<'a> {
         out.line(format!("// fn {}", function.name.text));
         out.open(format!("function {code}(argv, settings) {{"));
         out.line(enter);
+        if tasks {
+            out.line("const _tasks = rv_task_mark();");
+        }
         self.wrap_body(&context, body.text, out);
         out.close("}");
     }
@@ -890,10 +970,7 @@ impl<'a> Gen<'a> {
             out.text.push_str(&dedent(&body));
             return;
         }
-        let leave = match &context.section {
-            Some(record) => format!("rv_section_leave({record}); rv_leave();"),
-            None => "rv_leave();".into(),
-        };
+        let leave = leave(context);
         out.open("try {");
         out.text.push_str(&body);
         out.indent -= 1;
@@ -1001,14 +1078,11 @@ impl<'a> Gen<'a> {
     }
 
     fn leave(&self) -> String {
-        match self.contexts.last().and_then(|c| c.section.as_ref()) {
-            Some(record) => format!("rv_section_leave({record}); rv_leave();"),
-            None => "rv_leave();".into(),
-        }
+        leave(self.contexts.last().unwrap())
     }
 
     fn lambda(&mut self, params: &[Param], body: &Expr, span: Span) -> String {
-        self.contexts.push(Context { section: None, passes_up: false });
+        self.contexts.push(Context { section: None, passes_up: false, tasks: false });
         self.scopes.push(HashMap::new());
         let mut out = Code { indent: 2, ..Code::default() };
         let w = self.rw_len(span, 2);
@@ -1223,11 +1297,10 @@ impl<'a> Gen<'a> {
                 let mut args: Vec<String> = (0..f.params.len()).map(|i| format!("a[{i}]")).collect();
                 args.extend(self.settings_args(&[], f.settings, name.span));
                 args.push("RV_NOWHERE".into());
+                let real = format!("rv_{}_{}({})", m.name, f.name, args.join(", "));
+                let code = self.may_pretend(f, "...a", "RV_NOWHERE", real);
                 let line = format!(
-                    "const {var} = rv_builtin((a) => rv_{}_{}({}), {}, {}, {}, {});",
-                    m.name,
-                    f.name,
-                    args.join(", "),
+                    "const {var} = rv_builtin((a) => {code}, {}, {}, {}, {});",
                     js_string(&format!("{}.{}", m.name, f.name)),
                     js_string(&f.param_names()),
                     f.params.len(),
@@ -1369,16 +1442,43 @@ impl<'a> Gen<'a> {
                     let mut values: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
                     let chosen = self.unit.resolved.call(key(call.span)).to_vec();
                     values.extend(self.settings_args(&chosen, b.settings, func.span));
-                    values.push(w);
-                    return format!("rv_{}_{}({})", m.name, b.name, values.join(", "));
+                    let given = values[..args.len()].join(", ");
+                    values.push(w.clone());
+                    let real = format!("rv_{}_{}({})", m.name, b.name, values.join(", "));
+                    return self.may_pretend(b, &given, &w, real);
                 }
                 self.builtin_call(b.name, args, key(call.span), func.span, &w)
+            }
+            Some(Callee::C(k)) if !self.unit.web.is_empty() => {
+                let info = self.checked().c_functions[&k].clone();
+                let values: Vec<String> = args
+                    .iter()
+                    .zip(&info.params)
+                    .map(|(arg, (param, c_type))| {
+                        let what = js_string(&format!("{param} in {}", info.rove_name));
+                        let (value, at) = (self.expr(arg), self.rw(arg.span));
+                        match c_type.as_str() {
+                            "double" | "float" => format!("rv_c_double({value}, {what}, {at})"),
+                            "bool" => format!("rv_c_bool({value}, {what}, {at})"),
+                            "text" => format!("rv_c_text({value}, {what}, {at})"),
+                            whole => format!("rv_c_whole({value}, \"{whole}\", {what}, {at})"),
+                        }
+                    })
+                    .collect();
+                let call = format!("C_{}.{}({})", self.tag, info.name, values.join(", "));
+                match info.returns.as_deref() {
+                    None => format!("({call}, null)"),
+                    Some("double" | "float") => format!("rv_dec({call})"),
+                    Some("bool") => format!("!!{call}"),
+                    Some("text") => format!("rv_from_js_text({call})"),
+                    Some(_) => call,
+                }
             }
             Some(Callee::C(_)) => {
                 self.not_here(
                     name_span,
                     "a program built as JavaScript can't call C functions.",
-                    "build it without --js (or --web as WebAssembly), or use the js library to reach JavaScript.",
+                    "build it without --js (or --web as WebAssembly), or give the same functions in JavaScript: use c \"draw.h\" <web: \"draw.js\">.",
                 );
                 "null".into()
             }
@@ -1436,6 +1536,18 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// A call to a function that comes with Rove, which something may be
+    /// standing in for.
+    fn may_pretend(&self, b: &'static rove_library::Builtin, given: &str, w: &str, real: String) -> String {
+        match stand_ins::of_builtin(&self.stand_ins, b) {
+            Some(slot) => {
+                let gives = stand_ins::gives(b);
+                format!("(rv_pretends({slot}) ? rv_stand_in({slot}, [{given}], '{gives}', {w}) : {real})")
+            }
+            None => real,
+        }
+    }
+
     fn method(&mut self, target: &Expr, name: &Name, args: &[Expr]) -> String {
         let target = self.expr(target);
         let values: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
@@ -1478,10 +1590,13 @@ impl<'a> Gen<'a> {
             "ok" => format!("rv_ok({})", a[0]),
             "err" => format!("rv_err({})", a[0]),
             "attempt" => format!("rv_attempt({}, {}, {w})", a[0], s[0]),
+            "spawn" => format!("rv_spawn({}, {w})", a[0]),
+            "await" => format!("rv_await({}, {w})", a[0]),
+            "await first" => format!("rv_await_first({}, {w})", a[0]),
             "stop" => format!("rv_stop_with({}, {w})", a[0]),
             "input" => {
                 let prompt = a.first().cloned().unwrap_or_else(|| "null".into());
-                format!("rv_input({n}, {prompt})")
+                self.may_pretend(b, &a.join(", "), w, format!("rv_input({n}, {prompt})"))
             }
             other => unreachable!("no translation for the built-in {other}"),
         }

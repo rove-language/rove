@@ -9,7 +9,7 @@ use rove_reader::error::did_you_mean;
 pub fn show(name: Option<&str>) -> ExitCode {
     let Some(name) = name else {
         println!("Built-in functions (try: rove settings sort)\n");
-        for b in BUILTINS {
+        for b in BUILTINS.iter().filter(|b| b.name != "await first") {
             let names: Vec<&str> = b.settings.iter().map(|s| s.name).collect();
             let extra = if names.is_empty() { String::new() } else { format!("  <{}>", names.join(", ")) };
             println!("  {:<9} {}{extra}", b.name, b.about);

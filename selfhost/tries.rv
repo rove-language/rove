@@ -97,6 +97,8 @@ fn use_name(name):
                     no("it uses {name}, a C function")
                     return
             _ => nothing
+    if name == "spawn" or name == "await" or name == "await first":
+        no("it uses tasks")
     if name == "input" and not mine:
         no("it asks for input")
 

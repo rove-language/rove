@@ -24,7 +24,7 @@ grader FOLDER           prove it, then score the work in FOLDER
 grader FOLDER RESULTS   and write reward.txt and report.json in RESULTS
 ```
 
-For a grader you already have, in any language, see grade.try_answers and grade.try_folder (or run cheats.rv, which needs no Rove). To compare two models by their scores, see grade.versus.
+For a grader you already have, in any language, see grade.try_answers and grade.try_folder (or run cheats.rv, which needs no Rove). To compare two models by their scores, see grade.versus. To score answers for a training run in Python, see grade.serve and python/rove_grade.py.
 
 Exit code 0: the work was scored. 2: the grader is broken, or couldn't save the score.
 
@@ -145,6 +145,12 @@ Try the grader on every example and cheat. Gives back what it got wrong, as a li
 ### `grade.score(task, folder)`
 
 Score the work in a folder, without proving the grader.
+
+### `grade.serve(score)`
+
+Make the program a scorer that stays running, for training code in another language (python/rove_grade.py is the Python side). It reads one JSON object from each line of its input, with the row's fields and the "answer", and prints one line for each, at once: the score from 0 to 1, or null for a line that isn't a row with an answer, with why in its errors. `score` gets the row and the answer, and gives back true or false, a number from 0 to 1, or err(why) for a wrong answer, which scores 0. If the scorer stops, so does the program: a bug in it should end the run, not hand out zeros.
+
+These are the lines `cheats` sends too, so a built scorer can be tried with: cheats answers.jsonl ./scorer
 
 ### `grade.try_answers(command, rows) <at_most: number = 0, seconds: number = 120, patience: number = 20, runs_code: no | yes = no>`
 

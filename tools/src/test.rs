@@ -18,6 +18,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fs, io};
 
 use crate::compile;
@@ -90,7 +91,10 @@ pub fn run_tests(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    for file in &files {
+    for (i, file) in files.iter().enumerate() {
+        if i % AT_A_TIME == 0 {
+            build_side_by_side(&files[i..files.len().min(i + AT_A_TIME)]);
+        }
         if only.is_none() && file.with_extension("out").exists() {
             let expected = fs::read_to_string(file.with_extension("out")).unwrap_or_default();
             let (got, _) = output_of(file, None);
@@ -115,6 +119,33 @@ pub fn run_tests(args: &[String]) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// So few that the kept programs still have room for them all.
+const AT_A_TIME: usize = 32;
+
+/// Build the programs of these files at the same time, one for each part of
+/// the processor, so they are ready when their turn comes. They still run
+/// one after another: two tests may use the same file or the same port.
+/// A mistake in one is told when its turn comes.
+fn build_side_by_side(files: &[PathBuf]) {
+    const STACK: usize = 64 * 1024 * 1024;
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(files.len());
+    if workers < 2 || std::env::var_os("ROVE_JS").is_some() {
+        return;
+    }
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let _ = compile::load(file).and_then(|source| compile::cached_program(&source));
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            // Without another thread, each is built when its turn comes.
+            let _ = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, work);
+        }
+    });
 }
 
 /// Does this file have a `test "..."` block?
@@ -233,7 +264,7 @@ fn output_of(file: &Path, testing: Option<&str>) -> (String, bool) {
     let mut command = Command::new(&program.path);
     command.current_dir(dir).stdin(Stdio::null());
     if let Some(only) = testing {
-        command.env("ROVE_TESTING", "1").env("ROVE_TEST_ONLY", only);
+        command.env("ROVE_TESTING", "1").env("ROVE_TEST_ONLY", only).envs(compile::for_tests(&source));
     }
     match command.output() {
         Ok(out) => {
@@ -264,7 +295,7 @@ fn js_output_of(file: &Path, source: &compile::Source, testing: Option<&str>) ->
     let mut command = Command::new(node);
     command.arg(&temp).current_dir(dir).stdin(Stdio::null());
     if let Some(only) = testing {
-        command.env("ROVE_TESTING", "1").env("ROVE_TEST_ONLY", only);
+        command.env("ROVE_TESTING", "1").env("ROVE_TEST_ONLY", only).envs(compile::for_tests(source));
     }
     let result = match command.output() {
         Ok(out) => {

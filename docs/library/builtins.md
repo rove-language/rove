@@ -151,6 +151,11 @@ otherwise give back `ok(value)`. With `<place: shown>` the message ends with
 the file and line where it stopped, for a log:
 `there's no key "jam" in this dictionary. (shop.rv, line 3)`.
 
+### `spawn` and `await`
+
+Do several things at once. They are words of the language, not functions:
+see [Tasks](../reference/tasks.md).
+
 ### `stop(message)`
 
 Stop the program with *message*, in the same `Stopped:` report Rove uses

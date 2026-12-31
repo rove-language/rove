@@ -1,0 +1,53 @@
+# Tests for any values: `rove check` proves what it can for every whole
+# number, and `rove test` tries the rest with values nobody chose.
+
+use math
+
+fn bigger(a, b):
+    if a > b:
+        return a
+    return b
+
+fn gap(a, b):
+    promises result >= 0
+    return bigger(a, b) - min([a, b])
+
+fn page_count(items, size):
+    needs items >= 0 and size > 0
+    return math.ceil(items / size)
+
+fn shout(words: text) = words.upper() + "!"
+
+print(bigger(3, 8))
+print(gap(3, 8))
+print(page_count(41, 20))
+print(shout("ready"))
+
+test "the order doesn't matter" for any a, b:
+    expect bigger(a, b) == bigger(b, a)
+    expect gap(a, b) == gap(b, a)
+
+test "everything has a page, and none is empty" for any items: number, size: number:
+    needs items >= 0 and size > 0
+    let pages = page_count(items, size)
+    expect pages * size >= items
+    expect (pages - 1) * size < items
+
+test "counting up to n takes n steps" for any n:
+    needs n >= 0
+    var steps = 0
+    for _ in 1...n:
+        steps += 1
+    expect steps == n
+
+test "a join is as long as its parts" for any xs: list, ys: list:
+    expect (xs + ys).length == xs.length + ys.length
+
+test "shouting twice adds one more" for any words: text:
+    expect shout(shout(words)) == shout(words) + "!"
+
+test "sorting again changes nothing" for any numbers: list of number, more: bool:
+    let extra = if more: [1] else: []
+    let sorted = sort(numbers + extra)
+    expect sort(sorted) == sorted
+    expect sorted.length >= numbers.length

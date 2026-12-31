@@ -70,7 +70,8 @@ impl Checker {
                     )
                     .with_fix(format!("pick a different name, like my_{}", function.name.text)));
                 }
-                let defined = self.define(&function.name, Entry::function(k));
+                let named = if function.is_rule() { self.rule(function, stmt.span) } else { Ok(()) };
+                let defined = named.and_then(|()| self.define(&function.name, Entry::function(k)));
                 self.keep(defined, ());
                 self.info.functions.insert(k, FnInfo::new(function));
                 if function.server && (self.in_function || self.scopes.depth() > 1) {
@@ -95,7 +96,8 @@ impl Checker {
         }
         for function in functions {
             if top {
-                self.scopes.within = Some(function.name.text.clone());
+                let rule = function.is_rule().then(|| crate::info::IN_A_TEST.to_string());
+                self.scopes.within = rule.or(Some(function.name.text.clone()));
             }
             let result = self.function_body(function);
             self.keep(result, ());
@@ -185,6 +187,10 @@ impl Checker {
         {
             return Err(error(format!("\"{}\" is already a type, on line {line}.", name.text), name.span)
                 .with_fix("pick a different name."));
+        }
+        if let (Some(target), true) = (name.text.strip_prefix("pretend "), self.scopes.defined_here(&name.text)) {
+            return Err(error(format!("{target} is already pretended here."), name.span)
+                .with_fix("put what both do in one pretend, or in two tests."));
         }
         if self.scopes.defined_here(&name.text) {
             return Err(error(
@@ -308,17 +314,11 @@ impl Checker {
             }
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms),
             StmtKind::Section { .. } => unreachable!("sections are lowered to functions first"),
-            StmtKind::Test { name, body } => {
+            StmtKind::Test { name, body, .. } => {
                 if self.in_test {
                     return Err(error("a test can't go inside another test.", stmt.span));
                 }
-                if let Some(line) = self.test_names.insert(name.clone(), stmt.span.line) {
-                    return Err(error(
-                        format!("there is already a test called \"{name}\", on line {line}."),
-                        stmt.span,
-                    )
-                    .with_fix("give each test its own name, so rove test can find it."));
-                }
+                self.test_name(name, stmt.span)?;
                 if self.in_function && !self.in_section {
                     return Err(error(
                         "a test goes at the top level of the file or inside a named section, not inside a function.",
@@ -326,15 +326,7 @@ impl Checker {
                     )
                     .with_fix("move it out of the function, under it."));
                 }
-                if !results::expects_something(body) {
-                    self.mistakes.push(
-                        error("this test never checks anything, so it passes whatever the code does.", stmt.span)
-                            .with_fix(
-                                "say what should be true, like:\n    expect add(2, 3) == 5\n\
-                                 If running without stopping is the whole test, end it with:\n    expect true",
-                            ),
-                    );
-                }
+                self.has_to_expect(body, stmt.span);
                 let saved = (self.in_test, self.loop_depth);
                 self.in_test = true;
                 self.loop_depth = 0;
@@ -368,6 +360,7 @@ impl Checker {
                 }
             },
             StmtKind::TryPromises { .. } => Ok(()),
+            StmtKind::Pretend { target, stand_in, takes } => self.pretend(stmt.span, target, stand_in, *takes),
             StmtKind::Type(decl) => self.type_statement(decl),
             StmtKind::CFunction(_) => Ok(()), // defined at the start of its block
             StmtKind::UseC { header, settings, cpp } => self.use_c(stmt.span, header, settings, *cpp),
@@ -381,6 +374,13 @@ impl Checker {
                     return Err(error("return can only be used inside a function.", stmt.span));
                 }
                 if let Some(value) = value {
+                    if matches!(&value.kind, ExprKind::Call { func, .. } if matches!(&func.kind, ExprKind::Name(name) if name == "spawn")) {
+                        return Err(error(
+                            "a function waits for the tasks it starts, so this one would be over before it's given back.",
+                            value.span,
+                        )
+                        .with_fix("give back the answer instead, and write spawn where this function is called."));
+                    }
                     self.expr(value)?;
                 }
                 Ok(())
@@ -459,6 +459,7 @@ impl Checker {
 
     pub(super) fn not_in_module(&self, module: &str, name: &Name) -> RoveError {
         let mut names = self.module_names(module);
+        names.retain(|n| !n.starts_with('_'));
         names.sort();
         let err = error(format!("{module} doesn't have anything called \"{}\".", name.text), name.span);
         match did_you_mean(&name.text, names.iter().map(String::as_str)) {
@@ -549,6 +550,140 @@ impl Checker {
         }
     }
 
+    fn test_name(&mut self, name: &str, span: Span) -> CheckResult<()> {
+        if let Some(line) = self.test_names.get(name) {
+            return Err(error(
+                format!("there is already a test called \"{name}\", on line {line}."),
+                span,
+            )
+            .with_fix("give each test its own name, so rove test can find it."));
+        }
+        self.test_names.insert(name.to_string(), span.line);
+        Ok(())
+    }
+
+    fn has_to_expect(&mut self, body: &[Stmt], span: Span) {
+        if !results::expects_something(body) {
+            self.mistakes.push(
+                error("this test never checks anything, so it passes whatever the code does.", span)
+                    .with_fix(
+                        "say what should be true, like:\n    expect add(2, 3) == 5\n\
+                         If running without stopping is the whole test, end it with:\n    expect true",
+                    ),
+            );
+        }
+    }
+
+    /// A test for any values, which is a function by now.
+    fn rule(&mut self, function: &Function, span: Span) -> CheckResult<()> {
+        self.test_name(function.name.text.trim_matches('"'), span)?;
+        self.has_to_expect(&function.body, span);
+        Ok(())
+    }
+
+    /// `pretend files.read(path):`, in a test.
+    fn pretend(&mut self, span: Span, target: &Name, stand_in: &Name, takes: usize) -> CheckResult<()> {
+        if !self.in_test {
+            return Err(error("pretend goes inside a test.", span).with_fix(format!(
+                "like this:\n    test \"it works\":\n        pretend {}(...):\n            return ...",
+                target.text
+            )));
+        }
+        self.scopes.find(&stand_in.text);
+        let callee = self.pretend_target(target)?;
+        let (most, params) = match &callee {
+            Callee::Builtin(b) => (b.params.len(), b.param_names()),
+            _ => {
+                let params = &self.info.function(&callee).params;
+                (params.len(), params.join(", "))
+            }
+        };
+        // It can leave out the last ones, when it has no use for them.
+        if takes > most {
+            return Err(error(
+                format!(
+                    "{} only takes {}{}, but this one takes {takes}.",
+                    target.text,
+                    values(&most.to_string(), most),
+                    if params.is_empty() { String::new() } else { format!(" ({params})") },
+                ),
+                target.span,
+            )
+            .with_fix(format!("take the same, or fewer: pretend {}({params}):", target.text)));
+        }
+        self.info.pretended.insert(key(span), callee.clone());
+        if !self.info.stand_ins.contains(&callee) {
+            if self.info.stand_ins.len() == MOST_STAND_INS {
+                return Err(error(
+                    format!("the tests in one file can pretend {MOST_STAND_INS} different functions at most."),
+                    target.span,
+                )
+                .with_fix("move some of the tests to another file."));
+            }
+            self.info.stand_ins.push(callee);
+        }
+        Ok(())
+    }
+
+    /// The function a `pretend` line stands in for.
+    fn pretend_target(&mut self, target: &Name) -> CheckResult<Callee> {
+        if let Some((module, member)) = target.text.split_once('.') {
+            let at = target.span;
+            let span = Span::new(at.line, at.col + module.chars().count() + 1, member.chars().count());
+            let name = Name { text: member.to_string(), span };
+            if !self.is_module(module) {
+                if self.scopes.find(module).is_some() {
+                    return Err(error(
+                        format!("\"{module}\" isn't a library, so {} can't be pretended.", target.text),
+                        at,
+                    )
+                    .with_fix("pretend works with functions, like: pretend files.read(path):"));
+                }
+                return Err(error(
+                    format!("pretend {} needs the library {module}, but it isn't brought in.", target.text),
+                    at,
+                )
+                .with_fix(format!("put `use {module}` at the top of the file.")));
+            }
+            if module == "math" && matches!(self.imports[module], Import::Builtin(_)) {
+                return Err(error(
+                    format!("{} always gives the same answer, so there's nothing to pretend.", target.text),
+                    at,
+                )
+                .with_fix("pretend what changes from run to run: files, time, random, net, system."));
+            }
+            return self.module_function(module, &name);
+        }
+        match self.scopes.find(&target.text) {
+            Some(Entry { made_with: MadeWith::Fn, function: Some(k), .. }) if self.scopes.at_top(&target.text) => {
+                Ok(Callee::User(k))
+            }
+            Some(Entry { made_with: MadeWith::CFn, .. }) => Err(error(
+                format!("{} is a C function, so it can't be pretended.", target.text),
+                target.span,
+            )
+            .with_fix("call it from a function of its own, and pretend that one.")),
+            Some(_) => Err(error(
+                format!("\"{}\" isn't a function at the top of the file, so it can't be pretended.", target.text),
+                target.span,
+            )),
+            None if target.text == "input" => Ok(Callee::Builtin(builtin("input").unwrap())),
+            None if builtin(&target.text).is_some() => Err(error(
+                format!("{} is part of the language, so it can't be pretended.", target.text),
+                target.span,
+            )
+            .with_fix("call it from a function of its own, and pretend that one.")),
+            None => {
+                let err = error(format!("I don't know a function called \"{}\".", target.text), target.span);
+                let functions = self.scopes.function_names();
+                Err(match did_you_mean(&target.text, functions.iter().map(String::as_str)) {
+                    Some(guess) => err.with_pointer(format!("did you mean \"{guess}\"?")),
+                    None => err,
+                })
+            }
+        }
+    }
+
     /// What `using NAME` refers to. `using text` means the settings for
     /// values shown inside `{ }`.
     pub(super) fn using_target(&mut self, feature: &Name) -> CheckResult<Option<Callee>> {
@@ -615,7 +750,7 @@ impl Checker {
         self.in_section = function.name.text.starts_with('<');
         // A section runs where it's written, so one inside a test is part
         // of that test and can use expect.
-        self.in_test = self.in_section && self.in_test;
+        self.in_test = function.is_rule() || (self.in_section && self.in_test);
         self.scopes.push();
         let result = self.function_in_scope(function);
         self.scopes.pop();
@@ -629,7 +764,7 @@ impl Checker {
         let given = self.params(&function.params, &reassigned);
         self.keep(given, ());
         // Not for the checks Rove adds, like "mean's promises".
-        for param in function.params.iter().filter(|_| !function.name.text.contains('\'')) {
+        for param in function.params.iter().filter(|_| function.is_rule() || !function.name.text.contains('\'')) {
             self.made.push(Made {
                 name: param.name.clone(),
                 block: self.scopes.block_id(),
@@ -825,6 +960,11 @@ impl Checker {
 }
 
 fn not_saved_for_later(name: &Name) -> CheckResult<()> {
+    if matches!(name.text.as_str(), "spawn" | "await") {
+        let what = if name.text == "spawn" { "starts a task" } else { "waits for a task" };
+        return Err(error(format!("\"{}\" {what} in Rove, so it can't be a name.", name.text), name.span)
+            .with_fix(format!("pick a different name, like my_{}", name.text)));
+    }
     match saved_for_later(&name.text) {
         Some(what) => Err(error(
             format!(
@@ -842,7 +982,6 @@ fn not_saved_for_later(name: &Name) -> CheckResult<()> {
 /// adding them later can't break a program that used one as a name.
 fn saved_for_later(name: &str) -> Option<&'static str> {
     match name {
-        "spawn" | "await" => Some("tasks that run at the same time"),
         "import" => Some("reading C headers and Python libraries directly"),
         _ => None,
     }

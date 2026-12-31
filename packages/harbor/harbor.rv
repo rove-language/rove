@@ -60,11 +60,11 @@
 #   template.rv   the template language for pages
 #   live.rv       live pages: parts that update without JavaScript
 #
-# Built on the standard library's http and net. harbor reads many
-# requests at once, so a slow visitor doesn't hold up the others, and
-# runs routes one at a time, so they never trip over each other's data.
-# That means a route that waits keeps everyone waiting: to ask another
-# server for something, use harbor.later or harbor.follow.
+# Built on the standard library's http and net. harbor reads many requests
+# at once, so a slow visitor doesn't hold up the others, and a route that
+# waits for another server or a program doesn't either. Routes that change
+# something (every method but GET) wait for each other, so they never trip
+# over each other's data. That needs Rove 0.7.0 or later.
 
 use cli
 use files
@@ -107,6 +107,9 @@ type App:
     show: any = nothing
     # Connected visitors, by their connection.
     waiting: dict = {}
+    # How its routes are run (see harbor.serve), or nothing to run each one
+    # where it's asked for, as tests do.
+    turns: any = nothing
 
 # A new app: empty, or with routes, written "METHOD /path": function. Leave
 # out the method for GET, write SOCKET for a socket route, and give a
@@ -219,14 +222,26 @@ fn first_answer(early, handler, request) = if early == nothing: handler(request)
 
 fn split_path(path) = filter(path.split("/"), fn(part) = part != "")
 
+# The parts of a request's path, to find its route by.
+fn parts_of(request) = if request.parts == nothing: split_path(request.path) else: request.parts
+
+# Parts as one path again. A slash inside a part is written %2F: a
+# question asked with harbor.before must see the same parts as the routes.
+fn join_parts(parts) = join(map(parts, fn(part) = part.replace("/", "%2F"))) <with: "/">
+
+# A part with a slash in it could lead out of a folder ("../secret" or
+# "/etc") when a route uses it in a file's name. No route gets those.
+fn leads_away(part) = part.contains("/") and (part.starts_with("/") or part.split("/").contains(".."))
+
 # ---- Requests ----
 
 # What a visitor asked for.
 type Request:
     method: text
-    # Like "/notes/7".
+    # Like "/notes/7". A slash inside a part (%2F in the address) stays
+    # %2F here, so that it doesn't look like the start of a new part.
     path: text
-    # The : parts of the route's path: {"id": "7"}.
+    # The : parts of the route's path: {"id": "7"}. %2F is a slash here.
     params: dict = {}
     # After the ? in the address: ?q=rove gives {"q": "rove"}.
     query: dict = {}
@@ -254,6 +269,8 @@ type Request:
     live: bool = false
     # Cookies to send back, made by set_cookie.
     new_cookies: list = []
+    # The path's parts, kept only if one of them has a slash in it.
+    parts: any = nothing
 
 # A file somebody sent with a form. The form needs a file box, and has to
 # say it sends files:
@@ -615,12 +632,15 @@ fn is_piece(value):
 #             does HTTPS, like Caddy or nginx: cookies are then kept to
 #             HTTPS, and request.ip is the visitor's address, not the
 #             proxy's
+#   changes   together lets routes that change something (every method but
+#             GET) go on at the same time too. As it is, one waits until
+#             the one before it is done; GET routes never wait for others
 #
 #   harbor.serve(app) <port: 3000, mode: production>
 #
 # harbor speaks plain HTTP. To put an app online with HTTPS, run a proxy
 # in front of it: GUIDE.md, "Putting it online", has the whole setup.
-fn serve(routes, show = nothing) <port: number = 8000, host: text = "localhost", mode: develop | production = develop, log: requests | quiet = requests, proxy: none | https = none>:
+fn serve(routes, show = nothing) <port: number = 8000, host: text = "localhost", mode: develop | production = develop, log: requests | quiet = requests, proxy: none | https = none, changes: one_by_one | together = one_by_one>:
     if kind(show) == "number":
         stop("the port goes in a setting: harbor.serve(app) <port: {show}>")
     var app = routes
@@ -637,15 +657,22 @@ fn serve(routes, show = nothing) <port: number = 8000, host: text = "localhost",
     cli.show("[bold]harbor[/] is serving at [cyan]http://{shown_host}:{net.port(server)}[/]  {note}")
     let production = settings.mode == "production"
     let log = settings.log == "requests"
+    app.turns = Turns(fn(job) = spawn job(), settings.changes == "together", bell: new_bell())
     var last_look = time.now()
     var last_tidy = time.now()
     while true:
         # Wait until a new visitor connects, or one already connected has
         # sent something.
-        var watch = [server] + app.waiting.keys() + followed()
+        var watch = [server, app.turns.bell[1]] + app.waiting.keys() + followed()
         for s in app.sockets:
             watch.add(s.connection)
+        app.turns.asleep = true
         let ready = net.ready(watch, if some_have_ended(): 0.001 else: 1)
+        app.turns.asleep = false
+        if ready.contains(app.turns.bell[1]):
+            net.receive(app.turns.bell[1], 0.01)
+        # A route may have hung up a socket meanwhile.
+        forget_closed(app)
         followers_turn(ready)
         for s in app.sockets:
             if ready.contains(s.connection):
@@ -653,8 +680,8 @@ fn serve(routes, show = nothing) <port: number = 8000, host: text = "localhost",
         forget_closed(app)
         for connection in ready:
             if app.waiting.contains(connection):
-                let next = visitor_turn(app, app.waiting[connection], app.waiting.length < MOST_KEPT, production, log)
-                if next != "stay":
+                let next = visitor_turn(app, app.waiting[connection], app.waiting.length + app.turns.going < MOST_KEPT, production, log)
+                if next != "stay" and next != "answering":
                     app.waiting.remove(connection)
                 if next == "close":
                     net.close(connection)
@@ -704,7 +731,8 @@ type Waiting:
 # A connected visitor has sent something. Whatever goes wrong with it, the
 # server carries on: nothing a visitor sends may stop it for the others.
 # Gives back what happens to the connection: "stay", "close", "socket" if
-# it's a WebSocket now, or "later" if its answer waits for another server.
+# it's a WebSocket now, "later" if its answer waits for another server, or
+# "answering" if a task takes care of it from here.
 fn visitor_turn(app, w, may_keep, production, log):
     match attempt(fn() = read_more(app, w, may_keep, production, log)):
         ok(next) => return next
@@ -728,12 +756,128 @@ fn read_more(app, w, may_keep, production, log):
     let read = http.parse_request(w.got, w.bytes)
     if read == nothing:
         return "stay"
-    let next = reply_to(app, w.connection, read, w.since, production, log, may_keep and may_ask_again(read))
+    let keep = may_keep and may_ask_again(read)
+    let method = route_method(read)
+    if app.turns != nothing and method != nothing:
+        let connection = w.connection
+        let started = w.since
+        app.waiting.remove(connection)      # put_back has it back, maybe at once
+        in_turn(app, changes_things(method), fn() = put_back(app, connection, safely(fn() = reply_to(app, connection, read, started, production, log, keep))))
+        return "answering"
+    let next = reply_to(app, w.connection, read, w.since, production, log, keep)
     w.got = ""
     w.bytes = 0
     w.since = time.now()
     w.answered = true
     return next
+
+# ---- Several routes at once ----
+#
+# Each request that reaches a route is a task, so while one route waits for
+# another server or a program, the others go on. Only one of those that may
+# change something runs at a time: "is there one left? then sell it" can't
+# be overtaken in the middle by another visitor doing the same.
+
+type Turns:
+    # Starts a job as a task of harbor.serve, which waits for it if it ends.
+    start: any
+    # Whether requests that change things may go on at the same time too.
+    together: bool
+    # Jobs that change things, waiting for the one before them.
+    changes: list = []
+    changing: bool = false
+    # Jobs waiting because so many are going on already, and how many are.
+    held: list = []
+    going: number = 0
+    # Two ends of a connection to ourselves. While serve sleeps, a job that
+    # ends rings here, so that its visitor is listened to again at once.
+    bell: list = []
+    asleep: bool = false
+
+# With this many routes going on, the next ones wait.
+let MOST_GOING = 200
+
+fn changes_things(method) = method != "GET" and method != "HEAD"
+
+# The method of a request that reaches a route. One that can't be read is
+# answered straight away, and opening a socket is quick: then it's nothing.
+fn route_method(read):
+    match read:
+        ok(asked) => return if asked.headers.get("upgrade", "").lower() == "websocket": nothing else: asked.method
+        err(why) => return nothing
+
+# Do job when it's its turn: at once, if it can be.
+fn in_turn(app, changes, job):
+    if app.turns == nothing:
+        job()
+        return
+    var turns = app.turns
+    if changes and not turns.together:
+        in_line(turns, job)
+    else:
+        start_job(turns, job)
+
+# Do job after every other one in the line.
+fn in_line(turns, job):
+    turns.changes.add(job)
+    if not turns.changing:
+        turns.changing = true
+        start_job(turns, fn() = do_changes(turns))
+
+fn start_job(turns, job):
+    if turns.going >= MOST_GOING:
+        turns.held.add(job)
+        return
+    turns.going += 1
+    let _ = turns.start(fn() = do_jobs(turns, job))
+
+fn take_first(jobs):
+    let first = jobs[0]
+    jobs.remove(first)
+    return first
+
+# Do a job, and then those that were held back meanwhile.
+fn do_jobs(turns, first):
+    var job = first
+    while job != nothing:
+        safely(job)
+        job = if turns.held.length > 0: take_first(turns.held) else: nothing
+    turns.going -= 1
+    if turns.asleep:
+        turns.asleep = false
+        net.send(turns.bell[0], "!")
+
+fn do_changes(turns):
+    while turns.changes.length > 0:
+        safely(take_first(turns.changes))
+        if turns.asleep:
+            turns.asleep = false
+            net.send(turns.bell[0], "!")
+    turns.changing = false
+
+# Whatever goes wrong while answering, the server carries on.
+fn safely(job):
+    match attempt(job):
+        ok(value) => return value
+        err(why) =>
+            cli.show("[red]  couldn't answer a request:[/] {readable(why)}")
+            return "close"
+
+# A visitor has an answer: listen for their next request, or hang up.
+fn put_back(app, connection, next):
+    if next == "stay":
+        app.waiting[connection] = Waiting(connection, since: time.now(), answered: true)
+    else if next == "close":
+        net.close(connection)
+
+# A connection from this program to itself: [the end to ring, the end to
+# listen to].
+fn new_bell():
+    let door = net.listen("127.0.0.1", 0)
+    let out = net.connect("127.0.0.1", net.port(door), 5)
+    let in_ = net.accept(door, 5)
+    net.close(door)
+    return [out, in_]
 
 # Can this connection carry another request after this one? Not if the
 # visitor doesn't want to, and not if they sent more than this request:
@@ -793,11 +937,10 @@ fn send_off(app, connection, request, reply, started, production, log, keep):
     match reply:
         Later(going: going, then: then) =>
             fn answered(result):
-                var next = call(fn(_) = then(result), request, production, app.show)
-                match send_off(app, connection, request, next, started, production, log, keep):
-                    "stay" => app.waiting[connection] = Waiting(connection, since: time.now(), answered: true)
-                    "close" => net.close(connection)
-                    _ => return
+                in_turn(app, changes_things(request.method), fn() = finish_later(result))
+            fn finish_later(result):
+                let next = call(fn(_) = then(result), request, production, app.show)
+                put_back(app, connection, send_off(app, connection, request, next, started, production, log, keep))
             collect(going, answered)
             return "later"
         _ => return send_reply(app, connection, request, reply, started, log, keep)
@@ -816,7 +959,7 @@ fn send_reply(app, connection, request, given, started, log, keep):
 # A browser asks to open a WebSocket: if a socket route has its path,
 # say yes and tell the route. "socket" if the socket is open.
 fn open_socket(app, connection, request, log):
-    let parts = split_path(request.path)
+    let parts = parts_of(request)
     for r in app.routes:
         let params = match_path(r.parts, parts)
         if r.method == "SOCKET" and params != nothing:
@@ -832,7 +975,7 @@ fn open_socket(app, connection, request, log):
             app.sockets.add(s)
             if log:
                 cli.show("  [cyan]101[/] {readable("SOCKET {request.path}".replace("\n", "?"))} [dim]open[/]")
-            tell_socket(SocketEvent("open", s))
+            tell_socket(app, SocketEvent("open", s))
             forget_closed(app)
             return "socket"
     send(connection, not_found("No socket here: {request.path}"), "", false)
@@ -853,7 +996,7 @@ fn socket_turn(app, s):
                 if kind(value) == "dict":
                     event.form = value
             err(why) => event.form = {}
-    tell_socket(event)
+    tell_socket(app, event)
 
 # Forget the sockets a route hung up with harbor.close, and tell their
 # routes. (harbor.close only has the socket, so the app notices here.)
@@ -863,18 +1006,25 @@ fn forget_closed(app):
         return
     app.sockets = filter(app.sockets, fn(s) = s.everyone.contains(s.connection))
     for s in closed:
-        tell_socket(SocketEvent("close", s))
+        tell_socket(app, SocketEvent("close", s))
 
 # Forget a socket whose browser has gone, and tell its route.
 fn close_socket(app, s):
     net.close(s.connection)
     s.everyone.remove(s.connection)
     app.sockets = filter(app.sockets, fn(other) = other.connection != s.connection)
-    tell_socket(SocketEvent("close", s))
+    tell_socket(app, SocketEvent("close", s))
 
-# Call a socket route's function. A stop inside it is printed, and the
-# server carries on.
-fn tell_socket(event):
+# Call a socket route's function, after those told before it, so messages
+# are heard in the order they came.
+fn tell_socket(app, event):
+    if app.turns == nothing:
+        call_socket(event)
+    else:
+        in_line(app.turns, fn() = call_socket(event))
+
+# A stop inside it is printed, and the server carries on.
+fn call_socket(event):
     match attempt(fn() = event.socket.handler(event)) <place: shown>:
         ok(done) => return
         err(why) => cli.show("[red]  error in {readable("SOCKET {event.socket.request.path}".replace("\n", "?"))} ({event.kind}):[/] {readable(why)}")
@@ -883,8 +1033,14 @@ fn tell_socket(event):
 fn request_from(app, asked, ip):
     # //admin and /admin/ find the same route as /admin, so they have to look
     # the same to whoever asks about the path first, like harbor.before.
-    let path = if asked.path.contains("//") or asked.path.ends_with("/"): "/" + join(split_path(asked.path)) <with: "/"> else: asked.path
-    var request = Request(asked.method, path, query: asked.query, headers: asked.headers, body: asked.body, ip: text(ip), secure: app.https)
+    var path = if asked.path.contains("//") or asked.path.ends_with("/"): "/" + join(split_path(asked.path)) <with: "/"> else: asked.path
+    # /notes/a%2Fb is two parts, not three: split it first, then decode.
+    var parts = nothing
+    let written = asked.target.split("?")[0]
+    if written.contains("%2F") or written.contains("%2f"):
+        parts = map(split_path(written), fn(part) = http.decode(part, false))
+        path = "/" + join_parts(parts)
+    var request = Request(asked.method, path, query: asked.query, headers: asked.headers, body: asked.body, ip: text(ip), secure: app.https, parts: parts)
     if app.https:
         request.ip = visitor_address(request.ip, asked.headers.get("x-forwarded-for", ""))
     if asked.headers.contains("cookie"):
@@ -981,7 +1137,7 @@ fn respond(app, request, production):
     var method = request.method
     if method == "HEAD":
         method = "GET"
-    let parts = split_path(request.path)
+    let parts = parts_of(request)
     var wrong_method = false
     for r in app.routes:
         let params = match_path(r.parts, parts)
@@ -1087,11 +1243,13 @@ fn match_path(pattern, parts):
     var i = 0
     for want in pattern:
         if want.starts_with("*"):
-            params[want.slice(1, want.length)] = join(parts.slice(i, parts.length)) <with: "/">
+            params[want.slice(1, want.length)] = join_parts(parts.slice(i, parts.length))
             return params
         if i >= parts.length:
             return nothing
         if want.starts_with(":"):
+            if leads_away(parts[i]):
+                return nothing
             params[want.slice(1, want.length)] = parts[i]
         else if want != parts[i]:
             return nothing
@@ -1612,10 +1770,34 @@ test "a route's path looks the same however it's asked for":
     var app = app({"/admin": fn(request) = "secret", "/echo": fn(request) = request.path})
     fn guard(request) = if request.path == "/admin": status(403, "no") else: nothing
     before(app, guard)
-    for path in ["/admin", "//admin", "/admin/", "///admin//", "/%61dmin", "/%2Fadmin"]:
+    for path in ["/admin", "//admin", "/admin/", "///admin//", "/%61dmin"]:
         expect body_of(try_request(app, "GET {path} HTTP/1.1\r\n\r\n")).contains("403")
+    expect status_of(try_request(app, "GET /%2Fadmin HTTP/1.1\r\n\r\n")) == 404
     expect body_of(try_request(app, "GET admin HTTP/1.1\r\n\r\n")).contains("400")
     expect body_of(try_request(app, "GET //echo/ HTTP/1.1\r\n\r\n")).contains("/echo")
+
+test "a slash inside a part of the address":
+    fn told(request) = "{request.path} {request.params}"
+    var app = app({"/n/:id": told, "/n/:id/edit": told, "/docs/*page": told})
+    fn answer(path) = body_of(try_request(app, "GET {path} HTTP/1.1\r\n\r\n"))
+    expect answer("/n/a%2Fb") == "200 /n/a%2Fb {{"id": "a/b"}}"
+    expect answer("//n/a%2fb/edit/?x=1") == "200 /n/a%2Fb/edit {{"id": "a/b"}}"
+    expect answer("/n/a%252Fb") == "200 /n/a%2Fb {{"id": "a%2Fb"}}"
+    expect answer("/n/7?next=a%2Fb") == "200 /n/7 {{"id": "7"}}"
+    # The rest of a path is slashes and all, so one inside a part shows.
+    expect answer("/docs/a/b%2Fc") == "200 /docs/a/b%2Fc {{"page": "a/b%2Fc"}}"
+    # A route can't be led out of its folder.
+    for path in ["/n/..%2Fx", "/n/a%2F..%2F..%2Fx", "/n/%2E%2E%2Fx", "/n/%2Fetc", "/n%2F7"]:
+        expect answer(path).starts_with("404")
+
+test "a slash inside a part is no way past a question":
+    var app = app({"/open/:id": hello_all, "/:who/settings": hello_all, "/docs/*page": hello_all, "/files": "."})
+    fn guard(request) = if request.path.starts_with("/open/"): nothing else: status(403, "no")
+    before(app, guard)
+    expect status_of(try_request(app, "GET /open/1 HTTP/1.1\r\n\r\n")) == 200
+    expect status_of(try_request(app, "GET /open%2Fx/settings HTTP/1.1\r\n\r\n")) == 403
+    expect status_of(try_request(app, "GET /open/..%2F..%2Fdocs HTTP/1.1\r\n\r\n")) == 404
+    expect status_of(try_request(app, "GET /files/..%2Fx HTTP/1.1\r\n\r\n")) == 403
 
 test "a folder's address can end with a /":
     var app = app({"/files/": "."})
@@ -1643,3 +1825,107 @@ fn hello_all(request) = html("<p>Hi</p>")
 test "a socket's messages are JSON, unless they're text":
     expect as_message("<b>hi</b>") == "<b>hi</b>"
     expect as_message({"to": nothing, "n": [1, "a"]}) |> json.parse() == {"to": nothing, "n": [1, "a"]}
+
+# ---- A whole server, in a task ----
+
+# Serve app while visitors(address) visits it, and give back what that says.
+fn while_serving(app, visitors, together = false):
+    let door = net.listen("localhost", 0)
+    let port = net.port(door)
+    net.close(door)
+    fn serving():
+        if together:
+            serve(app) <port: port, log: quiet, changes: together>
+        else:
+            serve(app) <port: port, log: quiet>
+    return await first([spawn serving(), spawn visitors("http://localhost:{port}")])
+
+fn takes(seconds, done, name):
+    done.add("{name} starts")
+    time.sleep(seconds)
+    done.add("{name} ends")
+    return name
+
+test "a slow page doesn't hold up the others":
+    var done = []
+    fn slow(request) = takes(0.4, done, "slow")
+    fn quick(request) = takes(0, done, "quick")
+    fn visits(address):
+        let waiting = spawn http.get(address + "/slow")
+        time.sleep(0.1)
+        let first = http.get(address + "/quick")?
+        let then = await waiting?
+        return [first.body, then.body]
+    expect while_serving({"/slow": slow, "/quick": quick}, visits) == ["quick", "slow"]
+    expect done == ["slow starts", "quick starts", "quick ends", "slow ends"]
+
+test "routes that change something wait for each other":
+    var done = []
+    var left = 1
+    # Is there one left? Then ask the bank, and only then sell it.
+    fn buy(request):
+        if left == 0:
+            return "sold out"
+        time.sleep(0.1)
+        left -= 1
+        return "yours"
+    fn look(request) = takes(0, done, "{left} left")
+    fn visits(address):
+        let both = [spawn http.post(address + "/buy", ""), spawn http.post(address + "/buy", "")]
+        time.sleep(0.05)
+        let meanwhile = http.get(address + "/")?.body
+        return map(await both, fn(got) = got?.body) + [meanwhile]
+    let routes = {"/": look, "POST /buy": buy}
+    expect while_serving(routes, visits) == ["yours", "sold out", "1 left"]
+    left = 1
+    expect while_serving(routes, visits, true) == ["yours", "yours", "1 left"]
+
+test "a slow route that stops is told to its visitor alone":
+    fn bad(request):
+        time.sleep(0.05)
+        stop("the bank is closed")
+    fn visits(address):
+        let one = spawn http.get(address + "/bad")
+        let two = http.get(address + "/good")?
+        return [(await one)?.status, two.body]
+    expect while_serving({"/bad": bad, "/good": fn(request) = "good"}, visits) == [500, "good"]
+
+test "more slow pages than fit at once all get their answer":
+    fn slow(request):
+        time.sleep(0.05)
+        return "ok"
+    fn visits(address):
+        let got = await map(1...300, fn(n) = spawn http.get(address + "/"))
+        return filter(got, fn(answer) = answer?.body == "ok").length
+    expect while_serving({"/": slow}, visits) == 300
+
+test "a kept connection is listened to again right after a slow answer":
+    fn slow(request):
+        time.sleep(0.05)
+        return "ok"
+    fn visits(address):
+        let port = number(address.split(":")[2])
+        let visitor = net.connect("localhost", port, 5)
+        let start = time.now()
+        for i in 1...4:
+            net.send(visitor, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+            var got = ""
+            while not got.ends_with("ok"):
+                got += net.receive(visitor, 5)
+        return time.now() - start < 0.9
+    expect while_serving({"/": slow}, visits)
+
+test "a slow socket route is told in order, and holds up nobody":
+    var done = []
+    fn room(event):
+        time.sleep(0.05)
+        done.add(event.text)
+    var app = made_app({}, nothing)
+    app.turns = Turns(fn(job) = spawn job(), false)
+    var s = Socket(1, nothing, room)
+    for words in ["a", "b", "c"]:
+        tell_socket(app, SocketEvent("message", s, text: words))
+    expect done == []
+    while app.turns.changing:
+        time.sleep(0.01)
+    expect done == ["a", "b", "c"]

@@ -24,10 +24,10 @@ use super::*;
 #[derive(Debug, Clone)]
 pub(super) struct Place {
     /// The C name of its type, like `T_Player`.
-    c_type: String,
-    index: usize,
+    pub(super) c_type: String,
+    pub(super) index: usize,
     /// The field takes any number, so a number can go straight in.
-    takes_numbers: bool,
+    pub(super) takes_numbers: bool,
 }
 
 /// Each name that's a field of exactly one type in this file and the
@@ -71,7 +71,7 @@ impl<'a> Gen<'a> {
 
     /// The C for the type that `target` really has. `code` is the C name
     /// that holds its value.
-    fn its_type(&self, target: &Expr, code: &str) -> String {
+    pub(super) fn its_type(&self, target: &Expr, code: &str) -> String {
         if let ExprKind::Name(name) = &target.kind {
             if let Some(decl) = self.lookup(name).filter(|decl| self.typed.contains(decl)) {
                 if self.bindings[&decl].depth == self.depth() {

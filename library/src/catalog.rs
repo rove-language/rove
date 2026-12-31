@@ -418,6 +418,32 @@ pub static BUILTINS: &[Builtin] = &[
         returns: Returns::Unknown,
         tip: Some("let got = attempt(fn() = files.read(path))"),
     },
+    // `spawn f(x)`, `await task` and `await first(tasks)` are read as calls
+    // of these three.
+    Builtin {
+        name: "spawn",
+        params: &["call"],
+        about: "start a call as a task, and go on without waiting for its answer",
+        settings: &[],
+        returns: Returns::Unknown,
+        tip: Some("let page = spawn fetch(url)"),
+    },
+    Builtin {
+        name: "await",
+        params: &["task"],
+        about: "wait for a task or a list of tasks, and give what it gave back; await first(tasks) takes the first one done",
+        settings: &[],
+        returns: Returns::Unknown,
+        tip: Some("print(await page)"),
+    },
+    Builtin {
+        name: "await first",
+        params: &["tasks"],
+        about: "wait for the first of these tasks to be done, and cancel the others",
+        settings: &[],
+        returns: Returns::Unknown,
+        tip: Some("print(await first([a, b]))"),
+    },
     Builtin {
         name: "character",
         params: &["code"],
@@ -993,7 +1019,7 @@ mod tests {
     fn every_function_can_be_a_value() {
         let c = crate::RUNTIME_C;
         for b in BUILTINS {
-            assert!(c.contains(&format!("rvb_{}(", b.name)), "{}", b.name);
+            assert!(c.contains(&format!("rvb_{}(", b.name.replace(' ', "_"))), "{}", b.name);
         }
         let mut missing = Vec::new();
         for m in MODULES {

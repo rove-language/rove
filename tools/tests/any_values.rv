@@ -1,0 +1,37 @@
+# Run by examples.rs, which looks at what `rove test` says about each.
+
+use files
+
+fn odd(n) = if n == 123456: 1 else: 0
+
+fn first(s: text) = s[0]
+
+test "either way round" for any a, b:
+    expect max([a, b]) == max([b, a])
+
+test "text" for any s: text:
+    expect s.upper().length == s.length
+
+test "one wrong number" for any n:
+    expect odd(n) == 0
+
+test "short lists" for any xs: list of number:
+    expect xs.length < 3
+
+test "a stop" for any a:
+    if a < -5:
+        stop("too low")
+    expect true
+
+test "a stop in what it calls" for any s:
+    expect first(s) != "zz"
+
+test "nothing fits" for any a:
+    needs a > 0 and a < 0
+    expect true
+
+test "another kind" for any d: dict:
+    expect d.length >= 0
+
+test "outside" for any path: text:
+    expect not files.exists(path + "/nowhere")

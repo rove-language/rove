@@ -1,0 +1,5 @@
+Stopped: there's no room for notes
+  --> task_failed_unseen.rv, line 3
+   |
+ 3 |     stop("there's no room for {name}")
+   |     ^^^^

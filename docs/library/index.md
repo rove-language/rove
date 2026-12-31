@@ -13,7 +13,7 @@ You can also ask the `rove` tool: `rove settings` lists the built-ins,
 
 - [Built-in functions](builtins.md): `print`, `input`, `sort`, `filter`,
   `map`, `take`, `join`, `sum`, `average`, `min`, `max`, `round`, `text`,
-  `number`, `character`, `kind`, `ok`, `err`, `attempt`, `stop`
+  `number`, `character`, `kind`, `ok`, `err`, `attempt`, `stop`; `spawn` and `await`
 - [Text, lists, dictionaries and results](types.md): their methods
 - [Text formatting](text-format.md): `digits`, `width` and `align` in
   `{slots}`

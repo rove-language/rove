@@ -33,6 +33,8 @@ mod js_trim;
 mod likely;
 mod looks;
 mod numbers;
+mod stand_ins;
+mod straight;
 
 pub use js::{js_string, translate_all_js, translate_all_js_mapped, Problem as JsProblem};
 
@@ -61,6 +63,10 @@ pub struct Unit<'a> {
     /// The libraries written in Rove this file uses, and their place in the
     /// list of units.
     pub uses: HashMap<String, usize>,
+    /// The JavaScript `use c "draw.h" <web: "draw.js">` names: the file's
+    /// name and text. It has the file's `c fn`s, for a program that runs as
+    /// JavaScript.
+    pub web: Vec<(String, String)>,
 }
 
 /// What to do with the program's `test` blocks. Its libraries' are always
@@ -84,6 +90,7 @@ pub fn translate(
     source: &str,
 ) -> String {
     translate_all(&[Unit {
+        web: Vec::new(),
         program,
         checked,
         resolved,
@@ -122,6 +129,10 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
         };
         tags.push(tag);
     }
+    let stand_ins = match units.last() {
+        Some(program) if tests == Tests::Keep => program.checked.stand_ins.clone(),
+        _ => Vec::new(),
+    };
     let mut parts = Vec::new();
     for (file_id, unit) in units.iter().enumerate() {
         let captures = captures::find(unit.program, unit.resolved);
@@ -137,10 +148,10 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
             })
             .collect();
         // What a library's functions are handed depends on other files.
-        let plain = if file_id + 1 == units.len() {
+        let (plain, holds) = if file_id + 1 == units.len() {
             numbers::find(unit.program, unit.resolved)
         } else {
-            HashMap::new()
+            (HashMap::new(), HashMap::new())
         };
         let mut gen = Gen {
             program: unit.program,
@@ -148,6 +159,7 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
             resolved: unit.resolved,
             captures: &captures,
             plain,
+            holds,
             tag: tags[file_id].clone(),
             tags: tags.clone(),
             file_id,
@@ -166,7 +178,7 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
             type_defs: Vec::new(),
             scopes: Vec::new(),
             bindings: HashMap::new(),
-            contexts: vec![Context { captures: Vec::new(), section: None, gives: Holds::Anything }],
+            contexts: vec![Context { captures: Vec::new(), section: None, gives: Holds::Anything, tasks: false }],
             counter: 0,
             operators: units.iter().any(|u| u.checked.operators),
             looks: Vec::new(),
@@ -174,6 +186,8 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
             packed: None,
             likely: likely::find(units, &tags, file_id),
             typed: HashSet::new(),
+            ready: HashMap::new(),
+            stand_ins: stand_ins.clone(),
         };
         let chunks = gen.top_block(&unit.program.statements);
         parts.push(gen.finish(chunks));
@@ -242,6 +256,8 @@ struct Context {
     section: Option<String>,
     /// What it gives back, when that goes around as a plain C number.
     gives: Holds,
+    /// It starts tasks, so it waits for them before it ends.
+    tasks: bool,
 }
 
 struct Gen<'a> {
@@ -251,6 +267,8 @@ struct Gen<'a> {
     captures: &'a Captures,
     /// The functions written with plain C numbers.
     plain: HashMap<FnId, Plain>,
+    /// What each name holds, when that's certain. Nothing for a library.
+    holds: HashMap<DeclId, Holds>,
     /// Put in front of this file's C names: "" for the program, "robot__"
     /// for the robot library.
     tag: String,
@@ -293,6 +311,11 @@ struct Gen<'a> {
     likely: HashMap<String, likely::Place>,
     /// The locals whose type is in a C variable beside them.
     typed: HashSet<DeclId>,
+    /// Locals that have their C name before the line that makes them (see
+    /// straight.rs).
+    ready: HashMap<DeclId, String>,
+    /// What the program's tests stand in for (see stand_ins.rs).
+    stand_ins: Vec<Callee>,
 }
 
 /// A C expression, and how careful we must be about when it's worked out.
@@ -421,9 +444,9 @@ impl<'a> Gen<'a> {
         let var = format!("B_{}{}", self.tag, b.name);
         if !self.builtin_values.iter().any(|(v, _)| *v == var) {
             let max = b.max_args().map_or(-1, |m| m as i64);
+            let code = self.builtin_code(b, format!("rvb_{}", b.name.replace(' ', "_")));
             let init = format!(
-                "rv_builtin(rvb_{}, {}, {}, {max}, {})",
-                b.name,
+                "rv_builtin({code}, {}, {}, {max}, {})",
                 c::string(b.name),
                 c::string(&b.param_names()),
                 b.required_args()
@@ -431,6 +454,21 @@ impl<'a> Gen<'a> {
             self.builtin_values.push((var.clone(), init));
         }
         var
+    }
+
+    /// The C function for a built-in used as a value, like
+    /// `map(paths, files.read)`: `real`, or one that first looks for a
+    /// stand-in.
+    fn builtin_code(&mut self, b: &'static rove_library::Builtin, real: String) -> String {
+        let Some(slot) = stand_ins::of_builtin(&self.stand_ins, b) else { return real };
+        let code = format!("{}{}", real.replacen("rvb_", "rvp_", 1), self.tag);
+        let signature = format!("static RV {code}(RvFunc *self, int argc, RV *argv, const RV *s)");
+        self.prototypes.push(format!("{signature};"));
+        self.functions.push(format!(
+            "{signature} {{\n    if (rv_pretends({slot})) return rv_stand_in({slot}, argc, argv, '{}', RV_NOWHERE);\n    return {real}(self, argc, argv, s);\n}}\n",
+            stand_ins::gives(b)
+        ));
+        code
     }
 
     /// The pointer to a captured variable's cell, as seen from here, to hand

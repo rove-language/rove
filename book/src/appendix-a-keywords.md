@@ -23,20 +23,23 @@ These words have special meanings in Rove, so they can't be used as names.
 | `using` | set a setting for a block, the rest of a file, or a section | 5, 9 |
 | `use` | bring in a library or package; `use c` for C headers | 12, 16 |
 | `test` | a test block, run by `rove test` | 11 |
+| `for any` | after a test's name: a test about whatever values these are | 11 |
 | `expect` | a check inside a test | 11 |
+| `pretend` | in a test, gives a function another job until the test ends | 11 |
 | `it` | the incoming value in a pipeline section | 9 |
 | `settings` | a function's own settings, as `settings.name` | 5 |
 | `c` | in `use c` and `c fn`, for calling C | 16 |
 | `server` | in `server fn`, a function whose code a page never gets | 18 |
+| `spawn` | starts a call as a task, and goes on | 15 |
+| `await` | waits for a task, or a list of them | 15 |
 | `as` | gives a C function another name in Rove | 16 |
 
-These words are saved for parts of Rove that are planned but not built
-yet, so they can't be used as names either. Saving them now means a
-program written today won't break when they arrive.
+This word is saved for a part of Rove that is planned but not built
+yet, so it can't be used as a name either. Saving it now means a
+program written today won't break when it arrives.
 
 | Saved word | Kept for |
 | --- | --- |
-| `spawn`, `await` | tasks that run at the same time |
 | `import` | reading C headers and Python libraries directly |
 
 The names of built-in functions (`print`, `sort`, `average`, ...) can't be

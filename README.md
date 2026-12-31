@@ -185,7 +185,7 @@ Projects made with `rove new` also get a one-page guide, `AGENTS.md`.
 | `rove build app.rv` | make an optimised program to share (`--static`, `--target`, `--web`) |
 | `rove web app.rv` | try a program in the browser, reloading when you save |
 | `rove check` | look for mistakes in the whole project without running, all of them at once (`rove check app.rv` for one file, `--json` for tools) |
-| `rove test` | run every `test` block and output test, and try to break each function's promises |
+| `rove test` | run every `test` block and output test, and try to break each function's promises (`pretend files.read(path) = "..."` in a test stands in for the real one) |
 | `rove settings sort` | list every setting `sort` has |
 | `rove time app.rv` | show how long each named section took |
 | `rove add harbor` | add one of Rove's packages, or a folder of your own |

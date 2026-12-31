@@ -1,0 +1,5 @@
+# A function waits for the tasks it starts, so it can't hand one back
+# while it's still going. The spawn goes where the function is called.
+fn load(name) = spawn slowly(name)
+fn slowly(name) = "the {name} page"
+print(await load("home"))

@@ -1,0 +1,4 @@
+# spawn starts a call. This starts the function it's given instead.
+fn load() = "the page"
+let page = spawn load
+print(await page)

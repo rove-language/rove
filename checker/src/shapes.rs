@@ -497,7 +497,7 @@ impl<'a> Names<'a> {
         match info.calls.get(&key(call.span)) {
             Some(Callee::Builtin(b)) if module_of(b).is_none() => match b.name {
                 // It may be there to stop.
-                "attempt" => return false,
+                "attempt" | "spawn" => return false,
                 "kind" => args.iter().for_each(|a| self.unclear(a)),
                 "round" => self.used_as(&args[0], Shape::Number, sure),
                 "map" | "filter" => {

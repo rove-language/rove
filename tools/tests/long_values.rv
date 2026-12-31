@@ -1,0 +1,27 @@
+# `rove test` also tries long lists and texts, and makes what it finds as
+# short as it can. The promises in this file are broken only by those.
+
+fn best_ten(scores: list):
+    promises result.length <= 10
+    return sort(scores) <order: high_first>.slice(0, 12)
+
+fn label(words: text):
+    promises result.length <= 20
+    return words.trim()
+
+# Two lists that have to be as long as each other get shorter together.
+fn total(prices: list, counts: list):
+    needs prices.length == counts.length
+    promises result == 0 or prices.length < 25
+    var sum = 1
+    for i in 0...prices.length - 1:
+        sum += prices[i] * counts[i]
+    return sum * sum + 1
+
+# This one takes longer with every item, so it gets short lists only.
+fn ways(steps: list):
+    promises result > 0
+    if steps.length == 0:
+        return 1
+    let rest = steps.slice(1, steps.length)
+    return ways(rest) + ways(rest)

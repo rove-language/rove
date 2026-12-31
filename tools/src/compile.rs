@@ -4,6 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
 
 use rove_reader::RoveError;
@@ -166,13 +167,27 @@ pub fn notes(source: &Source) -> Result<Looked, Failure> {
     let mut loaded = crate::load::load_all(again)?;
     let found = crate::project::notes(&loaded);
     let main = loaded.pop().expect("the program itself is last");
-    let (broken, proved) = rove_checker::find_proofs(&main.program.statements, &main.checked);
+    let rove_checker::Found { notes: broken, proved, .. } = rove_checker::find_proofs(&main.program.statements, &main.checked);
     let mut all: Vec<RoveError> = main.checked.notes.into_iter().chain(broken).chain(found).collect();
     all.sort_by_key(|n| n.span.map_or((0, 0), rove_checker::key));
     // One place, one note: the first is the more certain one.
     all.dedup_by_key(|n| n.span.map(rove_checker::key));
     let notes = all.into_iter().map(|n| Mistake::new(n, &main.source)).collect();
     Ok(Looked { notes, proved })
+}
+
+/// What following a program found, for `rove test`: ROVE_PROVED has the
+/// names of what's sure to hold, and ROVE_EXAMPLES numbers that should go
+/// wrong, like `odd 3 -1`. Each is on a line of its own.
+pub fn for_tests(source: &Source) -> [(&'static str, String); 2] {
+    let main = crate::load::load_all(source.clone()).ok().and_then(|mut loaded| loaded.pop());
+    let found = main.map(|main| rove_checker::find_proofs(&main.program.statements, &main.checked)).unwrap_or_default();
+    let proved = found.proved.into_iter().map(|p| p.name + "\n").collect();
+    let line = |(name, values): (String, Vec<i64>)| {
+        let values: String = values.iter().map(|n| format!(" {n}")).collect();
+        format!("{name}{values}\n")
+    };
+    [("ROVE_PROVED", proved), ("ROVE_EXAMPLES", found.examples.into_iter().map(line).collect())]
 }
 
 /// The C for a web page's WebAssembly. A page never runs `test` blocks, so
@@ -197,6 +212,7 @@ fn to_c_with(source: &Source, tests: Tests) -> Result<String, Failure> {
             source: &l.source.text,
             module: l.module.clone(),
             uses: l.uses.clone(),
+            web: Vec::new(),
         })
         .collect();
     // A `use c "helper.h"` header is looked for next to the file that uses it.
@@ -229,9 +245,14 @@ fn to_js_with(source: &Source, file: &str, tests: Tests, small: bool) -> Result<
         Tests::Keep => crate::load::load_all(main)?,
         Tests::LeaveOut => crate::page_part::load(main)?,
     };
+    let mut own = Vec::new();
+    for l in &loaded {
+        own.push(own_js(l)?);
+    }
     let units: Vec<rove_translator::Unit> = loaded
         .iter()
-        .map(|l| rove_translator::Unit {
+        .zip(own)
+        .map(|(l, web)| rove_translator::Unit {
             program: &l.program,
             checked: &l.checked,
             resolved: &l.resolved,
@@ -239,6 +260,7 @@ fn to_js_with(source: &Source, file: &str, tests: Tests, small: bool) -> Result<
             source: &l.source.text,
             module: l.module.clone(),
             uses: l.uses.clone(),
+            web,
         })
         .collect();
     rove_translator::translate_all_js_mapped(&units, file, tests, small).map_err(|p| {
@@ -246,6 +268,19 @@ fn to_js_with(source: &Source, file: &str, tests: Tests, small: bool) -> Result<
         let error = rove_reader::RoveError::new(p.message, p.span).with_fix(p.fix);
         Failure::Rove(Report::one(error, file))
     })
+}
+
+/// The JavaScript a file's `use c "draw.h" <web: "draw.js">` lines name,
+/// read from next to the file.
+fn own_js(l: &crate::load::Loaded) -> Result<Vec<(String, String)>, Failure> {
+    let mut out = Vec::new();
+    for name in l.checked.c_uses.iter().filter_map(|u| u.web.as_ref()) {
+        let path = l.source.path.with_file_name(name);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| Failure::Other(format!("Error: couldn't read {}, which {} names with <web: ...>: {e}", path.display(), l.source.filename)))?;
+        out.push((name.clone(), text));
+    }
+    Ok(out)
 }
 
 /// node, which runs programs built as JavaScript.
@@ -550,7 +585,7 @@ pub fn cached_program(source: &Source) -> Result<Built, Failure> {
             .and_then(|f| f.set_modified(std::time::SystemTime::now()));
     } else {
         // Build under a temporary name, so a half-written file is never run.
-        let partial = dir.join(format!("partial-{}-{:016x}", std::process::id(), hasher.finish()));
+        let partial = dir.join(format!("partial-{}-{:016x}", own_id(), hasher.finish()));
         // With C++ there are two compilers, so that's always done whole.
         let cc = c_compiler()?;
         let (folders, links) = c_marks(&c_code);
@@ -568,6 +603,13 @@ pub fn cached_program(source: &Source) -> Result<Built, Failure> {
         let _ = fs::remove_file(partial.with_extension("c"));
     }
     Ok(Built { path: program, calls_c: calls_c(&c_code) })
+}
+
+/// For the name of a file that's only there while something is built: no
+/// other build has the same, in this `rove` or in another.
+pub fn own_id() -> String {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 /// The program's own C and C++ headers: the ones its `use c` lines name, and

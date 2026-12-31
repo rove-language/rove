@@ -1,0 +1,143 @@
+# Lines of sums, one after another, on decimals, whole numbers and more.
+# They have to give the same answers whichever way they're worked out.
+
+use math
+
+type Ball:
+    x: number
+    y: number
+    speed: number
+    label
+
+fn show(ball):
+    print("{ball.label}: {ball.x} {ball.y} {ball.speed}")
+
+# All decimals, then whole numbers, then some of each.
+fn move(ball, time):
+    let far = ball.x * ball.x + ball.y * ball.y
+    let pull = time / (far * math.sqrt(far) + 1.5)
+    ball.x += ball.speed * time - pull
+    ball.y -= pull * ball.speed / 2
+    ball.speed *= 1 - pull
+    return far
+
+for start in [1.5, 2, 0]:
+    for time in [0.25, 3, -1]:
+        var one = Ball(start, 4, 2.5, "start {start}, time {time}")
+        print(move(one, time), move(one, time))
+        show(one)
+
+# Whole numbers stay whole, and 6 / 2 is 3.
+fn whole(a, b, c):
+    let one = a * b + c
+    let two = one * a - b * c
+    let three = two / 2
+    return [one, two, three]
+
+print(whole(4, 6, 2), whole(4.0, 6, 2), whole(4, 6.0, 2), whole(1, 1, 2))
+print(whole(300000000, 3, 1), whole(3000000000.0, 3000000000, 1))
+
+# Zero has a sign when it's a decimal.
+fn signs(a, b):
+    let c = a * b - 0.0 * a
+    let d = -c * b + c * a
+    let e = -(a * b)
+    return [c, d, e, 1.0 / (e - 1)]
+
+print(signs(0.0, -1.0), signs(0, -1), signs(-1.0, 0), signs(0.0, 0.0))
+
+# The same record twice: each line sees what the line above did.
+fn both(a, b):
+    let gap = a.x * 0.5 + b.y * 0.5
+    a.x += gap * 2.0 + b.x
+    b.x += gap * a.x
+    b.y = a.x - b.x * 0.25
+    a.speed = b.y + a.y
+    return gap
+
+var twice = Ball(1.5, 2.5, 3.5, "twice")
+print(both(twice, twice))
+show(twice)
+var other = Ball(0.5, 0.25, 1.0, "other")
+print(both(twice, other), both(other, twice))
+show(twice)
+show(other)
+
+# Names given a new value, at the top of the file and in a loop.
+var total = 0.0
+var steps = 0
+
+fn gather(times):
+    var x = 0.0
+    var y = 1
+    for i in 1...times:
+        let next = x * x - y * y + 0.25
+        y = 2 * x * y + 0.5
+        x = next
+        total += x * 0.5 + y * i
+        total = total * 0.75 - i / 4.0
+        steps += 1
+    return [x, y]
+
+print(gather(1), gather(6), total, steps)
+
+# A dictionary has the same fields, and so can a type with operators.
+fn length(p):
+    let far = p.x * p.x + p.y * p.y + 1.0
+    let near = far * 0.5 - p.x
+    return [far, near]
+
+print(length({"x": 1.5, "y": 2.5}), length(Ball(1.5, 2.5, 0, "")), length({"x": 3, "y": 4.5}))
+
+type Pair:
+    left: number
+    right: number
+    + = add_pairs
+    * = many
+
+fn add_pairs(a, b) = Pair(a.left + b.left, a.right + b.right)
+
+fn many(a, b) = Pair(a.left * b, a.right * b)
+
+fn blend(a, b, part):
+    let one = a * part + b * part
+    let two = one * part + one
+    let three = two * part + a
+    return three
+
+print(blend(Pair(1, 2.5), Pair(3.5, 4), 0.5), blend(1.5, 2.5, 0.5), blend(Pair(1, 2), Pair(3, 4), 2))
+
+# A name that a function inside takes along.
+fn kept(a, b):
+    let far = a * a + b * b + 0.5
+    var near = far * 0.5 - a * b
+    let read = fn() = near + far
+    near += far * a - b * 0.5
+    return [read(), near]
+
+print(kept(1.5, 2.5), kept(1, 2))
+
+# What stops the program stops it here too, after the lines above it ran.
+fn risky(ball, by):
+    let half = ball.x * 0.5 + ball.y * 0.5
+    ball.x = half * 2.0 - 1.0
+    let part = half / by + math.sqrt(ball.speed * 1.0)
+    ball.y = part * 1.5
+    return part
+
+var last = Ball(1.5, 2.5, 4.0, "last")
+print(risky(last, 0.5), risky(last, 2))
+show(last)
+
+# A record made with let can't change, whichever way it's worked out.
+let fixed = Ball(1.5, 2.5, 4.0, "fixed")
+print(length(fixed))
+var changed = fixed
+print(risky(changed, 4))
+show(changed)
+show(fixed)
+let balls = [Ball(1.5, 2.5, 4.0, "in a list")]
+print(attempt(fn() = map(balls, fn(ball) = risky(ball, 4))))
+print(attempt(fn() = risky(last, 0.0)))
+show(balls[0])
+show(last)

@@ -1,0 +1,3 @@
+let pretend = 3
+print(pretend)
+pretend = 4

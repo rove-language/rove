@@ -1,0 +1,2 @@
+test "adding" for any a, b, c, d, e:
+    expect a + b + c + d + e == e + d + c + b + a

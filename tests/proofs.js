@@ -10,6 +10,9 @@
 // - values that are shown to break a promise, or what a call needs, are
 //   tried, and have to.
 //
+// Tests for any values are made too. One that passes "whatever it's given"
+// may not stop either, so it's also run as a function that stops.
+//
 // With target/selfhost-check built, it also has to say exactly the same.
 // The seed is printed, so a file that goes wrong can be made again.
 const { spawnSync } = require('child_process');
@@ -303,13 +306,46 @@ function makeFile(start) {
     source.push('', ...lines);
     made.push({ name: `f${i}`, takes, gives });
   }
-  return { source: source.join('\n') + '\n', made: [...made, ...others] };
+  const rules = [];
+  for (let i = 0; i < 12; i++) {
+    const takes = Array.from({ length: between(1, 2) }, () => (chance() < 0.25 ? 'l' : 'n'));
+    const letters = ['a', 'b'].slice(0, takes.length);
+    lists = letters.filter((_, at) => takes[at] === 'l').map(name => ({ name, locked: false }));
+    const numbers = letters.filter((_, at) => takes[at] === 'n');
+    const params = numbers.length > 0 ? numbers : [`${lists[0].name}.length`];
+    const heads = letters.map((name, at) => name + (takes[at] === 'l' ? ': list' : pick(['', ': number']))).join(', ');
+    const needs = chance() < 0.4 ? [condition(params, 1)] : [];
+    let lines = [];
+    if (chance() < 0.5) {
+      const given = lists;
+      do {
+        lists = [...given];
+        lines = blockLines(params, [], 1, 1, false);
+      } while (lines.some(l => /return/.test(l)));
+    }
+    const own = lines.map(l => /^    var (v\d+) =/.exec(l)).filter(Boolean).map(m => m[1]);
+    const vars = [...params, ...own];
+    const expects = Array.from({ length: between(1, 2) }, () => {
+      const [x, y] = [number(vars, 1), number(vars, 1)];
+      const k = between(1, 5);
+      return pick([
+        `${x} == ${x}`, `max([${x}, ${y}]) >= ${x}`, `math.abs(${x}) >= ${between(0, 1)}`, `(${x} % ${k}) < ${k}`,
+        `(${x} + ${y}) == (${y} + ${x})`, `(${x} * ${y}) == (${y} * ${x})`, `(${x} - ${y}) <= ${x}`,
+        condition(vars, 1), condition(vars, 1),
+      ]);
+    });
+    const [as, bs] = [needs.map(c => `    needs ${c}`), lines];
+    source.push('', `test "it's r${i}" for any ${heads}:`, ...as, ...bs, ...expects.map(c => `    expect ${c}`));
+    const run = [`fn r${i}(${heads}):`, ...as, ...bs, ...expects.map(c => `    if not (${c}):\n        stop("EXPECT")`)];
+    rules.push({ name: `r${i}`, takes, run: run.join('\n') });
+  }
+  return { source: source.join('\n') + '\n', made: [...made, ...others], rules };
 }
 
 const run = (command, more) => spawnSync(command, more, { encoding: 'utf8', timeout: 120000, maxBuffer: 1 << 28 });
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rove-proofs-'));
 const file = path.join(folder, 'made.rv');
-const count = { files, proved: 0, broken: 0, calls: 0, places: 0, refused: 0 };
+const count = { files, proved: 0, broken: 0, calls: 0, places: 0, tests: 0, fails: 0, refused: 0 };
 let problems = 0;
 function problem(start, what) {
   problems++;
@@ -318,7 +354,7 @@ function problem(start, what) {
 
 for (let i = 0; i < files; i++) {
   const start = seed++;
-  const { source, made } = makeFile(start);
+  const { source, made, rules } = makeFile(start);
   fs.writeFileSync(file, source);
   const said = run(rove, ['check', '--json', file]);
   let found;
@@ -336,13 +372,17 @@ for (let i = 0; i < files; i++) {
     count.refused++;
     continue;
   }
-  const tries = ['fn some(n):', '    var out = []', '    for i in 1...n:', '        out.add(i - 2)', '    return out', 'fn told(name, why):', '    if "{why}".contains("promises"):', '        print("BROKEN {name} {why}")'];
-  for (const name of found.proved) {
-    count.proved++;
-    const { takes } = [...HELPERS, ...made].find(f => f.name === name);
+  const tries = ['fn some(n):', '    var out = []', '    for i in 1...n:', '        out.add(i - 2)', '    return out', 'fn told(name, why):', '    if "{why}".contains("promises"):', '        print("BROKEN {name} {why}")', ...rules.map(f => f.run),
+    'fn passed(name, why):', '    if not "{why}".starts_with("{name} needs"):', '        print("STUCK {name} {why}")'];
+  for (const proved of found.proved) {
+    const isTest = proved.startsWith('"');
+    count[isTest ? 'tests' : 'proved']++;
+    const name = proved.replace(/^"it's |"$/g, '');
+    const look = isTest ? 'passed' : 'told';
+    const { takes } = [...HELPERS, ...made, ...rules].find(f => f.name === name);
     const given = takes.map((t, at) => (t === 'n' ? 'xy'[at] : `some(${'xy'[at]})`));
     const range = (t, size) => (t === 'n' ? `-${size}...${size}` : '0...5');
-    const call = (values, pad) => tries.push(`${pad}match attempt(fn() = ${values}):`, `${pad}    err(why) => told("${name}", why)`, `${pad}    _ => nothing`);
+    const call = (values, pad) => tries.push(`${pad}match attempt(fn() = ${values}):`, `${pad}    err(why) => ${look}("${name}", why)`, `${pad}    _ => nothing`);
     if (takes.length === 1) {
       tries.push(`for x in ${range(takes[0], 25)}:`);
       call(`${name}(${given[0]})`, '    ');
@@ -362,14 +402,17 @@ for (let i = 0; i < files; i++) {
     const isPromise = /^(\w+) doesn't keep this promise when (.*): it gives back/.exec(note.message);
     const isCall = /^(\w+) needs .*, which isn't so when (.*), so this call/.exec(note.message);
     const isPlace = /^(there's no item) at .* when (.*), so this can stop/.exec(note.message);
-    const [, name, when] = isPromise || isCall || isPlace || [];
+    const isFail = /^(this) (?:fails when (.*)|always fails)\.$/.exec(note.message);
+    const [, name, when = ''] = isPromise || isCall || isPlace || isFail || [];
     if (!name) continue;
-    count[isPromise ? 'broken' : isCall ? 'calls' : 'places']++;
-    const above = source.split('\n').slice(0, note.line).filter(l => /^fn \w/.test(l)).pop();
-    const called = isPromise ? name : /^fn (\w+)/.exec(above)[1];
+    count[isPromise ? 'broken' : isCall ? 'calls' : isFail ? 'fails' : 'places']++;
+    const above = source.split('\n').slice(0, note.line).filter(l => /^fn \w|^test /.test(l)).pop();
+    const called = isPromise ? name : /^fn (\w+)|^test "it's (\w+)/.exec(above).slice(1).find(Boolean);
+    // Whatever it's given is wrong, so anything will do.
+    if (isFail && !when) continue;
     const values = [...when.matchAll(/is (-?\d+)|has (\d+) item/g)].map(m => m[1] || `some(${m[2]})`);
     tries.push('print("EXAMPLE")', `print(attempt(fn() = ${called}(${values.join(', ')})))`);
-    expected.push(isPlace ? 'err("there\'s no item at position ' : `err("${name} ${isPromise ? 'promises' : 'needs'} `);
+    expected.push(isFail ? 'err("EXPECT' : isPlace ? 'err("there\'s no item at position ' : `err("${name} ${isPromise ? 'promises' : 'needs'} `);
   }
   fs.writeFileSync(file, source + tries.join('\n') + '\n');
   const ran = run(rove, ['run', file]);
@@ -381,6 +424,8 @@ for (let i = 0; i < files; i++) {
       break;
     }
   }
+  const stuck = lines.find(line => line.startsWith('STUCK'));
+  if (stuck) problem(start, `passes whatever it's given, but ${stuck}`);
   const got = lines.filter((_, at) => lines[at - 1] === 'EXAMPLE');
   if (got.length !== expected.length) problem(start, `it stopped early: ${ran.stderr}`);
   expected.forEach((want, at) => {

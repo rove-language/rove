@@ -184,6 +184,11 @@ impl Scopes {
         self.blocks.iter().rev().find_map(|block| block.get(name)).copied()
     }
 
+    /// Is what this name means here made at the top of the file?
+    pub fn at_top(&self, name: &str) -> bool {
+        self.blocks.iter().rposition(|block| block.contains_key(name)) == Some(0)
+    }
+
     /// The innermost open block's number.
     pub fn block_id(&self) -> usize {
         self.ids.last().copied().unwrap_or(0)

@@ -228,7 +228,93 @@ impl Parser {
                 span: minus.span,
             });
         }
-        self.postfix()
+        self.with_tasks()
+    }
+
+    /// A value, or `spawn` or `await` and the value it's about.
+    fn with_tasks(&mut self) -> ParseResult<Expr> {
+        match &self.peek().kind {
+            TokenKind::Name(word) if word == "spawn" => self.deeper(|p| p.spawn()),
+            TokenKind::Name(word) if word == "await" => self.deeper(|p| p.await_task()),
+            _ => self.postfix(),
+        }
+    }
+
+    /// `spawn fetch(url)`: kept as a call of the built-in `spawn` with a
+    /// function that has no name and makes the call.
+    fn spawn(&mut self) -> ParseResult<Expr> {
+        let word = self.advance();
+        self.task_word("spawn", "like: let page = spawn fetch(url)")?;
+        let body = self.postfix()?;
+        let call = match &body.kind {
+            ExprKind::Tagged { expr, .. } => expr,
+            _ => &body,
+        };
+        if !matches!(call.kind, ExprKind::Call { .. }) {
+            if let ExprKind::Try(_) = call.kind {
+                return Err(RoveError::new("a task has no answer yet, so ? can't look at it here.", body.span)
+                    .with_fix("write the ? where you wait for the task, like: await page?"));
+            }
+            let fix = match &call.kind {
+                ExprKind::Name(name) => format!("call it: spawn {name}()"),
+                _ => "like: let page = spawn fetch(url)".to_string(),
+            };
+            return Err(RoveError::new("spawn starts a call, so there has to be one after it.", body.span).with_fix(fix));
+        }
+        let span = Span::new(word.span.line, word.span.col + 1, word.span.len - 1);
+        let run = Expr { kind: ExprKind::Lambda { params: Vec::new(), body: Box::new(body) }, span };
+        let func = Expr { kind: ExprKind::Name("spawn".into()), span: word.span };
+        Ok(Expr { kind: ExprKind::Call { func: Box::new(func), args: vec![run] }, span: word.span })
+    }
+
+    /// `await task`, `await tasks`, `await all(tasks)` or `await first(tasks)`:
+    /// a call of a built-in. In `await task?` the `?` is about what it gives
+    /// back.
+    fn await_task(&mut self) -> ParseResult<Expr> {
+        let word = self.advance();
+        self.task_word("await", "like: print(await page)")?;
+        let how = match &self.peek().kind {
+            TokenKind::Name(how) if (how == "first" || how == "all") && self.peek_ahead(1).is_symbol("(") => Some(how.clone()),
+            _ => None,
+        };
+        let (name, task) = match how {
+            Some(how) => {
+                self.advance();
+                let mut args = self.call_args()?;
+                if args.len() != 1 || matches!(args[0].kind, ExprKind::Named { .. }) {
+                    return Err(RoveError::new(format!("await {how} takes one list of tasks."), word.span)
+                        .with_fix(format!("like: await {how}([a, b])")));
+                }
+                (if how == "first" { "await first" } else { "await" }, args.remove(0))
+            }
+            None => ("await", self.with_tasks()?),
+        };
+        let mut marks = Vec::new();
+        let mut task = task;
+        while let ExprKind::Try(inner) = task.kind {
+            marks.push(task.span);
+            task = *inner;
+        }
+        let func = Expr { kind: ExprKind::Name(name.into()), span: word.span };
+        let mut node = Expr { kind: ExprKind::Call { func: Box::new(func), args: vec![task] }, span: word.span };
+        while self.is_sym("?") {
+            marks.push(self.advance().span);
+        }
+        for span in marks {
+            node = Expr { kind: ExprKind::Try(Box::new(node)), span };
+        }
+        Ok(node)
+    }
+
+    /// `spawn` and `await` are followed by a value, on the same line.
+    fn task_word(&mut self, word: &str, fix: &str) -> ParseResult<()> {
+        let nothing = self.peek().ends_statement()
+            || [")", "]", "}", ",", ":", "=", "."].iter().any(|s| self.peek().is_symbol(s));
+        if !nothing {
+            return Ok(());
+        }
+        let what = if word == "spawn" { "a call" } else { "a task" };
+        Err(self.error_here(format!("{word} needs {what} after it.")).with_fix(fix.to_string()))
     }
 
     /// Whatever follows a value: calls, indexing, `.name` and settings tags.

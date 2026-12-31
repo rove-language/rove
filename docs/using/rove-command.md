@@ -200,7 +200,28 @@ unknown numbers are beyond it: then it says nothing, and `rove test` tries
 values. The promises are still checked while the program runs. A proof is
 about what a function gives back, not about whether it ever finishes.
 
-With `--json`, the names are in `"proved"`.
+A [test for any values](testing.md#tests-for-any-values) is proved the same
+way, and more strictly: nothing in it may stop, and it has to end.
+
+```rove check
+fn bigger(a, b):
+    if a > b:
+        return a
+    return b
+
+test "the order doesn't matter" for any a, b:
+    expect bigger(a, b) == bigger(b, a)
+
+test "it's the first" for any a, b:
+    expect bigger(a, b) == a
+```
+
+```output
+Note: this fails when a is -1 and b is 0.
+```
+
+With `--json`, the names are in `"proved"`, those of tests with quotes around
+them.
 
 ## `rove settings`
 

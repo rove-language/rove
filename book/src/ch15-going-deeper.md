@@ -194,6 +194,93 @@ Time in each section:
 (Your times will differ.) Now you know where to look. Sections cost almost nothing, so it's fine to
 leave them in.
 
+## Waiting for several things at once: `spawn` and `await`
+
+Often a slow program isn't working hard. It's waiting: for a website, for
+another program, for a clock. Then the way to make it faster is to wait for
+several things at the same time.
+
+`spawn` starts a call as a **task**, and goes straight on to the next line.
+`await` waits for the task and gives you what the call gave back:
+
+```rove
+use time
+
+fn load(name):
+    time.sleep(0.05)    # stands in for a slow website
+    return "the {name} page"
+
+let start = time.now()
+let weather = spawn load("weather")
+let news = spawn load("news")
+
+print(await weather)
+print(await news)
+print(time.now() - start < 0.09)
+```
+
+```output
+the weather page
+the news page
+true
+```
+
+Each page takes 0.05 seconds, but both together take 0.05 as well, not
+0.1. With `http.get` in place of `load`, that's two real pages at once.
+
+For a whole list, start a task for each item and await the list. The answers
+come in the list's order, whichever was done first:
+
+```rove
+use time
+
+fn load(name):
+    time.sleep(0.01)
+    return "the {name} page"
+
+let pages = await map(["home", "shop", "about"], fn(name) = spawn load(name))
+print(pages)
+```
+
+```output
+["the home page", "the shop page", "the about page"]
+```
+
+And when you need only the quickest answer, `await first(tasks)` gives it to
+you and cancels the rest. That also makes a time limit:
+
+```rove
+use time
+
+fn slow():
+    time.sleep(20)
+    return "done at last"
+
+fn too_late():
+    time.sleep(0.05)
+    return "that took too long"
+
+print(await first([spawn slow(), spawn too_late()]))
+```
+
+```output
+that took too long
+```
+
+Three rules keep tasks from surprising you:
+
+- **Nothing is left behind.** A function waits for the tasks it started
+  before it ends.
+- **No failure is missed.** If a task stops, `await` stops with the same
+  message. If nothing awaits it, the function that started it stops instead.
+- **Only waiting overlaps.** Tasks take turns to work things out, on one
+  processor core, and the turn passes only where a task waits. So two tasks
+  can't trip over each other changing the same list, but tasks don't make
+  calculations any faster.
+
+> **In the browser** and with `rove run --js`, tasks run one after another.
+> The answers are the same; it just takes longer.
+
 ## Speed settings
 
 Following Rove's design rules, every speed choice is a setting on one
@@ -288,7 +375,8 @@ Rove reads and checks your program, works out every call's settings ahead
 of time, translates it into C and compiles it. `rove run` favors fast
 starts; `rove build` makes optimized program files, with `--static` for
 single-file programs and `--target` for other computers. `rove time`
-shows which named section is slow. Whole numbers are 64-bit and never
+shows which named section is slow, and `spawn` and `await` wait for
+several things at once. Whole numbers are 64-bit and never
 silently overflow, and memory is managed by a garbage collector.
 
 The next chapter goes all the way down: calling C code from Rove.

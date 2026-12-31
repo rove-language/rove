@@ -50,8 +50,8 @@ pub use info::{
     ModuleInterface, SettingInfo, TypeInfo,
 };
 pub use shapes::Shape;
-pub use results::{expressions, parts};
-pub use proofs::{find_proofs, Proof};
+pub use results::{expressions, parts, starts_tasks};
+pub use proofs::{find_proofs, Found, Proof};
 pub use tries::why_not_try;
 use dicts::{said_by, said_for_good};
 use scope::{Entry, MadeWith, Said, Scopes};
@@ -449,6 +449,9 @@ impl Checker {
     }
 }
 
+/// The runtime has room for this many (RV_MOST_STAND_INS).
+const MOST_STAND_INS: usize = 64;
+
 fn lambda_arity(params: &[Param]) -> (usize, usize) {
     (params.iter().filter(|p| p.default.is_none()).count(), params.len())
 }
@@ -633,13 +636,30 @@ impl Checker {
             return Err(error("use c needs the header's file name, like use c \"math.h\".", span));
         }
         let mut links = Vec::new();
+        let mut web = None;
         for setting in settings {
+            if setting.name.text == "web" && !cpp {
+                match &setting.value.kind {
+                    ExprKind::Text(file) if file.ends_with(".js") && !file.contains(['<', '>', '\n']) => web = Some(file.clone()),
+                    _ => {
+                        return Err(error(
+                            "web takes a JavaScript file in quotes, like <web: \"draw.js\">.",
+                            setting.value.span,
+                        ));
+                    }
+                }
+                continue;
+            }
             if setting.name.text != "link" {
                 let mut err = error(
                     format!("use c doesn't have a setting called \"{}\".", setting.name.text),
                     setting.name.span,
                 )
-                .with_fix("its one setting is link, the C library to link with, like <link: m>.");
+                .with_fix(if cpp {
+                    "its one setting is link, the C library to link with, like <link: m>."
+                } else {
+                    "its settings are link, the C library to link with, like <link: m>, and web, the JavaScript file with the same functions for a browser."
+                });
                 if did_you_mean(&setting.name.text, ["link"]).is_some() {
                     err = err.with_pointer("did you mean \"link\"?");
                 }
@@ -664,7 +684,7 @@ impl Checker {
             return Err(error("use c needs a header, a library to link, or both.", span)
                 .with_fix("like this:\n    use c \"math.h\" <link: m>"));
         }
-        self.info.c_uses.push(CUse { header: header.clone(), links, cpp });
+        self.info.c_uses.push(CUse { header: header.clone(), links, cpp, web });
         Ok(())
     }
 

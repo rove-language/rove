@@ -1,0 +1,2 @@
+fn f(x) = x
+print(await all(a: f(1)))

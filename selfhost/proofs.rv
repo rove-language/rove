@@ -30,6 +30,11 @@
 # stand. A call is known by what the function promises, since that's
 # checked while the program runs; one that promises nothing is followed.
 #
+# A test for any values is followed the same way, but more is asked of it:
+# it's only proved when nothing on any way through it can stop it, or keep
+# it going forever. So a call in it is followed into the function, also
+# when that promises something.
+#
 # Of a list only its length is known. Two names can hold the same list, so
 # a name holds which list it is, and a way knows how long each one is. When
 # something could change a list that isn't followed, any length it isn't
@@ -325,27 +330,32 @@ type Held:
 #          number that stands for what they come to
 #   exact  nothing unknown was met, so numbers that fit the facts really
 #          do lead this way
+#   certain  everything met on this way is certain to go on to the next line
 type Way:
     names: list
     lists: list
     facts: list
     products: list
     exact: bool
+    certain: bool
 
-fn vaguely(way) = if way.exact: Way(way.names, way.lists, way.facts, way.products, false) else: way
+fn vaguely(way) = if way.exact or way.certain: Way(way.names, way.lists, way.facts, way.products, false, false) else: way
+
+# Something isn't known exactly, but it can't stop the program.
+fn loosely(way) = if way.exact: Way(way.names, way.lists, way.facts, way.products, false, way.certain) else: way
 
 # Nothing when that can't be.
 fn knowing(way, new):
     let facts = way.facts + new
     if possible(facts):
-        return Way(way.names, way.lists, facts, way.products, way.exact)
+        return Way(way.names, way.lists, facts, way.products, way.exact, way.certain)
     return nothing
 
-fn naming(way, name, value) = Way(way.names + [[name, value]], way.lists, way.facts, way.products, way.exact)
+fn naming(way, name, value) = Way(way.names + [[name, value]], way.lists, way.facts, way.products, way.exact, way.certain)
 
-fn with_names(way, names) = Way(names, way.lists, way.facts, way.products, way.exact)
+fn with_names(way, names) = Way(names, way.lists, way.facts, way.products, way.exact, way.certain)
 
-fn with_lists(way, lists) = Way(way.names, lists, way.facts, way.products, way.exact)
+fn with_lists(way, lists) = Way(way.names, lists, way.facts, way.products, way.exact, way.certain)
 
 # With one more list, that nothing had before: [way, the list].
 fn with_list(way, length, held) = with_held(way, Held(length, held, true))
@@ -419,13 +429,21 @@ var telling = false
 var trying = false
 # Something may go wrong that no example was found for.
 var unshown = false
+# Looking at a test for any values.
+var for_test = false
+# The test can stop somewhere, or go on forever, or expect what isn't so.
+var stuck = false
+# An expect in the test was reached.
+var reached = false
 var notes = []
 
 # A function that's sure to keep its promises. `lists`: it takes a list,
-# and keeps them however long that is.
+# and keeps them however long that is. `rule`: it's a test for any values,
+# and `name` has quotes around it.
 type Proof:
     name: text
     lists: bool
+    rule: bool
 
 # [the notes, a Proof for each function whose promises always hold]
 fn find_proofs(statements, checked):
@@ -478,8 +496,9 @@ fn find_proofs(statements, checked):
     telling = true
     var proved = []
     for f in says:
-        if keeps_promises(f):
-            proved.add(Proof(f.name.text, takes(f).contains("list")))
+        let rule = checker.is_rule(f)
+        if if rule: always_passes(f) else: keeps_promises(f):
+            proved.add(Proof(f.name.text, takes(f).contains("list"), rule))
     return [notes, proved]
 
 # A whole number written out, like `12` or `-3`.
@@ -560,8 +579,8 @@ fn asks_length(name, e):
 
 fn is_name(e, name) = kind(e) == "Var" and e.name == name
 
-# Does it have `needs` or `promises` lines?
-fn says_something(f) = checker.has_needs(f) or makes_promises(f)
+# Does it have `needs` or `promises` lines, or is it a test for any values?
+fn says_something(f) = checker.is_rule(f) or checker.has_needs(f) or makes_promises(f)
 
 # The function that checks its promises, which everything it gives back
 # goes through.
@@ -690,7 +709,7 @@ fn loosen(given_way, which):
         if which(at, way.lists[at].held):
             let length = open_number()
             let new = with_length(way, at, length)
-            way = Way(new.names, new.lists, new.facts + [length], new.products, false)
+            way = Way(new.names, new.lists, new.facts + [length], new.products, false, new.certain)
     return way
 
 fn not_locked(at, held) = held != "locked"
@@ -724,7 +743,7 @@ fn some_list(way, most, held):
     let under = if most == nothing: nothing else: added(most, -1, length)
     if under != nothing:
         facts = facts + [under]
-    return with_list(Way(way.names, way.lists, facts, way.products, false), length, held)
+    return with_list(Way(way.names, way.lists, facts, way.products, false, false), length, held)
 
 # With a new name, and what that holds: `let` takes a copy unless it's
 # locked, and `var` takes one when it is.
@@ -795,7 +814,7 @@ fn ways_of(f):
     lengths = map(lists, fn(l) = l.length)
     given = names
     inside = [f]
-    var ends = lines(f.body, [Way(names, lists, lengths, [], not taken.contains("other"))])
+    var ends = lines(f.body, [Way(names, lists, lengths, [], not taken.contains("other"), true)])
     if steps > STEPS:
         return nothing
     return ends.gives
@@ -811,6 +830,39 @@ fn gives(f, what):
         if one[1].what != what:
             return false
     return true
+
+# Whether a test for any values passes whatever they are.
+fn always_passes(f):
+    for_test = true
+    stuck = false
+    reached = false
+    let followed = ways_of(f) != nothing
+    let passes = followed and reached and not stuck
+    if not passes:
+        trying = true
+        let _ = ways_of(f)
+        trying = false
+    for_test = false
+    return passes
+
+# `expect` in a test for any values.
+fn expected_so(stmt, way):
+    var next = []
+    for one in value_of(stmt.condition, way):
+        reached = true
+        stuck = stuck or not one[0].certain or one[1] != YES
+        if one[1] != NO:
+            next.add(one[0])
+        else if telling and one[0].exact and not told_at(stmt.span):
+            let numbers = solve(one[0].facts)
+            if kind(numbers) == "list":
+                let values_met = when(numbers)
+                note(
+                    "this {if values_met == "": "always fails" else: "fails{values_met}"}.",
+                    stmt.span,
+                    "change the code it calls, or add a needs line that rules those values out.",
+                )
+    return next
 
 fn keeps_promises(f):
     unshown = false
@@ -940,7 +992,8 @@ fn line(stmt, way):
         "Break" => return Ends([], [], [way], [])
         "Continue" => return Ends([], [], [], [way])
         # What it needs is checked at the call.
-        "Promise" | "Expect" => return past(where_true(stmt.condition, way))
+        "Promise" => return past(where_true(stmt.condition, way))
+        "Expect" => return past(if for_test: expected_so(stmt, way) else: where_true(stmt.condition, way))
         "ExprStmt" => return past(map(value_of(stmt.expr, way), fn(one) = one[0]))
         # A function inside can change any name, whenever it's called.
         "Function" =>
@@ -1028,6 +1081,7 @@ fn cases(stmt, way):
                             missed.add(with_names(last[0], last[0].names.slice(0, count)))
             left = missed
         # One that fits no case stops the program.
+        stuck = stuck or left.length > 0
         ends = forgetting(ends, count)
     return ends
 
@@ -1113,6 +1167,8 @@ fn rounds(round, item, body, start):
                 counts.add(at)
             else:
                 unknown.add(at)
+    # Nothing here says that a `while` ever ends.
+    stuck = stuck or round.what == "while"
     let grown = changed_lists(body, start)
     while true:
         if steps > STEPS:
@@ -1126,7 +1182,7 @@ fn rounds(round, item, body, start):
             let open = open_number()
             first.add([met, start.names[at][1].of])
             names[at] = [names[at][0], Val("whole", open)]
-        var any_round = Way(names, start.lists, start.facts, start.products, false)
+        var any_round = Way(names, start.lists, start.facts, start.products, false, start.certain)
         for at in grown:
             let open = open_number()
             first.add([met, start.lists[at].length])
@@ -1254,7 +1310,7 @@ fn likely(round, any_round, first, grown):
             out.add(plus(added(round.of, -1, open_sum(pair[0])), 1))
     if round.what == "while":
         let before = met
-        for fact in only_way(round.of, Way(any_round.names, any_round.lists, [], any_round.products, false)):
+        for fact in only_way(round.of, Way(any_round.names, any_round.lists, [], any_round.products, false, any_round.certain)):
             out.add(plus(fact, 1))
         met = before
     # What's promised of the result may be true of it all along.
@@ -1264,7 +1320,7 @@ fn likely(round, any_round, first, grown):
                 let before = met
                 let wholes = first.length - grown.length
                 let result = if i < wholes: Val("whole", open_sum(first[i][0])) else: Val("list", grown[i - wholes])
-                let facts = only_way(stmt.condition, Way(given + [["result", result]], any_round.lists, [], any_round.products, false))
+                let facts = only_way(stmt.condition, Way(given + [["result", result]], any_round.lists, [], any_round.products, false, any_round.certain))
                 if met == before:
                     out = out + facts
                 met = before
@@ -1272,10 +1328,11 @@ fn likely(round, any_round, first, grown):
 
 # What's known when a condition is true, if there's one way it can be.
 fn only_way(condition, way):
-    let was = telling
+    let was = [telling, stuck]
     telling = false
     let ways = where_true(condition, way)
-    telling = was
+    telling = was[0]
+    stuck = was[1]
     return if ways.length == 1: ways[0].facts else: []
 
 # ---- Following values ----
@@ -1343,7 +1400,7 @@ fn value_of(e, way):
             for one in value_of(e.inner, way):
                 match one[1].what:
                     # It goes straight back, held to nothing.
-                    "err" => nothing
+                    "err" => stuck = true
                     "ok" => out.add([one[0], one[1].of])
                     "unknown" => out.add([vaguely(one[0]), UNKNOWN])
                     _ => out.add(one)
@@ -1434,7 +1491,7 @@ fn multiplied(a, b, way):
         if more_b != nothing and sure(way.facts, more_b):
             facts.add(added(product, -1, a))
     let known = filter(facts, fn(fact) = fact != nothing)
-    return [[Way(way.names, way.lists, way.facts + known, found[0].products, false), Val("whole", product)]]
+    return [[Way(way.names, way.lists, way.facts + known, found[0].products, false, way.certain), Val("whole", product)]]
 
 # The number that stands for `a * b`, the same one each time, after the
 # way that knows it.
@@ -1443,7 +1500,7 @@ fn with_product(a, b, way):
         if met[0] == a and met[1] == b or met[0] == b and met[1] == a:
             return [way, met[2]]
     let product = open_number()
-    return [Way(way.names, way.lists, way.facts, way.products + [[a, b, product]], way.exact), product]
+    return [Way(way.names, way.lists, way.facts, way.products + [[a, b, product]], way.exact, way.certain), product]
 
 # `math.floor(a / b)` or `math.ceil(a / b)`: with that called `often`,
 # `a - b * often` is between 0 and b, or between -b and 0. That's true
@@ -1460,7 +1517,7 @@ fn rounded(up, a, b, given_way):
     if by_known:
         all_of_it = times(often, b.more)
     else:
-        let found = with_product(often, b, vaguely(way))
+        let found = with_product(often, b, loosely(way))
         way = found[0]
         all_of_it = found[1]
     var left = nothing
@@ -1503,6 +1560,9 @@ fn remainder(a, b, way):
             return unsure_of(way)
         var known = knowing(way, [left, room])
         return if known == nothing: [] else: [[known, Val("whole", left)]]
+    # It stops when b is 0.
+    let less = times(b, -1)
+    stuck = stuck or less == nothing or knowing(way, [b, less]) != nothing
     let left = open_number()
     var out = []
     for side in [1, -1]:
@@ -1515,7 +1575,7 @@ fn remainder(a, b, way):
         else:
             var known = knowing(way, [most, part, room])
             if known != nothing:
-                out.add([vaguely(known), Val("whole", left)])
+                out.add([loosely(known), Val("whole", left)])
     return out
 
 # Splits a way by how two values compare: [way, whether it's so].
@@ -1572,6 +1632,7 @@ fn item_at(e, at, place, way):
 
 # There's no item there, on this way.
 fn not_there(e, at, way):
+    stuck = true
     if not telling or inside.length > 1 or told_at(e.span):
         return nothing
     var facts = way.facts
@@ -1586,8 +1647,11 @@ fn not_there(e, at, way):
     note(
         "there's no item at {certain.written(e.target)}[{certain.written(e.index)}]{when(numbers)}, so this can stop the program.",
         e.span,
-        "check that it's there first, or add a needs line to {inside[0].name.text} that rules those values out.",
+        "check that it's there first, or add a needs line to {here_name()} that rules those values out.",
     )
+
+# What to call the function being looked at.
+fn here_name() = if for_test: "the test" else: inside[0].name.text
 
 fn told_at(span):
     for old in notes:
@@ -1636,12 +1700,14 @@ fn done_with(e, name, at, way):
     let count = e.args.length
     let locked = way.lists[at].held == "locked"
     if catalog.CHANGING_METHODS.contains(name) and locked:
+        stuck = true
         return []
     if name == "add" and count == 1:
         return [[resized(way, at, 1), NOTHING]]
     if name == "pop" and count == 0 or name == "remove" and count == 1:
         # It stops when there's nothing to take.
         let one = plus(way.lists[at].length, -1)
+        stuck = stuck or one == nothing or not sure(way.facts, one)
         let able = if one == nothing: way else: knowing(way, [one])
         if able == nothing:
             return []
@@ -1656,7 +1722,9 @@ fn done_with(e, name, at, way):
 fn built_in(e, b, args, way):
     let name = if b.module == nothing: b.name else: "{b.module}.{b.name}"
     match name:
-        "stop" => return []
+        "stop" =>
+            stuck = true
+            return []
         "err" => return [[way, Val("err")]]
         "print" => return map(values(args, way), fn(pair) = [pair[0], NOTHING])
         _ => nothing
@@ -1770,10 +1838,10 @@ fn called(e, f, handed, way):
         ways = able
     var out = []
     inside.add(f)
-    if trying and (makes_promises(f) or around) and not deep:
+    if (trying or for_test and not around) and (makes_promises(f) or around) and not deep:
         # What it really gives back, when that keeps its promises.
         for one in ways:
-            let ends = lines(f.body, [Way(names, one.lists, one.facts, one.products, one.exact and not kinds)])
+            let ends = lines(f.body, [Way(names, one.lists, one.facts, one.products, one.exact and not kinds, one.certain and not kinds)])
             for given_back in ends.gives + map(ends.next, fn(end) = [end, NOTHING]):
                 let back = given_back[1]
                 if back.what == "err":
@@ -1801,7 +1869,7 @@ fn called(e, f, handed, way):
                 out.add([vaguely(kept), result])
     else:
         for one in ways:
-            var ends = lines(f.body, [Way(names, one.lists, one.facts, one.products, one.exact and not kinds)])
+            var ends = lines(f.body, [Way(names, one.lists, one.facts, one.products, one.exact and not kinds, one.certain and not kinds)])
             out = out + ends.gives + map(ends.next, fn(end) = [end, NOTHING])
     inside.pop()
     return map(out, fn(one) = [with_names(one[0], way.names), one[1]])
@@ -1812,17 +1880,21 @@ fn keeping(f, names, result, way):
     for stmt in promises_of(f):
         var kept = []
         for one in ways:
-            kept = kept + where_true(stmt.condition, with_names(one, names + [["result", result]]))
+            let all = whether(stmt.condition, with_names(one, names + [["result", result]]))
+            let so = filter(all, fn(pair) = pair[1])
+            stuck = stuck or so.length < all.length
+            kept = kept + map(so, fn(pair) = pair[0])
         ways = kept
     return ways
 
 fn handed_over(l) = if l.held == "here": Held(l.length, "outside", l.sure) else: l
 
 # One more fact, without asking whether it can be.
-fn knowing_too(way, fact) = Way(way.names, way.lists, way.facts + [fact], way.products, way.exact)
+fn knowing_too(way, fact) = Way(way.names, way.lists, way.facts + [fact], way.products, way.exact, way.certain)
 
 # A call that can't go on, because of what the function needs.
 fn not_met(e, f, condition, way):
+    stuck = true
     if not telling or inside.length > 1 or told_at(e.span):
         return nothing
     let numbers = if way.exact: solve(way.facts) else: nothing
@@ -1834,5 +1906,5 @@ fn not_met(e, f, condition, way):
     note(
         "{f.name.text} needs {certain.written(condition)}{isnt}, so this call can stop the program.",
         e.span,
-        "check for that before the call, or say what {inside[0].name.text} needs too.",
+        "check for that before the call, or say what {here_name()} needs too.",
     )

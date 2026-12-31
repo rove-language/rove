@@ -58,6 +58,7 @@ work out as unknown, so one mistake isn't reported as several:
 - the wrong number of values for a function
 - type mistakes it can prove, like `"Total: " + 42`, or sorting `[1, "a"]`
 - `return`, `break` and `continue` in the wrong place
+- `pretend` outside a test, or for something it can't stand in for
 - a result that can be `err(...)` and that nobody looks at, and a `test` with
   no `expect` (`results.rs`)
 
@@ -131,6 +132,11 @@ Writes one C file: the runtime, then the program.
   once for packed lists, where a decimal total takes each number as a decimal
   without asking its kind, and once for any others ("Running totals" in
   `rove.c`).
+- Lines of sums on decimals, one after another (`straight.rs`), are written
+  twice too: with plain C numbers, for when every record is of the likely type
+  and every number is the kind these lines need, which is asked once before
+  the first line; and the usual way. `RV_QUICK=0` leaves the quick way out,
+  as on a board. `node tests/straight.js` checks that both give the same.
 - Functions inside functions and `fn(x) = ...` values are closures. A first
   pass (`captures.rs`) finds the variables they capture; those live in heap
   cells so every closure shares them, and each loop round gets a fresh one.
@@ -192,6 +198,31 @@ records the failure and lets the program go on. The program ends with a
 `#rove-tests passed failed` line that `rove test` reads. `ROVE_TEST_ONLY`
 picks tests by part of their name, or by the `<section>` they're in.
 
+`pretend files.read(path):` is read as two statements: a `Pretend`, and a
+function called `pretend files.read` (no program can name one like that). The
+checker lists which functions a program's tests stand in for (`stand_ins`),
+and the place of each in the list is its number in the runtime. The `Pretend`
+puts the closure in that place of `rv_pretends`; the end of the test puts
+back what was there. A function written in Rove asks when it starts whether
+something stands in for it, so it doesn't matter who calls it or how; one that
+comes with Rove is C, so its calls ask (`stand_ins.rs`). While a stand-in
+runs, its own place is set aside, so the name means the real function there.
+Only functions on the list get the question: a program whose tests pretend
+nothing gets the same C as before.
+
+`test "name" for any a, b:` is a `Test` with `params`. `promises.rs` in the
+reader makes a function of it named `"name"`, with the quotes, so nothing in
+a program can have the same name, and adds a `TryPromises` for it. From there
+it's a function that's tried like any other with promises (below), with two
+differences in the runtime (`rule`): any stop fails it, and one that can't be
+tried fails too. The checker's `is_rule` lets it use `expect`.
+
+`proofs.rs` proves one only when every way through it reaches its end:
+`Way.sure` says that nothing met on a way could stop it, and `stuck` is set
+where a way ends early, or where a `while` might never end. `rove test` gives
+the program what was found in `ROVE_PROVED` and `ROVE_EXAMPLES`; it still
+runs what's proved.
+
 ## Operators on types
 
 `+ = plus` in a type is an `OperatorDecl`. The checker makes sure `plus` is
@@ -226,7 +257,8 @@ For each function at the top of a file with either line, the program ends
 with a call to `rv_try_promises`, which does nothing outside `rove test`.
 There it works out which kinds of value each parameter takes by trying them
 (numbers, lists of numbers, text, lists of text, true or false), calls the
-function up to 200 times, and makes any values that break a promise as small
+function up to 200 times (every tenth one, later on, with lists and texts of 10
+to 100 items), and makes any values that break a promise as small
 as it can. The random numbers start from the same place every time, so a run
 can be repeated. `checker/src/tries.rs` decides which functions may be called
 this way: only those that can't reach a file, the network, input, C, or a
@@ -451,6 +483,35 @@ lines are those of the file when the loop began: `rv_lines_before_writing`
 takes in the rest before this program writes over the same file. A file of up
 to 1 MB is read at once. The C compiler's `cleanup` closes the file when the
 loop is left, and `attempt(...)` closes the ones a stop jumped out of.
+
+### Tasks
+
+The reader turns `spawn f(x)` into a call of the built-in `spawn` with a
+function that has no name and makes the call, `await t` into a call of
+`await`, and `await first(ts)` into one of `await first`, a name no program
+can write. The rest of the compiler sees ordinary calls. A function that has
+a `spawn` in it (`starts_tasks` in the checker) gets `rv_task_mark()` at its
+start and `rv_tasks_end()` everywhere it leaves.
+
+In C each task has a thread, but only the one that has the turn runs Rove
+code, so nothing else in `rove.c` needs a lock. The turn is handed on in
+`rv_turn_away` and taken back in `rv_turn_back`; between the two, nothing may
+touch a Rove value or a global. **Code in the runtime that waits for something
+outside the program goes through `rv_wait_time`, `rv_wait_poll` or that
+pair**, or every other task stands still. After a wait, another task may have
+changed or moved anything: look `rv_net_lines[fd]` up again. What belongs to
+one task (its stack for the collector, depth, open `attempt`s, sections,
+stand-ins) is put away and brought back in `rv_runner_leaves` and
+`rv_runner_returns`; add new state of that kind there.
+
+A thread whose task is done waits a while for the next one (`rv_idle`), and
+one that waits for the turn looks for a moment before it sleeps: together
+that brings a task from 42 to under 2 millionths of a second.
+
+A cancelled task ends where it would get the turn back, by jumping to
+`rv_task_run`. What it opened is closed by `rv_net_drop_task` and
+`rv_jobs_drop_task`. `rove.js`, WebAssembly and boards run a task from start
+to end where it's spawned.
 
 ### Lists of numbers
 

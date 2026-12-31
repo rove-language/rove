@@ -26,22 +26,51 @@
 # That way a promise can only talk about the parameters and `result`, not
 # about names made inside the function. `a and b` is checked as two
 # promises, so a report can say which one was broken.
+#
+# A test with values nobody chose becomes a function that takes them, named
+# `"order doesn't matter"`, quotes and all, which is tried the same way:
+#
+#     test "order doesn't matter" for any a, b:
+#         expect bigger(a, b) == bigger(b, a)
 
 use problems
 use parser
+use show
 
-fn lower(statements):
+fn lower(given):
+    let statements = map(given, as_function)
     only_in_functions(statements)
     var tries = []
     for stmt in statements:
         if kind(stmt) != "Function":
             continue
         let lines = filter(stmt.body, is_promise)
-        if lines.length > 0:
-            let names = map(stmt.params, fn(p) = p.name.text)
-            let makes_any = filter(lines, fn(s) = not s.needs).length > 0
-            tries.add(parser.TryPromises(stmt.name, names, makes_any, lines[0].span))
+        let promised = filter(lines, fn(s) = not s.needs)
+        let rule = is_rule(stmt)
+        if rule and promised.length > 0:
+            problems.fail(problems.with_fix(problems.problem("a test expects things, and a function promises them.", promised[0].span), "write expect here."))
+        if rule or lines.length > 0:
+            let names = map(stmt.params, fn(p) = if rule: show.said(p) else: p.name.text)
+            tries.add(parser.TryPromises(stmt.name, names, rule or promised.length > 0, if lines.length > 0: lines[0].span else: stmt.span))
     return lower_block(statements) + tries
+
+# Is it a test that takes values nobody chose?
+fn is_rule(f) = f.name.text.starts_with("\"")
+
+fn as_function(stmt):
+    if kind(stmt) != "Test" or stmt.params.length == 0:
+        return stmt
+    no_pretending(stmt.body)
+    return parser.Function(parser.Label("\"{stmt.name}\"", stmt.span), stmt.params, [], stmt.body, false, stmt.span)
+
+# Values nobody chose only go to code that works things out, so there's
+# nothing to stand in for.
+fn no_pretending(body):
+    for stmt in body:
+        if kind(stmt) == "Pretend":
+            problems.fail(problems.with_fix(problems.problem("pretend doesn't work in a test for any values.", stmt.span), "use it in a test with values of your own, without for any."))
+        for block in parser.blocks(stmt):
+            no_pretending(block)
 
 fn is_promise(stmt) = kind(stmt) == "Promise"
 
@@ -60,6 +89,8 @@ fn only_in_functions(statements):
             if stmt.needs:
                 word = "needs"
             problems.fail(problems.with_fix(problems.problem("{word} goes at the top of a function, before its other lines.", stmt.span), "like this:\n    fn mean(marks):\n        needs marks.length > 0\n        return sum(marks) / marks.length"))
+        if kind(stmt) == "Test" and stmt.params.length > 0:
+            problems.fail(problems.with_fix(problems.problem("a test for any values goes at the top level of the file.", stmt.span), "move it out of what it's in, to the left edge of the file."))
         # A section became a function too, but isn't called like one.
         let ordinary = kind(stmt) == "Function" and not stmt.name.text.starts_with("<")
         for block in parser.blocks(stmt):

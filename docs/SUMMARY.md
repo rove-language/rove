@@ -19,6 +19,7 @@
     - [Types](reference/types.md)
     - [Named sections](reference/sections.md)
     - [Errors](reference/errors.md)
+    - [Tasks](reference/tasks.md)
     - [Libraries and packages](reference/modules.md)
     - [Calling C](reference/c.md)
 - [Library Reference](library/index.md)

@@ -14,8 +14,9 @@ are described in the [Library Reference](../library/index.md).
 7. [Types](types.md): `type`, fields, records
 8. [Named sections](sections.md): `<name>:`, pipeline steps, `using ... in`
 9. [Errors](errors.md): checks before running, stops, results
-10. [Libraries and packages](modules.md): `use`, how names are found
-11. [Calling C](c.md): `use c`, `c fn`, C types
+10. [Tasks](tasks.md): `spawn`, `await`, doing several things at once
+11. [Libraries and packages](modules.md): `use`, how names are found
+12. [Calling C](c.md): `use c`, `c fn`, C types
 
 ## Notation
 

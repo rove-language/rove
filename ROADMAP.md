@@ -4,10 +4,10 @@ This is the public plan for where Rove is going. It's a plan, not a
 promise: things move as we learn. For what works today, see
 [STABILITY.md](STABILITY.md).
 
-## Now: v0.6 (today)
+## Now: v0.7 (today)
 
 Rove compiles to C and runs on Linux and macOS. It has settings tags,
-records, `match`, errors as values, tests, pipelines and sections, calling
+records, `match`, errors as values, tests, tasks, pipelines and sections, calling
 C, a standard library (math, files, time, random, json, system, net,
 process, cli, compare, http, js). Programs also run in web browsers,
 built as WebAssembly, in place of JavaScript or TypeScript. Everything for
@@ -27,7 +27,7 @@ written, and every example in them is run on each change.
 
 ## Then: robots and devices
 
-- Tasks that run at the same time: `spawn`, `await`, channels
+- Tasks that wait at the same time, `spawn` and `await`: done. Next: channels
 - `<parallel: yes>` on loops
 - More settings on lists, numbers and loops (`size`, `overflow`, `simd`, ...)
 - Easier builds for small boards such as the Raspberry Pi (microcontroller

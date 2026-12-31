@@ -1,0 +1,4 @@
+let box = {"a": 1}
+test "a":
+    pretend box.read(p) = "a"
+    expect box.a == 1

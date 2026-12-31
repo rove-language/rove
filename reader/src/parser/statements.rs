@@ -4,6 +4,14 @@
 use super::*;
 
 impl Parser {
+    /// The next statement, added to `body` with any function it made.
+    pub(super) fn statement_into(&mut self, body: &mut Vec<Stmt>) -> ParseResult<()> {
+        let stmt = self.statement()?;
+        body.push(stmt);
+        body.extend(self.stand_in.take());
+        Ok(())
+    }
+
     pub(super) fn statement(&mut self) -> ParseResult<Stmt> {
         let start = self.peek().clone();
         match &start.kind {
@@ -99,8 +107,9 @@ impl Parser {
                     )
                     .with_fix("rove test finds tests by their names, so each name is written out in full."));
                 }
+                let params = if self.is_kw("for") { self.any_values()? } else { Vec::new() };
                 let body = self.block("test")?;
-                return Ok(Stmt { kind: StmtKind::Test { name, body }, span: start.span });
+                return Ok(Stmt { kind: StmtKind::Test { name, params, body }, span: start.span });
             }
             TokenKind::Name(word)
                 if (word == "needs" || word == "promises") && self.starts_expect() =>
@@ -117,6 +126,10 @@ impl Parser {
                 let condition = self.expression()?;
                 self.end_of_statement()?;
                 return Ok(Stmt { kind: StmtKind::Expect { condition }, span: start.span });
+            }
+            // The same goes for `pretend`, right before a name.
+            TokenKind::Name(word) if word == "pretend" && self.peek_ahead(1).is_name() => {
+                return self.pretend_statement();
             }
             TokenKind::Name(word) => self.words_from_other_languages(word)?,
             _ => {}
@@ -232,12 +245,46 @@ impl Parser {
 
         let mut body = Vec::new();
         while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::End) {
-            body.push(self.statement()?);
+            self.statement_into(&mut body)?;
         }
         if matches!(self.peek().kind, TokenKind::Dedent) {
             self.advance();
         }
         Ok(body)
+    }
+
+    /// `for any a, b: number` after a test's name.
+    fn any_values(&mut self) -> ParseResult<Vec<Param>> {
+        const LIKE: &str = "like: test \"order doesn't matter\" for any a, b:";
+        self.advance();
+        if !matches!(&self.peek().kind, TokenKind::Name(word) if word == "any") {
+            return Err(self.error_here("I expected any after for.").with_fix(LIKE));
+        }
+        self.advance();
+        let mut params: Vec<Param> = Vec::new();
+        loop {
+            let name = self.expect_name("for a value")?;
+            if params.iter().any(|existing| existing.name.text == name.text) {
+                return Err(RoveError::new(format!("the value \"{}\" is listed twice.", name.text), name.span));
+            }
+            // The last `:` starts the test itself.
+            let has_kind = self.is_sym(":") && !matches!(self.peek_ahead(1).kind, TokenKind::Newline);
+            let (kind, maybe) = if has_kind {
+                self.advance();
+                self.kind_said()?
+            } else {
+                (None, false)
+            };
+            params.push(Param { name, kind, maybe, default: None });
+            if self.take_sym(",").is_none() {
+                break;
+            }
+        }
+        if let Some(fifth) = params.get(4) {
+            return Err(RoveError::new("a test takes at most 4 values.", fifth.name.span)
+                .with_fix("rove test can't make up more than that at once. Write two tests, or leave some out."));
+        }
+        Ok(params)
     }
 
     pub(super) fn let_statement(&mut self) -> ParseResult<Stmt> {
@@ -444,14 +491,16 @@ impl Parser {
             self.advance();
             let mut body = Vec::new();
             while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::End) {
-                body.push(self.statement()?);
+                self.statement_into(&mut body)?;
             }
             if matches!(self.peek().kind, TokenKind::Dedent) {
                 self.advance();
             }
             body
         } else {
-            vec![self.statement()?]
+            let mut body = Vec::new();
+            self.statement_into(&mut body)?;
+            body
         };
         Ok(MatchArm { pattern, guard, body })
     }
@@ -803,6 +852,37 @@ impl Parser {
 
         let function = Function { name, params, settings, body, one_line, server };
         Ok(Stmt { kind: StmtKind::Function(function), span: keyword.span })
+    }
+
+    /// `pretend files.read(path):`, or `pretend time.now() = 0`: written like
+    /// a function, and kept as one.
+    fn pretend_statement(&mut self) -> ParseResult<Stmt> {
+        let keyword = self.advance();
+        let mut target = self.expect_name("after pretend")?;
+        if self.take_sym(".").is_some() {
+            let member = self.expect_name(&format!("after the dot, for a function in {}", target.text))?;
+            target.text = format!("{}.{}", target.text, member.text);
+            target.span.len = member.span.col + member.span.len - target.span.col;
+        }
+        let params = self.parameters(true)?;
+        if self.is_sym(TAG_OPEN) {
+            return Err(self
+                .error_here("a pretend function has no settings.")
+                .with_fix("leave the tag out: a call that has one works all the same."));
+        }
+        let (body, one_line) = if let Some(equals) = self.take_sym("=") {
+            let value = self.expression()?;
+            self.end_of_statement()?;
+            (vec![Stmt { kind: StmtKind::Return { value: Some(value) }, span: equals.span }], true)
+        } else {
+            (self.block("pretend")?, false)
+        };
+        let stand_in = Name { text: format!("pretend {}", target.text), span: target.span };
+        let takes = params.len();
+        let function =
+            Function { name: stand_in.clone(), params, settings: Vec::new(), body, one_line, server: false };
+        self.stand_in = Some(Stmt { kind: StmtKind::Function(function), span: keyword.span });
+        Ok(Stmt { kind: StmtKind::Pretend { target, stand_in, takes }, span: keyword.span })
     }
 
     /// The kind of value a field or a parameter holds, like `number`,

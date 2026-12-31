@@ -1,0 +1,4 @@
+test "a":
+    fn double(n) = n * 2
+    pretend double(n) = 1
+    expect double(1) == 2

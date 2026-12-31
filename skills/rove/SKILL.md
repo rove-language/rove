@@ -2,7 +2,7 @@
 name: rove
 description: Write, fix, test and run programs in the Rove programming language (.rv and .rove files, the `rove` command). Use when a project has .rv files or a rove_packages folder, or when someone asks for Rove code, a Rove command-line tool, script, web app or server, or a program moved to Rove from Python, JavaScript or another language.
 license: Apache-2.0
-compatibility: Linux or macOS (or WSL), with the `rove` command and a C compiler. Written for Rove 0.6.
+compatibility: Linux or macOS (or WSL), with the `rove` command and a C compiler. Written for Rove 0.7.
 ---
 
 # Writing Rove
@@ -139,6 +139,7 @@ run early.
 | `//`, `**`, `math.trunc` | `math.floor(a / b)`, `math.pow(a, b)` |
 | `0xff`, `1_000`, `5 & 3`, `x << 1` | `255`, `1000`; there are no bit operators |
 | `case 1 \| 2:` | one line for each case; `3...9 =>` is a range, `_ =>` the rest |
+| `async def`, `Promise.all`, threads | `spawn f(x)`, `await tasks`: see below |
 | `pass`, and `;` at the end of a line | `return` or `continue`, and no `;` |
 | `if x: go()` on one line | the block goes on the next line, indented 4 spaces |
 | `print(x, end="")`, `file=sys.stderr` | `print(x) <end: nothing>`, `print(x) <to: errors>` |
@@ -281,6 +282,56 @@ test "a fair share":
 Test what should fail too: `expect port("x") == err("\"x\" is not a number.")`
 checks the reason. For code that stops, compare `attempt(fn() = work())` the
 same way.
+
+Never let a test touch a real file, clock, network or payment: `pretend` makes
+a function do something else until the test ends, wherever it's called from.
+`for any` makes a test about every value, not only the ones you picked:
+
+```rove
+use files
+
+fn page_size():
+    let words = attempt(fn() = files.read("size.txt")) or else ""
+    return if words == "": 25 else: number(words)
+
+test "the size comes from a file":
+    pretend files.read(path) = "50"
+    expect page_size() == 50
+
+test "25 when there's no file":
+    pretend files.read(path):
+        stop("there's no file called {path}")
+    expect page_size() == 25
+
+fn bigger(a, b) = if a > b: a else: b
+
+test "the order doesn't matter" for any a, b:
+    expect bigger(a, b) == bigger(b, a)
+```
+
+## Several slow things at once
+
+`spawn` starts a call and goes on; `await` waits for its answer. Only waiting
+overlaps (network, other programs, `time.sleep`), so no locks are needed.
+
+```rove
+use time
+
+fn load(name: text):
+    time.sleep(0.01)
+    return "the {name} page"
+
+print(await map(["shop", "about"], fn(name) = spawn load(name)))
+print(await first([spawn load("near"), spawn time.sleep(5)]))
+```
+
+```output
+["the shop page", "the about page"]
+the near page
+```
+
+`await first(tasks)` cancels the others. Don't `return spawn ...`: a function
+waits for its tasks before it ends, so spawn where it's called.
 
 ## Read more when you need it
 

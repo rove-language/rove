@@ -112,14 +112,27 @@ type Section:
     body: list
     span
 
-# `test "adding works":` and the code under it.
+# `test "adding works":` and the code under it. `test "order doesn't
+# matter" for any a, b:` has values nobody chose: promises.rv makes a
+# function of one like that.
 type Test:
     name: text
+    params: list
     body: list
     span
 
 type Expect:
     condition
+    span
+
+# `pretend files.read(path):` and the code under it, inside a test: until
+# the test ends, every call to files.read runs that code instead. The code
+# is kept as a function right after this, called `stand_in`: `pretend
+# files.read`, as no ordinary name has a space. It takes `takes` values.
+type Pretend:
+    target
+    stand_in
+    takes: number
     span
 
 # `needs marks.length > 0` or `promises result >= 0`, at the top of a
@@ -411,6 +424,8 @@ var in_tag = 0
 var in_text_slot = false
 # How many expressions we're inside, like ((1)).
 var depth = 0
+# The function a `pretend` line made, to go right after it.
+var stand_in = nothing
 
 # The whole program, as a list of statements.
 fn parse(list):
@@ -419,9 +434,10 @@ fn parse(list):
     in_tag = 0
     in_text_slot = false
     depth = 0
+    stand_in = nothing
     var statements = []
     while peek().kind != "end":
-        statements.add(statement())
+        statement_into(statements)
     return statements
 
 # Read a whole program's text.
@@ -567,6 +583,13 @@ fn is_literal(e):
 
 # ---- Statements ----
 
+# The next statement, added to `body` with any function it made.
+fn statement_into(body):
+    body.add(statement())
+    if stand_in != nothing:
+        body.add(stand_in)
+        stand_in = nothing
+
 fn statement():
     let start = peek()
     if start.kind == "indent":
@@ -642,8 +665,9 @@ fn statement():
                 fail_with_fix("a test needs a name.", name_token.span, "say what it checks, like test \"adding works\":")
             if name.contains("\{"):
                 fail_with_fix("a test's name is plain text, without \{slots\}.", name_token.span, "rove test finds tests by their names, so each name is written out in full.")
+            let params = if is_kw("for"): any_values() else: []
             let body = block("test")
-            return Test(name, body, start.span)
+            return Test(name, params, body, start.span)
         if (word == "needs" or word == "promises") and starts_expect():
             advance()
             let condition = expression()
@@ -654,6 +678,9 @@ fn statement():
             let condition = expression()
             end_of_statement()
             return Expect(condition, start.span)
+        # The same goes for `pretend`, right before a name.
+        if word == "pretend" and tokens.is_name(peek_ahead(1)):
+            return pretend_statement()
         words_from_other_languages(word)
 
     # `<setup>:` names the code under it; `<setup>` on its own runs it.
@@ -727,7 +754,7 @@ fn end_of_statement():
 fn block_lines():
     var body = []
     while peek().kind != "dedent" and peek().kind != "end":
-        body.add(statement())
+        statement_into(body)
     if peek().kind == "dedent":
         advance()
     return body
@@ -905,7 +932,7 @@ fn match_arm():
         advance()
         body = block_lines()
     else:
-        body = [statement()]
+        statement_into(body)
     return MatchArm(pattern, guard, body)
 
 # The names a pattern holds values in, in order.
@@ -1186,6 +1213,30 @@ fn fn_statement():
     let body = block("fn")
     return Function(name, params, settings, body, false, keyword.span)
 
+# `pretend files.read(path):`, or `pretend time.now() = 0`: written like a
+# function, and kept as one.
+fn pretend_statement():
+    let keyword = advance()
+    var target = expect_name("after pretend")
+    if take_sym(".") != nothing:
+        let member = expect_name("after the dot, for a function in {target.text}")
+        let at = target.span
+        target = Label("{target.text}.{member.text}", problems.span(at.line, at.col, member.span.col + member.span.len - at.col))
+    let params = parameters(true)
+    if is_sym("<"):
+        fail(problems.with_fix(error_here("a pretend function has no settings."), "leave the tag out: a call that has one works all the same."))
+    var body = []
+    let equals = take_sym("=")
+    if equals != nothing:
+        let value = expression()
+        end_of_statement()
+        body.add(Return(value, equals.span))
+    else:
+        body = block("pretend")
+    let name = Label("pretend {target.text}", target.span)
+    stand_in = Function(name, params, [], body, equals != nothing, keyword.span)
+    return Pretend(target, name, params.length, keyword.span)
+
 # The kind of value a field or a parameter holds, like number, Player, or
 # geo.Point for a type from a library.
 fn kind_name():
@@ -1281,6 +1332,32 @@ fn or_nothing(word):
     return true
 
 # `kinds`: they can say what kind of value they take.
+# `for any a, b: number` after a test's name.
+fn any_values():
+    advance()
+    if peek().kind != "name" or peek().value != "any":
+        fail(problems.with_fix(error_here("I expected any after for."), "like: test \"order doesn't matter\" for any a, b:"))
+    advance()
+    var params = []
+    while true:
+        let name = expect_name("for a value")
+        for existing in params:
+            if existing.name.text == name.text:
+                fail(problems.problem("the value \"{name.text}\" is listed twice.", name.span))
+        var param_kind = nothing
+        var maybe = false
+        # The last `:` starts the test itself.
+        if is_sym(":") and peek_ahead(1).kind != "newline":
+            advance()
+            param_kind = kind_said()
+            maybe = or_nothing(param_kind)
+        params.add(Param(name, param_kind, nothing, maybe))
+        if take_sym(",") == nothing:
+            break
+    if params.length > 4:
+        fail_with_fix("a test takes at most 4 values.", params[4].name.span, "rove test can't make up more than that at once. Write two tests, or leave some out.")
+    return params
+
 fn parameters(kinds):
     expect_sym("(", "after the function name")
     return outside_tag(fn() = parameter_list(kinds))
@@ -1565,7 +1642,63 @@ fn unary():
     if minus != nothing:
         let operand = deeper(fn() = unary())
         return Unary("-", operand, minus.span)
+    return with_tasks()
+
+# A value, or `spawn` or `await` and the value it's about.
+fn with_tasks():
+    if tokens.is_name_of(peek(), "spawn"):
+        return deeper(fn() = spawned())
+    if tokens.is_name_of(peek(), "await"):
+        return deeper(fn() = awaited())
     return postfix()
+
+# `spawn fetch(url)`: kept as a call of the built-in `spawn` with a
+# function that has no name and makes the call.
+fn spawned():
+    let word = advance()
+    task_word("spawn", "a call", "like: let page = spawn fetch(url)")
+    let body = postfix()
+    let called = if kind(body) == "Tagged": body.expr else: body
+    if kind(called) == "Try":
+        fail(problems.with_fix(problems.problem("a task has no answer yet, so ? can't look at it here.", body.span), "write the ? where you wait for the task, like: await page?"))
+    if kind(called) != "Call":
+        let fix = if kind(called) == "Var": "call it: spawn {called.name}()" else: "like: let page = spawn fetch(url)"
+        fail(problems.with_fix(problems.problem("spawn starts a call, so there has to be one after it.", body.span), fix))
+    let run = Lambda([], body, problems.Span(word.span.line, word.span.col + 1, word.span.len - 1))
+    return Call(Var("spawn", word.span), [run], word.span)
+
+# `await task`, `await tasks`, `await all(tasks)` or `await first(tasks)`: a
+# call of a built-in. In `await task?` the `?` is about what it gives back.
+fn awaited():
+    let word = advance()
+    task_word("await", "a task", "like: print(await page)")
+    var name = "await"
+    var task = nothing
+    if (tokens.is_name_of(peek(), "first") or tokens.is_name_of(peek(), "all")) and tokens.is_symbol(peek_ahead(1), "("):
+        let how = advance().value
+        let args = call_args()
+        if args.length != 1 or kind(args[0]) == "NamedArg":
+            fail(problems.with_fix(problems.problem("await {how} takes one list of tasks.", word.span), "like: await {how}([a, b])"))
+        if how == "first":
+            name = "await first"
+        task = args[0]
+    else:
+        task = with_tasks()
+    var marks = []
+    while kind(task) == "Try":
+        marks.add(task.span)
+        task = task.inner
+    var node = Call(Var(name, word.span), [task], word.span)
+    while is_sym("?"):
+        marks.add(advance().span)
+    for mark in marks:
+        node = Try(node, mark)
+    return node
+
+# `spawn` and `await` are followed by a value, on the same line.
+fn task_word(word, what, fix):
+    if tokens.ends_statement(peek()) or filter([")", "]", "\}", ",", ":", "=", "."], is_sym).length > 0:
+        fail(problems.with_fix(error_here("{word} needs {what} after it."), fix))
 
 # Whatever follows a value: calls, indexing, `.name` and settings tags.
 fn postfix():
@@ -2033,7 +2166,7 @@ fn map_blocks(stmt, change):
         "For" => return For(stmt.name, stmt.items, change(stmt.body), stmt.span)
         "While" => return While(stmt.condition, change(stmt.body), stmt.span)
         "Section" => return Section(stmt.name, change(stmt.body), stmt.span)
-        "Test" => return Test(stmt.name, change(stmt.body), stmt.span)
+        "Test" => return Test(stmt.name, stmt.params, change(stmt.body), stmt.span)
         "Function" => return Function(stmt.name, stmt.params, stmt.settings, change(stmt.body), stmt.one_line, stmt.span, stmt.server)
         "Using" =>
             if stmt.body == nothing:

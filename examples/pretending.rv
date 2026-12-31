@@ -1,0 +1,106 @@
+# A test shouldn't need the real file, the real clock or the real network.
+# `pretend` swaps a function for a stand-in until the test ends, wherever
+# it's called from. The code being tested doesn't change at all.
+#
+#     rove test pretending.rv
+use files
+use process
+use random
+use time
+
+fn page_size():
+    let text = files.read("page_size.txt").trim()
+    if text == "":
+        return 25
+    return number(text)
+
+test "the page size comes from a file":
+    pretend files.read(path):
+        return "50\n"
+    expect page_size() == 50
+
+test "an empty file means 25":
+    pretend files.read(path) = ""
+    expect page_size() == 25
+
+# A stand-in can fail the way the real one does.
+fn page_size_or(other):
+    match attempt(page_size):
+        ok(size) => return size
+        err(_) => return other
+
+test "no file at all":
+    pretend files.read(path):
+        stop("there's no file called {path}")
+    expect page_size_or(10) == 10
+    expect page_size_or(12) == 12
+
+# It can use the test's own names, so a test can see what was asked for.
+fn remind(people):
+    for person in people:
+        send(person, "Your book is due.")
+        time.sleep(60)
+
+fn send(person, words):
+    stop("a test should never really send anything")
+
+test "everyone is reminded, a minute apart":
+    var sent = []
+    var waited = 0
+    pretend send(person, words):
+        sent.add(person)
+    pretend time.sleep(seconds):
+        waited += seconds
+    remind(["Asha", "Ravi"])
+    expect sent == ["Asha", "Ravi"]
+    expect waited == 120
+
+# Inside a stand-in, the name means the real function.
+fn double(n) = n * 2
+
+test "counting the calls":
+    var calls = 0
+    pretend double(n):
+        calls += 1
+        return double(n)
+    expect map([1, 2, 3], double) == [2, 4, 6]
+    expect double(5) == 10
+    expect calls == 4
+
+# Handed around as a value, or asked for a different answer each time.
+test "one answer after another":
+    var answers = ["b", "a"]
+    pretend files.read(path):
+        return path + answers.pop()
+    expect map(["1", "2"], files.read) == ["1a", "2b"]
+
+test "a dice that always lands on six":
+    pretend random.whole(low, high) = high
+    expect random.whole(1, 6) == 6
+
+# A library's function too, also when the library calls it.
+fn branch():
+    return process.run(["git", "branch", "--show-current"]).output.trim()
+
+test "which branch":
+    pretend process.run(command):
+        expect_git(command)
+        return {"output": "main\n", "code": 0}
+    expect branch() == "main"
+
+fn expect_git(command):
+    if command[0] != "git":
+        stop("that isn't git")
+
+test "typing an answer":
+    pretend input(prompt) = "Asha"
+    expect greeting() == "Hello, Asha!"
+
+fn greeting() = "Hello, {input("Who are you? ")}!"
+
+# It ended with the test: this is the real one again.
+test "and then it's over":
+    expect double(4) == 8
+    expect page_size_or(7) == 7
+
+print(double(21))

@@ -72,6 +72,9 @@ let BUILTINS = [
     Builtin("ok", ["value"], "a result that worked, holding its value: match it with ok(v), or take the value with ?", [], "unknown", nothing, nothing),
     Builtin("err", ["message"], "a result that failed, holding why: match it with err(e); ? passes it up to the caller", [], "unknown", nothing, nothing),
     Builtin("attempt", ["function"], "run a function, and give back ok(what it gives back), or err(why) if it stopped", [SettingSpec("place", "choice", ["hidden", "shown"], "hidden", nothing, "shown ends why with the file and line it stopped at, for a log")], "unknown", "let got = attempt(fn() = files.read(path))", nothing),
+    Builtin("spawn", ["call"], "start a call as a task, and go on without waiting for its answer", [], "unknown", "let page = spawn fetch(url)", nothing),
+    Builtin("await", ["task"], "wait for a task or a list of tasks, and give what it gave back; await first(tasks) takes the first one done", [], "unknown", "print(await page)", nothing),
+    Builtin("await first", ["tasks"], "wait for the first of these tasks to be done, and cancel the others", [], "unknown", "print(await first([a, b]))", nothing),
     Builtin("character", ["code"], "the character with this number: character(65) is \"A\" (the other way is \"A\".code())", [], "text", nothing, nothing),
     Builtin("input", ["prompt?"], "ask the person running the program to type something", [], "text", nothing, nothing),
     Builtin("stop", ["message"], "stop the program with this message, the way Rove stops on a mistake", [], "nothing", "a library can use it to say what went wrong: stop(\"the color must be a name or #rrggbb\")", nothing)

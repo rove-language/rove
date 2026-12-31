@@ -1,0 +1,7 @@
+Error: spawn starts a call, so there has to be one after it.
+  --> task_without_call.rv, line 3
+   |
+ 3 | let page = spawn load
+   |                  ^^^^
+
+  Fix: call it: spawn load()

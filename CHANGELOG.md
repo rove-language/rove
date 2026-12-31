@@ -6,6 +6,8 @@ change the language.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
 ### Added
 - **Rove's packages come with the installer.** They're in this repository now,
   in [`packages/`](packages), and `rove add harbor` copies one into your
@@ -17,6 +19,87 @@ change the language.
   `npx skills add rove-language/rove` adds it to a project. It has what to
   write instead of Python's or JavaScript's way, the mistakes `rove check`
   can't see, and examples that `rove test skills` runs.
+- **Tests for any values, proved when they can be.** Say what should be true
+  whatever the values are, and leave picking them to Rove:
+
+  ```rove
+  fn bigger(a, b) = if a > b: a else: b
+
+  test "the order doesn't matter" for any a, b:
+      expect bigger(a, b) == bigger(b, a)
+  ```
+
+  `rove check` tries to prove such a test for every whole number, and shows
+  numbers that make it fail when there are any. `rove test` says `(proved)`,
+  tries those numbers, or tries the test 200 times with whole numbers, text,
+  true or false, and lists of numbers or text, and shows the smallest values
+  it fails for. `needs b > 0` at its start leaves values out, and
+  `for any words: text` says what kind they are. A test is only proved when
+  nothing in it can stop, or keep going forever, either. See
+  `examples/for_any.rv`.
+- **Doing several things at once: `spawn` and `await`.** `spawn` starts a call
+  as a task and goes on, and `await` waits for its answer:
+
+  ```rove
+  use http
+
+  let one = spawn http.get("https://example.com")
+  let two = spawn http.get("https://example.org")
+  print((await one)?.status, (await two)?.status)
+  ```
+
+  That takes as long as the slower page, not as long as both. `await tasks`
+  waits for a whole list, and `await first(tasks)` takes the first one that's
+  done and cancels the rest. A function waits for the tasks it started before
+  it ends, and a task that fails is never missed. Waiting happens at the same
+  time, for a website, a program or `time.sleep`; working things out doesn't,
+  so two tasks can't change a list at the same moment. In JavaScript, in the
+  browser and on boards the same program gives the same answers, but its tasks
+  run one after another. See `examples/tasks.rv`.
+- **One file for the computer and the browser, even when it calls C.**
+  `use c "draw.h" <link: m, web: "draw.js">` calls the C on a computer, and
+  in a page the plain JavaScript functions with the same names in `draw.js`.
+  A function that `draw.js` lacks is a mistake when the page is built. See
+  `examples/calling_c_and_js`.
+- **`pretend`: tests without the real file, clock or network.** Inside a
+  test, a function does something else until the test ends, wherever it's
+  called from. The code being tested stays as it is:
+
+  ```rove
+  use files
+
+  fn page_size() = number(files.read("page_size.txt").trim())
+
+  test "the page size comes from a file":
+      pretend files.read(path) = "50\n"
+      expect page_size() == 50
+  ```
+
+  It works for functions of libraries and packages, for your own, and for
+  `input`. `stop("no such file")` in a stand-in is how it fails, and inside
+  it the name means the real function.
+
+### Changed
+- **`harbor` answers other visitors while a route waits.** A page that asks a
+  website, runs a program or sleeps no longer holds up the rest. Routes that
+  change something (every method but GET) still take turns, so two people
+  can't buy the last ticket; `serve(app) <changes: together>` lets them
+  overlap too. Run `rove add harbor --update` to get it in a project.
+- **`rove test` uses what `rove check` proves.** A function whose promises are
+  proved is marked `(proved)`, and numbers that break one are tried first, so
+  a mistake for one number in a million is found by `rove test` too.
+- **`rove test` also tries long lists and texts** on functions that promise
+  something, up to 100 items, so `promises result.length <= 10` is seen to
+  break too. What it finds is still shown as short as it can be. The
+  longest it tried before was 8.
+- **`rove test` builds the programs of a folder side by side**, so a first run
+  over many files takes less than half as long on four cores. The tests still
+  run one after another.
+- **Lines of sums on decimals are faster**, like
+  `let far = dx * dx + dy * dy` followed by `body.vx -= dx * pull`, with the
+  fields of records or without. A program that moves planets around takes
+  about a third less time when it's built, and less than half with
+  `rove run`. The answers are the same to the last digit.
 
 ### Fixed
 - **On a Mac, one visitor who stops reading no longer freezes a server.** It
@@ -294,7 +377,7 @@ change the language.
   nothing has to be said about it.
 - Comparing two pieces of text, and looking for one in a list, is faster.
 - Programs that make many small values are faster, servers most of all: a
-  [harbor](https://github.com/rove-language/harbor) server answers about
+  [harbor](https://github.com/rove-language/rove/tree/main/packages/harbor) server answers about
   40,000 requests a second where it answered about 30,000. Small
   dictionaries take less memory and time, `.lower()`, `.trim()` and
   `.slice()` make no copy when nothing changes, reading from a connection

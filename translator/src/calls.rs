@@ -14,6 +14,15 @@ pub(super) fn rounded_division<'e>(b: &rove_library::Builtin, args: &'e [Expr]) 
     }
 }
 
+/// A call to a function that comes with Rove, which something may be
+/// standing in for.
+fn may_pretend(slot: Option<usize>, b: &rove_library::Builtin, values: &[String], w: &str, real: String) -> String {
+    let Some(slot) = slot else { return real };
+    let n = values.len();
+    let argv = if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", values.join(", ")) };
+    format!("(rv_pretends({slot}) ? rv_stand_in({slot}, {n}, {argv}, '{}', {w}) : {real})", stand_ins::gives(b))
+}
+
 impl<'a> Gen<'a> {
     pub(super) fn call(&mut self, call: &Expr, func: &Expr, args: &[Expr]) -> CExpr {
         let callee = match &func.kind {
@@ -67,11 +76,12 @@ impl<'a> Gen<'a> {
                     // Its settings, if it has any, come after the values: rv_files_list(path, deep, w).
                     let chosen = self.resolved.call(key(call.span)).to_vec();
                     let settings = self.settings_args(&chosen, b.settings, func.span);
+                    let slot = stand_ins::of_builtin(&self.stand_ins, b);
                     return self.in_order(parts, |c| {
                         let mut values = c.to_vec();
                         values.extend(settings.iter().cloned());
                         values.push(w.clone());
-                        format!("{function}({})", values.join(", "))
+                        may_pretend(slot, b, c, &w, format!("{function}({})", values.join(", ")))
                     });
                 }
                 self.builtin_call(b.name, args, key(call.span), func.span, &w)
@@ -279,6 +289,7 @@ impl<'a> Gen<'a> {
         // Settings are worked out after the values, as written.
         let settings = self.settings_args(&chosen, b.settings, span);
         let s = settings;
+        let slot = stand_ins::of_builtin(&self.stand_ins, b);
         self.in_order(parts, |a| match name {
             "print" => {
                 let argv = if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", a.join(", ")) };
@@ -301,10 +312,13 @@ impl<'a> Gen<'a> {
             "ok" => format!("rv_ok({})", a[0]),
             "err" => format!("rv_err({})", a[0]),
             "attempt" => format!("rv_attempt({}, {}, {w})", a[0], s[0]),
+            "spawn" => format!("rv_spawn({}, {w})", a[0]),
+            "await" => format!("rv_await({}, {w})", a[0]),
+            "await first" => format!("rv_await_first({}, {w})", a[0]),
             "stop" => format!("rv_stop_with({}, {w})", a[0]),
             "input" => {
                 let prompt = a.first().cloned().unwrap_or_else(|| "rv_nothing()".into());
-                format!("rv_input({n}, {prompt})")
+                may_pretend(slot, b, a, w, format!("rv_input({n}, {prompt})"))
             }
             other => unreachable!("no translation for the built-in {other}"),
         })

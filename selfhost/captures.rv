@@ -168,6 +168,7 @@ fn statement(stmt):
             block(stmt.body)
         "Test" => block(stmt.body)
         "Expect" | "Promise" => expr(stmt.condition)
+        "Pretend" => use_name(stmt.stand_in.text)
         "TypeDecl" =>
             # A default can use the fields above it.
             scopes.add({})

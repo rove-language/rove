@@ -50,7 +50,10 @@ fn make(beside, folders, written):
             return false
         for name in sort(files.list(path)):
             if load.extension(name) == "sql":
-                steps.add(files.read(load.join_path(path, name)))
+                let step = files.read(load.join_path(path, name))
+                if not step.is_text():
+                    return false
+                steps.add(step)
     steps = steps + written
     if steps.length == 0 or rvsql_open() == 0:
         return false

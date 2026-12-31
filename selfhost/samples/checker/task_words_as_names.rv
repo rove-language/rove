@@ -1,0 +1,4 @@
+let spawn = 3
+fn f(await) = 4
+for await in [1]:
+    print(f(1))

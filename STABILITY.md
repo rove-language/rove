@@ -61,7 +61,7 @@ and haven't changed shape since they were built. Build on them.
 | Built-ins | the names and behaviour in the Rove Book, Appendix C, first table |
 | Libraries | `math`, `files`, `time`, `random`, `json`, `system` |
 | Commands | `rove run`, `rove build` for this computer, `rove test`, `rove check` |
-| Saved words | `spawn`, `await` and `import` can't be names, so they can be added later without breaking code |
+| Saved words | `import` can't be a name, so it can be added later without breaking code |
 
 ## May still change
 
@@ -93,12 +93,15 @@ want them different. Use them, but expect to update code that uses them.
 | `math.pow`, `math.exp`, `math.log`, and numbers written with e (`1e-4`) | new in December 2026. A power of whole numbers is whole and stops when it's too big; the names are the usual ones and will likely stay |
 | How a decimal below 0.0001 is shown | its first 10 digits, like `1.234e-07`, since December 2026; it was rounded to 10 places before, so it could be shown as 0 |
 | What a function needs and promises (`needs`, `promises`) | new; which values `rove test` makes up will grow (whole numbers, text, true or false, and lists of numbers or text today), a way to turn the checks off for speed may come, and `rove check` will prove more of them (whole numbers and the length of lists today) |
+| Tests for any values (`test "..." for any a, b:`) | new in December 2026; the same values as for promises are made up, for at most 4 names, and only code that stays inside the program can be tested this way. More will be proved over time, and a test that is proved today stays right |
+| Stand-ins in tests (`pretend`) | new in December 2026; a stand-in for a function that comes with Rove has to give back the same kind of value, and `math` and the parts of the language itself can't be pretended. Those limits may loosen |
+| Tasks (`spawn`, `await`, `await first`) | new in December 2026. Tasks wait at the same time but take turns to work things out, on one processor core; in JavaScript, in a browser and on a board they run one after another. Channels, a limit on how many run at once, and loops spread over every core may come |
 | Limits | how deep functions can call themselves (100,000 on a computer, 8,000 in a browser, 200 on a board), and how much memory a program may use |
 | An `if` that gives a value, `or else`, and adding dictionaries | new; what they do is settled, but their error messages may improve |
 | Short web apps (`page.edit`, `page.entry`, `page.keep`, `page.reply`, `wire.ask`, `wire.show`, `harbor.fields`, routes in a dictionary) | new in December 2026; names may still change |
 | Packages (`harbor`, `cellar`, `page`, `robot`, ...) | each has its own version and its own changelog |
 
-Things that are planned but **not built** (`spawn` / `await`, `set`, `T!` types, the `memory` setting, Windows) are listed in the
+Things that are planned but **not built** (loops spread over every processor core, `set`, `T!` types, the `memory` setting, Windows) are listed in the
 [status page](docs/status.md).
 
 ## How Rove is checked

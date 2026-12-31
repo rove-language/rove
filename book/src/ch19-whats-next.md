@@ -9,36 +9,14 @@ today.
 Knowing what's coming helps you see where the language is going, and why
 some things are the way they are now.
 
-## Doing many things at once: `spawn` and `await`
+## More for tasks
 
-Today, a Rove program does one thing at a time. (`system.run_all` and
-`process.run_all` can run several *other programs* at once, and `net.ready`
-lets a server juggle many connections, but your own Rove code runs in one
-line of work.)
+`spawn` and `await` (Chapter 15) wait for many things at once. Planned next
+to them:
 
-The design adds tasks. `spawn` starts one, and `await` waits for its
-answer:
-
-```rove ignore
-let weather = spawn fetch("weather.api/today")
-let news    = spawn fetch("news.api/top")
-
-print(await weather)   # both downloads ran at the same time
-print(await news)
-```
-
-Planned alongside it:
-
-- `await all([a, b, c])` for every result, and `await first([a, b])` for
-  whichever finishes first.
 - A `parallel` setting on loops: `for photo in photos <parallel: yes>:`
   spreads the work across every processor core.
 - `channel()`, a safe pipe for tasks to pass messages.
-- Tasks tied to the block that started them, so unfinished work can't
-  leak into the background, and a checker that refuses to build code
-  where two tasks could change the same data at once.
-
-This will also let `harbor` run routes side by side.
 
 ## Windows
 
@@ -48,7 +26,8 @@ Subsystem for Linux) runs Rove well.
 
 ## A package registry
 
-Today `rove add` gives you Rove's own packages, or adds one from a folder on your computer. The plan is a registry on the
+Today `rove add` gives you Rove's own packages, or adds one from a folder on
+your computer. The plan is a registry on the
 web, so that anyone can publish packages and everyone can add them by
 name.
 

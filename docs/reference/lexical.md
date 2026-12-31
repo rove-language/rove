@@ -61,7 +61,8 @@ list of keywords:
 
 ```text
 let var fn return if else for in while break continue and or not
-true false nothing match type using use test expect
+true false nothing match type using use test expect pretend
+spawn await
 ```
 
 ## Literals

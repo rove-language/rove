@@ -54,14 +54,18 @@ impl<'a> Gen<'a> {
             record
         });
         let plain = self.plain.get(&id).cloned();
+        let tasks = rove_checker::starts_tasks(&function.body);
         let gives = plain.as_ref().map_or(Holds::Anything, |p| p.gives);
-        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: section.clone(), gives });
+        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: section.clone(), gives, tasks });
         self.scopes.push(HashMap::new());
         let mut body = Code { indent: 1, ..Code::default() };
         if plain.is_none() {
             body.line("(void)self; (void)argc; (void)argv; (void)settings;");
         }
         body.line(format!("int _depth = rv_enter({}, {});", self.rw(function.name.span), c::string(&function.name.text)));
+        if tasks {
+            body.line("int64_t _tasks = rv_task_mark();");
+        }
         if let Some(record) = &section {
             body.line(format!("rv_section_enter(&{record});"));
         }
@@ -80,6 +84,21 @@ impl<'a> Gen<'a> {
                 c::string(&param.name.text),
                 self.rw(param.name.span)
             ));
+        }
+
+        if self.contexts.len() == 2 && self.scopes.len() == 2 {
+            let unit = (self.file_id + 1 < self.tags.len()).then_some(self.file_id);
+            if let Some(slot) = stand_ins::of_function(&self.stand_ins, id, unit, &function.name.text) {
+                let n = function.params.len();
+                let values: Vec<String> =
+                    function.params.iter().map(|p| self.place(key(p.name.span))).collect();
+                let argv = if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", values.join(", ")) };
+                body.line(format!(
+                    "if (rv_pretends({slot})) {{ RV _r = rv_stand_in({slot}, {n}, {argv}, '-', {}); {} return _r; }}",
+                    self.rw(function.name.span),
+                    self.leave()
+                ));
+            }
         }
 
         if !function.settings.is_empty() {
@@ -231,11 +250,14 @@ impl<'a> Gen<'a> {
         out.close("}");
     }
 
-    /// The C that ends a function: a section also stops its clock.
+    /// The C that ends a function: one that starts tasks waits for them, and
+    /// a section stops its clock.
     pub(super) fn leave(&self) -> String {
-        match self.contexts.last().and_then(|c| c.section.as_ref()) {
-            Some(record) => format!("rv_section_leave(&{record}); rv_leave(_depth);"),
-            None => "rv_leave(_depth);".into(),
+        let context = self.contexts.last().unwrap();
+        let wait = if context.tasks { "rv_tasks_end(_tasks); " } else { "" };
+        match &context.section {
+            Some(record) => format!("{wait}rv_section_leave(&{record}); rv_leave(_depth);"),
+            None => format!("{wait}rv_leave(_depth);"),
         }
     }
 
@@ -267,7 +289,7 @@ impl<'a> Gen<'a> {
     pub(super) fn lambda(&mut self, params: &[Param], body: &Expr, span: Span) -> CExpr {
         let id = key(span);
         let code = self.fresh("lambda_");
-        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: None, gives: Holds::Anything });
+        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: None, gives: Holds::Anything, tasks: false });
         self.scopes.push(HashMap::new());
         let mut out = Code { indent: 1, ..Code::default() };
         out.line("(void)self; (void)argc; (void)argv; (void)settings;");
