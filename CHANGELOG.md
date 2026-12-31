@@ -13,6 +13,10 @@ change the language.
   them.
 - **The Rove Book and the docs are in this repository**, in [`book/`](book) and
   [`docs/`](docs/index.md).
+- **A skill that teaches coding agents Rove**, in `skills/rove`:
+  `npx skills add rove-language/rove` adds it to a project. It has what to
+  write instead of Python's or JavaScript's way, the mistakes `rove check`
+  can't see, and examples that `rove test skills` runs.
 
 ## [0.6.0] - 2026-12-29
 
