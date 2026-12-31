@@ -1119,7 +1119,12 @@ typedef struct RvRunner {
 #endif
 } RvRunner;
 
+#ifdef RV_TASKS
+/* All zeros would do on Linux, but on macOS waiting on that fails at once. */
+static RvRunner rv_program_runner = {.my_turn = PTHREAD_COND_INITIALIZER};
+#else
 static RvRunner rv_program_runner;
+#endif
 static RvRunner *rv_runner = &rv_program_runner;  /* the one with the turn */
 static RvRunner *rv_runners = &rv_program_runner; /* all of them */
 static int64_t rv_task_number = 0;

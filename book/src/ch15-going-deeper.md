@@ -279,7 +279,8 @@ Three rules keep tasks from surprising you:
   calculations any faster.
 
 > **In the browser** and with `rove run --js`, tasks run one after another.
-> The answers are the same; it just takes longer.
+> The answers are the same, it just takes longer. The exception is
+> `await first`: there, the first task in the list is always the winner.
 
 ## Speed settings
 

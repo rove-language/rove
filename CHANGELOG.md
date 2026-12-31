@@ -54,8 +54,8 @@ change the language.
   it ends, and a task that fails is never missed. Waiting happens at the same
   time, for a website, a program or `time.sleep`; working things out doesn't,
   so two tasks can't change a list at the same moment. In JavaScript, in the
-  browser and on boards the same program gives the same answers, but its tasks
-  run one after another. See `examples/tasks.rv`.
+  browser and on boards its tasks run one after another: the answers are the
+  same, except that `await first` always gives the first one in the list. See `examples/tasks.rv`.
 - **One file for the computer and the browser, even when it calls C.**
   `use c "draw.h" <link: m, web: "draw.js">` calls the C on a computer, and
   in a page the plain JavaScript functions with the same names in `draw.js`.
