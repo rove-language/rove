@@ -23,6 +23,7 @@ lists its commands.
 | `rove test --all` | show every test, also those that pass in a folder's files |
 | `rove test FILE.rv NAME` | only the tests with `NAME` in their name, or in a section like `'<setup>'` |
 | `rove time FILE.rv` | run, then show how long each named section took |
+| `rove guide WORD...` | show the guide's pages with that word in their name, like `rove guide tasks`; alone, it lists them |
 | `rove settings` | list the built-in functions and libraries |
 | `rove settings NAME...` | explain built-ins and their settings (`rove settings sort`), actions (`rove settings split`) or a library (`rove settings files`), as many as you name |
 | `rove c FILE.rv` | show the C code Rove makes from a program |

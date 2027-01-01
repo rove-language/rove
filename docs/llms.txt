@@ -13,7 +13,7 @@ change, and `rove check --fix` rewrites habits from Python and JavaScript by
 itself (`None`, `elif`, `len(x)`, `x in xs`, `[f(x) for x in xs]`, `'text'`,
 `a && b`). `rove settings NAME NAME` explains built-ins, actions and libraries.
 
-## The rules that trip people up
+## Rules that trip people up
 
 - Blocks are indented 4 spaces after a line ending in `:`, like Python.
   Comments start with `#`.
@@ -132,7 +132,7 @@ print(greet("Ada"))
 print(greet("Ada") <loud: yes>)
 ```
 
-## Types, match and errors
+## Types and match
 
 ```rove
 type Player:
@@ -166,6 +166,8 @@ fn plus(a, b) = Vector(a.x + b.x, a.y + b.y)
 print(Vector(1, 2) + Vector(3, 4))
 ```
 
+## Failures: ok, err and ?
+
 A function that can fail gives back `ok(value)` or `err(why)`. `?` takes
 the value out of an `ok`, or hands the `err` back to the caller.
 `attempt(fn() = ...)` turns a stop into `err(why)`; with
@@ -193,6 +195,8 @@ match quarter(12):
     err(why) => print("couldn't: {why}")
 ```
 
+## Tasks: spawn and await
+
 Do slow things at the same time with tasks. `spawn` starts a call and goes
 on, `await` waits for its answer (or stops with the task's own error):
 
@@ -219,6 +223,8 @@ spawn where the function is called. Only waiting overlaps (network,
 locks. `await t?` passes an `err` on. In a browser and with `--js`, tasks
 run one after another, so `await first` gives the first one in the list: it's
 no time limit there.
+
+## Tests, and stand-ins with pretend
 
 Tests sit next to the code, and `rove test FILE.rv` runs them. A test
 without an `expect` is a checker mistake:
@@ -273,6 +279,8 @@ test "every egg has a box" for any eggs:
 test "sorting again changes nothing" for any xs: list of number:
     expect sort(sort(xs)) == sort(xs)
 ```
+
+## Promises: needs and promises
 
 Say what a function needs and promises in its first lines. Both are
 checked on every call, and `rove test` calls the function with made-up
@@ -561,4 +569,5 @@ each function is the one with the same name in `lib.js`.
   Robots: robot, robot_sim
 - `rove settings`: every built-in and library. `rove settings number split math`
   explains built-ins, actions and libraries, as many as you like at once
+- `rove guide`: the parts of this guide. `rove guide tasks` shows one
 - `rove lsp`: editor help (mistakes as you type, hover, completion)

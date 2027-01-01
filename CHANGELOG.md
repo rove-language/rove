@@ -7,6 +7,9 @@ change the language.
 ## [Unreleased]
 
 ### Added
+- **`rove guide`** shows one part of the guide for AI tools, like `rove guide tasks`.
+  The `AGENTS.md` that `rove new` writes is now one short page, with the rest a
+  command away.
 - **Packages in groups.** `rove add` lists them by what you're making: web, data,
   business, AI, games, automation or robots. The docs have the same groups, and
   [`packages/README.md`](packages/README.md) says where a new one goes. No package

@@ -16,6 +16,7 @@ rove test FILE.rv NAME       only tests with NAME in their name, or in a section
     --all                    show every test, also those that pass in a folder's files
 rove time FILE.rv            run, then show the time spent in each named section
 rove settings [NAME...]      list the built-ins, or explain some: a built-in, an action or a library
+rove guide [WORD...]         pages on the language and its packages, for AI tools, like: rove guide tasks
 rove c FILE.rv               show the C code Rove makes
 rove add [NAME or FOLDER]    list packages, or add one to this project (--update replaces it)
 ```

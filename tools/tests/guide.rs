@@ -18,7 +18,7 @@ fn a_package_brings_its_part_of_the_guide() {
     let app = dir.join("app");
     let guide = || fs::read_to_string(app.join("AGENTS.md")).unwrap();
     let start = guide();
-    assert!(start.contains("## Types, match and errors") && start.contains("## Commands"), "{start}");
+    assert!(start.contains("## Rove on a page") && start.len() < 6000, "{start}");
     assert!(!start.contains("`page` package") && !start.contains("`js` library"), "{start}");
 
     let page = packages.join("page");
@@ -39,6 +39,20 @@ fn a_package_brings_its_part_of_the_guide() {
     rove(&["add", packages.join("harbor").to_str().unwrap()], &app);
     assert_eq!(guide(), "Be kind.\n");
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn guide_shows_the_parts_that_are_asked_for() {
+    let said = |words: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rove")).arg("guide").args(words).output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (fine, list) = said(&[]);
+    assert!(fine && list.contains("Tasks: spawn and await") && !list.contains("```"), "{list}");
+    let (fine, tasks) = said(&["tasks", "promises"]);
+    assert!(fine && tasks.contains("await first(tasks)") && tasks.contains("## Promises"), "{tasks}");
+    assert!(!tasks.contains("## Calling C"), "{tasks}");
+    assert!(!said(&["nonsense"]).0);
 }
 
 #[test]
