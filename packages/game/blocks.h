@@ -429,5 +429,19 @@ static int rb_ray(num x, num y, num z, num dx, num dy, num dz, num far) {
     }
     return 0;
 }
+/* The nearest block of a kind, no further than `far`. Its place is in rb_hit. */
+static int rb_find(int k, int x, int y, int z, int far_) {
+    int best = far_ * far_ + 1, found = 0;
+    for (int c = -far_; c <= far_; c++) for (int a = -far_; a <= far_; a++) {
+        int flat_ = a * a + c * c;
+        if (flat_ >= best || there((x + a) >> 4, (z + c) >> 4) == 0) continue;
+        for (int h = 0; h < bhigh; h++) {
+            if (BW[place_of(x + a, h, z + c)] != k) continue;
+            int gap = flat_ + (h - y) * (h - y);
+            if (gap < best) { best = gap; found = 1; hit_[0] = x + a; hit_[1] = h; hit_[2] = z + c; }
+        }
+    }
+    return found;
+}
 static int rb_hit(int k) { return (int)hit_[k]; }
 #endif

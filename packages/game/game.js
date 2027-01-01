@@ -59,7 +59,13 @@ function listen(box) {
   addEventListener("keyup", (e) => K.down.delete(key_name(e)));
   addEventListener("blur", () => { K.down.clear(); });
   const at = (e) => { K.mouse[0] = e.clientX; K.mouse[1] = e.clientY; };
-  box.addEventListener("mousemove", (e) => { at(e); K.mouse[2] += e.movementX; K.mouse[3] += e.movementY; });
+  box.addEventListener("mousemove", (e) => {
+    at(e);
+    // Just after the mouse is caught, browsers can report one huge jump.
+    const caught = !!document.pointerLockElement, jump = Math.hypot(e.movementX, e.movementY) > 150 && caught;
+    if (jump || caught !== K.caught) { K.caught = caught; return; }
+    K.mouse[2] += e.movementX; K.mouse[3] += e.movementY;
+  });
   box.addEventListener("mousedown", (e) => { at(e); go_down(["mouse", "middle", "mouse2"][e.button] || "mouse"); if (K.wants && !document.pointerLockElement && box.requestPointerLock) { const p = box.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } });
   addEventListener("mouseup", (e) => K.down.delete(["mouse", "middle", "mouse2"][e.button] || "mouse"));
   box.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -104,7 +110,12 @@ function rg_down(name) { return K.down.has(name); }
 function rg_pressed(name) { return K.pressed.has(name); }
 function rg_axis(i) { if (i === 5) K.sticky = 4; return i < 2 ? K.mouse[i] : i < 5 ? (K.moved || [0, 0, 0])[i - 2] : i < 7 ? K.stick[i - 5] || (K.pad || [0, 0, 0, 0])[i - 5] : i < 9 ? (K.turned || [0, 0])[i - 7] : i < 11 ? (K.pad || [0, 0, 0, 0])[i - 7] : i === 12 ? (matchMedia("(pointer: coarse)").matches ? 1 : 0) : K.touchy || matchMedia("(pointer: coarse)").matches ? 1 : 0; }
 function rg_button(key, label) { if (!K.buttons.some((b) => b.key === key)) K.buttons.push({ key, label }); else K.buttons.find((b) => b.key === key).label = label; }
-function rg_grab(on) { K.wants = on; if (!on && document.pointerLockElement) document.exitPointerLock(); }
+function rg_grab(on) {
+  // Given up for a moment, for a list to click in, and wanted again: no new click is needed.
+  if (!on && document.pointerLockElement) { K.again = document.pointerLockElement; document.exitPointerLock(); }
+  if (on && !K.wants && K.again) { const p = K.again.requestPointerLock(); if (p && p.catch) p.catch(() => {}); K.again = null; }
+  K.wants = on;
+}
 function spots() {
   const r = Math.min(38, G.w * .085);
   return K.buttons.filter((b) => b.label).map((b, i) => ({ ...b, r, x: G.w - r * 1.5 - (i % 2) * r * 2.4, y: G.h - r * 1.7 - Math.floor(i / 2) * r * 2.4 - (i % 2) * r * .6 }));

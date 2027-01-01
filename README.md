@@ -16,6 +16,8 @@
 </p>
 
 <p align="center">
+  <strong><a href="https://rove.conorg.live/playground/">Try it in your browser</a></strong> ·
+  <strong><a href="https://rove.conorg.live">See what's made with it</a></strong> ·
   <a href="#install">Install</a> ·
   <a href="book/src/SUMMARY.md">The Rove Book</a> ·
   <a href="examples">Examples</a> ·
@@ -23,6 +25,12 @@
   <a href="CHANGELOG.md">What's new</a> ·
   <a href="ROADMAP.md">Roadmap</a>
 </p>
+
+<p align="center">
+  <a href="https://rove.conorg.live/smash/"><img src="packages/game/smash.jpg" width="46%" alt="Smash: a red car bursting through a stack of crates and an exploding barrel"></a>
+  <a href="https://rove.conorg.live/midnight/"><img src="packages/game/midnight.jpg" width="52%" alt="Midnight: a sports car on a rainy street at night, with neon signs mirrored in the road"></a>
+</p>
+<p align="center"><em>Two games written in Rove. Click one to play it.</em></p>
 
 ---
 
@@ -250,10 +258,8 @@ A package of your own is a folder with a `.rv` file of the same name:
 
 ## Games
 
-![A red car bursting through a stack of crates and an exploding barrel](packages/game/smash.jpg)
-
-That's [Smash](packages/game/examples/smash.rv): about 50 lines of Rove, with
-everything in the picture drawn from numbers, no image files. The same file is
+[Smash](packages/game/examples/smash.rv), at the top of this page, is about 50
+lines of Rove, with everything drawn from numbers, no image files. The same file is
 an app and a web page: [play it](https://rove.conorg.live/smash). Cars ride on
 springs, crates tumble, stack and break, things float, hang on ropes and blow
 up, without setting anything up:
@@ -279,6 +285,8 @@ day's post round between islands that the tide cuts off.
 
 ## Learn Rove
 
+- **[The playground](https://rove.conorg.live/playground/)**: write Rove in your
+  browser, with nothing to install, and share it with a link.
 - **[The Rove Book](book/src/SUMMARY.md)**: from your first program to calling C.
 - **[Docs](docs/index.md)**: the language and library reference.
 - **[Rove on one page](docs/llms.txt)**: the whole language, short. `rove new`

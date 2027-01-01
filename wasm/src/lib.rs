@@ -12,6 +12,8 @@
 //! use the libraries that come with Rove (math, json, cli, ...), and the
 //! packages the page hands over first with `rove_add_package` (like
 //! `page`, so the playground can run apps), but not files of its own.
+//! `rove_check(len)` says what `rove check` says about a program that
+//! compiles: promises it can break, and what's proved.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -64,6 +66,24 @@ pub fn compile(filename: &str, source: &str) -> Result<String, String> {
         let file = &done[p.file];
         RoveError::new(p.message, p.span).with_fix(p.fix).report(&file.filename, &file.text)
     })
+}
+
+/// What `rove check` finds in a program without mistakes: reports of lines
+/// sure to go wrong and promises that can be broken, or else what's proved.
+pub fn check(filename: &str, source: &str) -> Result<String, String> {
+    let mut done = Vec::new();
+    load(&mut done, filename, source, "")?;
+    let main = done.pop().expect("the program itself is last");
+    let found = rove_checker::find_proofs(&main.program.statements, &main.checked);
+    let mut notes: Vec<RoveError> = main.checked.notes.into_iter().chain(found.notes).collect();
+    notes.sort_by_key(|n| n.span.map_or((0, 0), rove_checker::key));
+    // One place, one note: the first is the more certain one.
+    notes.dedup_by_key(|n| n.span.map(rove_checker::key));
+    if !notes.is_empty() {
+        let shown: Vec<String> = notes.iter().map(|n| n.report(filename, source)).collect();
+        return Err(shown.join("\n\n"));
+    }
+    Ok(rove_checker::proved_lines(&found.proved).join("\n"))
 }
 
 fn load(done: &mut Vec<Loaded>, filename: &str, text: &str, module: &str) -> Result<usize, String> {
@@ -149,16 +169,27 @@ pub extern "C" fn rove_input(len: usize) -> *mut u8 {
 /// Compile the input; gives back the answer's length (minus it for a report).
 #[no_mangle]
 pub extern "C" fn rove_compile(len: usize) -> isize {
+    answer(len, compile)
+}
+
+/// Check the input, a program that compiles; gives back the length of what's
+/// proved (minus it for a report of what goes wrong).
+#[no_mangle]
+pub extern "C" fn rove_check(len: usize) -> isize {
+    answer(len, check)
+}
+
+fn answer(len: usize, of: fn(&str, &str) -> Result<String, String>) -> isize {
     // SAFETY: as above.
     let (input, output) = unsafe { (&*std::ptr::addr_of!(INPUT), &mut *std::ptr::addr_of_mut!(OUTPUT)) };
     let text = String::from_utf8_lossy(&input[..len.min(input.len())]).into_owned();
     let (filename, source) = text.split_once('\n').unwrap_or(("main.rv", &text));
-    let answer = std::panic::catch_unwind(|| compile(filename, source)).unwrap_or_else(|_| {
+    let answer = std::panic::catch_unwind(|| of(filename, source)).unwrap_or_else(|_| {
         Err("Error: the Rove compiler itself went wrong on this program. This is a bug in Rove, not in your program."
             .to_string())
     });
     let (failed, text) = match answer {
-        Ok(js) => (false, js),
+        Ok(text) => (false, text),
         Err(report) => (true, report),
     };
     *output = text.into_bytes();
@@ -203,6 +234,17 @@ mod tests {
         assert!(report.contains("Error:"), "{report}");
         let with_std = compile("main.rv", "use cli\nprint(cli.success(\"ok\"))\n");
         assert!(with_std.is_ok(), "{with_std:?}");
+    }
+
+    #[test]
+    fn checks_promises() {
+        let pages = |round| {
+            format!("use math\n\nfn pages(items):\n    needs items >= 0\n    promises result * 20 >= items\n    return math.{round}(items / 20)\n")
+        };
+        let broken = check("main.rv", &pages("floor")).unwrap_err();
+        assert!(broken.contains("when items is 1: it gives back 0") && broken.contains("main.rv, line 5"), "{broken}");
+        assert_eq!(check("main.rv", &pages("ceil")).unwrap(), "pages keeps its promises, whatever whole numbers it's given.");
+        assert_eq!(check("main.rv", "print(1)\n").unwrap(), "");
     }
 
     #[test]

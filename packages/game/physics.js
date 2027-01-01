@@ -452,6 +452,20 @@ function rb_ray(x, y, z, dx, dy, dz, far) {
     }
     return 0;
 }
+/* The nearest block of a kind, no further than `far`. Its place is in rb_hit. */
+function rb_find(k, x, y, z, far_) {
+    let best = far_ * far_ + 1, found = 0;
+    for (let c = -far_; c <= far_; c++) for (let a = -far_; a <= far_; a++) {
+        let flat_ = a * a + c * c;
+        if (flat_ >= best || there((x + a) >> 4, (z + c) >> 4) == 0) continue;
+        for (let h = 0; h < bhigh; h++) {
+            if (BW[place_of(x + a, h, z + c)] != k) continue;
+            let gap = flat_ + (h - y) * (h - y);
+            if (gap < best) { best = gap; found = 1; hit_[0] = x + a; hit_[1] = h; hit_[2] = z + c; }
+        }
+    }
+    return found;
+}
 function rb_hit(k) { return hit_[k]; }
 
 

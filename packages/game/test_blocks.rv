@@ -108,6 +108,116 @@ test "hands: aim, dig, and build, but not where you stand":
     expect game.spend("planks") and not game.spend("planks")
     game.remove(me)
 
+test "making things: what it takes goes, what it makes comes, and not without enough":
+    let recipes = {"4 planks": "1 log or birch", "stone pickaxe": "3 cobble, 2 planks"}
+    fn make(dt) = game.craft(recipes)
+    fn press(key):
+        game.press(key)
+        let made = game.craft(recipes)
+        let _ = game.try_out(nothing_more, 0.05)
+        return made
+    while game.has("planks") > 0:
+        let _ = game.spend("planks")
+    game.give("birch")
+    expect press("1") == nothing            # the list isn't open yet
+    let _ = press("e")
+    expect press("2") == nothing
+    expect press("1") == "planks" and game.has("planks") == 4 and game.has("log or birch") == 0
+    game.give("cobble", 3)
+    expect press("2") == "stone pickaxe" and game.has("cobble") == 0 and game.has("planks") == 2
+    let _ = press("e")
+    expect press("1") == nothing
+
+test "a stone pickaxe digs rock far faster than a hand":
+    var me = game.add(game.person(), 0.5, -70.5)
+    fn down(dt):
+        game.move(me, 0, 0, dt)
+        game.look(me.x, me.y + 1.6, me.z, me.x + 0.01, me.y, me.z)
+        let _ = game.mine(me, dt)
+    let _ = game.dig(0, 11, -71)
+    let _ = game.try_out(down, 1)
+    let before = me.y
+    let took = game.try_out(down, 9, fn() = game.has("cobble") > 0) <hold: "mouse">
+    expect before == 11 and took < 0.5
+    game.hold("")
+    game.remove(me)
+
+test "what lives there: sheep wander, slimes hunt in the dark and melt by day":
+    game.blocks(1, level) <high: 32>
+    var me = game.add(game.person(), 0.5, 0.5)
+    var hurt = 0
+    fn day(dt):
+        game.move(me, 0, 0, dt)
+        let _ = game.wild("slime", 4, me, dt)
+        hurt += game.bites()
+        let _ = game.wild("sheep", 3, me, dt)
+    game.sky(12)
+    let _ = game.try_out(day, 8)
+    expect hurt == 0 and game.wild("sheep", 3, me, 0.01).length == 3
+    fn night(dt):
+        game.move(me, 0, 0, dt)
+        let _ = game.wild("slime", 4, me, dt)
+        hurt += game.bites()
+    game.sky(24)
+    let _ = game.try_out(night, 20)
+    expect hurt > 0
+    game.sky(12)
+    let _ = game.try_out(fn(dt) = game.wild("slime", 4, me, dt), 1)
+    expect game.wild("slime", 4, me, 0.01).length == 0
+    let _ = game.wild("sheep", 0, me, 0.01)
+    game.remove(me)
+
+test "hitting what lives there, until it leaves something":
+    var me = game.add(game.person(), 0.5, 0.5)
+    while game.has("wool") > 0:
+        let _ = game.spend("wool")
+    fn frame(dt):
+        game.move(me, 0, 0, dt)
+        let herd = game.wild("sheep", 1, me, dt)
+        if herd.length > 0:
+            me.x = herd[0].x
+            me.z = herd[0].z - 1.6
+            game.look(me.x, me.y + 1.6, me.z, herd[0].x, herd[0].y + 0.6, herd[0].z)
+        if math.floor(game.time() * 3) != math.floor((game.time() - dt) * 3):
+            game.press("mouse")
+        let _ = game.mine(me, dt)
+    let _ = game.try_out(frame, 20, fn() = game.has("wool") > 0)
+    expect game.has("wool") == 1
+    let _ = game.wild("sheep", 0, me, 0.01)
+    game.remove(me)
+
+test "the nearest block of a kind, and goals one after the other":
+    let _ = game.place(9, 12, 9, "gold")
+    let _ = game.place(4, 12, 3, "gold")
+    game.look(0.5, 13, 0.5, 0.5, 13, 5)
+    let it = game.nearest_block("gold") or else stop("no gold")
+    expect it["x"] == 4 and it["z"] == 3
+    expect game.nearest_block("diamond") == nothing
+    var open = false
+    let list = [["first", fn() = true], ["second", fn() = open]]
+    fn frame(dt):
+        let _ = game.goals(list)
+    let _ = game.try_out(frame, 3)
+    expect game.goals(list) == 1
+    open = true
+    let _ = game.try_out(frame, 3)
+    expect game.goals(list) == 2
+
+test "the whole world is kept: blocks, bag, goals and place":
+    var me = game.add(game.person(), 3.5, 4.5)
+    game.give("iron pickaxe")
+    let _ = game.place(6, 12, 6, "brick")
+    let kept = game.packed(me)
+    game.blocks(1, level) <high: 32>
+    let _ = game.spend("iron pickaxe")
+    me.x = 40
+    game.unpack(kept, me)
+    expect game.block_at(6, 12, 6) == "brick" and game.has("iron pickaxe") == 1 and me.x == 3.5
+    game.blocks(2, level) <high: 32>
+    game.unpack(kept, me)
+    expect game.block_at(6, 12, 6) == "air"
+    game.remove(me)
+
 test "a bang leaves a hole":
     game.blast(40, 12, -30) <reach: 10>
     expect game.ground(40.5, -29.5) < 11

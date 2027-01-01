@@ -41,7 +41,9 @@ change the language.
   woods, lakes and caves that goes on as far as you walk, and `game.mine` gives
   the player hands to dig and build with. Torches light caves, water runs into
   what you dig, and explosions leave holes. [examples/blocks.rv](packages/game/examples/blocks.rv)
-  is a whole game with it in about 75 lines.
+  is a whole game with it in under a hundred lines: tools to make,
+  animals, things that hunt in the dark, goals and an ending, from
+  `game.craft`, `game.wild`, `game.goals`, `game.nature` and `game.remember`.
 - **`rove check --fix` writes what was meant.** Code written from memory of
   Python or JavaScript has the same mistakes again and again: `None`, `elif`,
   `len(x)`, `x in xs`, `[f(x) for x in xs]`, `'text'`, `a && b`, `x => x + 1`.

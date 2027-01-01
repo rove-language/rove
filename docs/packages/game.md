@@ -121,18 +121,25 @@ fn frame(dt):
     let did = game.mine(me, dt)
     if did != nothing and did["name"] == "crystal":
         game.sound("coin")
+    let _ = game.craft({"4 planks": "1 log or birch", "wood pickaxe": "4 planks", "4 torch": "1 coal, 1 planks"})
+    let _ = game.wild("sheep", 4, me, dt)
+    let _ = game.wild("slime", 3, me, dt)
 
 game.play(frame)
 ```
 
 - `blocks(seed) <high: 64, sea: 24, hills: 14, caves, trees, size: 0, view: 96>`: hills, woods, lakes, caves and ores that never end (`size: 200` gives it an edge). Instead of `land` and `sea`. Or your own: `blocks(1, fn(x, y, z) = if y < 10: "stone" else: "air")`
 - A block is a metre, and has whole numbers: block 3 goes from 3 to 4, so its middle is 3.5. `ground(x, z)` is the top
-- `mine(me, dt) <free: yes>` is the player's hands: aim, hold to dig, right click or F to build, a row of slots. Gives `{did: "dug" or "placed", name, x, y, z}` or nothing. The bag: `give(name, n)`, `has(name)`, `spend(name, n)` (false if there are too few; for crafting)
+- `mine(me, dt) <free: yes>` is the player's hands: aim, hold to dig, right click or F to build, a row of slots. Gives `{did, name, x, y, z}` or nothing; did: dug, placed, hit, beat (something from `wild`), used (build button with something that's no block, like meat). The bag: `give(name, n)`, `has("log or birch")`, `spend(name, n)` (false if there are too few)
+- `craft(recipes)` every frame: E or a button opens the list. Gives the name of what was made. Tools are named `wood|stone|iron|gold|diamond` + `pickaxe|axe|shovel|sword`, and dig faster, hit harder and show in the hand by themselves. With `craft`, rock is slow by hand
+- `wild(kind, most, me, dt)` every frame keeps that many living round the player, and gives the list. sheep pig chicken deer fox wander, run when hit, leave wool or meat. slime ghoul come where it's dark (caves too, not near torches), hunt, and melt by day. `life -= game.bites()` every frame is what they did to you. `creature(kind)` is the model alone
+- `goals([["Cut a tree", fn() = game.has("log") > 0], ...])` every frame shows what to do next; gives how many are done. `nearest_block("crystal", 40)`: {x, y, z, far} or nothing, for a `marker`
+- `nature(dt)` every frame: wind, birds, crickets and fireflies, drips in caves. Steps sound by themselves. `icon("iron pickaxe", x, y, size)` draws a block or tool on the screen
 - Yourself: `block_at(x, y, z)`, `place(x, y, z, "brick")`, `dig(x, y, z)`, `aimed()` {name, x, y, z, before}, `light_at(x, y, z)` 0 to 1
 - Blocks: stone dirt grass sand water log leaves planks cobble glass brick snow coal iron gold diamond crystal torch "tall grass" poppy dandelion birch "birch leaves" needles bedrock "stone bricks" gravel lamp wool, and air
 - Your own: `block("ruby") <look: "ore", color: "red", light: 7, hard: 1, gives: "gem">`. Looks: plain stone dirt grass sand bark leaves planks cobble glass brick snow ore crystal "stone bricks" gravel
 - `cube("gold")` is a loose block to `add`. `blast` leaves a hole. Water runs into what's dug beside it. People and `go` hop over one block
-- `save("world", built())`, and after `blocks(same seed)`: `build_again(load("world"))`
+- `remember("world", me)` every frame keeps it all for next time: blocks, bag, goals, place. Or only the blocks: `save("world", built())`, and after `blocks(same seed)`: `build_again(load("world"))`
 
 ## Camera, keys, screen
 - `follow(thing) <far, high, style: behind | above | side | first>`, `look(x, y, z, at_x, at_y, at_z)`, `face(turn)`, `shake(0.4)`, `lens(metres in focus) <blur: 0.5, film: natural | warm | cold | noir | vivid | dream>`: 0 keeps all sharp

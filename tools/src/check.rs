@@ -112,42 +112,6 @@ fn collect(folder: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// What a proof is about.
-pub fn given_words(lists: bool) -> &'static str {
-    if lists {
-        "whole numbers and lists"
-    } else {
-        "whole numbers"
-    }
-}
-
-/// The functions whose promises need no trying out, the first few by name.
-fn proved_line(proved: &[rove_checker::Proof]) -> Option<String> {
-    const SHOWN: usize = 6;
-    let names: Vec<&str> = proved.iter().map(|p| p.name.as_str()).collect();
-    let given = given_words(proved.iter().any(|p| p.lists));
-    let (last, rest) = names.split_last()?;
-    if rest.is_empty() {
-        return Some(format!("{last} keeps its promises, whatever {given} it's given."));
-    }
-    let list = if names.len() > SHOWN {
-        format!("{} and {} more", names[..SHOWN - 1].join(", "), names.len() - SHOWN + 1)
-    } else {
-        format!("{} and {last}", rest.join(", "))
-    };
-    Some(format!("{list} keep their promises, whatever {given} they're given."))
-}
-
-/// The same for tests for any values.
-fn passes_line(tests: &[rove_checker::Proof]) -> Option<String> {
-    let given = given_words(tests.iter().any(|p| p.lists));
-    match tests {
-        [] => None,
-        [one] => Some(format!("The test {} passes, whatever {given} it's given.", one.name)),
-        _ => Some(format!("{} tests pass, whatever {given} they're given.", tests.len())),
-    }
-}
-
 /// Changes what's clearly a habit from another language in each file, and
 /// gives back the new lines: a tool that wrote the file has to know them.
 fn fix_all(files: &[PathBuf], one: bool) -> Result<Vec<(String, usize, String)>, Failure> {
@@ -297,8 +261,7 @@ impl Found {
         };
         if problems.is_empty() {
             println!("No mistakes found in {checked}.");
-            let (tests, functions): (Vec<_>, Vec<_>) = self.proved.iter().cloned().partition(|p| p.rule);
-            for line in [proved_line(&functions), passes_line(&tests)].into_iter().flatten() {
+            for line in rove_checker::proved_lines(&self.proved) {
                 println!("{line}");
             }
             return;

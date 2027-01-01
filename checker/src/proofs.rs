@@ -346,6 +346,48 @@ pub struct Found {
     pub examples: Vec<(String, Vec<i64>)>,
 }
 
+/// What was proved, in words, a line for the functions and one for the tests.
+pub fn proved_lines(proved: &[Proof]) -> Vec<String> {
+    let (tests, functions): (Vec<_>, Vec<_>) = proved.iter().cloned().partition(|p| p.rule);
+    [proved_line(&functions), passes_line(&tests)].into_iter().flatten().collect()
+}
+
+/// What a proof is about.
+pub fn given_words(lists: bool) -> &'static str {
+    if lists {
+        "whole numbers and lists"
+    } else {
+        "whole numbers"
+    }
+}
+
+/// The functions whose promises need no trying out, the first few by name.
+fn proved_line(proved: &[Proof]) -> Option<String> {
+    const SHOWN: usize = 6;
+    let names: Vec<&str> = proved.iter().map(|p| p.name.as_str()).collect();
+    let given = given_words(proved.iter().any(|p| p.lists));
+    let (last, rest) = names.split_last()?;
+    if rest.is_empty() {
+        return Some(format!("{last} keeps its promises, whatever {given} it's given."));
+    }
+    let list = if names.len() > SHOWN {
+        format!("{} and {} more", names[..SHOWN - 1].join(", "), names.len() - SHOWN + 1)
+    } else {
+        format!("{} and {last}", rest.join(", "))
+    };
+    Some(format!("{list} keep their promises, whatever {given} they're given."))
+}
+
+/// The same for tests for any values.
+fn passes_line(tests: &[Proof]) -> Option<String> {
+    let given = given_words(tests.iter().any(|p| p.lists));
+    match tests {
+        [] => None,
+        [one] => Some(format!("The test {} passes, whatever {given} it's given.", one.name)),
+        _ => Some(format!("{} tests pass, whatever {given} they're given.", tests.len())),
+    }
+}
+
 /// One way through a function, as far as it has been followed.
 #[derive(Debug, Clone)]
 struct Way {

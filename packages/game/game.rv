@@ -61,6 +61,8 @@ c fn rb_ready(cx: int, cz: int) -> int
 c fn rb_at(x: int, y: int, z: int) -> int
 c fn rb_put(x: int, y: int, z: int, block: int)
 c fn rb_mesh(cx: int, cz: int, which: int) -> int
+c fn rb_solid(x: int, y: int, z: int) -> int
+c fn rb_find(kind: int, x: int, y: int, z: int, far: int) -> int
 c fn rb_light(x: int, y: int, z: int, torch: int) -> int
 c fn rb_top(x: double, z: double) -> double
 c fn rb_wet(x: double, y: double, z: double) -> double
@@ -1401,12 +1403,14 @@ fn block_id(name):
 # name of the block there, "air" for none.
 fn blocks(seed = 1, make = nothing) <high: number = 64, sea: number = 24, hills: number = 14, caves: yes | no = yes, trees: yes | no = yes, size: number = 0, view: number = 96>:
     start_blocks()
-    world = {"on": true, "size": settings.size, "high": clamp(math.floor(settings.high), 16, 128), "view": clamp(settings.view, 32, 96), "make": make}
+    world = {"on": true, "seed": math.floor(seed), "size": settings.size, "high": clamp(math.floor(settings.high), 16, 128), "view": clamp(settings.view, 32, 96), "make": make}
     rb_start(world["high"], math.floor(seed), if make == nothing: math.floor(settings.sea) else: 0, settings.hills, if settings.caves == "yes": 1 else: 0, if settings.trees == "yes": 1 else: 0, math.floor(settings.size))
     towers = {}
     changed = {}
     dirty = {}
     flowing = []
+    looked_for = {}
+    herds = {}
     home = [1000000, 0, 0]
     sea_now["color"] = color("sea")
     sea_now["edge"] = world["view"]
@@ -1528,6 +1532,7 @@ fn place(x, y, z, name):
     if iy < 0 or iy >= world["high"] or block_facts[rb_at(ix, iy, iz)][0] < 0:
         return false
     set_block(ix, iy, iz, id)
+    looked_for = {}
     # What stood on it falls with it, and water runs in.
     if name == "air" and standing(rb_at(ix, iy + 1, iz)):
         set_block(ix, iy + 1, iz, 0)
@@ -1614,13 +1619,26 @@ fn give(name, many = 1):
         bar_names.add(name)
     bag[name] += many
 
-# How many of these the player has.
-fn has(name) = bag.get(name, 0)
+# How many of these the player has: game.has("log"), or game.has("log or birch").
+fn has(name) = bag.get(name, 0) + (if name.contains(" or "): sum_of(name) else: 0)
+fn sum_of(name):
+    var n = 0
+    for one in name.split(" or "):
+        n += bag.get(one, 0)
+    return n
 
 # Takes them out of the bag: false, and nothing happens, if there aren't enough.
 fn spend(name, many = 1):
     if has(name) < many:
         return false
+    if name.contains(" or "):
+        var left = many
+        for one in name.split(" or "):
+            let n = min([left, has(one)])
+            if n > 0:
+                left -= n
+                let _ = spend(one, n)
+        return true
     bag[name] -= many
     if bag[name] == 0:
         var left = {}
@@ -1634,34 +1652,44 @@ fn spend(name, many = 1):
 
 # The player's hands in a world of blocks, every frame: hold the mouse to
 # dig, right click or F to build, 1 to 9 or the wheel to choose. It draws the
-# row of slots too. Gives back {did: "dug" or "placed", name, x, y, z} when
-# something happened, or nothing. `free` never runs out of blocks.
+# row of slots too, and hits what lives there (game.wild). Gives back {did,
+# name, x, y, z} when something happened, or nothing: did is "dug", "placed",
+# "hit", "beat", or "used" for the build button with something that's no block. `free` never runs out of blocks.
 fn mine(me, dt) <far: number = 5.5, free: yes | no = no, speed: number = 1>:
     if not pretend:
-        screen.grab(true)
-        button("space", "jump")
-        button("f", "build")
-    for i in 1...9:
-        if pressed(text(i)) and i <= bar_names.length:
-            chosen = i - 1
+        screen.grab(not making)
+        button("space", if making: "" else: "jump")
+        button("f", if making: "" else: "build")
+    let first = first_slot()
+    let was_in_hand = in_hand
     let wheel = if pretend: 0 else: screen.axis(4)
     let size = slot_size()
     let many = min([bar_names.length, 9])
     for i in 0...many - 1:
-        if on_touch() and tapped(wide() / 2 + (i - many / 2) * size, high() - size - 14, size, size):
-            chosen = i
+        if (pressed(text(i + 1)) and not making) or (on_touch() and tapped(wide() / 2 + (i - many / 2) * size, high() - size - 14, size, size)):
+            chosen = first + i
     if wheel != 0 and bar_names.length > 0:
-        chosen = (chosen + (if wheel > 0: 1 else: -1)) % min([bar_names.length, 9])
+        chosen = (chosen + (if wheel > 0: 1 else: -1)) % bar_names.length
     in_hand = if chosen < bar_names.length: bar_names[chosen] else: "-"
+    if in_hand != was_in_hand and in_hand != "-" and was_in_hand != "":
+        tell(in_hand)
     swing = max([swing - dt * 4, 0])
     let spot = aimed(settings.far)
     aim_now = spot
     var did = nothing
+    if making:
+        digging[3] = 0
+        draw_slots(settings.free == "yes")
+        return nothing
+    var prey = in_reach(3)
+    if prey != nothing and pressed("mouse"):
+        did = strike(prey, me)
+        swing = 1
     # On a phone the same thumb looks round: it only digs while it rests.
     let looking = not pretend and on_touch() and math.abs(screen.axis(7)) + math.abs(screen.axis(8)) > 2
     if looking:
         digging[3] = max([digging[3] - dt, 0])
-    else if spot == nothing or not held("mouse"):
+    else if spot == nothing or prey != nothing or not held("mouse"):
         digging[3] = 0
     else:
         if digging[0] != spot["x"] or digging[1] != spot["y"] or digging[2] != spot["z"]:
@@ -1672,15 +1700,20 @@ fn mine(me, dt) <far: number = 5.5, free: yes | no = no, speed: number = 1>:
             crumbs(spot["x"], spot["y"], spot["z"], block_ids[spot["name"]], 2)
             if not pretend:
                 tone(random.number(180, 260)) <seconds: 0.05, loud: 0.14, slide: -60, shape: noise>
-        digging[3] += if hard < 0: 0 else: dt * settings.speed / max([hard, 0.01])
+        digging[3] += if hard < 0: 0 else: dt * settings.speed * dig_speed(block_ids[spot["name"]]) / max([hard, 0.01])
         if digging[3] >= 1:
             digging[3] = 0
             let got = dig(spot["x"], spot["y"], spot["z"])
             if got != nothing:
                 if settings.free == "no" and got != "":
                     give(got)
+                    tell("+1 {got}")
                 did = {"did": "dug", "name": spot["name"], "x": spot["x"], "y": spot["y"], "z": spot["z"]}
-    if spot != nothing and (pressed("mouse2") or pressed("f")) and block_ids.contains(in_hand):
+    let use_it = pressed("mouse2") or pressed("f")
+    if use_it and in_hand != "-" and not block_ids.contains(in_hand) and did == nothing:
+        did = {"did": "used", "name": in_hand, "x": me.x, "y": me.y, "z": me.z}
+        swing = 1
+    if spot != nothing and use_it and block_ids.contains(in_hand):
         let p = spot["before"]
         let now = rb_at(p[0], p[1], p[2])
         # Not where the player stands.
@@ -1698,26 +1731,562 @@ fn mine(me, dt) <far: number = 5.5, free: yes | no = no, speed: number = 1>:
         light(eye.x + eye.fx * 0.5, eye.y, eye.z + eye.fz * 0.5) <reach: 11, bright: 2.2>
     return did
 
+# ---- Tools, and making things ----
+
+# What tools are made of: how much faster they dig, how hard they hit, and their colour.
+let STUFF = {"wood": [2.2, 2, "#b07d45"], "stone": [3.6, 3, "#8d8f92"], "iron": [5.5, 4, "#dfe3e8"], "gold": [7, 3, "#f5c93a"], "diamond": [9, 6, "#62e2de"]}
+# Which tool is for which look of block.
+let WORK = {32: "pickaxe", 41: "pickaxe", 43: "pickaxe", 46: "pickaxe", 47: "pickaxe", 51: "pickaxe", 37: "axe", 40: "axe", 54: "axe", 33: "shovel", 34: "shovel", 35: "shovel", 36: "shovel", 44: "shovel", 45: "shovel", 53: "shovel"}
+
+var making = false     # the list of what can be made is open
+var crafts = false     # a game with tools: rock is slow going by hand
+var note = ""          # what the player just got or chose, over the slots
+var note_left = 0.0
+
+# A tool by its name, like "iron pickaxe": [what it is, what it's made of]. Or nothing.
+fn tool_of(name):
+    let parts = name.words()
+    if parts.length != 2 or not ["pickaxe", "axe", "shovel", "sword"].contains(parts[1]) or not STUFF.contains(parts[0]):
+        return nothing
+    return [parts[1], STUFF[parts[0]]]
+
+# How fast what's in the hand digs this block: 1 is a bare hand on earth.
+fn dig_speed(id):
+    let work = WORK.get(blocks_made[id][5], "")
+    let tool = tool_of(in_hand)
+    if tool != nothing and tool[0] == work:
+        return tool[1][0]
+    return if crafts and work == "pickaxe": 0.3 else: 1
+
+fn hit_strength():
+    let tool = tool_of(in_hand)
+    return if tool == nothing: 1 else: if tool[0] == "sword": tool[1][1] + 1 else: 2
+
+fn tell(what):
+    note = what
+    note_left = 1.6
+
+# "3 iron, 2 planks" as [["iron", 3], ["planks", 2]].
+fn things_of(words_of):
+    return map(words_of.split(","), fn(part) = one_of(part.trim()))
+
+fn one_of(part):
+    let first = part.words()[0]
+    if "123456789".contains(first[0]):
+        return [part.slice(first.length + 1).trim(), number(first)]
+    return [part, 1]
+
+# Lets the player make things out of what's in the bag, every frame: E or the
+# "make" button opens the list. game.craft({"4 planks": "log or birch",
+# "stone pickaxe": "3 cobble, 2 planks"}). Gives back the name of what was
+# made, or nothing. Tools are named wood, stone, iron, gold or diamond, then
+# pickaxe, axe, shovel or sword.
+fn craft(recipes):
+    crafts = true
+    if not pretend:
+        button("e", if making: "close" else: "make")
+    if pressed("e"):
+        making = not making
+        sound("click")
+    if not making:
+        return nothing
+    let names = recipes.keys()
+    let across = clamp(math.floor((wide() - 24) / 270), 1, 3)
+    let w = min([262, (wide() - 24) / across - 8])
+    let rows = math.ceil(names.length / across)
+    let h = min([58, (high() - 130) / rows - 6])
+    let top = max([(high() - 90 - rows * (h + 6)) / 2, 44])
+    panel(0, top - 42, across * (w + 8) + 20, rows * (h + 6) + 54) <align: center, seen: 0.9>
+    words("Make something", 0, top - 15) <align: center, size: 17>
+    var made = nothing
+    for i in 0...names.length - 1:
+        let what = one_of(names[i])
+        let needs = things_of(recipes[names[i]])
+        let can = filter(needs, fn(n) = has(n[0]) < n[1]).length == 0
+        let x = (i % across - (across - 1) / 2) * (w + 8)
+        let y = top + math.floor(i / across) * (h + 6)
+        let left = wide() / 2 + x - w / 2
+        let over = can and not on_touch() and screen.axis(0) > left and screen.axis(0) < left + w and screen.axis(1) > y and screen.axis(1) < y + h
+        panel(x, y, w, h) <align: center, color: if over: "#35586b" else: if can: "#22384a" else: "#141b24", seen: if can: 0.95 else: 0.8, round: 9>
+        icon(what[0], left + 6, y + (h - 40) / 2, 40, if can: 1 else: 0.55)
+        words(if what[1] > 1: "{what[1]} {what[0]}" else: what[0], left + 54, y + h / 2 - 4) <size: 15, seen: if can: 1 else: 0.75, start: yes>
+        words(recipes[names[i]], left + 54, y + h / 2 + 15) <size: 12, bold: no, color: if can: "#9fe0a8" else: "#b9a58e", seen: if can: 1 else: 0.8, start: yes>
+        if i < 9 and not on_touch():
+            words(text(i + 1), left + w - 16, y + 18) <size: 12, seen: 0.5>
+        if can and made == nothing and ((i < 9 and pressed(text(i + 1))) or tapped(x, y, w, h) <align: center>):
+            for n in needs:
+                let _ = spend(n[0], n[1])
+            give(what[0], what[1])
+            made = what[0]
+            if tool_of(made) != nothing:
+                chosen = bar_names.find(made)
+            tell("{what[1]} {made}")
+            heard.add("make")
+            tone(520) <seconds: 0.08, loud: 0.2, shape: noise>
+            tone(660) <seconds: 0.25, loud: 0.14, wait: 0.06>
+            tone(880) <seconds: 0.3, loud: 0.12, wait: 0.14>
+    return made
+
+# A small picture of a block or a tool on the screen.
+fn icon(name, x, y, size, seen = 1):
+    let c = size / 2
+    fn at(px, py) = [x + c + px * size, y + c + py * size]
+    fn stroke(ax, ay, bx, by, thick, colour):
+        let a = at(ax, ay)
+        let b = at(bx, by)
+        screen.line(a[0], a[1], b[0], b[1], thick * size, plain_color(colour), seen)
+    fn four(p, colour, light):
+        let k = times(plain_color(colour), light)
+        let a = map(p, fn(q) = at(q[0], q[1]))
+        screen.wedge(a[0][0], a[0][1], a[1][0], a[1][1], a[2][0], a[2][1], k, seen)
+        screen.wedge(a[0][0], a[0][1], a[2][0], a[2][1], a[3][0], a[3][1], k, seen)
+    let tool = tool_of(name)
+    if tool != nothing:
+        let colour = tool[1][2]
+        if tool[0] == "sword":
+            stroke(-0.14, 0.14, 0.34, -0.34, 0.13, colour)
+            stroke(-0.3, 0.3, -0.16, 0.16, 0.09, "#6b4a2c")
+            stroke(-0.26, 0.04, -0.04, 0.26, 0.09, "#4a3622")
+            return nothing
+        stroke(-0.3, 0.32, 0.2, -0.18, 0.1, "#7a5430")
+        if tool[0] == "pickaxe":
+            stroke(-0.12, -0.32, 0.12, -0.28, 0.12, colour)
+            stroke(0.12, -0.28, 0.28, -0.12, 0.13, colour)
+            stroke(0.28, -0.12, 0.32, 0.12, 0.12, colour)
+        else if tool[0] == "axe":
+            four([[-0.04, -0.3], [0.16, -0.36], [0.3, -0.16], [0.08, 0.04]], colour, 1)
+        else:
+            four([[0.08, -0.2], [0.26, -0.38], [0.38, -0.26], [0.2, -0.06]], colour, 1)
+        return nothing
+    if name == "torch":
+        stroke(0, 0.34, 0, -0.08, 0.13, "#7a5430")
+        stroke(0, -0.2, 0, -0.17, 0.2, "#ff9a2e")
+        stroke(0, -0.19, 0, -0.17, 0.1, "#ffe9a8")
+        return nothing
+    if name == "meat":
+        stroke(-0.3, 0.3, -0.12, 0.12, 0.1, "ivory")
+        stroke(-0.06, 0.06, 0.14, -0.14, 0.36, "#a8482f")
+        stroke(0.0, -0.06, 0.14, -0.2, 0.1, "#d98363")
+        return nothing
+    if not block_ids.contains(name):
+        words(name, x + c, y + c + 4) <size: 11, align: left, seen: seen>
+        return nothing
+    let f = blocks_made[block_ids[name]]
+    if f[1] == 1:
+        stroke(0, 0.34, 0, -0.05, 0.07, "#4f7a30")
+        stroke(0, -0.14, 0, -0.12, 0.28, f[6])
+        return nothing
+    four([[0, -0.4], [0.36, -0.2], [0, 0], [-0.36, -0.2]], if f[7] > 0: f[8] else: f[6], 1.08)
+    four([[-0.36, -0.2], [0, 0], [0, 0.4], [-0.36, 0.2]], f[6], 0.8)
+    four([[0.36, -0.2], [0, 0], [0, 0.4], [0.36, 0.2]], f[6], 0.58)
+    if f[7] == 34:
+        four([[-0.36, -0.2], [0, 0], [0, 0.1], [-0.36, -0.1]], f[8], 0.8)
+        four([[0.36, -0.2], [0, 0], [0, 0.1], [0.36, -0.1]], f[8], 0.58)
+    if f[5] == 46:
+        for p in [[-0.26, 0.0], [-0.12, 0.2], [0.1, 0.12], [0.24, 0.0], [-0.06, -0.24], [0.1, -0.16]]:
+            stroke(p[0], p[1], p[0] + 0.04, p[1] + 0.01, 0.09, f[6])
+
+# A tool to hold: its handle stands up from the hand.
+fn tool_model(name) = once("tool {name}", fn() = tool_shape(name))
+fn tool_shape(name):
+    let tool = tool_of(name) or else stop("\"{name}\" isn't a tool")
+    let c = tool[1][2]
+    var s = [box(0.05, 0.62, 0.05, 0, -0.12) <look: wood, color: "#7a5430", round: 0.008>]
+    match tool[0]:
+        "sword" => s = [box(0.045, 0.2, 0.05, 0, -0.14) <look: wood, color: "#5a3d22", round: 0.01>, box(0.06, 0.05, 0.22, 0, 0.05) <look: metal, color: "#4a4038", round: 0.01>,
+            box(0.03, 0.56, 0.1, 0, 0.09) <look: metal, color: c, round: 0.012>, box(0.028, 0.08, 0.055, 0, 0.64) <look: metal, color: c, round: 0.012>]
+        "pickaxe" =>
+            s.add(box(0.07, 0.09, 0.26, 0, 0.44) <look: metal, color: c, round: 0.014>)
+            for side in [-1, 1]:
+                s.add(box(0.06, 0.08, 0.16, 0, 0.4, 0.19 * side) <look: metal, color: c, round: 0.014>)
+                s.add(box(0.05, 0.08, 0.08, 0, 0.34, 0.28 * side) <look: metal, color: c, round: 0.014>)
+        "axe" =>
+            s.add(box(0.05, 0.2, 0.12, 0, 0.3, 0.08) <look: metal, color: c, round: 0.012>)
+            s.add(box(0.035, 0.27, 0.09, 0, 0.265, 0.17) <look: metal, color: c, round: 0.012>)
+        _ => s.add(box(0.035, 0.26, 0.19, 0, 0.44) <look: metal, color: c, round: 0.014>)
+    for b in s:
+        if b.look == look_number("metal") and tool[1][0] < 5:
+            b.look = look_number(if tool[1][0] < 3: "wood" else: "stone")
+        else if b.look == look_number("metal") and tool[1][0] == 9:
+            b.look = look_number("paint")
+            b.glow = 0.12
+    return model(s) <far: 20, shadow: no>
+
+# ---- What lives in a world of blocks ----
+
+# How many hits they take, how fast they go, what they leave, and how hard they bite (0: they're peaceful).
+let WILD = {
+    "sheep": [3, 1.1, "wool", 0], "pig": [3, 1.3, "meat", 0], "chicken": [2, 1.2, "", 0], "deer": [4, 1.8, "meat", 0], "fox": [3, 2, "", 0],
+    "slime": [3, 2.3, "", 1], "ghoul": [6, 2.5, "", 2],
+}
+var herds = {}
+var bitten = 0
+var hurt = 0.0
+var beside = 0.0       # until the next one may come
+var calls = 0.0
+
+# An animal or a monster as a model, to game.add: sheep, pig, chicken, deer, fox, slime or ghoul.
+fn creature(kind):
+    if not WILD.contains(kind):
+        stop("game.creature knows {join(WILD.keys()) <with: ", ">}, not \"{kind}\"")
+    return once("creature {kind}", fn() = new_creature(kind))
+
+# Four legs, a body and a head: where they are, and how big.
+fn beast(body, head, leg_w, leg_h, leg_x, leg_z, leg_color, head_y, head_z, foot = ""):
+    var m = model(body)
+    let leg = model([box(leg_w, leg_h, leg_w, 0, 0 - leg_h) <look: cloth, color: leg_color, round: 0.015>, box(leg_w + 0.01, leg_h * 0.22, leg_w + 0.02, 0, 0 - leg_h, 0.01) <color: if foot == "": "#2b211b" else: foot, round: 0.012>])
+    m.parts = [Part(model(head), 0, head_y, head_z, 0, "head")]
+    for s in [-1, 1]:
+        m.parts.add(Part(leg, leg_x * s, leg_h, leg_z, 0, "leg", s))
+        m.parts.add(Part(leg, leg_x * s, leg_h, 0 - leg_z, 0, "leg", 0 - s))
+    m.reach = leg_z + 0.15
+    m.tall = head_y + 0.25
+    return m
+
+fn eyes(x, y, z, size = 0.05) = [box(0.02, size, size, x, y, z) <color: "#15110f", round: 0.004>, box(0.02, size, size, 0 - x, y, z) <color: "#15110f", round: 0.004>]
+
+fn new_creature(kind):
+    match kind:
+        "sheep" =>
+            let wool = "#ece7dc"
+            return beast([box(0.66, 0.56, 1.0, 0, 0.42) <look: cloth, color: wool, round: 0.13>, box(0.5, 0.2, 0.74, 0, 0.88) <look: cloth, color: wool, round: 0.09>, box(0.16, 0.16, 0.12, 0, 0.66, -0.53) <look: cloth, color: wool, round: 0.05>],
+                [box(0.3, 0.32, 0.34, 0, -0.1, 0.08) <look: cloth, color: "#3c332e", round: 0.05>, box(0.36, 0.17, 0.26, 0, 0.14, 0.02) <look: cloth, color: wool, round: 0.07>, box(0.16, 0.06, 0.1, 0.22, 0.06, 0.02) <look: cloth, color: "#3c332e">, box(0.16, 0.06, 0.1, -0.22, 0.06, 0.02) <look: cloth, color: "#3c332e">,
+                    box(0.05, 0.05, 0.02, 0.08, 0.07, 0.25) <color: "white", round: 0>, box(0.05, 0.05, 0.02, -0.08, 0.07, 0.25) <color: "white", round: 0>, box(0.025, 0.04, 0.02, 0.075, 0.07, 0.257) <color: "#15110f", round: 0>, box(0.025, 0.04, 0.02, -0.075, 0.07, 0.257) <color: "#15110f", round: 0>],
+                0.14, 0.46, 0.2, 0.33, "#3c332e", 0.86, 0.5)
+        "pig" =>
+            let pink = "#e8a39b"
+            return beast([box(0.6, 0.5, 1.0, 0, 0.3) <look: cloth, color: pink, round: 0.11>, box(0.05, 0.12, 0.1, 0, 0.6, -0.54) <look: cloth, color: "#d98a84", round: 0.02>],
+                [box(0.42, 0.4, 0.36, 0, -0.16, 0.06) <look: cloth, color: pink, round: 0.06>, box(0.22, 0.15, 0.1, 0, -0.1, 0.27) <look: cloth, color: "#d98a84", round: 0.03>, box(0.04, 0.05, 0.02, 0.05, -0.05, 0.32) <color: "#8a4a48", round: 0>, box(0.04, 0.05, 0.02, -0.05, -0.05, 0.32) <color: "#8a4a48", round: 0>,
+                    box(0.12, 0.13, 0.05, 0.15, 0.19, 0.08) <look: cloth, color: "#d98a84", round: 0.02>, box(0.12, 0.13, 0.05, -0.15, 0.19, 0.08) <look: cloth, color: "#d98a84", round: 0.02>, box(0.05, 0.06, 0.02, 0.14, 0.08, 0.235) <color: "#15110f", round: 0>, box(0.05, 0.06, 0.02, -0.14, 0.08, 0.235) <color: "#15110f", round: 0>],
+                0.16, 0.32, 0.19, 0.33, pink, 0.66, 0.5, "#7d4b47")
+        "deer" =>
+            let fur = "#a8714a"
+            var head = [box(0.1, 0.48, 0.14, 0, -0.42, -0.02) <look: cloth, color: fur, round: 0.04, tilt: 0.3>, box(0.19, 0.2, 0.26, 0, 0, 0.1) <look: cloth, color: fur, round: 0.05>, box(0.12, 0.12, 0.16, 0, 0, 0.27) <look: cloth, color: "#c79a76", round: 0.03>, box(0.07, 0.05, 0.03, 0, 0.07, 0.35) <color: "#1d1613", round: 0.01>]
+            for s in [-1, 1]:
+                head.add(box(0.05, 0.15, 0.03, 0.13 * s, 0.14, 0.02) <look: cloth, color: "#c79a76", roll: -0.7 * s, round: 0.01>)
+                head.add(box(0.03, 0.34, 0.03, 0.07 * s, 0.18, 0.02) <look: bark, color: "#d9c6a5", roll: -0.35 * s, round: 0.008>)
+                head.add(box(0.025, 0.18, 0.025, 0.14 * s, 0.34, 0.05) <look: bark, color: "#d9c6a5", tilt: 0.7, round: 0.008>)
+                head.add(box(0.02, 0.05, 0.05, 0.098 * s, 0.1, 0.14) <color: "#15110f", round: 0>)
+            return beast([box(0.4, 0.42, 0.98, 0, 0.66) <look: cloth, color: fur, round: 0.1>, box(0.3, 0.1, 0.8, 0, 0.63) <look: cloth, color: "#e0c7a8", round: 0.04>, box(0.1, 0.16, 0.08, 0, 0.9, -0.52) <look: cloth, color: "#f2e8da", round: 0.03>],
+                head, 0.1, 0.7, 0.13, 0.35, fur, 1.38, 0.52)
+        "fox" =>
+            let fur = "#d9692b"
+            var head = [box(0.26, 0.22, 0.22, 0, -0.06, 0.04) <look: cloth, color: fur, round: 0.04>, box(0.12, 0.09, 0.16, 0, -0.05, 0.2) <look: cloth, color: "ivory", round: 0.02>, box(0.05, 0.04, 0.03, 0, 0.01, 0.285) <color: "#1d1613", round: 0.008>, box(0.05, 0.05, 0.02, 0.08, 0.05, 0.155) <color: "#15110f", round: 0>, box(0.05, 0.05, 0.02, -0.08, 0.05, 0.155) <color: "#15110f", round: 0>]
+            for s in [-1, 1]:
+                head.add(box(0.08, 0.13, 0.04, 0.085 * s, 0.14, 0.02) <look: cloth, color: "#33241c", round: 0.015>)
+            return beast([box(0.26, 0.26, 0.6, 0, 0.26) <look: cloth, color: fur, round: 0.06>, box(0.2, 0.08, 0.5, 0, 0.245) <look: cloth, color: "ivory", round: 0.03>, box(0.17, 0.17, 0.42, 0, 0.4, -0.48) <look: cloth, color: fur, round: 0.06, tilt: 0.35>, box(0.13, 0.13, 0.14, 0, 0.49, -0.74) <look: cloth, color: "ivory", round: 0.05>],
+                head, 0.085, 0.28, 0.08, 0.2, "#33241c", 0.52, 0.34)
+        "chicken" =>
+            var body = model([box(0.3, 0.3, 0.4, 0, 0.2) <look: cloth, color: "#f4efe6", round: 0.08>, box(0.16, 0.2, 0.1, 0, 0.36, -0.22) <look: cloth, color: "#f4efe6", round: 0.03, tilt: -0.4>])
+            let leg = model([box(0.035, 0.2, 0.035, 0, -0.2) <color: "#e0a030", round: 0>, box(0.1, 0.025, 0.12, 0, -0.2, 0.03) <color: "#e0a030", round: 0>])
+            let wing = model(box(0.05, 0.2, 0.28, 0, -0.18) <look: cloth, color: "#e3dccf", round: 0.02>)
+            body.parts = [Part(model([box(0.16, 0.24, 0.15) <look: cloth, color: "#f4efe6", round: 0.03>, box(0.09, 0.05, 0.1, 0, 0.1, 0.11) <color: "#e8a22e", round: 0.01>, box(0.05, 0.07, 0.05, 0, 0.02, 0.09) <color: "red", round: 0.01>, box(0.04, 0.07, 0.11, 0, 0.23, 0.0) <color: "red", round: 0.01>, box(0.17, 0.035, 0.035, 0, 0.16, 0.04) <color: "#15110f", round: 0>]), 0, 0.46, 0.2, 0, "head"),
+                Part(leg, 0.07, 0.2, 0, 0, "leg", 1), Part(leg, -0.07, 0.2, 0, 0, "leg", -1), Part(wing, 0.17, 0.47, 0, 0, "", 1), Part(wing, -0.17, 0.47, 0, 0, "", 1)]
+            body.reach = 0.25
+            body.tall = 0.8
+            return body
+        "slime" =>
+            return model([box(0.84, 0.66, 0.84) <look: ice, color: "#6fd94f", round: 0.12>, box(0.6, 0.06, 0.6, 0, 0.64) <look: ice, color: "#a6f07d", round: 0.03>, box(0.16, 0.2, 0.05, 0.2, 0.32, 0.41) <color: "#12240d", round: 0.02>, box(0.16, 0.2, 0.05, -0.2, 0.32, 0.41) <color: "#12240d", round: 0.02>,
+                box(0.06, 0.06, 0.03, 0.23, 0.43, 0.435) <color: "white", glow: 0.6, round: 0>, box(0.06, 0.06, 0.03, -0.17, 0.43, 0.435) <color: "white", glow: 0.6, round: 0>, box(0.24, 0.05, 0.05, 0, 0.18, 0.41) <color: "#12240d", round: 0.01>])
+        _ =>
+            # A ghoul: thin, grey, with its arms held out and eyes that glow.
+            var body = model([box(0.44, 0.62, 0.24, 0, 0.78) <look: cloth, color: "#3b4a44", round: 0.04>, box(0.46, 0.14, 0.26, 0, 0.72) <look: cloth, color: "#2c2a30", round: 0.03>])
+            let arm = model([box(0.13, 0.13, 0.34, 0, -0.06, 0.14) <look: cloth, color: "#3b4a44", round: 0.03>, box(0.11, 0.11, 0.32, 0, -0.05, 0.44) <look: cloth, color: "#8fa58a", round: 0.03>])
+            let leg = model([box(0.17, 0.78, 0.18, 0, -0.78) <look: cloth, color: "#2c2a30", round: 0.03>])
+            body.parts = [Part(model([box(0.4, 0.4, 0.38) <look: cloth, color: "#8fa58a", round: 0.05>, box(0.42, 0.1, 0.4, 0, 0.33) <look: cloth, color: "#26241f", round: 0.03>, box(0.09, 0.07, 0.03, 0.1, 0.18, 0.185) <color: "#ff5a2a", glow: 4, round: 0>, box(0.09, 0.07, 0.03, -0.1, 0.18, 0.185) <color: "#ff5a2a", glow: 4, round: 0>, box(0.2, 0.05, 0.03, 0, 0.07, 0.185) <color: "#1c1512", round: 0>]), 0, 1.42, 0.02, 0, "head"),
+                Part(arm, 0.29, 1.34, 0.02, 0, "", 1), Part(arm, -0.29, 1.3, 0.02, 0, "", -1), Part(leg, 0.11, 0.78, 0, 0, "leg", 1), Part(leg, -0.11, 0.78, 0, 0, "leg", -1)]
+            body.reach = 0.35
+            body.tall = 1.85
+            return body
+
+# Keeps up to `many` of a kind living round someone, every frame. Sheep, pigs,
+# chickens, deer and foxes wander about and run when they're hit. Slimes and
+# ghouls come only where it's dark, hunt, and burn up in daylight; torches
+# keep them from coming near. game.mine hits them. Gives back those there are.
+fn wild(kind, many, me, dt) <far: number = 48>:
+    let facts = WILD.get(kind, nothing)
+    if facts == nothing:
+        let _ = creature(kind)
+    let hunts = facts[3] > 0
+    var herd = herds.get(kind, [])
+    for t in herd:
+        t.data["cool"] = max([t.data["cool"] - dt, 0])
+        t.data["wait"] = t.data["wait"] - dt
+        t.tint = if t.data["cool"] > 0.55: [2.2, 0.55, 0.5] else: [1, 1, 1]
+        let gap = far(t, me)
+        let melts = hunts and not is_night() and rb_light(math.floor(t.x), math.floor(t.y + 0.6), math.floor(t.z), 0) > 11
+        if t.data["life"] <= 0 or melts or herd.length > many:
+            puff(t.x, t.y + 0.5, t.z) <what: if hunts: smoke else: dust, count: 12, size: 0.4, color: if kind == "slime": "#7fe05c" else: if hunts: "#3a3f3c" else: "ivory", life: 0.8>
+            t.hidden = true
+        else if gap > settings.far or t.y < -5:
+            t.hidden = true
+        else if hunts and gap < 26 and math.abs(t.y - me.y) < 9:
+            let _ = go(t, me.x, me.z, dt) <speed: if t.data["cool"] > 0.3: 0.2 else: facts[1], near: 0.5>
+            if gap < t.r + me.r + 0.45 and math.abs(t.y - me.y) < 1.4 and t.data["cool"] == 0:
+                t.data["cool"] = 0.5
+                bitten += facts[3]
+                hurt = 1
+                shake(0.35)
+                sound("hit")
+                push(me, (me.x - t.x) / max([gap, 0.3]) * 6, 3, (me.z - t.z) / max([gap, 0.3]) * 6)
+        else if t.data["wait"] > 0:
+            move(t, 0, 0, dt)
+        else if go(t, t.data["x"], t.data["z"], dt) <speed: if t.data["scared"] > 0: facts[1] + 3 else: facts[1]> or t.data["wait"] < -9:
+            t.data["scared"] = max([t.data["scared"] - 1, 0])
+            t.data["wait"] = if t.data["scared"] > 0: 0 else: random.number(0.5, 6)
+            send(t, me, if t.data["scared"] > 0: 12 else: 7)
+        if kind == "slime" and t.on_ground and t.speed > 0.3:
+            t.vy = 3.6
+            t.on_ground = false
+        if t.hidden:
+            remove(t)
+        else if gap < 18 and random.number(0, 1) < dt * 0.07:
+            call_of(kind, 1 - gap / 20)
+    herd = filter(herd, fn(t) = not t.hidden)
+    beside -= dt
+    if herd.length < many and (beside <= 0 or clock < 0.5):
+        beside = 0.5
+        let spot = if hunts: dark_spot(me) else: green_spot(me)
+        if spot != nothing:
+            var t = add(creature(kind), spot[0], spot[2]) <y: spot[1], name: kind, turn: random.number(0, 6.28)>
+            t.data = {"life": facts[0], "cool": 0, "wait": random.number(0, 4), "scared": 0, "x": t.x, "z": t.z}
+            herd.add(t)
+    herds[kind] = herd
+    return herd
+
+# Somewhere new to go to, on dry land.
+fn send(t, me, reach):
+    for i in 1...4:
+        let turn = if t.data["scared"] > 0: math.atan2(t.x - me.x, t.z - me.z) + random.number(-0.8, 0.8) else: random.number(0, 6.28)
+        let x = t.x + math.sin(turn) * random.number(reach * 0.4, reach)
+        let z = t.z + math.cos(turn) * random.number(reach * 0.4, reach)
+        if depth(x, z) == 0 and math.abs(ground(x, z) - t.y) < 4:
+            t.data["x"] = x
+            t.data["z"] = z
+            return nothing
+
+fn green_spot(me):
+    let turn = random.number(0, 6.28)
+    let away = if clock < 1: random.number(7, 26) else: random.number(20, 34)
+    let x = math.floor(me.x + math.sin(turn) * away) + 0.5
+    let z = math.floor(me.z + math.cos(turn) * away) + 0.5
+    let y = ground(x, z)
+    return if ["grass", "snow", "sand"].contains(block_at(x, y - 0.5, z)) and depth(x, z) == 0: [x, y, z] else: nothing
+
+# A dark place near someone: a cave's floor, or at night the open air.
+fn dark_spot(me):
+    let turn = random.number(0, 6.28)
+    let away = random.number(9, 18)
+    let x = math.floor(me.x + math.sin(turn) * away)
+    let z = math.floor(me.z + math.cos(turn) * away)
+    ready_at(x, z)
+    for y in math.floor(me.y) - 4...math.floor(me.y) + 5:
+        if rb_solid(x, y - 1, z) == 1 and rb_at(x, y, z) == 0 and rb_at(x, y + 1, z) == 0 and rb_light(x, y, z, 1) < 6 and (is_night() or rb_light(x, y, z, 0) < 5):
+            return [x + 0.5, y, z + 0.5]
+    return nothing
+
+fn call_of(kind, near):
+    let l = near * near * 0.14
+    match kind:
+        "sheep" =>
+            for i in 0...3:
+                tone(430 - i * 18) <seconds: 0.13, loud: l, slide: 380 - i * 20, shape: sharp, wait: i * 0.1>
+        "pig" =>
+            for i in 0...1:
+                tone(190) <seconds: 0.11, loud: l, slide: 110, shape: hard, wait: i * 0.15>
+        "chicken" =>
+            for i in 0...2:
+                tone(820) <seconds: 0.07, loud: l * 0.8, slide: 560, shape: sharp, wait: i * 0.13>
+        "slime" => tone(300) <seconds: 0.16, loud: l * 2, slide: 120, shape: noise>
+        "ghoul" => tone(92) <seconds: 0.9, loud: l * 1.4, slide: 58, shape: hard>
+        _ => nothing
+
+# How much what hunts has hurt the player since the last frame: take it off
+# their life. It reddens the picture too.
+fn bites():
+    let out = bitten
+    bitten = 0
+    hurt = max([hurt - step_now * 1.8, 0])
+    if hurt > 0:
+        screen.rect(0, 0, wide(), high(), 0, [0.7, 0.04, 0.02], hurt * 0.32)
+    return out
+
+# Whom the player would hit: the nearest living thing straight ahead.
+fn in_reach(reach):
+    var best = nothing
+    var most = reach
+    for herd in herds.values():
+        for t in herd:
+            let y = t.y + t.model.tall * 0.5
+            let gap = math.hypot(math.hypot(t.x - eye.x, t.z - eye.z), y - eye.y)
+            if gap < most + t.r and not t.hidden:
+                let straight = ((t.x - eye.x) * eye.fx + (y - eye.y) * eye.fy + (t.z - eye.z) * eye.fz) / max([gap, 0.01])
+                if straight > 0.86 and (aim_now == nothing or math.hypot(aim_now["x"] + 0.5 - eye.x, aim_now["z"] + 0.5 - eye.z) > gap - 1):
+                    best = t
+                    most = gap
+    return best
+
+fn strike(t, me):
+    t.data["life"] = t.data["life"] - hit_strength()
+    t.data["cool"] = 0.8
+    t.data["scared"] = 3
+    t.data["wait"] = 0
+    send(t, me, 12)
+    let gap = max([far(t, me), 0.3])
+    push(t, (t.x - me.x) / gap * 5, 3.5, (t.z - me.z) / gap * 5)
+    sound("hit")
+    call_of(t.name, 1)
+    if t.data["life"] <= 0 and WILD[t.name][2] != "":
+        give(WILD[t.name][2])
+        tell("+1 {WILD[t.name][2]}")
+    return {"did": if t.data["life"] <= 0: "beat" else: "hit", "name": t.name, "x": t.x, "y": t.y, "z": t.z}
+
+# The sounds of the open air, every frame: birds by day, crickets and
+# fireflies by night, drops of water in caves.
+fn nature(dt) <loud: number = 1>:
+    let l = settings.loud
+    let open = if world["on"]: rb_light(math.floor(eye.x), math.floor(eye.y), math.floor(eye.z), 0) / 15 else: 1
+    hum("wind", 260 + math.sin(clock * 0.31) * 90 + math.sin(clock * 0.83) * 40, l * (0.006 + 0.012 * open * (1 + math.sin(clock * 0.23)))) <shape: noise>
+    calls -= dt
+    if is_night() and open > 0.5 and random.number(0, 1) < dt * 5:
+        let x = eye.x + random.number(-11, 11)
+        let z = eye.z + random.number(-11, 11)
+        puff(x, ground(x, z) + random.number(0.4, 2), z) <what: glow, size: 0.05, speed: 0.3, color: "#d8ff7a", life: 2.5>
+    if calls > 0:
+        return nothing
+    if open < 0.2:
+        calls = random.number(1.5, 6)
+        tone(random.number(700, 1100)) <seconds: 0.12, loud: 0.07 * l, slide: 1900, shape: soft>
+        tone(random.number(700, 900)) <seconds: 0.1, loud: 0.02 * l, slide: 1700, shape: soft, wait: 0.22>
+    else if is_night():
+        calls = random.number(0.7, 1.3)
+        for i in 0...2:
+            tone(4300) <seconds: 0.05, loud: 0.014 * l, shape: soft, wait: i * 0.07>
+    else:
+        calls = random.number(0.8, 4.5)
+        let from = random.number(2100, 3600)
+        let soft = random.number(0.012, 0.045) * l
+        for i in 0...math.floor(random.number(1, 5)):
+            tone(from * random.number(0.9, 1.15)) <seconds: 0.1, loud: soft, slide: from * random.number(0.75, 1.3), shape: soft, wait: i * 0.13>
+
+# The sound of a step, by what's underfoot.
+fn footstep(t):
+    let id = rb_at(math.floor(t.x), math.floor(t.y - 0.3), math.floor(t.z))
+    let work = WORK.get(blocks_made[id][5], "")
+    tone((if work == "pickaxe": 420 else: if work == "axe": 260 else: 700) * random.number(0.85, 1.15)) <seconds: 0.07, loud: 0.07, slide: if work == "shovel": 380 else: 120, shape: noise>
+
+var looked_for = {}
+
+# The nearest block of a kind, as {x, y, z, far}, or nothing. It looks again twice a second.
+fn nearest_block(name, far = 40):
+    let was = looked_for.get(name, nothing)
+    if was != nothing and clock - was[0] < (if was[1] == nothing: 2 else: 0.5) and clock >= was[0]:
+        return was[1]
+    let found = rb_find(block_id(name), math.floor(eye.x), math.floor(eye.y), math.floor(eye.z), math.floor(min([far, 90])))
+    let at = if found == 0: nothing else: {"x": rb_hit(0), "y": rb_hit(1), "z": rb_hit(2), "far": math.hypot(math.hypot(rb_hit(0) + 0.5 - eye.x, rb_hit(1) + 0.5 - eye.y), rb_hit(2) + 0.5 - eye.z)}
+    looked_for[name] = [clock, at]
+    return at
+
+# ---- What to do next, and keeping it all ----
+
+var goals_done = 0
+var goal_shown = 0.0
+
+# Shows the player what to do next, one thing at a time, every frame:
+# game.goals([["Cut a tree", fn() = game.has("log") > 0], ...]). Gives back how many are done.
+fn goals(list) <x: number = 24, y: number = 62>:
+    if goals_done >= list.length:
+        return goals_done
+    if making or said_left > 0:
+        return goals_done
+    let goal = list[goals_done]
+    goal_shown = max([goal_shown - step_now, 0])
+    let w = words_wide(goal[0]) <size: 16> + 62
+    panel(settings.x - 8, settings.y, w, 34) <round: 9, seen: 0.5>
+    if goal_shown > 0:
+        ring(settings.x + 10, settings.y + 17, 8, 1) <color: "#6fdc7d", thick: 3>
+        dot(settings.x + 10, settings.y + 17, 4) <color: "#6fdc7d">
+        words(goal[0], settings.x + 28, settings.y + 23) <size: 16, color: "#a7f0b0">
+        if goal_shown < 0.05:
+            goal_shown = 0
+            goals_done += 1
+    else:
+        ring(settings.x + 10, settings.y + 17, 8, goals_done / list.length) <thick: 3>
+        words(goal[0], settings.x + 28, settings.y + 23) <size: 16>
+        # Someone who's ahead of the list doesn't have to go back.
+        if any_done(list, goals_done):
+            goal_shown = 1.3
+            sound("coin")
+    return goals_done
+
+fn any_done(list, from):
+    for i in from...list.length - 1:
+        if list[i][1]():
+            return true
+    return false
+
+var kept_as = ""
+var kept_at = 0.0
+var kept_last = ""
+
+# Keeps the world for next time, every frame: what was dug and built, the bag,
+# the goals, and where the player stands. The first time, it brings back what was kept.
+fn remember(name, me):
+    if kept_as != name:
+        kept_as = name
+        kept_at = clock
+        unpack(load(name), me)
+    else if clock - kept_at > 5:
+        kept_at = clock
+        let now = packed(me)
+        if now != kept_last:
+            kept_last = now
+            save(name, now)
+
+fn packed(me) = "2|{world["seed"]}|{round(me.x * 10) / 10} {round(me.y * 10) / 10} {round(me.z * 10) / 10} {round(view_turn * 100) / 100}|{goals_done}|{join(map(bar_names, fn(n) = "{n}={bag[n]}")) <with: ";">}|{built()}"
+
+fn unpack(kept, me):
+    let parts = kept.split("|")
+    if parts.length < 6 or parts[1] != text(world["seed"]):
+        return nothing
+    build_again(parts[5])
+    let at = parts[2].split(" ")
+    me.x = number(at[0])
+    me.y = number(at[1])
+    me.z = number(at[2])
+    view_turn = number(at[3])
+    goals_done = number(parts[3])
+    bag = {}
+    bar_names = []
+    for one in parts[4].split(";"):
+        if one.contains("="):
+            give(one.split("=")[0], number(one.split("=")[1]))
+
 fn slot_size() = min([54, wide() / 10])
 
+# With more than nine things, the row moves along.
+fn first_slot() = clamp(chosen - 7, 0, max([bar_names.length - 9, 0]))
+
 fn draw_slots(free):
-    dot(wide() / 2, high() / 2, 2.5) <seen: 0.8>
+    if not making:
+        dot(wide() / 2, high() / 2, 2.5) <seen: 0.8>
     let many = min([bar_names.length, 9])
+    let first = first_slot()
     let size = slot_size()
     let y = high() - size - 14
     for i in 0...many - 1:
         let x = wide() / 2 + (i - many / 2) * size
-        let name = bar_names[i]
-        panel(x + 2, y, size - 4, size - 4) <seen: if i == chosen: 0.8 else: 0.4, color: if i == chosen: "ivory" else: "#10151f", round: 8>
-        if block_ids.contains(name):
-            let f = blocks_made[block_ids[name]]
-            panel(x + size * 0.24, y + size * 0.14, size * 0.48, size * 0.48) <color: f[6], seen: 1, round: 3>
-            if f[7] > 0:
-                panel(x + size * 0.24, y + size * 0.14, size * 0.48, size * 0.16) <color: f[8], seen: 1, round: 3>
-        else:
-            words(name, x + size / 2 - 2, y + size * 0.5) <size: 11, align: center, start: yes>
-        if not free:
-            words(text(bag[name]), x + 9, y + size - 11) <size: 12, color: if i == chosen: "black" else: "white">
+        let name = bar_names[first + i]
+        let mine_now = first + i == chosen
+        if mine_now:
+            panel(x, y - 2, size, size) <seen: 0.95, color: "ivory", round: 10>
+        panel(x + 2, y, size - 4, size - 4) <seen: if mine_now: 0.85 else: 0.5, color: if mine_now: "#3a4654" else: "#10151f", round: 8>
+        icon(name, x + size * 0.14, y + size * 0.08, size * 0.72)
+        if not free and bag[name] > 1:
+            words(text(bag[name]), x + size - 9 - words_wide(text(bag[name])) <size: 13>, y + size - 10) <size: 13>
+    note_left = max([note_left - step_now, 0])
+    if note_left > 0 and not making:
+        words(note, 0, y - 14) <size: 15, align: center, seen: clamp(note_left * 2, 0, 1)>
 
 # What's in the player's hand, and the cracks in what they dig.
 fn draw_hand():
@@ -1746,15 +2315,19 @@ fn draw_hand():
     let z = eye.z + eye.fz * out - sn * side - cs * eye.fy * down
     let bright = times([1, 1, 1], light_at(eye.x, eye.y, eye.z))
     if in_hand == "torch":
-        let m = once("torch in hand", fn() = model([box(0.05, 0.3, 0.05) <color: "#6b4a2c">, box(0.055, 0.07, 0.055, 0, 0.3) <color: "#ffb050", glow: 3>]) <far: 10, shadow: no>)
+        let m = once("torch in hand", fn() = model([box(0.06, 0.3, 0.06) <look: wood, color: "#7a5430", round: 0.004>, box(0.064, 0.05, 0.064, 0, 0.27) <color: "#3a2a1c", round: 0.004>, box(0.058, 0.06, 0.058, 0, 0.31) <color: "#ffb050", glow: 3, round: 0.004>]) <far: 10, shadow: no>)
         build(models[m.id])
         screen.put(models[m.id].live, x, y, z, turn + 0.4, tilt * 0.6 + 0.15 + hit * 0.5, 0.15, 0.75, 0.75, 0.75, [1, 1, 1], 0)
+    else if tool_of(in_hand) != nothing:
+        let m = tool_model(in_hand)
+        build(models[m.id])
+        screen.put(models[m.id].live, x, y + 0.02, z, turn + 0.25, tilt * 0.8 + 0.35 + hit * 1.1, 0.12, 0.62, 0.62, 0.62, bright, 0)
     else if block_ids.contains(in_hand):
         let c = cube(in_hand)
         build(models[c.id])
         screen.put(models[c.id].live, x, y, z, turn + 0.6, tilt * 0.5 + hit * 0.4, 0, 0.17, 0.17, 0.17, bright, 0)
     else:
-        let a = once("bare hand", fn() = model([box(0.11, 0.11, 0.5) <color: "skin", look: cloth>]) <far: 10, shadow: no>)
+        let a = once("bare hand", fn() = model([box(0.11, 0.1, 0.2, 0, 0, 0.16) <color: "skin", look: cloth, round: 0.03>, box(0.135, 0.13, 0.36, 0, -0.015, -0.1) <color: "teal", look: cloth, round: 0.03>]) <far: 10, shadow: no>)
         build(models[a.id])
         screen.put(models[a.id].live, x, y, z, turn + 0.25, tilt - 0.35 + hit * 0.5, 0, 1, 1, 1, bright, 0)
 
@@ -2192,6 +2765,8 @@ fn walk(thing, dt) <speed: number = 3.4, run: number = 7, jump: number = 5.2>:
     move(thing, wx, wz, dt)
     if settings.jump > 0:
         hop(thing, wx, wz)
+    if world["on"] and thing.on_ground and math.floor(thing.stride / 1.7) != math.floor((thing.stride - thing.speed * dt) / 1.7):
+        footstep(thing)
 
 # Out of the way of others on foot, and of things without a weight.
 fn clear_of(thing, x, z, r):
@@ -3054,7 +3629,7 @@ fn follow(thing) <far: number = 0, high: number = 0, style: behind | above | sid
         aim_eye(thing.x, thing.y + up + 1, thing.z - from * 2.4, thing.x, thing.y + up, thing.z, 8 * dt)
         view_turn = 0
         return nothing
-    if not pretend and settings.free == "yes":
+    if not pretend and settings.free == "yes" and not making:
         let mouse = if held("mouse") or not on_touch(): 1 else: 0
         let turned = (screen.axis(2) * 0.0032 * mouse + screen.axis(7) * 0.0075 + screen.axis(9) * dt * 2.6)
         let tilted = (screen.axis(3) * 0.0026 * mouse + screen.axis(8) * 0.006 + screen.axis(10) * dt * 1.8)
@@ -3472,6 +4047,8 @@ fn say(what, more = "") <seconds: number = 2.6>:
     told.add(said_now)
 
 fn draw_said(dt):
+    if making:
+        return nothing
     if said_left <= 0:
         return nothing
     said_left -= dt
