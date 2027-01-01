@@ -3,9 +3,9 @@
 # The Rove version of checker/src/certain.rs.
 #
 # `let days = ["Mon", "Tue"]` and then `days[2]` has no mistake in how
-# it's written, but it can only ever stop. `rove check` says so with a
-# note, before anything runs. It's a note and not a mistake because the
-# line may never run, or may be there to stop on purpose.
+# it's written, but it can only ever stop. `rove check` says so,
+# before anything runs, and counts it as a mistake. `rove run` still runs
+# the program, because the line may never be reached.
 #
 # Only what is certain counts: values written out in the file under a
 # `let` name, which never change, and loops that count up to a list's own
@@ -304,7 +304,7 @@ fn tell(message, at, fix):
     let k = checker.key(at)
     if not told.contains(k):
         told[k] = true
-        notes.add(checker.note_at(message, at, fix))
+        notes.add(checker.sure_at(message, at, fix))
 
 # `names` without the ones given.
 fn without(names, gone):

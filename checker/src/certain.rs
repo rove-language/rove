@@ -1,9 +1,9 @@
 //! Lines that would stop the program, whenever they run.
 //!
 //! `let days = ["Mon", "Tue"]` and then `days[2]` has no mistake in how
-//! it's written, but it can only ever stop. `rove check` says so with a
-//! note, before anything runs. It's a note and not a mistake because the
-//! line may never run, or may be there to stop on purpose.
+//! it's written, but it can only ever stop. `rove check` says so,
+//! before anything runs, and counts it as a mistake. `rove run` still runs
+//! the program, because the line may never be reached.
 //!
 //! Only what is certain counts: values written out in the file under a
 //! `let` name, which never change, and loops that count up to a list's own
@@ -327,7 +327,7 @@ struct Walk<'a> {
 impl<'a> Walk<'a> {
     fn tell(&mut self, message: String, at: Span, fix: String) {
         if self.told.insert(key(at)) {
-            self.notes.push(note(message, at, fix));
+            self.notes.push(RoveError::new(message, at).with_fix(fix));
         }
     }
 

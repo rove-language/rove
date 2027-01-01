@@ -14,7 +14,7 @@ lists its commands.
 | `rove build FILE.rv --web` | ...for web browsers: a folder with the page, the program as JavaScript, and `rove-web.js` (Chapter 18) |
 | `rove build FILE.rv --web --wasm` | ...the same, with the program as WebAssembly, for heavy work (needs clang and lld) |
 | `rove web FILE.rv [--port N] [--wasm]` | try a program in the browser: build it, serve it at `http://localhost:8000`, and build again when a file in its folder is saved |
-| `rove check FILE.rv` | look for mistakes without running anything: every mistake, then notes about values nothing uses and lines that would stop |
+| `rove check FILE.rv` | look for mistakes without running anything: every mistake, lines sure to stop the program and broken promises too, then notes, like values nothing uses |
 | `rove check` | ...the same for every Rove file in this folder and the ones inside it, without the packages |
 | `rove check --fix` | ...and put right what has only one meaning, like `None` for `nothing`, showing the lines it changed |
 | `rove check FILE.rv --json` | ...the same as JSON, for programs and AI tools |

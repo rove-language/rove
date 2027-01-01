@@ -862,7 +862,7 @@ fn expected_so(stmt, way):
             let numbers = solve(one[0].facts)
             if kind(numbers) == "list":
                 let values_met = when(numbers)
-                note(
+                goes_wrong(
                     "this {if values_met == "": "always fails" else: "fails{values_met}"}.",
                     stmt.span,
                     "change the code it calls, or add a needs line that rules those values out.",
@@ -941,12 +941,17 @@ fn broken(f, promise, way, result, numbers):
         "nothing" => back = "nothing"
         "list" => back = "a list with {items(worth(way.lists[result.of].length, numbers))}"
         _ => return nothing
-    note(
+    goes_wrong(
         "{f.name.text} doesn't keep this promise{when(numbers)}: it gives back {back}.",
         promise.span,
         "change what it gives back, or add a needs line that rules those values out.",
     )
 
+# Something that's wrong, with values that show it.
+fn goes_wrong(message, at, fix):
+    notes.add(checker.sure_at(message, at, fix))
+
+# Something that can go wrong, when a caller lets it.
 fn note(message, at, fix):
     notes.add(checker.note_at(message, at, fix))
 

@@ -315,3 +315,38 @@ fn the_same_mistake_is_told_once() {
     let (_, json) = project.run(&["check", "--json", "a.rv"]);
     assert!(json.contains("\"line\":2,\"also\":[3,4]"), "{json}");
 }
+
+/// What's sure to go wrong is a mistake, what may is a note, and a function
+/// with no name is how something is allowed to stop.
+#[test]
+fn what_is_sure_to_go_wrong_is_a_mistake() {
+    let add = "fn add(x):\n    return x + 1\n\n";
+    let check = |program: String| {
+        let project = Project::new("sure", &[("a.rv", &program)]);
+        let (fine, said) = project.run(&["check", "a.rv"]);
+        let json = project.run(&["check", "a.rv", "--json"]).1;
+        assert_eq!(json.starts_with("{\"ok\":true"), fine, "{json}");
+        assert_eq!(said.contains("No mistakes found"), fine, "{said}");
+        (fine, said)
+    };
+    for (program, says) in [
+        (format!("{add}print(add(\"a\"))"), "Error: add needs a number for x, but this is text."),
+        ("let days = [1, 2]\nprint(days[2])".to_string(), "Error: there's no item at position 2"),
+        (
+            "fn half(n):\n    promises result * 2 == n\n    return n - 1\n\nprint(half(2))".to_string(),
+            "Error: half doesn't keep this promise when n is",
+        ),
+        ("test \"less\" for any a:\n    expect a - 1 > a".to_string(), "Error: this fails when a is"),
+    ] {
+        let (fine, said) = check(program);
+        assert!(!fine && said.contains(says), "{said}");
+    }
+    for (program, notes) in [
+        (format!("{add}print(attempt(fn() = add(\"a\")))"), 0),
+        ("let days = [1, 2]\nprint(attempt(fn() = days[2]))".to_string(), 0),
+        ("fn next(xs: list, i):\n    needs i >= 0 and i < xs.length\n    return xs[i + 1]\n\nprint(next([1, 2], 0))".to_string(), 1),
+    ] {
+        let (fine, said) = check(program);
+        assert!(fine && said.matches("Note: ").count() == notes, "{said}");
+    }
+}

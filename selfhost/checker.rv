@@ -760,6 +760,9 @@ fn note(message, name) = note_at(message, name.span, "use it, or remove it. To k
 
 fn note_at(message, at, fix) = problems.Problem(message, at, nothing, fix, "Note")
 
+# The same for what's sure to go wrong, which counts as a mistake.
+fn sure_at(message, at, fix) = problems.with_fix(problems.problem(message, at), fix)
+
 # ---- Failures nobody looks at ----
 #
 # A function that gives back err(...) is saying "this didn't work". When
@@ -1944,7 +1947,7 @@ fn wrong_place(names, top, inside, given, call, callee):
     for i in 0...last:
         let wanted = item_or_none(to.takes, slots[i])
         if shapes_differ(shapes[i], wanted):
-            let told = note_at("{name} needs {SHAPE_WORDS[wanted]} for {params[i]}, but {words[i] or "this"} is {SHAPE_WORDS[shapes[i]]}.", args[i].span, order)
+            let told = sure_at("{name} needs {SHAPE_WORDS[wanted]} for {params[i]}, but {words[i] or "this"} is {SHAPE_WORDS[shapes[i]]}.", args[i].span, order)
             for j in 0...last:
                 let there = item_or_none(to.takes, slots[j])
                 if j != i and not shapes_differ(shapes[i], there) and not shapes_differ(shapes[j], wanted) and (shapes_same(shapes[i], there) or shapes_same(shapes[j], wanted)):

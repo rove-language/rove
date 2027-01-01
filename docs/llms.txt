@@ -544,7 +544,9 @@ each function is the one with the same name in `lib.js`.
 - `rove new NAME`: a new project folder with a program, a test and this guide
 - `rove check`: find every mistake in the project without running (`rove check app.rv` for one file, `--json` for tools).
   `--fix` puts right what has only one meaning, and tells the rest
-  Lines starting with `Note:` (a value nothing uses) don't stop the program
+  A line sure to stop the program and a promise that can be broken are
+  mistakes too. Lines starting with `Note:` (a value nothing uses) aren't.
+  A line meant to stop goes in `attempt(fn() = ...)`
 - `rove test`: run every test in the project. Short on purpose: a file that
   passes is one line, a failure is shown whole (`--all` shows every test)
 - `rove web app.rv`: try a browser app, reloading on save

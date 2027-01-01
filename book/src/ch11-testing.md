@@ -340,7 +340,7 @@ millions. For functions that work with whole numbers, `rove check` can do
 better. It doesn't try values at all: it follows every way through the
 function and works out what has to be true on each.
 
-```rove check file=main.rv
+```rove error file=main.rv
 fn bonus(points):
     promises result >= 0
     if points == 4096:
@@ -357,16 +357,20 @@ print(bonus(3), larger(2, 5))
 ```
 
 ```output
-Note: bonus doesn't keep this promise when points is 4096: it gives back -1.
+Error: bonus doesn't keep this promise when points is 4096: it gives back -1.
   --> main.rv, line 2
    |
  2 |     promises result >= 0
    |     ^^^^^^^^
 
   Fix: change what it gives back, or add a needs line that rules those values out.
+```
 
+Take the two lines about 4096 out, and it says:
+
+```text
 No mistakes found in main.rv.
-larger keeps its promises, whatever whole numbers it's given.
+bonus and larger keep their promises, whatever whole numbers they're given.
 ```
 
 No test would have picked 4096, but `rove check` showed it before the

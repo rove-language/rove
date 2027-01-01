@@ -7,6 +7,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
 
+use rove_reader::error::When;
 use rove_reader::RoveError;
 use rove_translator::Tests;
 
@@ -195,14 +196,17 @@ pub fn to_c(source: &Source) -> Result<String, Failure> {
     to_c_with(source, Tests::Keep)
 }
 
-/// What `rove check` has to say about a file with no mistakes.
+/// What `rove check` has to say about a file that can be built.
 pub struct Looked {
+    /// Lines sure to stop the program, and promises sure to be broken. The
+    /// program can still run, because it may never get there.
+    pub mistakes: Vec<Mistake>,
     pub notes: Vec<Mistake>,
     /// Functions sure to keep their promises for every whole number and list.
     pub proved: Vec<rove_checker::Proof>,
 }
 
-/// Everything `rove check` does, giving back the notes on the program's
+/// Everything `rove check` does, giving back what it says about the program's
 /// own file. (A library's notes are for the people who write it.)
 pub fn notes(source: &Source) -> Result<Looked, Failure> {
     let mut loaded = crate::load::load_all(source.clone())?;
@@ -213,8 +217,9 @@ pub fn notes(source: &Source) -> Result<Looked, Failure> {
     all.sort_by_key(|n| n.span.map_or((0, 0), rove_checker::key));
     // One place, one note: the first is the more certain one.
     all.dedup_by_key(|n| n.span.map(rove_checker::key));
-    let notes = all.into_iter().map(|n| Mistake::new(n, &main.source)).collect();
-    Ok(Looked { notes, proved })
+    let (notes, mistakes) =
+        all.into_iter().map(|n| Mistake::new(n, &main.source)).partition(|m| m.error.when == When::Note);
+    Ok(Looked { mistakes, notes, proved })
 }
 
 /// What following a program found, for `rove test`: ROVE_PROVED has the

@@ -60,7 +60,7 @@ notes, so check the whole project before you say you're done.
 A line starting with `Note:` is worth a look but doesn't stop the program:
 a value that's made and never used, or given to a function that never uses
 it. Start its name with `_` to keep it anyway. There are more notes for
-mistakes that would stop the program later, or give a wrong answer:
+what could stop the program later, or give a wrong answer:
 
 - **a value that may be nothing**: a name holds what a lookup gave back,
   that lookup can give back `nothing`, and no line checks. Compare it with
@@ -90,10 +90,10 @@ mistakes that would stop the program later, or give a wrong answer:
 Which words are right can also be said: see
 [Lists of words](../reference/functions.md#lists-of-words).
 
-Notes also point at lines that would stop the program when they run. With
-this `days.rv`:
+A line that's sure to stop the program when it runs is a mistake. With this
+`days.rv`:
 
-```rove check file=days.rv
+```rove error file=days.rv
 let days = ["Mon", "Tue"]
 for i in 0...days.length:
     print(days[i])
@@ -101,7 +101,7 @@ for i in 0...days.length:
 
 ```console tested
 $ rove check days.rv
-Note: when this loop gets to its end, i is days.length, and days[i] is past the last item.
+Error: when this loop gets to its end, i is days.length, and days[i] is past the last item.
   --> days.rv, line 3
    |
  3 |     print(days[i])
@@ -109,15 +109,16 @@ Note: when this loop gets to its end, i is days.length, and days[i] is past the 
 
   Fix: positions start at 0, and a range includes its end, so stop earlier:
            for i in 0...days.length - 1:
-
-No mistakes found in days.rv.
 ```
 
 It does this for positions outside a list or text, dictionary keys that
 aren't there, dividing by something that is 0, the biggest, smallest or
-average of an empty list, and calls that break a `needs` line. It only says
-so when it's certain, from values written out in the file, so no note
-doesn't mean nothing can go wrong.
+average of an empty list, calls that break a `needs` line, and a value of the
+wrong kind, like text given to a function that does sums with it. It only says
+so when it's certain, from what's written in the file, so silence doesn't mean
+nothing can go wrong. `rove run` still runs such a program, because it may
+never get to that line. When a line should stop, as in a test, hand it over in
+a function with no name: `attempt(fn() = days[2])`.
 
 ### `rove check --fix`
 
@@ -162,10 +163,10 @@ there are mistakes.
 For a function with [`needs` or `promises`](../reference/statements.md#needs-and-promises)
 lines, `rove check` follows every way through it with the values left open.
 The last line names the functions that keep their promises for every whole
-number. A note shows values that break a promise, or that make a call stop
-because of what the called function needs:
+number. A promise that can be broken is a mistake, shown with values that
+break it:
 
-```rove check file=bonus.rv
+```rove error file=bonus.rv
 fn bonus(points):
     promises result >= 0
     if points == 4096:
@@ -182,16 +183,20 @@ print(bonus(3), larger(2, 5))
 ```
 
 ```output
-Note: bonus doesn't keep this promise when points is 4096: it gives back -1.
+Error: bonus doesn't keep this promise when points is 4096: it gives back -1.
   --> bonus.rv, line 2
    |
  2 |     promises result >= 0
    |     ^^^^^^^^
 
   Fix: change what it gives back, or add a needs line that rules those values out.
+```
 
+Without the two lines about 4096:
+
+```text
 No mistakes found in bonus.rv.
-larger keeps its promises, whatever whole numbers it's given.
+bonus and larger keep their promises, whatever whole numbers they're given.
 ```
 
 Both are certain, about whole numbers and how long lists are. It follows `if`, `match`, loops and
@@ -213,7 +218,8 @@ fn page(items: list, size):
     return out
 ```
 
-In such a function it also shows when `xs[i]` can miss:
+In such a function a note shows when `xs[i]` can miss, and when a call can
+stop because of what the called function needs:
 
 ```rove check
 fn next(xs: list, i):
@@ -228,8 +234,8 @@ Note: there's no item at xs[i + 1] when xs has 1 item and i is 0, so this can st
 Write `xs: list` for this. Without a kind, `xs` could be a dictionary with
 that key, so then only an empty one is shown.
 
-An editor that uses `rove lsp` shows the same notes as
-warnings while you type. What's in a list, text, decimals and most products of two
+An editor that uses `rove lsp` shows the same mistakes and notes while you
+type. What's in a list, text, decimals and most products of two
 unknown numbers are beyond it: then it says nothing, and `rove test` tries
 values. The promises are still checked while the program runs. A proof is
 about what a function gives back, not about whether it ever finishes.
@@ -237,7 +243,7 @@ about what a function gives back, not about whether it ever finishes.
 A [test for any values](testing.md#tests-for-any-values) is proved the same
 way, and more strictly: nothing in it may stop, and it has to end.
 
-```rove check
+```rove error
 fn bigger(a, b):
     if a > b:
         return a
@@ -250,8 +256,8 @@ test "it's the first" for any a, b:
     expect bigger(a, b) == a
 ```
 
-```output
-Note: this fails when a is -1 and b is 0.
+```text
+Error: this fails when a is -1 and b is 0.
 ```
 
 With `--json`, the names are in `"proved"`, those of tests with quotes around

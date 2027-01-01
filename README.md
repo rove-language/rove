@@ -78,7 +78,7 @@ Error: "formel" isn't a style that greet knows.
 Say what a function promises, and `rove check` works out whether it's true.
 This one says how many pages a list needs, with 20 items on each:
 
-```rove check
+```rove error
 use math
 
 fn pages(items):
@@ -88,7 +88,7 @@ fn pages(items):
 ```
 
 ```text
-Note: pages doesn't keep this promise when items is 1: it gives back 0.
+Error: pages doesn't keep this promise when items is 1: it gives back 0.
   --> pages.rv, line 5
    |
  5 |     promises result * 20 >= items

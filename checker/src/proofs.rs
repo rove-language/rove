@@ -957,7 +957,7 @@ impl<'a> Prover<'a> {
                     let when = self.when(&numbers);
                     let when = if when.is_empty() { "always fails".to_string() } else { format!("fails{when}") };
                     self.example(&numbers);
-                    self.note(
+                    self.goes_wrong(
                         format!("this {when}."),
                         stmt.span,
                         "change the code it calls, or add a needs line that rules those values out.".to_string(),
@@ -1063,7 +1063,7 @@ impl<'a> Prover<'a> {
         };
         let when = self.when(numbers);
         self.example(numbers);
-        self.note(
+        self.goes_wrong(
             format!("{} doesn't keep this promise{when}: it gives back {gives}.", f.name.text),
             promise.span,
             "change what it gives back, or add a needs line that rules those values out.".to_string(),
@@ -2305,6 +2305,12 @@ impl<'a> Prover<'a> {
         );
     }
 
+    /// Something that's wrong, with values that show it.
+    fn goes_wrong(&mut self, message: String, span: Span, fix: String) {
+        self.notes.push(RoveError::new(message, span).with_fix(fix));
+    }
+
+    /// Something that can go wrong, when a caller lets it.
     fn note(&mut self, message: String, span: Span, fix: String) {
         let mut note = RoveError::new(message, span).with_fix(fix);
         note.when = When::Note;

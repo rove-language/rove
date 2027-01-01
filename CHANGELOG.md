@@ -57,6 +57,12 @@ change the language.
 ### Breaking
 Most of these gave a wrong answer without a word, or a different one in C and
 in JavaScript.
+- **`rove check` fails on what's sure to go wrong.** A line that can only stop the
+  program (`days[2]` in a list of 2, text given to a function that does sums with
+  it), a promise that can be broken and a test for any values that can fail were
+  notes, above "No mistakes found". They're mistakes now: it ends with 1 and
+  `--json` says `"ok": false`. `rove run` and `rove build` still take such a
+  program. For a line that should stop, write `attempt(fn() = days[2])`.
 - **Patterns follow the same rules everywhere.** `.` stops at the end of a line,
   `a|b` takes the first choice that fits, `\x7f` and `\f` work, and a backslash
   before a letter without a meaning is refused instead of ignored.

@@ -250,6 +250,7 @@ impl Found {
     fn keep(&mut self, looked: Looked) {
         match looked {
             Ok(found) => {
+                found.mistakes.into_iter().for_each(|mistake| add(&mut self.mistakes, mistake));
                 found.notes.into_iter().for_each(|note| add(&mut self.notes, note));
                 self.proved.extend(found.proved);
             }

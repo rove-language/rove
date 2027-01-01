@@ -11,7 +11,7 @@ fn folder_with(name, words):
 fn sound(work) = grade.one_number(grade.read(work, "a.txt")?)? == 5
 fn sloppy(work) = grade.read(work, "a.txt")?.contains("5")
 fn asleep(work) = true
-fn crashes(work) = [1][7] == 1
+fn crashes(work) = [1][work.length] == 1
 
 fn task_with(test):
     var task = grade.task("five")

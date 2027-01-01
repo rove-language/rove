@@ -106,7 +106,8 @@ fn look_at(path, one):
     match attempt(read):
         ok(loaded) =>
             for note in project.all_notes(loaded):
-                keep(notes, load.Mistake(note, source))
+                # What's sure to go wrong is a mistake, though it can be built.
+                keep(if note.label == "Note": notes else: mistakes, load.Mistake(note, source))
             proved = proved + project.proved
         err(why) =>
             if load.failure == nothing:

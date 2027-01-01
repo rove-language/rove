@@ -78,7 +78,7 @@ pub fn check(doc: &Document) -> (Vec<Problem>, Vec<rove_checker::Proof>) {
     // A bug in a later stage must not stop the editor's help.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::compile::notes(&source)));
     match result {
-        Ok(Ok(found)) => (found.notes.iter().map(|m| read_report(&m.shown())).collect(), found.proved),
+        Ok(Ok(found)) => (found.mistakes.iter().chain(&found.notes).map(|m| read_report(&m.shown())).collect(), found.proved),
         Ok(Err(Failure::Rove(report))) => {
             (report.0.iter().map(|m| read_report(&m.shown())).collect(), Vec::new())
         }
