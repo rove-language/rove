@@ -56,7 +56,7 @@ impl<'a> Gen<'a> {
         let plain = self.plain.get(&id).cloned();
         let tasks = rove_checker::starts_tasks(&function.body);
         let gives = plain.as_ref().map_or(Holds::Anything, |p| p.gives);
-        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: section.clone(), gives, tasks });
+        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: section.clone(), gives, tasks, promises: promises_of(function) });
         self.scopes.push(HashMap::new());
         let mut body = Code { indent: 1, ..Code::default() };
         if plain.is_none() {
@@ -289,7 +289,7 @@ impl<'a> Gen<'a> {
     pub(super) fn lambda(&mut self, params: &[Param], body: &Expr, span: Span) -> CExpr {
         let id = key(span);
         let code = self.fresh("lambda_");
-        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: None, gives: Holds::Anything, tasks: false });
+        self.contexts.push(Context { captures: self.captures.of(id).to_vec(), section: None, gives: Holds::Anything, tasks: false, promises: None });
         self.scopes.push(HashMap::new());
         let mut out = Code { indent: 1, ..Code::default() };
         out.line("(void)self; (void)argc; (void)argv; (void)settings;");

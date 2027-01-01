@@ -1,0 +1,9 @@
+fn label(item) <tag: number = 0> = "{item} tagged {settings.tag}"
+
+fn pop(queue):
+    let first = queue[0]
+    queue.remove(first)
+    return first
+
+var queue = [10, 20]
+print(label(pop(queue)) <tag: pop(queue)>)

@@ -252,6 +252,12 @@ pub(super) fn expects_something(body: &[Stmt]) -> bool {
 }
 
 impl Checked {
+    /// Is this a `map(...)`, whose list may hold an `err(...)` for each item?
+    pub fn maps(&self, expr: &Expr) -> bool {
+        let callee = self.calls.get(&key(expr.span));
+        matches!(callee, Some(Callee::Builtin(b)) if module_of(b).is_none() && b.name == "map")
+    }
+
     /// Could this line, a call on its own, throw away an `err(...)` that
     /// the checker couldn't know about? Then it's looked at while running.
     pub fn result_unseen(&self, expr: &Expr) -> bool {

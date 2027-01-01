@@ -265,7 +265,7 @@ impl Lexer {
 fn unknown_character(c: char, span: Span) -> RoveError {
     let err = RoveError::new(format!("I don't know what \"{c}\" means here."), span);
     match c {
-        '&' => err.with_fix("Rove uses the word and, like: if a and b:"),
+        '&' => err.with_fix("to ask if both are true, use the word and: if a and b. Rove has no signs for single bits: n % 2 == 1 asks for the last one."),
         '!' => err.with_fix("Rove uses the word not, like: if not done:"),
         '\'' => err.with_fix("text goes in double quotes, like \"hello\"."),
         '{' | '}' => err.with_fix("curly braces only go inside text, like \"Hi {name}\"."),

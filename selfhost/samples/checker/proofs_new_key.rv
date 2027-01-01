@@ -1,0 +1,7 @@
+# Right code: writing a new key to an empty dictionary is fine.
+fn remember(seen, id: number):
+    needs id > 0
+    seen[id] = true
+    return seen.length
+
+print(remember({}, 7))

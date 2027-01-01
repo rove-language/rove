@@ -127,6 +127,36 @@ pub fn leave_interrupts_to_the_program() {
 #[cfg(not(unix))]
 pub fn leave_interrupts_to_the_program() {}
 
+/// Start the program and wait for it. Told to end (by `kill`, a service
+/// manager or a closed terminal), rove passes it on: the program would go on
+/// alone otherwise, and whoever started `rove run` couldn't know.
+fn run_and_wait(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+    let mut child = command.spawn()?;
+    #[cfg(unix)]
+    {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        static PROGRAM: AtomicI32 = AtomicI32::new(0);
+        extern "C" {
+            fn signal(signal: i32, handler: usize) -> usize;
+            fn kill(process: i32, signal: i32) -> i32;
+        }
+        extern "C" fn pass_on(number: i32) {
+            // SAFETY: kill may be called from a handler.
+            unsafe { kill(PROGRAM.load(Ordering::Relaxed), number) };
+        }
+        const SIGHUP: i32 = 1;
+        const SIGTERM: i32 = 15;
+        if let Ok(id) = i32::try_from(child.id()) {
+            PROGRAM.store(id, Ordering::Relaxed);
+            for number in [SIGHUP, SIGTERM] {
+                // SAFETY: the handler only loads a number and calls kill.
+                unsafe { signal(number, pass_on as *const () as usize) };
+            }
+        }
+    }
+    child.wait()
+}
+
 fn rove() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(command) = args.first() else {
@@ -146,7 +176,12 @@ fn rove() -> ExitCode {
         "run" if rest.first().is_some_and(|a| a == "--js") => {
             need_file(&rest[1..], "run --js").and_then(|file| run_js(&file, &rest[2..]))
         }
-        "run" => need_file(rest, "run").and_then(|file| run(&file, &rest[1..])),
+        "run" => need_file(rest, "run").and_then(|file| {
+            if rest[1..].iter().any(|a| a == "--js") {
+                eprintln!("Note: what comes after the file goes to the program, --js too. To run it as JavaScript: rove run --js {}", file.display());
+            }
+            run(&file, &rest[1..])
+        }),
         "time" => need_file(rest, "time").and_then(|file| {
             std::env::set_var("ROVE_TIME", "1");
             run(&file, &rest[1..])
@@ -193,9 +228,7 @@ fn run(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure> {
     let source = compile::load(path)?;
     let program = compile::cached_program(&source)?;
     leave_interrupts_to_the_program();
-    let status = Command::new(&program.path)
-        .args(program_args)
-        .status()
+    let status = run_and_wait(Command::new(&program.path).args(program_args))
         .map_err(|e| Failure::Other(format!("Error: couldn't start the program: {e}")))?;
     Ok(exit_code(status, program.calls_c))
 }
@@ -211,10 +244,7 @@ pub fn run_js(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure>
     let file = dir.join(format!("{}.cjs", compile::stem(path)));
     std::fs::write(&file, js).map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", file.display())))?;
     leave_interrupts_to_the_program();
-    let status = Command::new(node)
-        .arg(&file)
-        .args(program_args)
-        .status()
+    let status = run_and_wait(Command::new(node).arg(&file).args(program_args))
         .map_err(|e| Failure::Other(format!("Error: couldn't start node: {e}")));
     let _ = std::fs::remove_dir_all(&dir);
     Ok(exit_code(status?, false))
@@ -337,6 +367,11 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
                 // A program for another computer can't count on its libraries.
                 how.single_file = true;
                 i += 2;
+            }
+            other if other.starts_with("--") => {
+                return Err(Failure::Other(format!(
+                    "Error: rove build has no option called {other}. It has -o, --static, --web, --wasm, --target, --board and --upload."
+                )));
             }
             other => {
                 file = Some(PathBuf::from(other));

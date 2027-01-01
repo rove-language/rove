@@ -46,7 +46,7 @@ impl Parser {
 
     /// `read(x) or else 0`: what it came to, or the other value if it
     /// failed (`err`) or is nothing.
-    fn or_else(&mut self) -> ParseResult<Expr> {
+    pub(super) fn or_else(&mut self) -> ParseResult<Expr> {
         let mut left = self.compared_pipelines()?;
         let mut parts = 1;
         while self.at_or_else() {

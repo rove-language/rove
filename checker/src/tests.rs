@@ -761,3 +761,25 @@ fn a_dictionary_from_outside() {
     let said = with_lib(lib, "use geo\nfn f(x):\n    return ok(geo.Part.from(x)?.sze)\nprint(f(1))").expect_err("expected a mistake");
     assert_eq!(said.message, "a Part doesn't have a key called \"sze\".");
 }
+
+#[test]
+fn attempt_given_a_value_instead_of_a_function() {
+    assert!(report("let port = attempt(number(\"8080\")) or else 3000\nprint(port)").contains("attempt needs a function to run, but got"));
+    ok("let port = attempt(fn() = number(\"8080\")) or else 3000\nprint(port)");
+    ok("fn go() = 1\nprint(attempt(go))");
+}
+
+#[test]
+fn a_listed_word_without_quotes_in_match() {
+    let shape = "type Shape:\n    kind: circle | square\n\nfn name(s: Shape):\n    match s.kind:\n        ";
+    let after = " => return \"round\"\n    return \"other\"\nprint(name(Shape(kind: \"square\")))";
+    assert!(report(&format!("{shape}circle{after}")).contains("circle without quotes is a new name, which fits everything, not the word."));
+    ok(&format!("{shape}\"circle\"{after}"));
+}
+
+#[test]
+fn fixes_that_say_what_was_meant() {
+    assert!(report("print(\"\\n\".join([\"a\"]))").contains("join(list) <with: "));
+    assert!(report("use files\nfiles.write(\"a.json\", {\"a\": 1})").contains("json.text(...)"));
+    assert!(report("use files\nfiles.write(\"a.txt\", 5)").contains("with text(...)"));
+}

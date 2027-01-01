@@ -46,6 +46,12 @@ languages, for as little as possible, is refused: say what may come in
 between instead, like `"[^"]*"` for text in quotes. To look for a sign that
 means something in a pattern, put it in square brackets: `[)]`, `[*]`, `[\{]`.
 
+`.` is any character but the end of a line, so `.*` stops there; `[^\x00]` is
+any character at all. Of several choices, like `lo|loss`, the first that fits
+is taken, so put the longer one first. The `\s` class has the spaces of other
+writing too, like the one web pages put between a number and its unit. A
+backslash before a letter that has no meaning there is refused.
+
 Don't repeat a group that already repeats, like `([a-z]+)*` or `(a+)+`. As
 JavaScript (in the browser, or with `rove run --js`), a text that almost fits
 such a pattern is tried in every possible way: each extra letter doubles the

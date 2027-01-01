@@ -94,10 +94,14 @@ fn read_price(words):
 fn run(name, rows, model, score) <tries: number = 1, at_once: number = 20, seconds: number = 600, retries: number = 5, folder: text = "runs">:
     if rows.length == 0:
         stop("there are no rows to ask.")
+    if settings.at_once < 1:
+        stop("<at_once:> is how many requests are open together, so it has to be 1 or more.")
+    if settings.tries < 1:
+        stop("<tries:> is how many times each question is asked, so it has to be 1 or more.")
     files.make_folder(settings.folder)
     let path = "{settings.folder}/{name}.jsonl"
     let asks = all_asks(rows, model, settings.tries)
-    var have = saved_answers(path)
+    var have = saved_answers(path, model)
     let before = filter(asks, fn(a) = have.contains(a["key"])).length
     var problems = {}
     var round = 0
@@ -128,7 +132,7 @@ fn all_asks(rows, model, tries):
         seen[id] = true
         let body = request(model, row["prompt"])
         for k in 1...tries:
-            asks.add({"id": id, "attempt": k, "row": row, "body": body, "key": "{k} {body}"})
+            asks.add({"id": id, "attempt": k, "row": row, "body": body, "key": key_of(k, model.url, body)})
     # The same question twice would share one saved answer.
     var keys = {}
     for ask in asks:
@@ -137,8 +141,10 @@ fn all_asks(rows, model, tries):
         keys[ask["key"]] = ask["id"]
     return asks
 
-# What is sent, as text. It's saved with the answer, so an answer is only
-# used again for exactly the same request.
+# An answer is only used again for the same request to the same server.
+fn key_of(attempt, url, request) = "{attempt} {url} {request}"
+
+# What is sent, as text. It's saved with the answer.
 fn request(model, prompt):
     if model.kind == "program":
         return json.text({"program": model.command, "prompt": prompt})
@@ -149,7 +155,7 @@ fn request(model, prompt):
 
 # Answers saved earlier, by key. The last line may have been cut short when
 # a run was killed; that answer is asked for again.
-fn saved_answers(path):
+fn saved_answers(path, model):
     var have = {}
     if not files.exists(path):
         return have
@@ -166,12 +172,14 @@ fn saved_answers(path):
         if lines[i] == "":
             continue
         match attempt(fn() = json.parse(lines[i])):
-            ok(line) => have["{line["attempt"]} {line["request"]}"] = line
+            # Before Rove 0.8 the server wasn't saved. Those answers count as
+            # this one's: they were paid for.
+            ok(line) => have[key_of(line["attempt"], line.get("url", model.url), line["request"])] = line
             err(_) => stop("line {i + 1} of {path} isn't a saved answer.")
     return have
 
-fn keep(path, have, ask, got):
-    let line = {"id": ask["id"], "attempt": ask["attempt"], "request": ask["body"]} + got
+fn keep(model, path, have, ask, got):
+    let line = {"id": ask["id"], "attempt": ask["attempt"], "url": model.url, "request": ask["body"]} + got
     files.append(path, json.text(line) + "\n")
     have[ask["key"]] = line
 
@@ -179,19 +187,18 @@ fn keep(path, have, ask, got):
 fn is_final(problem) = problem.starts_with("refused by the server")
 
 fn ask_program(model, asks, path, have, problems, at_once, seconds):
-    # A few at a time, so answers are saved along the way.
-    var from = 0
-    while from < asks.length:
-        let part = asks.slice(from, min([asks.length, from + at_once]))
-        let jobs = map(part, fn(a) = {"command": model.command, "input": as_words(a["row"]["prompt"]), "seconds": seconds})
-        let runs = process.run_all(jobs, at_once)
-        for i in 0...part.length - 1:
-            let ended = runs[i]
+    # Each asks one question after another, and saves its answer at once.
+    var next = 0
+    fn asker():
+        while next < asks.length:
+            let ask = asks[next]
+            next += 1
+            let ended = process.run(model.command, as_words(ask["row"]["prompt"]), seconds, {"most_output": 64})
             if ended.ok:
-                keep(path, have, part[i], {"answer": ended.output.trim(), "ended": "end", "tokens_in": 0, "tokens_out": 0, "seconds": ended.seconds})
+                keep(model, path, have, ask, {"answer": ended.output.trim(), "ended": "end", "tokens_in": 0, "tokens_out": 0, "seconds": ended.seconds})
             else:
-                problems[part[i]["key"]] = process.summary(ended)
-        from += at_once
+                problems[ask["key"]] = process.summary(ended)
+    let _ = await map(1...min([at_once, asks.length]), fn(_) = spawn asker())
 
 fn as_words(prompt) = if kind(prompt) == "text": prompt else: json.text(prompt)
 
@@ -279,7 +286,7 @@ fn take_answer(model, words, asks, path, have, problems, folder):
         problems[ask["key"]] = (if final: "refused by the server" else: "the server failed") + " ({code}): {said}"
         return
     match attempt(fn() = read_reply(model, json.parse(body))):
-        ok(got) => keep(path, have, ask, got + {"seconds": number(words[2])})
+        ok(got) => keep(model, path, have, ask, got + {"seconds": number(words[2])})
         err(why) => problems[ask["key"]] = "the reply couldn't be read: {why}"
 
 fn read_reply(model, reply):
@@ -353,7 +360,8 @@ fn compare(first, second):
     let _ = result(second)?
     return ok(grade.verdict(grade.versus(scores(first), scores(second))))
 
-# What a run cost in dollars, or nothing if the model has no price.
+# What a run cost in dollars, or nothing if the model has no price. Tokens
+# read from a cache count at the full price, so it can be less than this.
 fn cost(run):
     let price = run.model.price
     if price == nothing:

@@ -134,9 +134,9 @@ The one number a text holds, like "0.75", "-2" or "3/4". Anything else in the te
 
 True if two numbers are nearly the same.
 
-### `grade.run(work, command, input = "") <seconds: number = 10, memory: number = 512>`
+### `grade.run(work, command, input = "") <seconds: number = 10, memory: number = 512, output: number = 16>`
 
-Run a command in the work folder: ok(what it printed) if it ended well, err(why) if it failed, crashed or took too long. The command is a list, and a file it names must not be a link (that could be somebody else's answer) or a pipe (that could never end).
+Run a command in the work folder: ok(what it printed) if it ended well, err(why) if it failed, crashed or took too long. The command is a list, and a file it names must not be a link (that could be somebody else's answer) or a pipe (that could never end). `<output:>` is the most it may print, in megabytes.
 
 ### `grade.prove(task)`
 

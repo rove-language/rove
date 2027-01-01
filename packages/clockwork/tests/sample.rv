@@ -3,6 +3,7 @@
 
 use clockwork
 use files
+use process
 use system
 use time
 
@@ -39,7 +40,12 @@ fn slow(run):
 fn hang(run):
     time.sleep(600)
 
-fn crash(run) = print(system.run("kill -SEGV $PPID", {}))
+# A program of its own that never ends.
+fn hang_outside(run):
+    let _ = process.run(["sh", "-c", "echo $$ > program.txt; exec sleep 600"], "", 0)
+
+# The wait is for a busy computer, where the signal can take a moment.
+fn crash(run) = print(system.run("kill -SEGV $PPID; sleep 5", {}))
 
 fn inbox(run):
     note("inbox {run.files}")
@@ -69,6 +75,8 @@ if wants("slow"):
     clockwork.job("slow", slow) <every: "day">
 if wants("hang"):
     clockwork.job("hang", hang) <every: "day", limit: "1 second">
+if wants("outside"):
+    clockwork.job("outside", hang_outside) <every: "day", limit: "1 second">
 if wants("crash"):
     clockwork.job("crash", crash) <every: "day">
 if wants("inbox"):

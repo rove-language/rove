@@ -435,6 +435,8 @@ var for_test = false
 var stuck = false
 # An expect in the test was reached.
 var reached = false
+# What `?` handed straight back on the line being followed.
+var passed_up = []
 var notes = []
 
 # A function that's sure to keep its promises. `lists`: it takes a list,
@@ -618,6 +620,8 @@ fn open_number():
 fn takes(f):
     let checks = promises_of(f)
     fn one(param):
+        if checker.takes_nothing(param):
+            return "other"
         let written = if param.kind == nothing: "any" else: param.kind.text
         if written == "number":
             return "whole"
@@ -800,6 +804,7 @@ fn names_made(statements, out):
 fn ways_of(f):
     met = 0
     steps = 0
+    passed_up = []
     var names = []
     var lists = []
     let taken = takes(f)
@@ -966,6 +971,12 @@ fn lines(statements, ways):
 fn block(statements, way) = forgetting(lines(statements, [way]), way.names.length)
 
 fn line(stmt, way):
+    let ends = line_itself(stmt, way)
+    let gives = ends.gives + passed_up
+    passed_up = []
+    return Ends(ends.next, gives, ends.breaks, ends.again)
+
+fn line_itself(stmt, way):
     match kind(stmt):
         "Let" => return past(map(value_of(stmt.value, way), fn(one) = named(one[0], stmt.name.text, one[1], stmt.can_change)))
         "Assign" => return past(assigned(stmt, way))
@@ -1004,10 +1015,28 @@ fn line(stmt, way):
                 return block(stmt.body, unfollowed(map(stmt.settings, fn(s) = s.value), way))
             return past([loosen(vaguely(way), not_locked)])
 
+# `seen[id] = true` where `seen` could be a dictionary, which gets a new
+# key when it hasn't this one. Nothing when it's a list for sure.
+fn new_key(target, way):
+    var out = []
+    for one in value_of(target.target, way):
+        if not is_list(one[1]) or one[0].lists[one[1].of].sure:
+            return nothing
+        let at = one[1].of
+        for pair in value_of(target.index, one[0]):
+            let outside = pair[0].lists[at].held == "outside"
+            out.add(loosen(pair[0], fn(other, held) = other == at or (outside and held == "outside")))
+    return out
+
 fn assigned(stmt, way):
     if kind(stmt.target) == "Index":
         var after = []
         for one in value_of(stmt.value, way):
+            if stmt.op == "=":
+                let ways = new_key(stmt.target, one[0])
+                if ways != nothing:
+                    after = after + ways
+                    continue
             # It has to be there to change, and that leaves the list as long
             # as it was.
             for there in value_of(stmt.target, one[0]):
@@ -1399,10 +1428,15 @@ fn value_of(e, way):
             var out = []
             for one in value_of(e.inner, way):
                 match one[1].what:
-                    # It goes straight back, held to nothing.
-                    "err" => stuck = true
+                    # These end the function here. In a test, they end that.
+                    "err" | "nothing" =>
+                        stuck = stuck or one[1].what == "err" or inside.length == 1
+                        passed_up = passed_up + [one]
                     "ok" => out.add([one[0], one[1].of])
-                    "unknown" => out.add([vaguely(one[0]), UNKNOWN])
+                    "unknown" =>
+                        let after = [vaguely(one[0]), UNKNOWN]
+                        passed_up = passed_up + [after]
+                        out.add(after)
                     _ => out.add(one)
             return out
         "Call" => return call(e, way)
@@ -1837,6 +1871,9 @@ fn called(e, f, handed, way):
                     able.add(vaguely(answer[0]))
         ways = able
     var out = []
+    # What the caller's line passed up is the caller's.
+    let of_caller = passed_up
+    passed_up = []
     inside.add(f)
     if (trying or for_test and not around) and (makes_promises(f) or around) and not deep:
         # What it really gives back, when that keeps its promises.
@@ -1872,6 +1909,7 @@ fn called(e, f, handed, way):
             var ends = lines(f.body, [Way(names, one.lists, one.facts, one.products, one.exact and not kinds, one.certain and not kinds)])
             out = out + ends.gives + map(ends.next, fn(end) = [end, NOTHING])
     inside.pop()
+    passed_up = of_caller
     return map(out, fn(one) = [with_names(one[0], way.names), one[1]])
 
 # The ways on which this result keeps what the function promises.

@@ -204,3 +204,37 @@ test "models have to be tried on the same tasks":
     match attempt(fn() = grade.versus({"x": 1, "y": 1}, {"x": 1, "z": 1})):
         ok(_) => stop("compared different tasks")
         err(why) => expect why.contains("\"y\"")
+
+test "numbers far apart are not close, and don't stop the grader":
+    expect not grade.close(7, number("-9223372036854775808"))
+    expect not grade.close(number("-9223372036854775807"), 9223372036854775807)
+    expect grade.close(9223372036854775807, 9223372036854775807)
+
+test "a link is refused however it's named":
+    let work = folder_with("real.sh", "echo 42")
+    let _ = process.run(["ln", "-s", "real.sh", "{work}/a.sh"])
+    for name in ["a.sh", "./a.sh", "x/../a.sh", ".//a.sh", "{work}/a.sh"]:
+        let ran = grade.run(grade.Work(folder: work), ["sh", name])
+        expect "{ran}".contains("is a link")
+    expect grade.run(grade.Work(folder: work), ["sh", "./real.sh"]) == ok("42\n")
+    files.delete_folder(work)
+
+test "a file of working doesn't make a right grader look wrong":
+    var task = grade.task("with working")
+    fn is_right(work):
+        let _ = grade.read(work, "working.txt")?
+        return grade.close(grade.one_number(grade.read(work, "answer.txt")?)?, 0.75)
+    grade.check(task, "the answer is 3/4", is_right)
+    grade.good(task, "a decimal", {"answer.txt": "0.75", "working.txt": "3 / 4 = 0.75"})
+    grade.bad(task, "upside down", {"answer.txt": "4/3", "working.txt": "I flipped it"})
+    expect grade.prove(task) == []
+
+test "a program that prints for ever is stopped":
+    let work = folder_with("a.sh", "yes")
+    expect "{grade.run(grade.Work(folder: work), ["sh", "a.sh"]) <output: 1>}".contains("printing too much")
+    files.delete_folder(work)
+
+test "the range of a score from 0 to 1 stays there":
+    let few = grade.rate([1, 1, 1, 1, 0.5])
+    expect few.high == 1 and few.low >= 0
+    expect grade.rate([0, 0, 20]).high > 1

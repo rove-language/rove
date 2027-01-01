@@ -488,7 +488,14 @@ fn module_arg_types(module: &str, name: &str, types: &[Ty], args: &[Expr]) -> Ch
     let wanted = module_wants(module, name);
     for ((ty, arg), want) in types.iter().zip(args).zip(wanted) {
         if ty.is_known() && want.is_known() && ty != want {
-            let fix = if *want == Ty::Text { "turn it into text first with text(...)" } else { "" };
+            let saves = module == "files" && matches!(ty, Ty::Dict | Ty::List);
+            let fix = if *want == Ty::Text && saves {
+                "to save it and read it back later, put use json at the top and write json.text(...)"
+            } else if *want == Ty::Text {
+                "turn it into text first with text(...)"
+            } else {
+                ""
+            };
             let err = error(format!("{module}.{name} needs {want} here, but this is {ty}."), arg.span);
             return Err(if fix.is_empty() { err } else { err.with_fix(fix) });
         }

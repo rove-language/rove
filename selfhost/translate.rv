@@ -99,6 +99,9 @@ type Context:
     section
     gives: text = "anything"
     tasks: bool = false
+    # [the function that checks its promises, its parameters' names], or
+    # nothing when it makes none.
+    promises: any = nothing
 
 # A C expression, and how careful we must be about when it's worked out.
 # `constant` can be worked out at any time; `simple` reads a variable or
@@ -871,8 +874,11 @@ fn statement(stmt, out, early):
             let w = rw(stmt.expr.span)
             let waits = kind(stmt.expr) == "Call" and kind(stmt.expr.func) == "Var" and ["await", "await first"].contains(stmt.expr.func.name)
             let e = expr(stmt.expr)
+            let maps = checker.maps(checked, stmt.expr)
             if waits:
                 ccode.line(out, "rv_await_line({e.code}, {w});")
+            else if maps:
+                ccode.line(out, "rv_heard_each({e.code}, {w});")
             else if unseen:
                 ccode.line(out, "rv_heard({e.code}, {w});")
             else:
@@ -1681,6 +1687,17 @@ fn closure(code, name, params, required, id):
     let names = join(params) <with: ", ">
     return "rv_closure({code}, {ccode.string(name)}, {ccode.string(names)}, {params.length}, {required}, {cells.length}, {cells_code})"
 
+# The function that checks what this one promises, which everything it gives
+# back goes through, and its parameters. Nothing when it promises nothing.
+fn promises_of(f):
+    if f.body.length == 0:
+        return nothing
+    let last = f.body[-1]
+    let name = "{f.name.text}'s promises"
+    if kind(last) == "Return" and last.value != nothing and kind(last.value) == "Call" and kind(last.value.func) == "Var" and last.value.func.name == name:
+        return [name, map(f.params, fn(p) = p.name.text)]
+    return nothing
+
 fn function(f, code):
     let id = key(f.name.span)
     var section = nothing
@@ -1689,7 +1706,7 @@ fn function(f, code):
         type_defs.add("static RvSection {section} = \{{ccode.string(f.name.text)}, {file_id}, {f.name.span.line}, 0, 0, 0, 0, false, NULL\};")
     let as_plain = plain.get(id, nothing)
     let gives = if as_plain == nothing: "anything" else: as_plain.gives
-    contexts.add(Context(captures.of(caps, id), section, gives, checker.starts_tasks(f.body)))
+    contexts.add(Context(captures.of(caps, id), section, gives, checker.starts_tasks(f.body), promises_of(f)))
     scopes.add({})
     var body = ccode.code(1)
     if as_plain == nothing:
@@ -1927,6 +1944,44 @@ fn done(ordered, code):
 
 fn joined(list) = join(list) <with: ", ">
 
+let LONG_LIST = 200
+
+# Nothing but numbers, text and the like, so it can be made anywhere.
+fn written_out(e):
+    match kind(e):
+        "Whole" | "Decimal" | "Text" | "Bool" | "NothingValue" => return true
+        "ListValue" => return all_written_out(e.items)
+        "DictValue" =>
+            for entry in e.entries:
+                if not written_out(entry[0]) or not written_out(entry[1]):
+                    return false
+            return true
+        _ => return false
+
+fn all_written_out(items):
+    for item in items:
+        if not written_out(item):
+            return false
+    return true
+
+# A long table of data gets functions of its own, each adding some of it: C
+# compilers slow right down on one very long function.
+fn long_list(parts):
+    let list = fresh("_t")
+    var calls = ""
+    let size = LONG_LIST / 8
+    var from = 0
+    while from < parts.length:
+        let name = fresh("list_")
+        var lines = ""
+        for p in parts.slice(from, from + size):
+            lines += "    rv_list_push(to, {p.code});\n"
+        prototypes.add("static void {name}(RvList *to);")
+        functions.add("static RV_LONG_TOP RV_SLOW void {name}(RvList *to) \{\n{lines}\}\n")
+        calls += "{name}({list}); "
+        from += size
+    return complex("(\{ RvList *{list} = rv_list_new({parts.length}); {calls}rv_list_value({list}); \})")
+
 # A list or dictionary written out. For a `let`, each part that may be
 # held elsewhere is copied; the parts written out right here are new, so
 # they're kept as they are.
@@ -1937,6 +1992,8 @@ fn container(e, for_let):
         var parts = []
         for item in e.items:
             parts.add(part(item, for_let))
+        if parts.length >= LONG_LIST and all_written_out(e.items):
+            return long_list(parts)
         let o = in_order(parts)
         return done(o, "rv_list_of({parts.length}, (RV[])\{{joined(o[0])}\})")
     let w = rw(e.span)
@@ -1983,7 +2040,15 @@ fn expr(e):
                 # Outside any function, an err(...) stops the program.
                 return complex("rv_try_top({value}, {w})")
             let t = fresh("try_")
-            return complex("(\{ RV {t} = {value}; if (rv_passes_up({t})) \{ {leave()} return {t}; \} rv_try_value({t}, {w}); \})")
+            # Handing back nothing has to keep the promises too.
+            var kept = ""
+            let own = contexts[-1].promises
+            if own != nothing:
+                let wait = if contexts[-1].tasks: "rv_tasks_end(_tasks); " else: ""
+                let checks = read_name(own[0], e.span).code
+                let values = [t] + map(own[1], fn(p) = read_name(p, e.span).code)
+                kept = "if ({t}.kind == RV_NOTHING) \{ {wait}rv_call_with({checks}, {values.length}, (RV[])\{{joined(values)}\}, NULL, {w}); \} "
+            return complex("(\{ RV {t} = {value}; if (rv_passes_up({t})) \{ {kept}{leave()} return {t}; \} rv_try_value({t}, {w}); \})")
         "Unary" =>
             let operand = expr(e.operand)
             if e.op == "-":
@@ -2109,8 +2174,10 @@ fn text_with_slots(parts):
             if defaults:
                 code += "rv_show_into(&{b}, {value.code}, false); "
             else:
-                let s = settings_args(chosen, catalog.FORMAT_SETTINGS, p.expr.span)
-                code += "rv_buf_slot(&{b}, {value.code}, {s[0]}, {s[1]}, {s[2]}, {s[3]}, {rw(p.expr.span)}); "
+                let given = [value] + settings_args(chosen, catalog.FORMAT_SETTINGS, p.expr.span)
+                let w = rw(p.expr.span)
+                let o = in_order(given)
+                code += done(o, "rv_buf_slot(&{b}, {joined(o[0])}, {w})").code + "; "
     code += "rv_buf_done(&{b}); \})"
     return complex(code)
 
@@ -2140,15 +2207,15 @@ fn settings_args(chosen, specs, at):
                 w = settings.word(c)
             if w == nothing:
                 w = spec.default
-            out.add("{index_of(spec.choices, w)}")
+            out.add(constant("{index_of(spec.choices, w)}"))
         else if c != nothing and c.value.kind == "word":
-            out.add(read_name(c.value.word, at).code)
+            out.add(read_name(c.value.word, at))
         else if c != nothing and c.value.kind == "expr":
-            out.add(expr(c.value.expr).code)
+            out.add(expr(c.value.expr))
         else if (c == nothing or c.value.default != nothing) and spec.default != nothing:
-            out.add(default_value(spec, default_or(c, spec)))
+            out.add(constant(default_value(spec, default_or(c, spec))))
         else:
-            out.add("rv_nothing()")
+            out.add(constant("rv_nothing()"))
     return out
 
 fn default_or(c, spec):
@@ -2188,26 +2255,26 @@ fn is_whole_text(t):
 # The value for one setting of a function written in Rove.
 fn user_setting(setting, c, at):
     if setting.kind == "choice":
-        return literal(settings.word(c))
+        return constant(literal(settings.word(c)))
     let v = c.value
     if v.kind == "word":
-        return read_name(v.word, at).code
+        return read_name(v.word, at)
     if v.kind == "expr":
-        return expr(v.expr).code
+        return expr(v.expr)
     if v.default == nothing:
-        return "rv_nothing()"
+        return constant("rv_nothing()")
     # Defaults are written out, like 8000, -1.5 or "localhost".
     if setting.kind == "text":
         var t = v.default
         if t.length >= 2 and t.starts_with("\"") and t.ends_with("\""):
             t = t.slice(1, t.length - 1)
-        return literal(t)
+        return constant(literal(t))
     if is_whole_text(v.default):
         let n = number(v.default)
         if n == 0:
-            return "rv_whole(0LL)"
-        return "rv_whole({n}LL)"
-    return "rv_decimal({ccode.with_point(v.default)})"
+            return constant("rv_whole(0LL)")
+        return constant("rv_whole({n}LL)")
+    return constant("rv_decimal({ccode.with_point(v.default)})")
 
 # ---- Calls (calls.rs) ----
 
@@ -2258,10 +2325,10 @@ fn call(c, func, args):
                 # Its settings, if it has any, come after the values:
                 # rv_files_list(path, deep, w).
                 let chosen = settings.call_settings(resolved, key(c.span))
-                let s = settings_args(chosen, b.settings, func.span)
-                let o = in_order(parts)
-                let values = o[0] + s + [w]
-                return done(o, may_pretend(b, o[0], w, "{f}({joined(values)})"))
+                let n = parts.length
+                let o = in_order(parts + settings_args(chosen, b.settings, func.span))
+                let values = o[0] + [w]
+                return done(o, may_pretend(b, o[0].slice(0, n), w, "{f}({joined(values)})"))
             return builtin_call(b, args, key(c.span), func.span, w)
         "c" => return c_call(callee, args, w)
         _ => return user_call(c, callee, func, args, shown, w)
@@ -2338,15 +2405,6 @@ fn c_call(callee, args, w):
 
 fn user_call(c, callee, func, args, shown, w):
     let info = settings.function_of(checked, callee)
-    var setting_values = "NULL"
-    if info.settings.length > 0:
-        let chosen = settings.call_settings(resolved, key(c.span))
-        var values = []
-        var i = 0
-        while i < info.settings.length and i < chosen.length:
-            values.add(user_setting(info.settings[i], chosen[i], c.span))
-            i += 1
-        setting_values = "(RV[])\{{joined(values)}\}"
     # Functions at the top of a file are called straight away; others
     # through the value that holds them.
     var direct = nothing
@@ -2361,12 +2419,28 @@ fn user_call(c, callee, func, args, shown, w):
     var parts = []
     for a in args:
         parts.add(expr(a))
+    # What a function promises is about how things are once the tasks it
+    # started are done.
+    let own = contexts[-1].promises
+    if contexts[-1].tasks and own != nothing and own[0] == shown:
+        parts[0] = complex("(\{ RV _given = {parts[0].code}; rv_tasks_end(_tasks); _given; \})")
     # Values given by name go where the function has them; one left out
     # before another is filled in by the function.
     let slots = checker.slots_among(info.params, args)
     let n = if slots.length == 0: 0 else: max(slots) + 1
+    # Settings are worked out after the values, as written.
+    let count = parts.length
+    if info.settings.length > 0:
+        let chosen = settings.call_settings(resolved, key(c.span))
+        var i = 0
+        while i < info.settings.length and i < chosen.length:
+            parts.add(user_setting(info.settings[i], chosen[i], c.span))
+            i += 1
     let o = in_order(parts)
-    let values = in_places(o[0], slots, n)
+    var setting_values = "NULL"
+    if parts.length > count:
+        setting_values = "(RV[])\{{joined(o[0].slice(count, parts.length))}\}"
+    let values = in_places(o[0].slice(0, count), slots, n)
     if callee.kind == "user" and direct != nothing and plain.contains(callee.key):
         let as_plain = plain[callee.key]
         var given = []
@@ -2439,9 +2513,9 @@ fn builtin_call(b, args, call_key, at, w):
         parts.add(expr(a))
     let n = parts.length
     # Settings are worked out after the values, as written.
-    let s = settings_args(chosen, b.settings, at)
-    let o = in_order(parts)
-    let a = o[0]
+    let o = in_order(parts + settings_args(chosen, b.settings, at))
+    let a = o[0].slice(0, n)
+    let s = o[0].slice(n, o[0].length)
     match b.name:
         "print" =>
             var argv = "NULL"

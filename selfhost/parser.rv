@@ -748,6 +748,8 @@ fn end_of_statement():
     let p = error_here("I didn't expect {tokens.describe(peek())} here.")
     if p.fix != nothing:
         fail(p)
+    if is_sym(","):
+        fail(problems.with_fix(p, "for several values together, make a list: [a, b]"))
     fail(problems.with_fix(p, "each statement goes on its own line."))
 
 # The statements of a block, up to its dedent.
@@ -850,6 +852,8 @@ fn type_statement(is_dict):
             operators.add(operator)
             continue
         let what = if is_dict: "key" else: "field"
+        if not is_dict and is_kw("fn"):
+            fail(problems.with_fix(error_here("a type only lists its fields, so a function can't go inside it."), "write it below the type, and give it the record: fn speak(dog):"))
         let field = if is_dict: key_name() else: expect_name("for a field, like:  name: text")
         for f in fields:
             if f.name.text == field.text:
@@ -1004,7 +1008,8 @@ fn one_pattern():
                 break
         expect_sym("]", "to close the list pattern")
         return PList(items, has_rest, rest, at)
-    let value = expression()
+    # An `if` after the value is the case's own question.
+    let value = if is_kw("if"): expression() else: deeper(fn() = or_else())
     if kind(value) == "Range" and is_literal(value.start) and is_literal(value.end):
         return PRange(value.start, value.end, at)
     if is_literal(value):
@@ -1322,7 +1327,7 @@ fn or_nothing(word):
     if is_sym("?"):
         fail(problems.with_fix(error_here("a value that may be missing isn't written with a ? here."), "write it like this: {word.text} or nothing"))
     if is_sym("[") or is_sym("<"):
-        fail(problems.with_fix(error_here("{word.text} can't say what kind of values are inside it this way."), "for a list, write it like this: list of number"))
+        fail(problems.with_fix(error_here("{word.text} can't say what kind of values are inside it this way."), if word.text == "Optional": "if it may be missing, write the kind and or nothing: text or nothing" else: "for a list, write it like this: list of number"))
     if not is_kw("or"):
         return false
     advance()

@@ -6,6 +6,8 @@
  * link, and read ordinary files only. */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -115,3 +117,33 @@ static bool grade_write(const char *path, const char *words) {
 static bool grade_link(const char *to, const char *path) { return symlink(to, path) == 0; }
 
 static bool grade_pipe(const char *path) { return mkfifo(path, 0600) == 0; }
+
+/* Scores go out here, and everything else the program prints goes to its
+ * errors. */
+static int grade_scores = -1;
+
+static bool grade_own_output(void) {
+    if (grade_scores >= 0) return true;
+    fflush(stdout);
+    grade_scores = dup(1);
+    return grade_scores >= 0 && dup2(2, 1) >= 0;
+}
+
+/* One line of it. False when nobody reads them any more. */
+static bool grade_answer(const char *line) {
+    fflush(stdout);
+    size_t n = strlen(line);
+    char *all = malloc(n + 1);
+    if (!all) return false;
+    memcpy(all, line, n);
+    all[n] = '\n';
+    size_t at = 0;
+    while (at < n + 1) {
+        ssize_t sent = write(grade_scores, all + at, n + 1 - at);
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent <= 0) break;
+        at += (size_t)sent;
+    }
+    free(all);
+    return at == n + 1;
+}

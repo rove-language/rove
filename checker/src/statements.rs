@@ -802,6 +802,17 @@ impl Checker {
                 None => Ok(()),
             });
             self.keep(fits, ());
+            if let (PatternKind::Bind(name), None) = (&pattern.kind, &arm.guard) {
+                let words = self.lists_words(subject);
+                let words = words.as_ref().and_then(|(kind, _)| kind_words(kind)).unwrap_or_default();
+                if words.contains(&name.text.as_str()) {
+                    return Err(error(
+                        format!("{} without quotes is a new name, which fits everything, not the word.", name.text),
+                        name.span,
+                    )
+                    .with_fix(format!("put quotes round it:  \"{}\" => ...", name.text)));
+                }
+            }
             let names = pattern.names();
             for (i, name) in names.iter().enumerate() {
                 if names[..i].iter().any(|n| n.text == name.text) {

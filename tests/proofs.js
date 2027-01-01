@@ -11,7 +11,9 @@
 //   tried, and have to.
 //
 // Tests for any values are made too. One that passes "whatever it's given"
-// may not stop either, so it's also run as a function that stops.
+// may not stop either, so it's also run as a function that stops. Numbers too
+// big for a whole number are left out of the proof, as docs/using/testing.md
+// says, so stopping over one of those is fine.
 //
 // With target/selfhost-check built, it also has to say exactly the same.
 // The seed is printed, so a file that goes wrong can be made again.
@@ -373,7 +375,7 @@ for (let i = 0; i < files; i++) {
     continue;
   }
   const tries = ['fn some(n):', '    var out = []', '    for i in 1...n:', '        out.add(i - 2)', '    return out', 'fn told(name, why):', '    if "{why}".contains("promises"):', '        print("BROKEN {name} {why}")', ...rules.map(f => f.run),
-    'fn passed(name, why):', '    if not "{why}".starts_with("{name} needs"):', '        print("STUCK {name} {why}")'];
+    'fn passed(name, why):', '    if not "{why}".starts_with("{name} needs") and not "{why}".contains("too big for a whole number"):', '        print("STUCK {name} {why}")'];
   for (const proved of found.proved) {
     const isTest = proved.startsWith('"');
     count[isTest ? 'tests' : 'proved']++;

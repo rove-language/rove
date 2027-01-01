@@ -122,19 +122,55 @@ fn power_of_ten(n):
     return result
 
 # a / b as a whole number. b is above zero.
-fn divided(a, b, rounding):
+fn divided(a, b, rounding) = divided_product(a, 1, b, rounding)
+
+# a * times / b as a whole number. b is above zero. a * times may be too big
+# for a number, like a large amount times 0.3333333333333333.
+fn divided_product(a, times, b, rounding):
     let size = math.abs(a)
-    let left = size % b
-    var whole = (size - left) / b
-    if rounding == "half_up" and left * 2 >= b:
+    let more = math.abs(times)
+    var whole = 0
+    var left = 0
+    if size == 0 or more <= MOST / size:
+        left = size * more % b
+        whole = (size * more - left) / b
+    else:
+        # Long multiplication, one binary digit of `more` at a time.
+        let whole_part = math.floor(size / b)
+        let rest = size % b
+        for digit in binary(more):
+            whole *= 2
+            if left >= b - left:
+                whole += 1
+                left = left - (b - left)
+            else:
+                left += left
+            if digit == 1:
+                whole += whole_part
+                if left >= b - rest:
+                    whole += 1
+                    left = left - (b - rest)
+                else:
+                    left += rest
+    if rounding == "half_up" and left >= b - left:
         whole += 1
-    if rounding == "half_even" and (left * 2 > b or (left * 2 == b and whole % 2 == 1)):
+    if rounding == "half_even" and (left > b - left or (left == b - left and whole % 2 == 1)):
         whole += 1
     if rounding == "up" and left > 0:
         whole += 1
-    if a < 0:
-        return 0 - whole
-    return whole
+    return if (a < 0) != (times < 0): 0 - whole else: whole
+
+# Well below the biggest whole number there is.
+let MOST = 4000000000000000000
+
+# 6 is [1, 1, 0].
+fn binary(n):
+    var digits = []
+    var left = n
+    while left > 0:
+        digits = [left % 2] + digits
+        left = (left - left % 2) / 2
+    return digits
 
 # ---- Making amounts ----
 
@@ -218,7 +254,7 @@ fn total(amounts, currency):
 # An amount times a number: 3 of something, or 1.5 hours of work.
 fn times(amount, by) <rounding: half_up | half_even | up | down = half_up>:
     let e = exact(by)
-    return Money(divided(amount.units * e.digits, power_of_ten(e.places), settings.rounding), amount.currency)
+    return Money(divided_product(amount.units, e.digits, power_of_ten(e.places), settings.rounding), amount.currency)
 
 # A percentage of an amount: money.percent(price, 12.5).
 fn percent(amount, rate) <rounding: half_up | half_even | up | down = half_up>:
@@ -226,7 +262,7 @@ fn percent(amount, rate) <rounding: half_up | half_even | up | down = half_up>:
 
 fn percent_of(amount, rate, rounding):
     let e = exact(rate)
-    return Money(divided(amount.units * e.digits, 100 * power_of_ten(e.places), rounding), amount.currency)
+    return Money(divided_product(amount.units, e.digits, 100 * power_of_ten(e.places), rounding), amount.currency)
 
 # The amount with a percentage taken off: money.discount(price, 10).
 fn discount(amount, rate) <rounding: half_up | half_even | up | down = half_up>:
@@ -240,7 +276,7 @@ fn exchange(amount, to, rate) <rounding: half_up | half_even | up | down = half_
     let e = exact(rate)
     let shift = e.places + from.decimals - into.decimals
     if shift >= 0:
-        return Money(divided(amount.units * e.digits, power_of_ten(shift), settings.rounding), to)
+        return Money(divided_product(amount.units, e.digits, power_of_ten(shift), settings.rounding), to)
     return Money(amount.units * e.digits * power_of_ten(0 - shift), to)
 
 # ---- Tax ----
@@ -255,7 +291,7 @@ fn with_tax(net, rate) <rounding: half_up | half_even | up | down = half_up>:
 fn tax_inside(whole, rate) <rounding: half_up | half_even | up | down = half_up>:
     let e = exact(rate)
     let hundred = 100 * power_of_ten(e.places)
-    let tax = Money(divided(whole.units * e.digits, hundred + e.digits, settings.rounding), whole.currency)
+    let tax = Money(divided_product(whole.units, e.digits, hundred + e.digits, settings.rounding), whole.currency)
     return Taxed(minus(whole, tax), tax, whole)
 
 # ---- Sharing ----
@@ -284,7 +320,7 @@ fn share(amount, weights):
     var shares = []
     var given = 0
     for w in weights:
-        let part = divided(amount.units * w, all, "down")
+        let part = divided_product(amount.units, w, all, "down")
         shares.add(part)
         given += part
     var left = amount.units - given
@@ -518,3 +554,14 @@ test "comparing and your own currency":
     expect is_zero(zero("INR")) and is_negative(rupees(-1))
     add_currency("THB", "฿", "baht", "satang")
     expect show(of(20, "THB")) == "฿20.00"
+
+test "large amounts times long numbers":
+    let bill = of(100000000, "INR")
+    expect times(bill, 1 / 3) == from_units(3333333333, "INR")
+    expect times(from_units(0 - 10000000000, "INR"), 2 / 3) == from_units(0 - 6666666667, "INR")
+    expect percent(bill, 100 / 7) == from_units(1428571429, "INR")
+    expect exchange(bill, "USD", 0.011712345678901) == from_units(117123457, "USD")
+    for a in [1, 7, 99999, 123456789, 876543210]:
+        for by in [3, 1000003, 999999999]:
+            for under in [1, 7, 1000, 999983]:
+                expect divided_product(a, by, under, "half_even") == divided(a * by, under, "half_even")

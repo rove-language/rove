@@ -18,6 +18,14 @@ change the language.
   `len(x)`, `x in xs`, `[f(x) for x in xs]`, `'text'`, `a && b`, `x => x + 1`.
   Rove now puts about 60 of them right by itself, and shows the lines it changed.
   What could mean two things is told, and left to you.
+- **`system.run` and `process.run` take `"most_output"`**, in megabytes: a program
+  that prints more is stopped, and `output_cut` says so.
+- **Messages that say what was meant** for `&`, `"x".join(list)`, `return a, b`, a
+  dictionary given to `files.write`, a function inside a type and `Optional[...]`.
+  `rove build` and `rove test` refuse options they don't know.
+- **`rove check` finds more**: `attempt(number(x))`, which hands over a number
+  instead of a function to run, and a `match` case like `circle =>` where the
+  word `"circle"` was meant.
 - **[`benchmarks/loop`](benchmarks/loop)** times changing a line, checking and
   testing in Rove, Rust, Go, Python and TypeScript.
 
@@ -42,7 +50,70 @@ change the language.
   sums become plain JavaScript numbers, with a quick check in front that keeps
   Rove's answers and messages the same.
 
+### Breaking
+Most of these gave a wrong answer without a word, or a different one in C and
+in JavaScript.
+- **Patterns follow the same rules everywhere.** `.` stops at the end of a line,
+  `a|b` takes the first choice that fits, `\x7f` and `\f` work, and a backslash
+  before a letter without a meaning is refused instead of ignored.
+- **A whole number too big to keep exactly stops the program**, in `json.parse`
+  and `number(...)`. It was rounded, so two ids could become one. Ask for it as text.
+- **A whole number and a decimal are compared exactly**, also past 2^53, in `==`,
+  `sort` and dictionary keys, and `round` leaves whole numbers as they are.
+- **Output that can't be written ends the program with exit code 1**, like when
+  the disk is full.
+- **http**: an answer that broke off, or took longer than `<seconds>` in all, is an
+  `err` instead of half a page. An address with a space or a new line is refused.
+- **Failures in a list are heard**: `await map(jobs, ...)` and `map(rows, save)` on a
+  line of their own stop if one of them failed.
+- **Promises hold when `?` hands back `nothing`**, and are checked after the tasks
+  the function started have ended.
+- `files.list(...) <deep: yes>` doesn't follow links that lead back to a folder it's in.
+- **rove_grade.py** refuses a dataset column called `answer`, which the completion
+  replaced: rename it. **evals** refuses `<at_once: 0>` and `<tries: 0>`.
+
 ### Fixed
+- **Tasks that lost a race end.** `await first(...)` left the thread and connection
+  of each loser behind, and a long-running server ran out.
+- **Going through a text by position** takes as long as the text, not its length
+  times itself, and turning decimals into text is several times quicker.
+- **http** puts joined pieces together, keeps bytes that aren't text whole, and
+  sends the port in `Host`.
+- **Proofs**: `rove check` no longer calls a promise proved that `?` or `nothing` can
+  break, and no longer warns about writing a new key.
+- A pipeline step can be used above where it's written, and can use itself; `if`
+  works after any pattern in `match`; settings are worked out after the values.
+- `files.move` works from one disk to another, and a program started with its
+  output closed no longer prints into its own files.
+- **Nothing is left running.** A program that's ended with Ctrl-C or `kill` takes
+  the programs it's waiting for along, and `kill` on `rove run` ends the program.
+- **clockwork**: a job's limit ends the programs it waits for too. A full disk or a
+  clock that's set back no longer stops the jobs, and a day that starts at 1:00,
+  like in Cairo in April, isn't skipped.
+- **data** keeps small numbers, like 0.0000006, instead of making them 0.
+  `data.power` takes powers below 0, two columns never get the same name in
+  `combine` and `group`, and a row of empty values in a tab-separated file stays.
+- **money** takes large amounts times long decimals, like a third of ₹10 crore.
+- **tensor**: totals, means and gradients over many thousands of numbers are added up in
+  64 bits (the mean of 20 million ones along a dimension was 0.84), and `relu`
+  keeps what isn't a number.
+- **llm.write** reads a long start whole. It used only the last half of what a
+  Llama or Qwen model can remember.
+- **A big table written in a program compiles in seconds**: 4,000 rows took 34 s and
+  now take 3.
+- With many `rove`s at work at once, a program that was just built could be cleaned
+  away before it started.
+- `cli.table` shows `nothing` and `true`, `process.shown` puts quotes around what needs
+  them, and an empty WebSocket message no longer hangs up.
+- `random.number(low, high)` never gives `high`, for big numbers too.
+- **cellar**: changes that tasks make at the same time no longer undo each
+  other: each `cellar.together` has its turn. Text keeps its zero bytes.
+- **grade**: `grade.run` sees links however they're named, stops a program that prints
+  without end, and big numbers no longer stop `grade.close`. `grade.prove` accepts
+  right graders that also read a file of working. A `print` left in a scorer isn't
+  taken for a score. Half an emoji in an answer no longer hangs training.
+- **evals**: answers of one server aren't used for another, and a program's answers
+  are saved one by one, so a long run that's cut short loses nothing.
 - **evals** no longer waits forever after a busy or failing server when curl is
   8.18, which Ubuntu 26.04 has. It now goes back for missing answers up to 5
   times instead of 3.

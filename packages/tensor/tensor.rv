@@ -1123,3 +1123,17 @@ test "files":
     files.write(csv, "a,b\n1,\n")
     expect attempt(fn() = load_csv(csv)) == err("tensor.load_csv: line 2, column 2 of {csv} is \"\", which isn't a number.")
     files.delete_folder(folder)
+
+test "a million numbers add up along a dimension too":
+    let tenths = filled([1000000, 1], 0.1)
+    expect math.abs(to_list(total_along(tenths, 0))[0][0] - 100000) < 0.1
+    let shift = weights([1]) <start: zeros>
+    backward(mean(filled([1000000, 1], 2) + shift))
+    expect math.abs(to_list(gradient(shift))[0] - 1) < 0.00001
+    let scale = weights([1]) <start: zeros>
+    backward(mean(filled([1000000, 1], 0.1) * scale))
+    expect math.abs(to_list(gradient(scale))[0] - 0.1) < 0.00001
+
+test "relu keeps what isn't a number":
+    # A loss that went wrong has to show, not turn into 0.
+    expect "{to_list(relu(log(from([-1, 1]))))}".contains("nan")

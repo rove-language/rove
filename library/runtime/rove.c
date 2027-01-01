@@ -85,10 +85,6 @@ size_t rv_hw_random(unsigned char *bytes, size_t n); /* from the board's hardwar
 #else
 #define RV_LONG_TOP
 #endif
-#if !defined(_WIN32) && !defined(RV_BOARD)
-#include <locale.h>
-#include <regex.h>
-#endif
 
 #ifdef RV_BOARD
 /* On a board, everything printed goes out of the serial port, through the
@@ -363,6 +359,17 @@ static inline RV rv_unset(void) { RV v; v.kind = RV_UNSET; v.as.i = 0; return v;
 
 static inline bool rv_is_number(RV v) { return v.kind == RV_WHOLE || v.kind == RV_DECIMAL; }
 static inline double rv_as_double(RV v) { return v.kind == RV_WHOLE ? (double)v.as.i : v.as.d; }
+
+/* One more than the biggest whole number, as a decimal. */
+#define RV_PAST_WHOLE 9223372036854775808.0
+
+/* A whole number against a decimal that it turns into, exactly: past 2^53
+ * several whole numbers turn into the same decimal. */
+static inline int rv_whole_order(int64_t i, double d) {
+    if (d >= RV_PAST_WHOLE) return -1;
+    return (i > (int64_t)d) - (i < (int64_t)d);
+}
+static inline bool rv_same_number(int64_t i, double d) { return (double)i == d && rv_whole_order(i, d) == 0; }
 /* The same, for where it's nearly always a decimal. */
 static inline double rv_mostly_double(RV v) {
     return __builtin_expect(v.kind == RV_DECIMAL, 1) ? v.as.d : (double)v.as.i;
@@ -1083,6 +1090,8 @@ struct RvTask {
     bool done;      /* it gave something back, stopped or was cancelled */
     bool stopped;   /* and `message` says why */
     bool cancelled;
+    RvTask *by;     /* the task that started it, or NULL for the program */
+    bool ending;    /* it was cancelled, and counts in rv_tasks_ending */
     bool looked;    /* something waited for it, so it's that one's to handle */
     int64_t number; /* counts up: later ones were started later */
     const char *message, *fix;
@@ -1093,6 +1102,10 @@ struct RvTask {
 /* What runs Rove code: the program itself, or a task. */
 typedef struct RvRunner {
     RvTask *task;               /* NULL for the program */
+#ifdef RV_TASKS
+    pthread_t thread;           /* of a task */
+    bool outside;               /* it waits in rv_wait_time or rv_wait_poll, and rv_task_cancel may wake it */
+#endif
     RvTask **started;           /* the tasks it started that need looking after */
     size_t started_count, started_cap;
     struct RvRunner *next;      /* of all of them */
@@ -1148,6 +1161,8 @@ static void rv_mark_runners(void) {
     }
 }
 
+static void rv_forget_counted(void);
+
 static void __attribute__((noinline)) rv_collect_here(void) {
 #ifndef RV_WEB
 #if defined(RV_BOARD) && defined(__XTENSA__)
@@ -1169,6 +1184,7 @@ static void __attribute__((noinline)) rv_collect_here(void) {
     rv_mark_runners();
     rv_mark_everything();
     rv_free_owned();
+    rv_forget_counted();
     rv_sweep();
 }
 
@@ -1445,10 +1461,35 @@ static void rv_test_hold(const char *data, size_t n) {
     rv_test_held[rv_test_held_len] = 0;
 }
 
+#ifndef RV_BOARD
+static const char *rv_file_why(int error);
+#endif
+
 /* Everything the program writes goes through here. */
+static int rv_out_failed = 0; /* why some of it couldn't be written, from errno */
 static void rv_out(const char *data, size_t n) {
-    if (rv_testing) rv_test_hold(data, n);
-    else fwrite(data, 1, n, stdout);
+    if (rv_testing) {
+        rv_test_hold(data, n);
+        return;
+    }
+    fwrite(data, 1, n, stdout);
+    if (!rv_out_failed && ferror(stdout)) rv_out_failed = errno ? errno : EIO;
+}
+
+/* The program is at its end, with this exit code. If what it printed
+ * didn't all get where it should, as on a full disk, it says so, and its
+ * code isn't 0. Nobody reading any more (`| head -1`) is fine. */
+static int rv_out_end(int code) {
+#ifndef RV_BOARD
+    errno = 0;
+    if ((fflush(stdout) != 0 || ferror(stdout)) && !rv_out_failed) rv_out_failed = errno ? errno : EIO;
+    if (rv_out_failed && rv_out_failed != EPIPE) {
+        fprintf(stderr, "Stopped: some of what was printed couldn't be written: %s.\n", rv_file_why(rv_out_failed));
+        rv_out_failed = 0;
+        if (code == 0) return 1;
+    }
+#endif
+    return code;
 }
 
 /* Should the test called `name` run? */
@@ -1893,6 +1934,74 @@ static int64_t rv_utf8_offset(const char *s, int64_t n, int64_t index) {
     return n;
 }
 
+/* A loop over the positions of a long text would count its characters
+ * again on every turn. So the texts looked into last are remembered: how
+ * many characters they have, and where every 64th one starts. */
+#define RV_COUNTED 4
+#define RV_COUNTED_FROM 64 /* bytes: shorter texts are quick to count */
+typedef struct {
+    const RvText *text;
+    int64_t len, count;
+    int64_t *starts; /* where characters 0, 64, 128, ... start, if that was asked */
+} RvCounted;
+static RvCounted rv_counted[RV_COUNTED];
+static int rv_counted_next;
+
+/* Before a collection, which may give a text's place to another. */
+static void rv_forget_counted(void) {
+    for (int i = 0; i < RV_COUNTED; i++) {
+        free(rv_counted[i].starts);
+        rv_counted[i] = (RvCounted){NULL, 0, 0, NULL};
+    }
+}
+
+static RvCounted *rv_count_text(const RvText *t) {
+    for (int i = 0; i < RV_COUNTED; i++) {
+        RvCounted *c = &rv_counted[i];
+        if (c->text != t) continue;
+        if (c->len == t->len) return c;
+        /* It grew in place, by `name += ...`: count only what's new. */
+        free(c->starts);
+        c->starts = NULL;
+        c->count = t->len > c->len && ((unsigned char)t->data[c->len] & 0xC0) != 0x80
+                       ? c->count + rv_utf8_count(t->data + c->len, t->len - c->len)
+                       : rv_utf8_count(t->data, t->len);
+        c->len = t->len;
+        return c;
+    }
+    RvCounted *c = &rv_counted[rv_counted_next++ % RV_COUNTED];
+    free(c->starts);
+    *c = (RvCounted){t, t->len, rv_utf8_count(t->data, t->len), NULL};
+    return c;
+}
+
+/* How many characters a text has. */
+static int64_t rv_letters(const RvText *t) {
+    return t->len < RV_COUNTED_FROM ? rv_utf8_count(t->data, t->len) : rv_count_text(t)->count;
+}
+
+/* The byte where a text's character number `index` starts (index <= count). */
+static int64_t rv_letter_at(const RvText *t, int64_t index) {
+    if (t->len < RV_COUNTED_FROM) return rv_utf8_offset(t->data, t->len, index);
+    RvCounted *c = rv_count_text(t);
+    if (c->count == t->len) return index; /* a byte each */
+    if (index >= c->count) return t->len;
+    if (!c->starts) {
+        c->starts = rv_malloc(sizeof(int64_t) * (size_t)(c->count / 64 + 1));
+        int64_t seen = 0;
+        for (int64_t i = 0; i < t->len; i++)
+            if (i == 0 || ((unsigned char)t->data[i] & 0xC0) != 0x80) {
+                if (seen % 64 == 0) c->starts[seen / 64] = i;
+                seen++;
+            }
+    }
+    int64_t at = c->starts[index / 64];
+    for (int64_t left = index % 64; left > 0; left--)
+        do at++;
+        while (at < t->len && ((unsigned char)t->data[at] & 0xC0) == 0x80);
+    return at;
+}
+
 /* --------------------------------------------------------------- numbers */
 
 /* The shortest digits that read back as exactly `d` (d >= 0). Fills
@@ -1900,7 +2009,9 @@ static int64_t rv_utf8_offset(const char *s, int64_t n, int64_t index) {
  * 0.DIGITS x 10^exp10. */
 static void rv_decimal_digits(double d, char *digits, int *exp10) {
     char buf[64];
-    for (int precision = 1; precision <= 17; precision++) {
+    /* When 15 digits are enough, the shortest are those without the zeros
+     * at their end. Only the very smallest numbers hold less than that. */
+    for (int precision = d > 1e-290 ? 15 : 1; precision <= 17; precision++) {
         snprintf(buf, sizeof buf, "%.*e", precision - 1, d);
         if (strtod(buf, NULL) == d) break;
     }
@@ -1913,6 +2024,18 @@ static void rv_decimal_digits(double d, char *digits, int *exp10) {
     while (n > 1 && digits[n - 1] == '0') digits[--n] = 0;
 }
 
+/* The digits of n, ending just before `end`. Gives back where they start.
+ * Written by hand: snprintf is slow enough to matter here. */
+static char *rv_digits(char *end, uint64_t n) {
+    do {
+        *--end = (char)('0' + n % 10);
+        n /= 10;
+    } while (n);
+    return end;
+}
+
+static const double rv_tens[] = {1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9};
+
 /* `x` written with exactly `places` digits after the point, rounding half
  * up the way people do (2.675 -> 2.68). The rounding works on the shortest
  * digits that stand for x, so it matches what people see, not the tiny
@@ -1922,6 +2045,21 @@ static void rv_fixed(RV x, int64_t places, RvBuf *out) {
     int exp10;
     bool negative;
     if (places > 300) places = 300;
+    if (x.kind == RV_DECIMAL && places <= 9 && fabs(x.as.d) < 1e6) {
+        /* The quick way, for all but the few that are too close to halfway
+         * to tell. */
+        double moved = fabs(x.as.d) * rv_tens[places], near = nearbyint(moved);
+        if (moved < 1e9 && fabs(fabs(moved - near) - 0.5) > 1e-6) {
+            char buf[40], *p = buf + sizeof buf;
+            uint64_t kept = (uint64_t)near, whole = kept / (uint64_t)rv_tens[places], part = kept % (uint64_t)rv_tens[places];
+            for (int64_t i = 0; i < places; i++, part /= 10) *--p = (char)('0' + part % 10);
+            if (places > 0) *--p = '.';
+            p = rv_digits(p, whole);
+            if (x.as.d < 0 && kept > 0) *--p = '-';
+            rv_buf_add(out, p, buf + sizeof buf - p);
+            return;
+        }
+    }
     if (x.kind == RV_WHOLE) {
         negative = x.as.i < 0;
         snprintf(digits, sizeof digits, "%" PRIu64, negative ? (uint64_t)0 - (uint64_t)x.as.i : (uint64_t)x.as.i);
@@ -1966,16 +2104,6 @@ static void rv_fixed(RV x, int64_t places, RvBuf *out) {
         rv_buf_add(out, kept + whole_len, places);
     }
     free(kept);
-}
-
-/* The digits of n, ending just before `end`. Gives back where they start.
- * Written by hand: snprintf is slow enough to matter here. */
-static char *rv_digits(char *end, uint64_t n) {
-    do {
-        *--end = (char)('0' + n % 10);
-        n /= 10;
-    } while (n);
-    return end;
 }
 
 #ifdef __SIZEOF_INT128__
@@ -2066,8 +2194,9 @@ static void rv_show_number(RV v, RvBuf *b) {
         return;
     }
     if (fabs(d) >= 1e15) {
-        /* The shortest digits that read back as exactly d. */
-        for (int precision = 1; precision <= 17; precision++) {
+        /* The shortest digits that read back as exactly d (see
+         * rv_decimal_digits for why 15 come first). */
+        for (int precision = 15; precision <= 17; precision++) {
             snprintf(buf, sizeof buf, "%.*g", precision, d);
             if (strtod(buf, NULL) == d) break;
         }
@@ -2284,7 +2413,7 @@ static uint64_t rv_key_hash(RV key) {
         return rv_mix(h);
     }
     uint64_t bits = 0;
-    if (key.kind == RV_DECIMAL && key.as.d == floor(key.as.d) && fabs(key.as.d) < 9.2e18) key = rv_whole((int64_t)key.as.d);
+    if (key.kind == RV_DECIMAL && key.as.d == floor(key.as.d) && key.as.d >= -RV_PAST_WHOLE && key.as.d < RV_PAST_WHOLE) key = rv_whole((int64_t)key.as.d);
     if (key.kind == RV_WHOLE) bits = (uint64_t)key.as.i;
     else if (key.kind == RV_DECIMAL) memcpy(&bits, &key.as.d, sizeof bits);
     else if (key.kind == RV_BOOL) bits = key.as.b ? 2 : 1;
@@ -3048,7 +3177,8 @@ static bool rv_pair_seen(RvPairsSeen *p, const void *a, const void *b, bool keep
 static bool rv_equal_inside(RV a, RV b, RvPairsSeen *seen, int depth) {
     if (rv_is_number(a) && rv_is_number(b)) {
         if (a.kind == RV_WHOLE && b.kind == RV_WHOLE) return a.as.i == b.as.i;
-        return rv_as_double(a) == rv_as_double(b);
+        if (a.kind != b.kind) return a.kind == RV_WHOLE ? rv_same_number(a.as.i, b.as.d) : rv_same_number(b.as.i, a.as.d);
+        return a.as.d == b.as.d;
     }
     if (a.kind != b.kind) return false;
     if (depth > RV_DEEP_EQUAL || seen->cap) {
@@ -3104,6 +3234,8 @@ static int rv_order_inside(RV a, RV b, bool *ok, int depth) {
         /* nan has no place among numbers, but a sort has to put it
          * somewhere: after all of them. */
         if (x != x || y != y) return (x != x) - (y != y);
+        if (x == y && a.kind != b.kind) /* the same as decimals: maybe not exactly */
+            return a.kind == RV_WHOLE ? rv_whole_order(a.as.i, y) : -rv_whole_order(b.as.i, x);
         return (x > y) - (x < y);
     }
     if (a.kind == RV_TEXT && b.kind == RV_TEXT) {
@@ -3249,8 +3381,9 @@ static RV_SLOW RV rv_index_slow(RV items, RV index, RvWhere w) {
     if (items.kind == RV_TEXT) {
         const char *s = items.as.t->data;
         int64_t n = items.as.t->len;
-        int64_t i = rv_position(items, index, w, rv_utf8_count(s, n));
-        int64_t start = rv_utf8_offset(s, n, i), end = rv_utf8_offset(s, n, i + 1);
+        int64_t start = rv_letter_at(items.as.t, rv_position(items, index, w, rv_letters(items.as.t))), end = start;
+        do end++;
+        while (end < n && ((unsigned char)s[end] & 0xC0) == 0x80);
         return rv_text_n(s + start, end - start);
     }
     if (items.kind == RV_DICT) return rv_dict_get(items, index, w);
@@ -3952,7 +4085,7 @@ static RV rv_get_field(RV v, const char *name, RvWhere w);
 static RV_SLOW RV rv_length_slow(RV v, RvWhere w) {
     if (v.kind == RV_RECORD) return rv_get_field(v, "length", w);
     if (v.kind == RV_DICT) return rv_whole(v.as.dict->len - v.as.dict->dead);
-    if (v.kind == RV_TEXT) return rv_whole(rv_utf8_count(v.as.t->data, v.as.t->len));
+    if (v.kind == RV_TEXT) return rv_whole(rv_letters(v.as.t));
     if (v.kind == RV_TASK) rv_get_field(v, "length", w);
     rv_stop(w, NULL, "%s doesn't have anything called \".length\".", rv_type_name(v));
     return rv_nothing();
@@ -4182,12 +4315,12 @@ static RV rv_m_slice(RV target, RV from, RV to, RvWhere w) {
     }
     if (target.kind != RV_TEXT) rv_no_method(target, "slice", w);
     const char *s = target.as.t->data;
-    int64_t len = target.as.t->len, count = rv_utf8_count(s, len);
+    int64_t len = target.as.t->len, count = rv_letters(target.as.t);
     int64_t a = rv_slice_position(from, count, "slice", w), b = rv_slice_position(to, count, "slice", w);
     if (b <= a) return rv_text_n("", 0);
     if (b - a == count) return target;
     if (count == len) return rv_text_n(s + a, b - a); /* a byte each */
-    int64_t start = rv_utf8_offset(s, len, a), end = rv_utf8_offset(s, len, b);
+    int64_t start = rv_letter_at(target.as.t, a), end = rv_letter_at(target.as.t, b);
     return rv_text_n(s + start, end - start);
 }
 
@@ -4344,109 +4477,168 @@ static RV rv_m_repeat(RV target, RV times, RvWhere w) {
     return rv_buf_done(&b);
 }
 
-#if !defined(_WIN32) && !defined(RV_BOARD)
 /* A pattern, compiled once and kept: a program usually checks the same few
- * patterns again and again. Patterns are POSIX extended regular
- * expressions, like "[0-9]+" or "(yes|no)". */
-typedef struct { char *source; regex_t compiled; } RvPattern;
-static RvPattern rv_patterns[16];
-static int rv_patterns_used, rv_patterns_next;
+ * patterns again and again. Rove reads and runs them itself, so that they
+ * mean the same on every computer, on boards and in JavaScript (and in
+ * Python): `a|b` takes the first choice that fits, `*` takes as much as it
+ * can, and `.` is anything but the end of a line.
+ *
+ * A pattern becomes a short program of RvStep. Running it tries one way,
+ * and goes back to the last choice when that doesn't fit. Once that takes
+ * long, it writes down which step was tried where, and never tries the same
+ * one in the same place twice. So no pattern can take for ever. */
+typedef enum {
+    RV_P_CHAR,   /* this character */
+    RV_P_SET,    /* one from a [...] set */
+    RV_P_RUN,    /* the step after this, `a` to `b` times (b is -1 for any number), as often as it can */
+    RV_P_SPLIT,  /* try `a` first, and `b` if that doesn't fit */
+    RV_P_JUMP,
+    RV_P_SAVE,   /* a group starts or ends here, for \1 */
+    RV_P_CLEAR,  /* groups a to b haven't been found yet */
+    RV_P_BACK,   /* the same as group a found */
+    RV_P_MARK,   /* keep where this is, for RV_P_MOVED */
+    RV_P_MOVED,  /* only go on if something was taken since RV_P_MARK */
+    RV_P_START, RV_P_END, RV_P_EDGE, RV_P_NOT_EDGE,
+    RV_P_DONE
+} RvStepKind;
 
-/* \d, \w and \s as POSIX classes, or NULL. */
-static const char *rv_pattern_class(char c) {
-    return c == 'd' || c == 'D' ? "[:digit:]" : c == 'w' || c == 'W' ? "[:alnum:]_" : c == 's' || c == 'S' ? "[:space:]" : NULL;
+typedef struct {
+    uint8_t kind;
+    int32_t a, b;     /* places to go to are counted from this step */
+    int32_t memo;     /* which mark says it was tried, or -1 */
+} RvStep;
+
+typedef struct {
+    uint32_t plain[4];  /* the first 128 characters */
+    uint32_t *ranges;   /* from, to, from, to, ... */
+    int count;
+    uint8_t classes;    /* \w and the like, for letters past those 128 */
+    uint8_t not_classes;
+    bool negated;
+} RvPatternSet;
+
+typedef struct {
+    char *source;
+    RvStep *steps;
+    int count, room, memos, groups, marks;
+    RvPatternSet *sets;
+    int set_count;
+    bool looks_back;    /* it has a \1, so where it has been says too little */
+    bool starts[256];   /* the bytes a match can start with */
+} RvPattern;
+
+enum { RV_CLASS_ALNUM = 1, RV_CLASS_ALPHA = 2, RV_CLASS_LOWER = 4, RV_CLASS_UPPER = 8, RV_CLASS_SPACE = 16, RV_CLASS_PRINT = 32 };
+
+/* Patterns with more steps than this, like (a{1000}){1000}, are refused. */
+#ifdef RV_BOARD
+#define RV_PATTERN_STEPS 2000
+#else
+#define RV_PATTERN_STEPS 200000
+#endif
+
+static bool rv_is_class(uint32_t c, int cls) {
+    switch (cls) {
+    case RV_CLASS_ALNUM: return c < 128 ? isalnum((int)c) != 0 : iswalnum((wint_t)c) != 0;
+    case RV_CLASS_ALPHA: return c < 128 ? isalpha((int)c) != 0 : iswalpha((wint_t)c) != 0;
+    case RV_CLASS_LOWER: return c < 128 ? islower((int)c) != 0 : iswlower((wint_t)c) != 0;
+    case RV_CLASS_UPPER: return c < 128 ? isupper((int)c) != 0 : iswupper((wint_t)c) != 0;
+    case RV_CLASS_SPACE:
+        return c == ' ' || (c >= '\t' && c <= '\r') || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
+               c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF;
+    default: return c >= 0xA0;
+    }
 }
 
-/* What a \ and this letter mean: a new line, a tab, or the letter. */
-static char rv_pattern_escape(char c) {
-    return c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c;
+static bool rv_is_word(uint32_t c) { return c == '_' || rv_is_class(c, RV_CLASS_ALNUM); }
+
+static void rv_set_range(RvPatternSet *set, uint32_t from, uint32_t to) {
+    for (uint32_t c = from; c <= to && c < 128; c++) set->plain[c / 32] |= 1u << (c % 32);
+    if (to < 128) return;
+    uint32_t *bigger = realloc(set->ranges, sizeof(uint32_t) * 2 * (size_t)(set->count + 1));
+    if (!bigger) rv_out_of_memory();
+    set->ranges = bigger;
+    bigger[set->count * 2] = from;
+    bigger[set->count * 2 + 1] = to;
+    set->count++;
 }
 
-/* One [...] set, from after its [, and where it ends. POSIX has no \ in a
- * set: a ] has to be first in it, a - last, a ^ not first, and a [ where
- * no . : or = follows. So those four are kept back, and put where they
- * mean themselves. */
-static const char *rv_pattern_set(RvBuf *b, const char *p) {
-    RvBuf set, others;
-    rv_buf_init(&set);
-    rv_buf_init(&others); /* \D, \W and \S, which can't be inside a set */
-    bool not = *p == '^', close = false, dash = false, hat = false, open = false;
-    if (not) p++;
-    for (bool first = true; *p && (first || *p != ']'); first = false) {
-        if (*p == '[' && (p[1] == ':' || p[1] == '.' || p[1] == '=')) {
-            const char *end = strchr(p + 2, p[1]);
-            while (end && end[1] != ']') end = strchr(end + 1, p[1]);
-            if (end) {
-                rv_buf_add(&set, p, end + 2 - p);
-                p = end + 2;
-                continue;
-            }
-        }
-        bool escaped = *p == '\\' && p[1];
-        if (escaped) p++;
-        const char *cls = escaped ? rv_pattern_class(*p) : NULL;
-        if (cls && *p >= 'a') rv_buf_cstr(&set, cls);
-        else if (cls) {
-            rv_buf_cstr(&others, others.len ? "|[^" : "[^");
-            rv_buf_cstr(&others, cls);
-            rv_buf_cstr(&others, "]");
-        } else {
-            char c = escaped ? rv_pattern_escape(*p) : *p;
-            uint32_t from = 0, to = 0;
-            int size = rv_utf8_take(p, (int64_t)strlen(p), &from);
-            if (size > 0 && p[size] == '-' && p[size + 1] && p[size + 1] != ']' && !(c == '-' && !escaped)) {
-                const char *high = p + size + 1;
-                if (*high == '\\' && high[1]) high++;
-                int high_size = rv_utf8_take(high, (int64_t)strlen(high), &to);
-                if (high_size == 0) high_size = 1;
-                /* regcomp only takes a range from one plain letter to
-                 * another: others, like all of Hindi, are written out. */
-                if (to > 0x7F && to >= from && to - from < 30000)
-                    for (uint32_t one = from; one <= to; one++) rv_utf8_put(&set, one);
-                else {
-                    rv_buf_add(&set, &c, 1);
-                    rv_buf_add(&set, p + 1, size - 1);
-                    rv_buf_cstr(&set, "-");
-                    rv_buf_add(&set, high, high_size);
-                }
-                p = high + high_size - 1;
-            } else if (size > 1) {
-                rv_buf_add(&set, p, size);
-                p += size - 1;
-            } else if (c == ']') close = true;
-            else if (c == '-') dash = true;
-            else if (c == '^') hat = true;
-            else if (c == '[') open = true;
-            else rv_buf_add(&set, &c, 1);
-        }
-        p++;
+static void rv_set_class(RvPatternSet *set, int cls, bool opposite) {
+    for (uint32_t c = 0; c < 128; c++)
+        if (rv_is_class(c, cls) != opposite) set->plain[c / 32] |= 1u << (c % 32);
+    if (opposite) set->not_classes |= (uint8_t)cls;
+    else set->classes |= (uint8_t)cls;
+}
+
+static bool rv_set_has(const RvPatternSet *set, uint32_t c) {
+    bool found = false;
+    if (c < 128) found = set->plain[c / 32] >> (c % 32) & 1;
+    else {
+        for (int i = 0; i < set->count && !found; i++) found = c >= set->ranges[i * 2] && c <= set->ranges[i * 2 + 1];
+        for (int cls = 1; cls <= RV_CLASS_PRINT && !found; cls *= 2)
+            found = (set->classes & cls && rv_is_class(c, cls)) || (set->not_classes & cls && !rv_is_class(c, cls));
     }
-    bool any = close || dash || open || set.len;
-    /* [^\S] would be spaces only, but a set can't say both: leave it as an
-     * empty pattern part, which regcomp refuses. */
-    if (others.len) rv_buf_cstr(b, not ? "[" : "(");
-    if (others.len && !not) rv_buf_add(b, others.data, others.len);
-    if (others.len && !not && (any || hat)) rv_buf_cstr(b, "|");
-    if (hat && !any && !not) rv_buf_cstr(b, "\\^");
-    else if (any || hat || !others.len) {
-        rv_buf_cstr(b, not ? "[^" : "[");
-        if (close) rv_buf_cstr(b, "]");
-        if (set.len) rv_buf_add(b, set.data, set.len);
-        if (open) rv_buf_cstr(b, "[");
-        if (hat) rv_buf_cstr(b, "^");
-        if (dash) rv_buf_cstr(b, "-");
-        if (*p) rv_buf_cstr(b, "]");
+    return found != set->negated;
+}
+
+/* \d \w \s and their opposites, added to a set. False for any other letter. */
+static bool rv_set_short(RvPatternSet *set, char c) {
+    bool opposite = c == 'D' || c == 'W' || c == 'S';
+    if (c == 'd') rv_set_range(set, '0', '9');
+    else if (c == 'D') {
+        rv_set_range(set, 0, '0' - 1);
+        rv_set_range(set, '9' + 1, 0x10FFFF);
+    } else if (c == 's' || c == 'S') rv_set_class(set, RV_CLASS_SPACE, opposite);
+    else if (c == 'w') {
+        rv_set_class(set, RV_CLASS_ALNUM, false);
+        rv_set_range(set, '_', '_');
+    } else if (c == 'W') {
+        bool line = set->plain['_' / 32] >> ('_' % 32) & 1;
+        rv_set_class(set, RV_CLASS_ALNUM, true);
+        if (!line) set->plain['_' / 32] &= ~(1u << ('_' % 32));
+    } else return false;
+    return true;
+}
+
+static int rv_hex_digits(const char *p, int count) {
+    int value = 0;
+    for (int i = 0; i < count; i++) {
+        if (!isxdigit((unsigned char)p[i])) return -1;
+        value = value * 16 + (isdigit((unsigned char)p[i]) ? p[i] - '0' : tolower((unsigned char)p[i]) - 'a' + 10);
     }
-    if (others.len && !not) rv_buf_cstr(b, ")");
-    rv_buf_free(&set);
-    rv_buf_free(&others);
-    return *p ? p : p - 1;
+    return value;
+}
+
+/* The character at p in a pattern, past a \ if it has one, and how long it
+ * is written. */
+static uint32_t rv_pattern_char(const char **p) {
+    uint32_t c = 0;
+    const char *at = *p;
+    if (*at == '\\' && at[1]) {
+        at++;
+        int size = *at == 'x' ? 2 : *at == 'u' ? 4 : 0, code = size ? rv_hex_digits(at + 1, size) : -1;
+        if (code >= 0) {
+            *p = at + 1 + size;
+            return (uint32_t)code;
+        }
+        static const char letters[] = "ntrfv0", means[] = "\n\t\r\f\v";
+        const char *found = strchr(letters, *at);
+        if (found && *found) {
+            *p = at + 1;
+            return (unsigned char)means[found - letters];
+        }
+    }
+    int size = rv_utf8_take(at, (int64_t)strlen(at), &c);
+    if (size == 0) {
+        c = 0xDC00u + (unsigned char)*at; /* a byte that isn't text */
+        size = 1;
+    }
+    *p = at + size;
+    return c;
 }
 
 /* What is wrong with a pattern, or "" when nothing is known to be. In
  * Rove's own words, so it reads the same on every computer and in
- * JavaScript: rove.js has the same function. It also refuses the two things
- * C and JavaScript read differently: a ) with no ( before it, and a second
+ * JavaScript: rove.js has the same function. It also refuses a second
  * * + or ? after the first, like .*? (in some languages that takes as
  * little as it can, and here it would quietly take as much as it can). */
 static void rv_pattern_trouble(const char *p, char *why, size_t size) {
@@ -4454,32 +4646,55 @@ static void rv_pattern_trouble(const char *p, char *why, size_t size) {
     enum { NOTHING, SOMETHING, REPEATED } before = NOTHING; /* what a * or + here would repeat */
     why[0] = 0;
     for (; *p; p++) {
-        if (*p == '\\') {
-            if (!p[1]) {
-                snprintf(why, size, ": it ends with a \\, which needs something after it");
-                return;
+        if (*p == '\\' || *p == '[') {
+            const bool set = *p == '[';
+            if (set) {
+                p++;
+                if (*p == '^') p++;
             }
-            p++;
-        } else if (*p == '[') {
-            p++;
-            if (*p == '^') p++;
             const char *start = p;
-            while (*p && (*p != ']' || p == start)) {
-                const char *named = p[0] == '[' && p[1] == ':' ? strstr(p + 2, ":]") : NULL;
+            while (*p && (!set || *p != ']' || p == start)) {
+                const char *named = set && p[0] == '[' && p[1] == ':' ? strstr(p + 2, ":]") : NULL;
                 if (named) p = named + 1; /* like [:alpha:] */
-                else if (*p == '\\' && p[1]) p++;
-                else if (isalnum((unsigned char)p[0]) && p[1] == '-' && isalnum((unsigned char)p[2]) && p[0] > p[2]) {
+                else if (*p == '\\' && !p[1]) {
+                    snprintf(why, size, ": it ends with a \\, which needs something after it");
+                    return;
+                } else if (*p == '\\') {
+                    p++;
+                    if ((*p == 'x' && rv_hex_digits(p + 1, 2) < 0) || (*p == 'u' && rv_hex_digits(p + 1, 4) < 0)) {
+                        snprintf(why, size, ": \\%c needs %d of 0-9 and a-f after it, like \\%s", *p, *p == 'x' ? 2 : 4,
+                                 *p == 'x' ? "x7f" : "u00e9");
+                        return;
+                    }
+                    if (isalnum((unsigned char)*p) && !strchr(set ? "dDwWsSntrfv0xu" : "dDwWsSntrfv0xubB123456789", *p)) {
+                        snprintf(why, size, ": \\%c doesn't mean anything here%s", *p,
+                                 *p == 'A'                ? ". For the start of the text, write ^"
+                                 : *p == 'Z' || *p == 'z' ? ". For the end of the text, write $"
+                                                          : "");
+                        return;
+                    }
+                } else if (set && isalnum((unsigned char)p[0]) && p[1] == '-' && isalnum((unsigned char)p[2]) && p[0] > p[2]) {
                     snprintf(why, size, ": %.3s is the wrong way round", p);
                     return;
                 }
+                if (!set) break;
                 p++;
             }
             if (!*p) {
                 snprintf(why, size, ": a [ is never closed with a ]");
                 return;
             }
-        } else if (*p == '(' || *p == '|' || *p == '^') {
+            if (!set && (*p == 'b' || *p == 'B')) {
+                before = NOTHING;
+                continue;
+            }
+        } else if (*p == '(' || *p == '|' || *p == '^' || *p == '$') {
             if (*p == '(') open++;
+            if (*p == '(' && p[1] == '?' && p[2] == ':') p += 2; /* a group that \1 doesn't count */
+            else if (*p == '(' && p[1] == '?') {
+                snprintf(why, size, ": (? isn't something patterns here can do. Only (?: ) is, and a plain ( ) groups");
+                return;
+            }
             before = NOTHING;
             continue;
         } else if (*p == ')') {
@@ -4512,138 +4727,599 @@ static void rv_pattern_trouble(const char *p, char *why, size_t size) {
     if (open > 0) snprintf(why, size, ": a ( is never closed with a )");
 }
 
-/* The pattern for regcomp, with the short forms most people know turned
- * into POSIX ones: \d digits, \w word characters, \s spaces, \D \W \S for
- * anything else, \n \t \r, and \ before anything in a [...] set.
- * True if it has a \1, for what a group before it found. */
-static bool rv_pattern_text(RvBuf *b, const char *p) {
-    bool looks_back = false;
-    for (; *p; p++) {
-        if (*p == '[') {
-            p = rv_pattern_set(b, p + 1);
-            continue;
-        }
-        if (*p != '\\' || !p[1]) {
-            rv_buf_add(b, p, 1);
-            continue;
-        }
-        const char *cls = rv_pattern_class(*++p);
-        char c = rv_pattern_escape(*p);
-        if (cls) {
-            rv_buf_cstr(b, *p >= 'a' ? "[" : "[^");
-            rv_buf_cstr(b, cls);
-            rv_buf_cstr(b, "]");
-        } else if (c != *p) rv_buf_add(b, &c, 1);
-        else {
-            if (*p >= '1' && *p <= '9') looks_back = true;
-            rv_buf_add(b, p - 1, 2);
-        }
+/* ---- Reading a pattern ---- */
+
+/* Reading stops at the first thing it can't do: p is NULL from then on. */
+typedef struct {
+    RvPattern *out;
+    const char *p;
+    int depth;
+} RvPatternReader;
+
+static int rv_step_add(RvPatternReader *r, RvStepKind kind, int a, int b) {
+    RvPattern *out = r->out;
+    if (out->count >= RV_PATTERN_STEPS) {
+        r->p = NULL;
+        return 0;
     }
-    return looks_back;
+    if (out->count == out->room) {
+        out->room = out->room ? out->room * 2 : 16;
+        RvStep *bigger = realloc(out->steps, sizeof(RvStep) * (size_t)out->room);
+        if (!bigger) rv_out_of_memory();
+        out->steps = bigger;
+    }
+    out->steps[out->count] = (RvStep){(uint8_t)kind, a, b, -1};
+    return out->count++;
 }
 
-static regex_t *rv_pattern(RV pattern, const char *method, RvWhere w) {
+/* Make room for one step at `at`, moving what comes after it. */
+static void rv_step_insert(RvPatternReader *r, int at, RvStepKind kind, int a, int b) {
+    rv_step_add(r, kind, a, b);
+    if (!r->p) return;
+    RvStep *steps = r->out->steps, last = steps[r->out->count - 1];
+    memmove(steps + at + 1, steps + at, sizeof(RvStep) * (size_t)(r->out->count - 1 - at));
+    steps[at] = last;
+}
+
+static RvPatternSet *rv_set_new(RvPatternReader *r) {
+    RvPattern *out = r->out;
+    RvPatternSet *bigger = realloc(out->sets, sizeof(RvPatternSet) * (size_t)(out->set_count + 1));
+    if (!bigger) rv_out_of_memory();
+    out->sets = bigger;
+    memset(&bigger[out->set_count], 0, sizeof(RvPatternSet));
+    rv_step_add(r, RV_P_SET, out->set_count, 0);
+    return &bigger[out->set_count++];
+}
+
+static void rv_read_set(RvPatternReader *r) {
+    static const struct { const char *name; int cls; } names[] = {
+        {"[:alnum:]", RV_CLASS_ALNUM}, {"[:alpha:]", RV_CLASS_ALPHA}, {"[:lower:]", RV_CLASS_LOWER},
+        {"[:upper:]", RV_CLASS_UPPER}, {"[:space:]", RV_CLASS_SPACE},
+    };
+    static const struct { const char *name, *ranges; } plain[] = {
+        {"[:digit:]", "09"}, {"[:punct:]", "!/:@[`{~"}, {"[:xdigit:]", "09AFaf"}, {"[:blank:]", "  \t\t"}, {"[:cntrl:]", "\001\037\177\177"},
+        {"[:print:]", " ~"}, {"[:graph:]", "!~"},
+    };
+    RvPatternSet *set = rv_set_new(r);
+    if (!r->p) return;
+    const char *p = r->p + 1;
+    if (*p == '^') {
+        set->negated = true;
+        p++;
+    }
+    for (bool first = true; *p && (first || *p != ']'); first = false) {
+        bool named = false;
+        for (size_t i = 0; i < sizeof names / sizeof *names && !named; i++)
+            if (strncmp(p, names[i].name, strlen(names[i].name)) == 0) {
+                rv_set_class(set, names[i].cls, false);
+                p += strlen(names[i].name);
+                named = true;
+            }
+        for (size_t i = 0; i < sizeof plain / sizeof *plain && !named; i++)
+            if (strncmp(p, plain[i].name, strlen(plain[i].name)) == 0) {
+                for (const char *c = plain[i].ranges; *c; c += 2) rv_set_range(set, (unsigned char)c[0], (unsigned char)c[1]);
+                if (plain[i].name[2] == 'c') rv_set_range(set, 0, 0);
+                if (plain[i].name[2] == 'p' && plain[i].name[3] == 'r') set->classes |= RV_CLASS_PRINT;
+                if (plain[i].name[2] == 'g') rv_set_range(set, 0xA1, 0x10FFFF);
+                p += strlen(plain[i].name);
+                named = true;
+            }
+        if (named) continue;
+        if (*p == '\\' && p[1] && rv_set_short(set, p[1])) {
+            p += 2;
+            continue;
+        }
+        uint32_t from = rv_pattern_char(&p), to = from;
+        if (*p == '-' && p[1] && p[1] != ']' && !(p[1] == '\\' && p[2] && strchr("dDwWsS", p[2]))) {
+            p++;
+            to = rv_pattern_char(&p);
+            if (to < from) {
+                r->p = NULL;
+                return;
+            }
+        }
+        rv_set_range(set, from, to);
+    }
+    r->p = *p ? p + 1 : NULL;
+}
+
+static void rv_read_choices(RvPatternReader *r);
+
+/* One thing that can be repeated: a letter, a set, or a group. */
+static void rv_read_one(RvPatternReader *r) {
+    const char *p = r->p;
+    switch (*p) {
+    case '^': r->p++; rv_step_add(r, RV_P_START, 0, 0); return;
+    case '$': r->p++; rv_step_add(r, RV_P_END, 0, 0); return;
+    case '[': rv_read_set(r); return;
+    case '.': {
+        RvPatternSet *set = rv_set_new(r);
+        rv_set_range(set, '\n', '\n');
+        rv_set_range(set, '\r', '\r');
+        rv_set_range(set, 0x2028, 0x2029);
+        set->negated = true;
+        if (r->p) r->p++;
+        return;
+    }
+    case '(': {
+        const bool kept = r->p[1] != '?'; /* not for (?: ) */
+        int group = kept ? ++r->out->groups : 0;
+        if (++r->depth > 200) {
+            r->p = NULL;
+            return;
+        }
+        r->p += kept ? 1 : 3;
+        if (kept) rv_step_add(r, RV_P_SAVE, group * 2, 0);
+        if (r->p) rv_read_choices(r);
+        if (!r->p || *r->p != ')') {
+            r->p = NULL;
+            return;
+        }
+        r->p++;
+        r->depth--;
+        if (kept) rv_step_add(r, RV_P_SAVE, group * 2 + 1, 0);
+        return;
+    }
+    case '\\':
+        if (p[1] == 'b' || p[1] == 'B') {
+            r->p += 2;
+            rv_step_add(r, p[1] == 'b' ? RV_P_EDGE : RV_P_NOT_EDGE, 0, 0);
+            return;
+        }
+        if (p[1] >= '1' && p[1] <= '9') {
+            r->p += 2;
+            r->out->looks_back = true;
+            rv_step_add(r, RV_P_BACK, p[1] - '0', 0);
+            return;
+        }
+        if (p[1] && strchr("dDwWsS", p[1])) {
+            rv_set_short(rv_set_new(r), p[1]);
+            if (r->p) r->p += 2;
+            return;
+        }
+        break;
+    default: break;
+    }
+    rv_step_add(r, RV_P_CHAR, (int)rv_pattern_char(&p), 0);
+    if (r->p) r->p = p;
+}
+
+/* The steps from `from` on, once more at the end. */
+static void rv_steps_again(RvPatternReader *r, const RvStep *steps, int count) {
+    for (int i = 0; i < count && r->p; i++) rv_step_add(r, (RvStepKind)steps[i].kind, steps[i].a, steps[i].b);
+}
+
+static void rv_read_repeat(RvPatternReader *r, int from, int first_group) {
+    int least = 0, most = -1;
+    const char *p = r->p;
+    if (*p == '+') least = 1;
+    else if (*p == '?') most = 1;
+    else if (*p == '{') {
+        char *end;
+        long low = p[1] == ',' ? 0 : strtol(p + 1, &end, 10);
+        if (p[1] == ',') end = (char *)p + 1;
+        long high = low;
+        if (*end == ',') high = end[1] == '}' ? -1 : strtol(end + 1, &end, 10);
+        if (high == -1 && *end == ',') end++;
+        if (*end != '}' || low > RV_PATTERN_STEPS || high > RV_PATTERN_STEPS || (high >= 0 && high < low)) {
+            r->p = NULL;
+            return;
+        }
+        least = (int)low;
+        most = (int)high;
+        p = end;
+    }
+    r->p = p + 1;
+    int count = r->out->count - from;
+    uint8_t kind = r->out->steps[from].kind;
+    if (count == 1 && (kind == RV_P_CHAR || kind == RV_P_SET)) {
+        rv_step_insert(r, from, RV_P_RUN, least, most);
+        return;
+    }
+    RvStep *body = rv_malloc(sizeof(RvStep) * (size_t)(count ? count : 1));
+    memcpy(body, r->out->steps + from, sizeof(RvStep) * (size_t)count);
+    r->out->count = from;
+    for (int i = 0; i < least && r->p; i++) rv_steps_again(r, body, count);
+    if (most < 0) {
+        int mark = r->out->marks++, clear = r->out->groups > first_group;
+        rv_step_add(r, RV_P_SPLIT, 1, count + 4 + clear);
+        rv_step_add(r, RV_P_MARK, mark, 0);
+        if (clear) rv_step_add(r, RV_P_CLEAR, first_group + 1, r->out->groups);
+        rv_steps_again(r, body, count);
+        rv_step_add(r, RV_P_MOVED, mark, 0);
+        rv_step_add(r, RV_P_JUMP, -(count + 3 + clear), 0);
+    } else {
+        for (int left = most - least; left > 0 && r->p; left--) {
+            /* One more that takes nothing isn't one more, as in JavaScript. */
+            int mark = r->out->marks++;
+            rv_step_add(r, RV_P_SPLIT, 1, left * (count + 3));
+            rv_step_add(r, RV_P_MARK, mark, 0);
+            rv_steps_again(r, body, count);
+            rv_step_add(r, RV_P_MOVED, mark, 0);
+        }
+    }
+    free(body);
+}
+
+/* `this|that|another`, up to a ) or the end. */
+static void rv_read_choices(RvPatternReader *r) {
+    int start = r->out->count, jumps = -1; /* the last jump to the end, and through it the ones before */
+    while (r->p) {
+        while (r->p && *r->p && *r->p != '|' && *r->p != ')') {
+            int from = r->out->count, groups = r->out->groups;
+            rv_read_one(r);
+            if (r->p && *r->p && strchr("*+?{", *r->p)) rv_read_repeat(r, from, groups);
+        }
+        if (!r->p || *r->p != '|') break;
+        r->p++;
+        rv_step_insert(r, start, RV_P_SPLIT, 1, r->out->count - start + 2);
+        jumps = rv_step_add(r, RV_P_JUMP, 0, jumps);
+        start = r->out->count;
+    }
+    if (!r->p) return;
+    for (int end = r->out->count; jumps >= 0;) {
+        int before = r->out->steps[jumps].b;
+        r->out->steps[jumps].a = end - jumps;
+        jumps = before;
+    }
+}
+
+/* Which bytes a match can start with, from this step on. */
+static void rv_pattern_starts(RvPattern *out, int at, bool *seen) {
+    while (!seen[at]) {
+        seen[at] = true;
+        const RvStep *s = &out->steps[at];
+        switch (s->kind) {
+        case RV_P_RUN:
+            if (s->a == 0) rv_pattern_starts(out, at + 2, seen);
+            at++;
+            continue;
+        case RV_P_CHAR:
+        case RV_P_SET:
+            for (int c = 0; c < 256; c++)
+                if (c >= 128 ? s->kind == RV_P_SET || s->a >= 128
+                             : s->kind == RV_P_SET ? rv_set_has(&out->sets[s->a], (uint32_t)c) : s->a == c)
+                    out->starts[c] = true;
+            return;
+        case RV_P_SPLIT:
+            rv_pattern_starts(out, at + s->b, seen);
+            at += s->a;
+            continue;
+        case RV_P_JUMP: at += s->a; continue;
+        case RV_P_DONE:
+        case RV_P_BACK: memset(out->starts, true, sizeof out->starts); return;
+        default: at++; continue;
+        }
+    }
+}
+
+static void rv_pattern_free(RvPattern *p) {
+    for (int i = 0; i < p->set_count; i++) free(p->sets[i].ranges);
+    free(p->sets);
+    free(p->steps);
+    free(p->source);
+    memset(p, 0, sizeof *p);
+}
+
+static bool rv_pattern_read(RvPattern *out, const char *source) {
+    memset(out, 0, sizeof *out);
+    RvPatternReader r = {out, source, 0};
+    rv_read_choices(&r);
+    bool whole = r.p && !*r.p;
+    if (whole) rv_step_add(&r, RV_P_DONE, 0, 0);
+    for (int i = 0; i < out->count && r.p; i++) {
+        RvStep *s = &out->steps[i];
+        if (s->kind == RV_P_SPLIT || s->kind == RV_P_RUN) s->memo = out->memos++;
+        /* \2 where there's only one group */
+        if (s->kind == RV_P_BACK && s->a > out->groups) r.p = NULL;
+    }
+    if (!whole || !r.p) {
+        rv_pattern_free(out);
+        return false;
+    }
+    bool *seen = calloc((size_t)out->count, sizeof(bool));
+    if (!seen) rv_out_of_memory();
+    rv_pattern_starts(out, 0, seen);
+    free(seen);
+    return true;
+}
+
+/* ---- Running one ---- */
+
+#define RV_TRIED_PAGE 256 /* positions in each piece of what was tried */
+
+/* Something to go back to: a step to try from a place, a run that can be
+ * shorter (down to `least`), or what a group's place was before. */
+typedef struct { int32_t step; int32_t slot; int64_t at, least; } RvBack;
+
+typedef struct {
+    const RvPattern *p;
+    const char *s;
+    int64_t n;
+    bool whole;          /* a match has to reach the end */
+    RvBack *back;
+    size_t used, room;
+    int64_t *slots;      /* where groups start and end, and then the marks */
+    int64_t work;        /* steps since the last match */
+    uint64_t **tried;    /* by page, or NULL while it's going quickly */
+    size_t tried_words;  /* for each position */
+} RvMatcher;
+
+static void rv_match_start(RvMatcher *m, const RvPattern *p, const char *s, int64_t n, bool whole) {
+    memset(m, 0, sizeof *m);
+    m->p = p;
+    m->s = s;
+    m->n = n;
+    m->whole = whole;
+    m->slots = rv_malloc(sizeof(int64_t) * (size_t)(p->groups * 2 + 2 + p->marks));
+    m->tried_words = (size_t)(p->memos + 63) / 64;
+}
+
+static void rv_match_end(RvMatcher *m) {
+    if (m->tried)
+        for (int64_t i = 0; i <= m->n / RV_TRIED_PAGE; i++) free(m->tried[i]);
+    free(m->tried);
+    free(m->back);
+    free(m->slots);
+}
+
+static void rv_match_back(RvMatcher *m, int step, int slot, int64_t at, int64_t least) {
+    if (m->used == m->room) {
+        m->room = m->room ? m->room * 2 : 64;
+        RvBack *bigger = realloc(m->back, sizeof(RvBack) * m->room);
+        if (!bigger) rv_out_of_memory();
+        m->back = bigger;
+    }
+    m->back[m->used++] = (RvBack){step, slot, at, least};
+}
+
+/* Was this step tried at this place before? It's marked as tried now. */
+static bool rv_match_tried(RvMatcher *m, int memo, int64_t at) {
+    uint64_t **page = &m->tried[at / RV_TRIED_PAGE];
+    if (!*page && !(*page = calloc(RV_TRIED_PAGE * m->tried_words, sizeof(uint64_t)))) rv_out_of_memory();
+    uint64_t *word = &(*page)[(size_t)(at % RV_TRIED_PAGE) * m->tried_words + (size_t)memo / 64], bit = UINT64_C(1) << (memo % 64);
+    bool tried = (*word & bit) != 0;
+    *word |= bit;
+    return tried;
+}
+
+/* The character at `at`, and where the next one starts. */
+static inline uint32_t rv_match_char(const RvMatcher *m, int64_t at, int64_t *next) {
+    unsigned char c = (unsigned char)m->s[at];
+    *next = at + 1;
+    if (c < 128) return c;
+    uint32_t code;
+    int size = rv_utf8_take(m->s + at, m->n - at, &code);
+    if (size == 0) return 0xDC00u + c; /* a byte that isn't text */
+    *next = at + size;
+    return code;
+}
+
+static bool rv_match_edge(const RvMatcher *m, int64_t at) {
+    bool before = false, after = false;
+    int64_t next, start = at;
+    if (at > 0) {
+        do start--;
+        while (start > 0 && at - start < 4 && ((unsigned char)m->s[start] & 0xC0) == 0x80);
+        before = rv_is_word(rv_match_char(m, start, &next));
+        if (next != at) before = false;
+    }
+    if (at < m->n) after = rv_is_word(rv_match_char(m, at, &next));
+    return before != after;
+}
+
+/* Where a match that starts at `at` ends, or -1. *ran says how far the
+ * first step reached, when it is a run that failed. */
+static int64_t rv_match_at(RvMatcher *m, int64_t at, int64_t *ran) {
+    const RvPattern *p = m->p;
+    const RvStep *steps = p->steps;
+    for (int i = 0; i < p->groups * 2 + 2 + p->marks; i++) m->slots[i] = -1;
+    m->used = 0;
+    *ran = -1;
+    int step = 0;
+    for (;;) {
+        const RvStep *s = &steps[step];
+        bool fits = true;
+        int64_t next;
+        m->work++;
+        if (s->memo >= 0) {
+            if (m->tried && rv_match_tried(m, s->memo, at)) {
+                fits = false;
+                goto decided;
+            }
+            if (!m->tried && m->work > 20000 && !p->looks_back) {
+                m->tried = calloc((size_t)(m->n / RV_TRIED_PAGE) + 1, sizeof(uint64_t *));
+                if (!m->tried) rv_out_of_memory();
+            }
+        }
+        switch (s->kind) {
+        case RV_P_CHAR:
+            fits = at < m->n && rv_match_char(m, at, &next) == (uint32_t)s->a;
+            if (fits) at = next;
+            step++;
+            break;
+        case RV_P_SET:
+            fits = at < m->n && rv_set_has(&p->sets[s->a], rv_match_char(m, at, &next));
+            if (fits) at = next;
+            step++;
+            break;
+        case RV_P_RUN: {
+            const RvStep *one = s + 1;
+            const RvPatternSet *set = one->kind == RV_P_SET ? &p->sets[one->a] : NULL;
+            int64_t least = s->a == 0 ? at : -1, count = 0, from = at;
+            while (at < m->n && (s->b < 0 || count < s->b)) {
+                uint32_t c = rv_match_char(m, at, &next);
+                if (set ? !rv_set_has(set, c) : c != (uint32_t)one->a) break;
+                at = next;
+                if (++count == s->a) least = at;
+            }
+            m->work += (at - from) / 8;
+            if (from == at && s->a > 0) least = -1;
+            if (step == 0) *ran = at;
+            fits = least >= 0;
+            if (fits && at > least) rv_match_back(m, step + 2, -2, at, least);
+            step += 2;
+            break;
+        }
+        case RV_P_SPLIT:
+            rv_match_back(m, step + s->b, -1, at, 0);
+            step += s->a;
+            break;
+        case RV_P_JUMP: step += s->a; break;
+        case RV_P_SAVE:
+            if (p->looks_back) {
+                rv_match_back(m, 0, s->a, m->slots[s->a], 0);
+                m->slots[s->a] = at;
+            }
+            step++;
+            break;
+        case RV_P_CLEAR:
+            if (p->looks_back)
+                for (int i = s->a * 2; i <= s->b * 2 + 1; i++) {
+                    rv_match_back(m, 0, i, m->slots[i], 0);
+                    m->slots[i] = -1;
+                }
+            step++;
+            break;
+        case RV_P_BACK: {
+            int64_t from = m->slots[s->a * 2], to = m->slots[s->a * 2 + 1];
+            if (from >= 0 && to >= from) {
+                fits = m->n - at >= to - from && memcmp(m->s + at, m->s + from, (size_t)(to - from)) == 0;
+                if (fits) at += to - from;
+            }
+            step++;
+            break;
+        }
+        case RV_P_MARK: {
+            int slot = p->groups * 2 + 2 + s->a;
+            rv_match_back(m, 0, slot, m->slots[slot], 0);
+            m->slots[slot] = at;
+            step++;
+            break;
+        }
+        case RV_P_MOVED:
+            /* Once it writes down what was tried, coming back to the same
+             * place stops by itself. */
+            fits = m->tried || m->slots[p->groups * 2 + 2 + s->a] != at;
+            step++;
+            break;
+        case RV_P_START: fits = at == 0; step++; break;
+        case RV_P_END: fits = at == m->n; step++; break;
+        case RV_P_EDGE: fits = rv_match_edge(m, at); step++; break;
+        case RV_P_NOT_EDGE: fits = !rv_match_edge(m, at); step++; break;
+        default: /* done */
+            if (!m->whole || at == m->n) return at;
+            fits = false;
+        }
+    decided:
+        while (!fits) {
+            if (m->used == 0) return -1;
+            RvBack *b = &m->back[m->used - 1];
+            if (b->slot >= 0) {
+                m->slots[b->slot] = b->at;
+                m->used--;
+                continue;
+            }
+            if (b->slot == -2) { /* the run, one character shorter */
+                int64_t start = b->at;
+                uint32_t code;
+                do start--;
+                while (start > b->least && b->at - start < 4 && ((unsigned char)m->s[start] & 0xC0) == 0x80);
+                if (b->at - start > 1 && rv_utf8_take(m->s + start, b->at - start, &code) != b->at - start) start = b->at - 1;
+                b->at = start;
+                step = b->step;
+                at = start;
+                if (start <= b->least) m->used--;
+            } else {
+                step = b->step;
+                at = b->at;
+                m->used--;
+            }
+            fits = true;
+        }
+    }
+}
+
+static RvPattern rv_patterns[16];
+static int rv_patterns_used, rv_patterns_next;
+
+static const RvPattern *rv_pattern(RV pattern, const char *method, RvWhere w) {
     if (pattern.kind != RV_TEXT) rv_stop(w, NULL, ".%s() needs a pattern as text, but got %s.", method, rv_brief(pattern));
     rv_uncut_text(pattern, "a pattern", w);
+    const char *source = pattern.as.t->data;
     for (int i = 0; i < rv_patterns_used; i++)
-        if (strcmp(rv_patterns[i].source, pattern.as.t->data) == 0)
-            return &rv_patterns[i].compiled;
+        if (strcmp(rv_patterns[i].source, source) == 0) return &rv_patterns[i];
+#if !defined(_WIN32) && !defined(RV_BOARD)
     static bool utf8 = false;
-    if (!utf8) { /* so . and [...] mean characters, not bytes */
+    if (!utf8) { /* so \w means the letters of every language */
         utf8 = true;
         if (!setlocale(LC_CTYPE, "C.UTF-8")) setlocale(LC_CTYPE, "en_US.UTF-8");
     }
-    RvBuf b;
-    rv_buf_init(&b);
-    int flags = REG_EXTENDED;
-    bool looks_back = rv_pattern_text(&b, pattern.as.t->data);
-#ifdef REG_ENHANCED
-    if (looks_back) flags |= REG_ENHANCED; /* a Mac reads \1 as a plain 1 without it */
-#else
-    (void)looks_back;
 #endif
     char why[256];
-    rv_pattern_trouble(pattern.as.t->data, why, sizeof why);
-    regex_t compiled;
-    bool failed = why[0] || regcomp(&compiled, b.data, flags) != 0;
-    rv_buf_free(&b);
-    if (failed) {
+    RvPattern made;
+    rv_pattern_trouble(source, why, sizeof why);
+    if (why[0] || !rv_pattern_read(&made, source))
         rv_stop(w, "patterns are like \"[0-9]+\" (digits), \"a|b\" (either), \".*\" (anything).",
                 "%s isn't a pattern I can read%s.", rv_brief(pattern), why);
-    }
+    size_t size = strlen(source) + 1;
+    made.source = memcpy(rv_malloc(size), source, size);
     /* Keep it, replacing the oldest when all the places are full. */
     int at = rv_patterns_used < 16 ? rv_patterns_used++ : (rv_patterns_next++ % 16);
-    if (rv_patterns[at].source) {
-        regfree(&rv_patterns[at].compiled);
-        free(rv_patterns[at].source);
-    }
-    rv_patterns[at].source = strdup(pattern.as.t->data);
-    rv_patterns[at].compiled = compiled;
-    return &rv_patterns[at].compiled;
+    if (rv_patterns[at].source) rv_pattern_free(&rv_patterns[at]);
+    rv_patterns[at] = made;
+    return &rv_patterns[at];
 }
 
 /* True if all of the text fits the pattern: "2024".matches("[0-9]+"). */
 static RV rv_m_matches(RV target, RV pattern, RvWhere w) {
     RV_FIELD_CALL(target, "matches", 1, pattern);
     if (target.kind != RV_TEXT) rv_no_method(target, "matches", w);
-    regex_t *re = rv_pattern(pattern, "matches", w);
-    /* A match starts as early and is as long as it can be, so if all of
-     * the text fits, that's the one. */
-    regmatch_t m = {.rm_so = 0, .rm_eo = (regoff_t)target.as.t->len};
-#ifdef REG_STARTEND
-    bool found = regexec(re, target.as.t->data, 1, &m, REG_STARTEND) == 0;
-#else
-    bool found = regexec(re, target.as.t->data, 1, &m, 0) == 0;
-#endif
-    return rv_bool(found && m.rm_so == 0 && m.rm_eo == (regoff_t)target.as.t->len);
+    RvMatcher m;
+    int64_t ran;
+    rv_match_start(&m, rv_pattern(pattern, "matches", w), target.as.t->data, target.as.t->len, true);
+    bool fits = rv_match_at(&m, 0, &ran) >= 0;
+    rv_match_end(&m);
+    return rv_bool(fits);
 }
 
 /* Every piece of the text that fits the pattern, in order. */
 static RV rv_m_find_all(RV target, RV pattern, RvWhere w) {
     RV_FIELD_CALL(target, "find_all", 1, pattern);
     if (target.kind != RV_TEXT) rv_no_method(target, "find_all", w);
-    regex_t *re = rv_pattern(pattern, "find_all", w);
-    RvList *out = rv_list_new(4);
+    const RvPattern *p = rv_pattern(pattern, "find_all", w);
     const char *s = target.as.t->data;
-    regoff_t n = (regoff_t)target.as.t->len, at = 0;
-    regmatch_t m;
-    /* REG_STARTEND says where to look, so the rest of the text isn't
-     * measured again for each match. */
-    while (at <= n) {
-        m.rm_so = at;
-        m.rm_eo = n;
-#ifdef REG_STARTEND
-        if (regexec(re, s, 1, &m, REG_STARTEND | (at > 0 ? REG_NOTBOL : 0)) != 0) break;
-#else
-        if (regexec(re, s + at, 1, &m, at > 0 ? REG_NOTBOL : 0) != 0) {
-            /* It only looked up to the next \u{0}: go on after it. */
-            at += (regoff_t)strlen(s + at) + 1;
+    int64_t n = target.as.t->len;
+    RvList *out = rv_list_new(4);
+    RvMatcher m;
+    rv_match_start(&m, p, s, n, false);
+    bool runs = p->steps[0].kind == RV_P_RUN && p->steps[0].b < 0 && !p->looks_back;
+    for (int64_t at = 0; at <= n;) {
+        if (at < n && !p->starts[(unsigned char)s[at]]) {
+            at++;
             continue;
         }
-        m.rm_so += at;
-        m.rm_eo += at;
-#endif
-        rv_list_push(out, rv_text_n(s + m.rm_so, m.rm_eo - m.rm_so));
-        if (m.rm_eo > m.rm_so) at = m.rm_eo;
-        else { /* an empty match: step past one whole character */
-            at = m.rm_eo + 1;
-            while (at < n && ((unsigned char)s[at] & 0xC0) == 0x80) at++;
+        int64_t ran, end = rv_match_at(&m, at, &ran);
+        if (end < 0) {
+            /* A run that failed from here fails from further along it too. */
+            if (runs && ran > at) at = ran;
+            else
+                do at++;
+                while (at < n && ((unsigned char)s[at] & 0xC0) == 0x80);
+            continue;
         }
+        m.work = 0;
+        rv_list_push(out, rv_text_n(s + at, end - at));
+        if (m.tried && m.tried[end / RV_TRIED_PAGE])
+            memset(m.tried[end / RV_TRIED_PAGE] + (size_t)(end % RV_TRIED_PAGE) * m.tried_words, 0, sizeof(uint64_t) * m.tried_words);
+        if (end > at) at = end;
+        else
+            do at++;
+            while (at < n && ((unsigned char)s[at] & 0xC0) == 0x80);
     }
+    rv_match_end(&m);
     return rv_list_value(out);
 }
-#else
-static RV rv_m_matches(RV target, RV pattern, RvWhere w) {
-    (void)target; (void)pattern;
-    rv_stop(w, NULL, ".matches() doesn't work " RV_NOT_HERE " yet.");
-    return rv_nothing();
-}
-static RV rv_m_find_all(RV target, RV pattern, RvWhere w) {
-    (void)target; (void)pattern;
-    rv_stop(w, NULL, ".find_all() doesn't work " RV_NOT_HERE " yet.");
-    return rv_nothing();
-}
-#endif
 
 /* A character's number (its Unicode code point): "A".code() is 65. */
 static RV rv_m_code(RV target, RvWhere w) {
@@ -5135,16 +5811,17 @@ static int64_t rv_places(RV v, const char *setting, RvWhere w) {
 static RV rv_round(RV x, RV digits, RvWhere w) {
     if (!rv_is_number(x)) rv_stop(w, NULL, "round needs a number, but got %s.", rv_type_name(x));
     int64_t places = rv_places(digits, "digits", w);
-    if (x.kind == RV_WHOLE) return places == 0 ? x : rv_decimal((double)x.as.i);
+    if (x.kind == RV_WHOLE) return x;
     if (isnan(x.as.d) || isinf(x.as.d)) return x;
+    if (x.as.d == floor(x.as.d)) /* nothing after the point to round */
+        return places == 0 && x.as.d >= -RV_PAST_WHOLE && x.as.d < RV_PAST_WHOLE ? rv_whole((int64_t)x.as.d) : x;
     if (places >= 0 && places <= 9 && fabs(x.as.d) < 1e6) {
         /* The quick way, for all but the few that are too close to halfway
          * to tell. The last division gives the nearest decimal, just as
          * reading the digits would. */
-        static const double tens[] = {1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9};
-        double moved = x.as.d * tens[places], near = nearbyint(moved);
+        double moved = x.as.d * rv_tens[places], near = nearbyint(moved);
         if (fabs(moved) < 1e9 && fabs(fabs(moved - near) - 0.5) > 1e-6)
-            return places == 0 ? rv_whole((int64_t)near) : rv_decimal(near / tens[places]);
+            return places == 0 ? rv_whole((int64_t)near) : rv_decimal(near / rv_tens[places]);
     }
     RvBuf b;
     rv_buf_init(&b);
@@ -5207,6 +5884,19 @@ static RV rv_join(RV list, RV with, RvWhere w) {
 
 static RV rv_to_text(RV v) { return rv_show(v, false); }
 
+/* Is a whole number past 64 bits, written out, exactly this decimal? Two
+ * ids that differ would become the same number if it were only rounded. */
+static bool rv_digits_kept(const char *digits, double d) {
+    char buf[400];
+    if (*digits == '+') digits++;
+    bool negative = *digits == '-';
+    if (negative) digits++;
+    while (*digits == '0') digits++;
+    snprintf(buf, sizeof buf, "%.0f", fabs(d));
+    size_t n = strspn(digits, "0123456789");
+    return strlen(buf) == n && memcmp(buf, digits, n) == 0;
+}
+
 static RV rv_to_number(RV v, RvWhere w) {
     if (rv_is_number(v)) return v;
     if (v.kind == RV_TEXT) {
@@ -5229,6 +5919,9 @@ static RV rv_to_number(RV v, RvWhere w) {
                 double d = strtod(s, &end);
                 if (end == stop) {
                     if (isinf(d)) rv_stop(w, NULL, "%s is too big to be a number (the most is about 1.8e308).", rv_brief(v));
+                    if (rest == text_end && !rv_digits_kept(s, d))
+                        rv_stop(w, "keep it as text, or write it with a point if it may be rounded.",
+                                "%s has more digits than a number can hold exactly.", rv_brief(v));
                     return rv_decimal(d);
                 }
             }
@@ -5506,7 +6199,7 @@ static RV rvb_join(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; r
 static RV rvb_text(RvFunc *self, int argc, RV *argv, const RV *s) { RV_UNUSED; return rv_to_text(argv[0]); }
 /* The character with this number: character(65) is "A". */
 static RV rv_character(RV code, RvWhere w) {
-    if (code.kind == RV_DECIMAL && code.as.d == floor(code.as.d)) code = rv_whole((int64_t)code.as.d);
+    if (code.kind == RV_DECIMAL && code.as.d >= 0 && code.as.d <= 0x10FFFF && code.as.d == floor(code.as.d)) code = rv_whole((int64_t)code.as.d);
     if (code.kind != RV_WHOLE || code.as.i < 0 || code.as.i > 0x10FFFF)
         rv_stop(w, NULL, "character needs a character's number, 0 to 1114111, but got %s.", rv_brief(code));
     if (code.as.i >= 0xD800 && code.as.i <= 0xDFFF)
@@ -5602,6 +6295,12 @@ static void rv_heard(RV v, RvWhere w) {
             "this failed, and nothing looked at the result: %s", message.as.t->data);
 }
 
+/* map(items, save) as a line of its own: a failure of one of them. */
+static void rv_heard_each(RV v, RvWhere w) {
+    if (v.kind != RV_LIST) return;
+    for (int64_t i = 0; i < v.as.l->len; i++) rv_heard(rv_item(v.as.l, i), w);
+}
+
 /* attempt(f): run f, and give back ok(what it gives back), or err(why) if
  * it stopped, so any mistake can be handled instead of ending the program.
  * A result f gives back is passed on as it is. */
@@ -5627,6 +6326,9 @@ static RV rv_attempt_failed(RvAttempt *a) {
 }
 
 static RV rv_attempt(RV f, int show_place, RvWhere w) {
+    if (f.kind != RV_FUNC)
+        rv_stop(w, "put fn() = in front, so attempt is what runs it, like: attempt(fn() = number(t))",
+                "attempt needs a function to run, but got %s.", rv_type_name(f));
     RvAttempt *a = rv_alloc(sizeof(RvAttempt));
     a->show_place = show_place;
     a->place[0] = 0;
@@ -5744,9 +6446,20 @@ static RvRunner *rv_has_turn = &rv_program_runner; /* or NULL: everyone waits fo
 static RvRunner *rv_line_first = NULL, *rv_line_last = NULL;
 static int rv_waiting_outside = 0; /* for something that isn't a task */
 static bool rv_program_over = false;
+/* Cancelled tasks that only need the turn to end. A program that starts and
+ * cancels tasks without ever waiting lets these go first, or their threads
+ * would pile up. */
+#define RV_MOST_ENDING 32
+static int rv_tasks_ending = 0;
 
 /* These have rv_turn_lock. */
 static void rv_turn_join(RvRunner *r) {
+    if (r->task && r->task->cancelled) { /* it only has to end: that first, so they don't pile up */
+        r->after = rv_line_first;
+        rv_line_first = r;
+        if (!rv_line_last) rv_line_last = r;
+        return;
+    }
     r->after = NULL;
     if (rv_line_last) rv_line_last->after = r;
     else rv_line_first = r;
@@ -5889,8 +6602,70 @@ static void rv_turn_back(bool went, RvRunner *me) {
     errno = why;
 }
 
+/* poll, for a task: it also ends when the task is cancelled. That sends
+ * the thread a signal, SIGURG, which is held back except while it waits
+ * here, so it can't come just before the wait and be missed. Where there's
+ * no ppoll for that, it also looks once a second. Less than 0 seconds is as
+ * long as it takes. */
+static void rv_woken(int signal) { (void)signal; }
+
+static int rv_task_poll(struct pollfd *watch, nfds_t n, double seconds) {
+    RvRunner *me = rv_runner;
+    static bool ready = false;
+    if (!ready) {
+        ready = true;
+        struct sigaction woken;
+        memset(&woken, 0, sizeof woken);
+        woken.sa_handler = rv_woken;
+        sigemptyset(&woken.sa_mask);
+        sigaction(SIGURG, &woken, NULL);
+    }
+#ifdef __linux__
+    sigset_t held, before;
+    sigemptyset(&held);
+    sigaddset(&held, SIGURG);
+    pthread_sigmask(SIG_BLOCK, &held, &before);
+#endif
+    me->outside = true;
+    double until = seconds < 0 ? 0 : rv_now() + seconds;
+    bool went = rv_turn_away();
+    int got;
+    while (true) {
+        double left = seconds < 0 ? 3600 : until - rv_now();
+        if (left < 0) left = 0;
+#ifdef __linux__
+        if (left > 3600) left = 3600;
+        struct timespec t = {(time_t)left, (long)((left - (double)(time_t)left) * 1e9)};
+        got = ppoll(watch, n, &t, &before);
+#else
+        if (left > 1) left = 1;
+        got = poll(watch, n, (int)ceil(left * 1000));
+#endif
+        if (got != 0 && !(got < 0 && errno == EINTR)) break;
+        if (__atomic_load_n(&me->task->cancelled, __ATOMIC_ACQUIRE)) break;
+        if (seconds >= 0 && rv_now() >= until) {
+            got = 0;
+            break;
+        }
+    }
+    int why = errno;
+    rv_turn_back_first(went, me);
+    me->outside = false;
+#ifdef __linux__
+    /* One that was sent comes now, and does nothing. */
+    pthread_sigmask(SIG_SETMASK, &before, NULL);
+#endif
+    rv_task_check_cancelled();
+    errno = why;
+    return got;
+}
+
 /* nanosleep and poll, with the others going on meanwhile. */
 static void rv_wait_time(double seconds) {
+    if (rv_runner->task) {
+        rv_task_poll(NULL, 0, seconds > 0 ? seconds : 0);
+        return;
+    }
     struct timespec t;
     t.tv_sec = (time_t)seconds;
     t.tv_nsec = (long)((seconds - (double)t.tv_sec) * 1e9);
@@ -5902,6 +6677,7 @@ static void rv_wait_time(double seconds) {
 
 static int rv_wait_poll(struct pollfd *watch, nfds_t n, int ms) {
     RvRunner *me = rv_runner;
+    if (me->task && ms != 0) return rv_task_poll(watch, n, ms < 0 ? -1 : ms / 1000.0);
     bool went = ms != 0 && rv_turn_away();
     int got = poll(watch, n, ms);
     rv_turn_back(went, me);
@@ -5969,10 +6745,12 @@ static void __attribute__((noinline)) rv_task_go(RvRunner *me, char *top) {
             rv_turn_join(r);
         }
     rv_tasks_alive--;
+    if (t->ending) rv_tasks_ending--;
 }
 
 static void *rv_task_main(void *runner) {
     RvRunner *me = runner;
+    me->thread = pthread_self();
     volatile char top = 0;
     while (true) {
         rv_task_go(me, (char *)&top + sizeof top); /* leaves with rv_turn_lock */
@@ -5997,13 +6775,19 @@ static void *rv_task_main(void *runner) {
 static void rv_task_cancel(RvTask *t) {
     if (t->done || t->cancelled) return;
     RvRunner *r = t->runner;
-    t->cancelled = true;
+    __atomic_store_n(&t->cancelled, true, __ATOMIC_RELEASE);
     rv_jobs_drop_task(t);
     for (size_t i = 0; i < r->started_count; i++) rv_task_cancel(r->started[i]);
     pthread_mutex_lock(&rv_turn_lock);
+    if (r->waiting || r->outside) {
+        t->ending = true; /* as soon as it gets the turn */
+        rv_tasks_ending++;
+    }
     if (r->waiting) {
         r->waiting = false;
         rv_turn_join(r);
+    } else if (r->outside) {
+        pthread_kill(r->thread, SIGURG);
     }
     pthread_mutex_unlock(&rv_turn_lock);
 }
@@ -6011,6 +6795,7 @@ static void rv_task_cancel(RvTask *t) {
 /* The new task runs at once. The one that started it goes on as soon as the
  * task waits for something, before anyone else in line. */
 static void rv_task_start(RvTask *t, RvWhere w) {
+    while (rv_tasks_ending > RV_MOST_ENDING && rv_wait_task(NULL)) {}
     RvRunner *me = rv_runner, *r = rv_idle;
     if (!r) {
         r = rv_malloc(sizeof *r);
@@ -6094,6 +6879,7 @@ static RV rv_spawn(RV f, RvWhere w) {
     t->value = rv_nothing();
     t->from = w;
     t->number = ++rv_task_number;
+    t->by = rv_runner->task;
     if (rv_runner->started_count >= 64 && (rv_runner->started_count & (rv_runner->started_count - 1)) == 0) rv_tasks_tidy(rv_runner);
     rv_task_keep(t);
     rv_task_start(t, w);
@@ -6101,6 +6887,33 @@ static RV rv_spawn(RV f, RvWhere w) {
     v.kind = RV_TASK;
     v.as.task = t;
     return v;
+}
+
+/* For the C of a package that gives tasks turns, like cellar. */
+
+/* The task going on now, as a number: 0 for the program itself. */
+static int64_t __attribute__((unused)) rv_task_now(void) { return rv_runner->task ? rv_runner->task->number : 0; }
+
+/* Is the one going on now `owner`, or a task that came from it after the
+ * last was number `after`? */
+static bool __attribute__((unused)) rv_task_within(int64_t owner, int64_t after) {
+#ifdef RV_TASKS
+    for (RvTask *t = rv_runner->task; t; t = t->by) {
+        if (t->number == owner) return true;
+        if ((t->by ? t->by->number : 0) == owner) return t->number > after;
+    }
+    return owner == 0;
+#else
+    (void)owner, (void)after;
+    return true;
+#endif
+}
+
+/* Is that task still going? */
+static bool __attribute__((unused)) rv_task_going(int64_t number) {
+    for (RvRunner *r = rv_runners; r; r = r->next)
+        if ((r->task ? r->task->number : 0) == number) return true;
+    return number == 0;
 }
 
 /* What a task that's done gave back. If it stopped, so does this. */
@@ -6161,6 +6974,15 @@ static RV rv_await_first(RV tasks, RvWhere w) {
 
 /* `await task` as a line of its own: an err(...) would go unseen. */
 static void rv_await_line(RV got, RvWhere w) {
+    if (got.kind == RV_LIST) {
+        for (int64_t i = 0; i < got.as.l->len; i++) {
+            RV one = rv_item(got.as.l, i);
+            if (rv_is_result(one, false))
+                rv_stop(w, "keep the list and look at each: let answers = await ...\nTo ignore them on purpose, write: let _ = await ...",
+                        "a task gave back err(%s), and nothing looks at it.", rv_brief(one.as.res->value));
+        }
+        return;
+    }
     if (got.kind != RV_RESULT || got.as.res->ok) return;
     rv_stop(w, "look at it with match, or pass it up with: (await task)?", "the task gave back err(%s), and nothing looks at it.",
             rv_brief(got.as.res->value));
@@ -6530,7 +7352,27 @@ static int rv_text_order(const void *a, const void *b);
 
 /* Add the names in folder `p` to `out`, each after `prefix` (like "guide/").
    With deep, the files in the folders inside it too, and not the folders themselves. */
-static void rv_files_list_into(RvList *out, const char *p, const char *prefix, int deep, RvWhere w) {
+/* The folders on the way down to the one being looked through. A link that
+ * leads back to one of them isn't followed: that would never end. */
+typedef struct RvInside {
+    dev_t dev;
+    ino_t ino;
+    const struct RvInside *outer;
+} RvInside;
+
+static bool rv_goes_round(const RvInside *inside, const struct stat *info) {
+    for (; inside; inside = inside->outer)
+        if (inside->dev == info->st_dev && inside->ino == info->st_ino) return true;
+    return false;
+}
+
+static void rv_files_list_into(RvList *out, const char *p, const char *prefix, int deep, const RvInside *outer, RvWhere w) {
+    struct stat own;
+    RvInside here = {0, 0, outer};
+    if (stat(p, &own) == 0) {
+        here.dev = own.st_dev;
+        here.ino = own.st_ino;
+    }
     DIR *d = opendir(p);
     if (!d) {
         const char *why = errno == ENOTDIR ? "it's a file, not a folder" : rv_file_why(errno);
@@ -6544,11 +7386,11 @@ static void rv_files_list_into(RvList *out, const char *p, const char *prefix, i
         snprintf(full, full_len, "%s/%s", p, e->d_name);
         snprintf(name, name_len, "%s%s", prefix, e->d_name);
         struct stat info;
-        if (deep && stat(full, &info) == 0 && S_ISDIR(info.st_mode)) {
+        if (deep && stat(full, &info) == 0 && S_ISDIR(info.st_mode) && !rv_goes_round(&here, &info)) {
             size_t inner_len = strlen(name) + 2;
             char *inner = malloc(inner_len);
             snprintf(inner, inner_len, "%s/", name);
-            rv_files_list_into(out, full, inner, deep, w);
+            rv_files_list_into(out, full, inner, deep, &here, w);
             free(inner);
         } else {
             rv_list_push(out, rv_text(name));
@@ -6562,7 +7404,7 @@ static void rv_files_list_into(RvList *out, const char *p, const char *prefix, i
 static RV rv_files_list(RV path, int deep, RvWhere w) {
     const char *p = rv_path(path, "list", w);
     RvList *out = rv_list_new(16);
-    rv_files_list_into(out, p, "", deep, w);
+    rv_files_list_into(out, p, "", deep, NULL, w);
     qsort(rv_items(out), (size_t)out->len, sizeof(RV), rv_text_order);
     return rv_list_value(out);
 }
@@ -6689,10 +7531,30 @@ static RV rv_files_copy(RV from, RV to, RvWhere w) {
     return rv_nothing();
 }
 
+static void rv_delete_tree(const char *path, RvWhere w);
+
 /* Move or rename a file or folder. */
 static RV rv_files_move(RV from, RV to, RvWhere w) {
     const char *a = rv_path(from, "move", w), *b = rv_path(to, "move", w);
     if (rename(a, b) != 0) {
+#ifdef EXDEV
+        if (errno == EXDEV) {
+            /* To another disk: copy it next to where it goes, give it its
+             * name once it's whole, and only then delete the old one. */
+            size_t n = strlen(b);
+            while (n > 1 && b[n - 1] == '/') n--;
+            char *near = rv_alloc_atomic(n + 32);
+            snprintf(near, n + 32, "%.*s.moving-%ld", (int)n, b, (long)getpid());
+            rv_copy_tree(a, near, w);
+            if (rename(near, b) != 0) {
+                int why = errno;
+                rv_delete_tree(near, w);
+                rv_stop(w, NULL, "I couldn't move \"%s\" to \"%s\": %s.", a, b, rv_file_why(why));
+            }
+            rv_delete_tree(a, w);
+            return rv_nothing();
+        }
+#endif
         if (errno == EINVAL) rv_stop(w, NULL, "files.move can't move the folder \"%s\" into itself.", a);
         rv_stop(w, NULL, "I couldn't move \"%s\" to \"%s\": %s.", a, b, rv_file_why(errno));
     }
@@ -6786,9 +7648,10 @@ static RV rv_files_delete_folder(RV path, RvWhere w) {
 
 /* Every file under a path with when it changed and its size, for noticing
  * changes. A missing path is simply left out. */
-static void rv_snapshot_path(RvDict *seen, const char *path) {
+static void rv_snapshot_path(RvDict *seen, const char *path, const RvInside *outer) {
     struct stat info;
-    if (stat(path, &info) != 0) return;
+    if (stat(path, &info) != 0 || rv_goes_round(outer, &info)) return;
+    RvInside here = {info.st_dev, info.st_ino, outer};
 #if defined(__APPLE__)
     double changed = (double)info.st_mtimespec.tv_sec + (double)info.st_mtimespec.tv_nsec * 1e-9;
 #elif defined(_WIN32)
@@ -6807,16 +7670,16 @@ static void rv_snapshot_path(RvDict *seen, const char *path) {
     struct dirent *e;
     while ((e = readdir(d))) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-        rv_snapshot_path(seen, rv_path_join(path, e->d_name));
+        rv_snapshot_path(seen, rv_path_join(path, e->d_name), &here);
     }
     closedir(d);
 }
 
 static RvDict *rv_snapshot_paths(RV paths) {
     RvDict *seen = rv_dict_new(16);
-    if (paths.kind == RV_TEXT) rv_snapshot_path(seen, paths.as.t->data);
+    if (paths.kind == RV_TEXT) rv_snapshot_path(seen, paths.as.t->data, NULL);
     else
-        for (int64_t i = 0; i < paths.as.l->len; i++) rv_snapshot_path(seen, rv_item(paths.as.l, i).as.t->data);
+        for (int64_t i = 0; i < paths.as.l->len; i++) rv_snapshot_path(seen, rv_item(paths.as.l, i).as.t->data, NULL);
     return seen;
 }
 
@@ -7242,7 +8105,9 @@ static RV rv_random_number(RV low, RV high, RvWhere w) {
         rv_stop(w, NULL, "random.number needs two numbers, but got %s and %s.", rv_brief(low), rv_brief(high));
     double a = rv_as_double(low), b = rv_as_double(high);
     if (a > b) rv_stop(w, NULL, "random.number needs low to be no bigger than high, but got %s and %s.", rv_brief(low), rv_brief(high));
-    return rv_decimal(a + (b - a) * ((double)(rv_random_next() >> 11) / 9007199254740992.0));
+    double number = a + (b - a) * ((double)(rv_random_next() >> 11) / 9007199254740992.0);
+    /* Rounding can reach high, which isn't one of them. */
+    return rv_decimal(number >= b && b > a ? nextafter(b, a) : number);
 }
 
 static RV rv_random_whole(RV low, RV high, RvWhere w) {
@@ -7302,7 +8167,7 @@ static RV rv_system_exit(RV code, RvWhere w) {
     if (code.kind != RV_WHOLE || code.as.i < 0 || code.as.i > 255)
         rv_stop(w, "0 means it went fine; 1 to 255 say something went wrong.", "system.exit needs a whole number from 0 to 255, but got %s.", rv_brief(code));
     fflush(NULL);
-    exit((int)code.as.i);
+    exit(rv_out_end((int)code.as.i));
     return rv_nothing();
 }
 
@@ -7404,6 +8269,7 @@ typedef struct {
     RV input;
     double limit;   /* seconds; 0 is no limit */
     int64_t memory; /* megabytes; 0 is no limit */
+    double most_output; /* bytes; 0 is no limit */
     bool keep_input_open;
     bool terminal;    /* its output goes to a pseudo-terminal, not a pipe */
     bool passthrough; /* it uses our own input, output and errors */
@@ -7415,13 +8281,14 @@ typedef struct {
     RvBuf out, err;
     double started, seconds;
     bool running, ended, timed_out;
+    bool output_cut; /* it was stopped for printing more than that */
     int status;
     struct rusage usage;
     const char *stopped_while; /* on a time limit: "reading input", "running" or "waiting" */
     RV result;
 } RvJob;
 
-static const char *const rv_run_options[] = {"input", "seconds", "folder", "env", "memory", "keep_input_open", "terminal", "passthrough"};
+static const char *const rv_run_options[] = {"input", "seconds", "folder", "env", "memory", "most_output", "keep_input_open", "terminal", "passthrough"};
 #define RV_RUN_OPTIONS (int)(sizeof rv_run_options / sizeof *rv_run_options)
 
 static RV rv_option(RvDict *options, const char *name) {
@@ -7485,7 +8352,7 @@ static void rv_job_setup(RvJob *job, RV command, RV options, RvWhere w) {
         for (int k = 0; k < RV_RUN_OPTIONS && !known; k++)
             known = key.kind == RV_TEXT && strcmp(key.as.t->data, rv_run_options[k]) == 0;
         if (!known)
-            rv_stop(w, "the options are: \"input\", \"seconds\", \"folder\", \"env\", \"memory\", \"keep_input_open\", \"terminal\" and \"passthrough\".",
+            rv_stop(w, "the options are: \"input\", \"seconds\", \"folder\", \"env\", \"memory\", \"most_output\", \"keep_input_open\", \"terminal\" and \"passthrough\".",
                     "system.run doesn't have an option called %s.", rv_brief(key));
     }
     RV input = rv_option(d, "input"), seconds = rv_option(d, "seconds"), folder = rv_option(d, "folder");
@@ -7517,6 +8384,12 @@ static void rv_job_setup(RvJob *job, RV command, RV options, RvWhere w) {
         if (!rv_is_number(memory) || rv_as_double(memory) < 1)
             rv_stop(w, NULL, "the \"memory\" option needs a number of megabytes, 1 or more, but got %s.", rv_brief(memory));
         job->memory = (int64_t)rv_as_double(memory);
+    }
+    RV most = rv_option(d, "most_output");
+    if (most.kind != RV_UNSET) {
+        if (!rv_is_number(most) || !(rv_as_double(most) > 0))
+            rv_stop(w, NULL, "the \"most_output\" option needs a number of megabytes, more than 0, but got %s.", rv_brief(most));
+        job->most_output = rv_as_double(most) * 1048576.0;
     }
     if (keep.kind != RV_UNSET) {
         if (keep.kind != RV_BOOL) rv_stop(w, NULL, "the \"keep_input_open\" option needs true or false, but got %s.", rv_brief(keep));
@@ -7596,6 +8469,45 @@ static void rv_child_not_a_test(void) {
     unsetenv("ROVE_PROVED");
     unsetenv("ROVE_EXAMPLES");
     unsetenv("ROVE_TEST_ONLY");
+}
+
+/* The programs this one is waiting for: below 0 for a process group, as
+ * kill wants it. They aren't in our own group, so Ctrl-C and `kill` don't
+ * reach them, and they'd go on alone after we've ended. */
+#define RV_MOST_WATCHED 256
+static pid_t rv_watched[RV_MOST_WATCHED];
+
+static void rv_end_with_ours(int number) {
+    int kept = errno;
+    for (int i = 0; i < RV_MOST_WATCHED; i++) {
+        pid_t one = __atomic_load_n(&rv_watched[i], __ATOMIC_RELAXED);
+        if (!one) continue;
+        kill(one, SIGTERM);
+        kill(one, SIGCONT); /* a stopped one has to run to end */
+    }
+    signal(number, SIG_DFL);
+    raise(number);
+    errno = kept;
+}
+
+static void rv_watch_program(pid_t one) {
+    for (int i = 0; i < RV_MOST_WATCHED; i++) {
+        pid_t none = 0;
+        if (__atomic_compare_exchange_n(&rv_watched[i], &none, one, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
+    }
+    const int numbers[] = {SIGTERM, SIGHUP, SIGINT};
+    for (int i = 0; i < 3; i++) {
+        struct sigaction now;
+        if (sigaction(numbers[i], NULL, &now) == 0 && !(now.sa_flags & SA_SIGINFO) && now.sa_handler == SIG_DFL)
+            signal(numbers[i], rv_end_with_ours);
+    }
+}
+
+static void rv_unwatch_program(pid_t one) {
+    for (int i = 0; i < RV_MOST_WATCHED; i++) {
+        pid_t it = one;
+        if (__atomic_compare_exchange_n(&rv_watched[i], &it, 0, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+    }
 }
 
 static void rv_job_start(RvJob *job) {
@@ -7689,6 +8601,7 @@ static void rv_job_start(RvJob *job) {
         return;
     }
     job->pid = pid;
+    rv_watch_program(job->passthrough ? pid : -pid);
     if (job->passthrough) { /* nothing to watch but the program itself */
         close(in[0]); close(in[1]); close(out[0]); close(err[0]);
         return;
@@ -7848,14 +8761,15 @@ static double rv_round_to(double x, double step) { return round(x / step) * step
 static RV rv_job_result(RvJob *job) {
     RvDict *d = rv_dict_new(12);
     int s = job->status;
-    bool signalled = !job->timed_out && WIFSIGNALED(s);
+    bool signalled = !job->timed_out && !job->output_cut && WIFSIGNALED(s);
     double cpu = (double)job->usage.ru_utime.tv_sec + (double)job->usage.ru_utime.tv_usec * 1e-6 +
                  (double)job->usage.ru_stime.tv_sec + (double)job->usage.ru_stime.tv_usec * 1e-6;
     rv_dict_put(d, rv_text("output"), rv_buf_done(&job->out));
     rv_dict_put(d, rv_text("errors"), rv_buf_done(&job->err));
     rv_dict_put(d, rv_text("code"),
-                job->timed_out ? rv_nothing() : rv_whole(WIFEXITED(s) ? WEXITSTATUS(s) : 128 + WTERMSIG(s)));
+                job->timed_out || job->output_cut ? rv_nothing() : rv_whole(WIFEXITED(s) ? WEXITSTATUS(s) : 128 + WTERMSIG(s)));
     rv_dict_put(d, rv_text("timed_out"), rv_bool(job->timed_out));
+    rv_dict_put(d, rv_text("output_cut"), rv_bool(job->output_cut));
     rv_dict_put(d, rv_text("signal"), signalled ? rv_signal_name(WTERMSIG(s)) : rv_nothing());
     rv_dict_put(d, rv_text("seconds"), rv_decimal(rv_round_to(job->seconds, 0.001)));
     rv_dict_put(d, rv_text("cpu_seconds"), rv_decimal(rv_round_to(cpu, 0.001)));
@@ -7875,6 +8789,7 @@ static RV rv_job_result(RvJob *job) {
  * whatever its pipes are ready for. `fds` are its three entries from poll. */
 static void rv_job_step(RvJob *job, struct pollfd *fds) {
     if (!job->ended && wait4(job->pid, &job->status, WNOHANG, &job->usage) == job->pid) {
+        rv_unwatch_program(job->passthrough ? job->pid : -job->pid);
         job->ended = true;
         job->seconds = rv_now() - job->started;
         rv_job_count_input(job);
@@ -7888,6 +8803,12 @@ static void rv_job_step(RvJob *job, struct pollfd *fds) {
         ssize_t n = read(fds[i].fd, chunk, sizeof chunk);
         if (n > 0) rv_buf_add(i == 0 ? &job->out : &job->err, chunk, n);
         else rv_job_close(i == 0 ? &job->from_out : &job->from_err);
+    }
+    if (job->most_output > 0 && !job->output_cut && (double)(job->out.len + job->err.len) > job->most_output) {
+        job->output_cut = true;
+        kill(-job->pid, SIGKILL);
+        rv_job_close(&job->from_out);
+        rv_job_close(&job->from_err);
     }
     if (job->to_child >= 0 && (fds[2].revents & (POLLOUT | POLLERR | POLLHUP))) {
         int64_t left = job->input.as.t->len - job->sent;
@@ -8016,6 +8937,7 @@ static void rv_run_jobs(RvJob *jobs, int64_t n, int64_t at_once) {
         rv_job_close(&job->input_end);
         if (job->pid > 0 && !job->ended) {
             wait4(job->pid, &job->status, 0, &job->usage);
+            rv_unwatch_program(job->passthrough ? job->pid : -job->pid);
             job->seconds = rv_now() - job->started;
         }
         job->result = rv_job_result(job);
@@ -8568,6 +9490,8 @@ static RV rv_system_pipeline(RV commands, RV options, RvWhere w) {
     rv_buf_init(&problems);
     bool front = isatty(0) && tcgetpgrp(0) == getpgrp();
     RvBackground *job = rv_job_spawn(words, n, first_in, last_out, errors, &wiring, front, &problems, commands);
+    pid_t watched = job->group ? -job->group : 0;
+    if (watched) rv_watch_program(watched);
     if (last_out != 1 && !wiring.capture) close(last_out);
     if (captured[1] >= 0) close(captured[1]);
     if (errors != 2) close(errors);
@@ -8587,6 +9511,7 @@ static RV rv_system_pipeline(RV commands, RV options, RvWhere w) {
     }
     rv_job_in_front(job, front && job->group != 0);
     rv_signals_restore(&kept);
+    if (watched) rv_unwatch_program(watched);
     if (job->stopped) rv_job_keep(job);
     if (problems.len > 0 && !wiring.capture) {
         fflush(stdout);
@@ -8878,6 +9803,10 @@ static RV rv_json_number(RvJsonReader *r) {
         if (errno == 0) return rv_whole(v);
     }
     double d = strtod(copy, NULL); /* too big to be whole: a decimal */
+    if (strspn(copy, "-0123456789") == n && !isinf(d) && !rv_digits_kept(copy, d)) {
+        r->s = from;
+        rv_json_stop(r, "this number has more digits than a number can hold exactly (send it as text, in quotes)", false);
+    }
     if (isinf(d)) {
         r->s = from;
         rv_json_stop(r, "this number is too big for Rove (the most is about 1.8e308)", false);
@@ -8988,7 +9917,7 @@ static void rv_json_write(RvBuf *b, RV v, int indent, int depth, RvWhere w) {
             /* The fewest digits that read back as exactly this number, so
              * json.parse(json.text(x)) == x. */
             char digits[40];
-            for (int precision = 1; precision <= 17; precision++) {
+            for (int precision = fabs(v.as.d) > 1e-290 ? 15 : 1; precision <= 17; precision++) {
                 snprintf(digits, sizeof digits, "%.*g", precision, v.as.d);
                 if (strtod(digits, NULL) == v.as.d) break;
             }
@@ -10472,7 +11401,7 @@ static RV rv_net_receive_message(RV conn, RV seconds, RvWhere w) {
             /* A piece out of place, or an opcode no one has defined. */
             if ((opcode == 0) != l->in_message || opcode > 2) goto gone;
             if (fin && !l->in_message) { /* the usual case: one whole message */
-                RV v = rv_text_n((const char *)body, (int64_t)len);
+                RV v = len ? rv_text_n((const char *)body, (int64_t)len) : rv_nothing(); /* "" says they've gone */
                 rv_ws_used(l, from);
                 return v;
             }
@@ -10483,7 +11412,7 @@ static RV rv_net_receive_message(RV conn, RV seconds, RvWhere w) {
             l->message_len += (size_t)len;
             l->in_message = true;
             if (fin) {
-                RV v = rv_text_n(l->message, (int64_t)l->message_len);
+                RV v = l->message_len ? rv_text_n(l->message, (int64_t)l->message_len) : rv_nothing();
                 free(l->message);
                 l->message = NULL;
                 l->message_len = 0;
@@ -11375,6 +12304,12 @@ static void rv_setup(const RvFile *files, int count, int argc, char **argv) {
 #ifdef RV_BOARD
     return; /* printing goes straight out of the serial port, and there are no settings */
 #endif
+#if !defined(_WIN32) && !defined(RV_WEB) && !defined(RV_BOARD)
+    /* Started with its output closed (`>&-`), the next file it opens would
+     * take the output's place, and get everything that's printed. */
+    for (int fd = 0; fd <= 2; fd++)
+        if (fcntl(fd, F_GETFD) == -1 && errno == EBADF && open("/dev/null", O_RDWR) < 0) break;
+#endif
     static char out_buffer[1 << 16];
     setvbuf(stdout, out_buffer, _IOFBF, sizeof out_buffer);
     if (getenv("ROVE_TIME")) atexit(rv_print_times);
@@ -11423,9 +12358,7 @@ static int rv_run(void (*program)(void)) {
     if (rv_testing) {
         /* For `rove test`, which adds up every file's tests. */
         printf("#rove-tests %d %d\n", rv_tests_passed, rv_tests_failed);
-        fflush(stdout);
-        return rv_tests_failed ? 1 : 0;
+        return rv_out_end(rv_tests_failed ? 1 : 0);
     }
-    fflush(stdout);
-    return 0;
+    return rv_out_end(0);
 }

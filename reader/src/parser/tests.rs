@@ -537,3 +537,11 @@ fn dictionaries_and_names_that_say_what_they_hold() {
         assert_eq!(error(code).message, says);
     }
 }
+
+#[test]
+fn fixes_that_say_what_was_meant() {
+    let fix = |source: &str| error(source).fix.unwrap_or_default();
+    assert!(fix("fn f():\n    return 1, 2").contains("make a list: [a, b]"));
+    assert!(fix("type Dog:\n    name: text\n    fn speak(self):\n        return 1").contains("below the type"));
+    assert!(fix("fn f(a: Optional[text]):\n    return a").contains("or nothing"));
+}

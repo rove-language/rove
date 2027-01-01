@@ -1,0 +1,7 @@
+<double>:
+    it * 2
+
+fn twice(v):
+    return v |> <double>
+
+print(twice(3))

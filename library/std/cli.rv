@@ -1,7 +1,7 @@
 # cli: command-line programs that look good.
 #
 #   use cli
-#   cli.print("[bold green]Saved![/] 3 files in [cyan]backup/[/]")
+#   cli.show("[bold green]Saved![/] 3 files in [cyan]backup/[/]")
 #   cli.success("tests passed")
 #   cli.table([["Name", "Score"], ["Mia", 91], ["Zed", 78]])
 #
@@ -305,10 +305,7 @@ fn pad(cell, size, right):
     return cell + space
 
 fn is_number(value):
-    match value:
-        _ if text(value) == value => return false
-        _ => return number(text(value)) == value
-
+    return kind(value) == "number"
 
 # ---- Live status ----
 #

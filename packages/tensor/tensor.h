@@ -161,6 +161,9 @@ static const char *tn_error(void) { return tn_why; }
 /* Every number is a 32-bit decimal, and those hold whole numbers exactly
  * only this far. A position past it would quietly be the wrong one. */
 #define TN_EXACT 16777216
+/* More numbers than this are added up in 64 bits: in 32, each one adds a
+ * little less than it should, and past TN_EXACT nothing at all. */
+#define TN_MANY 1024
 #define TN_TOO_LONG "positions in a line of %lld numbers can't be kept: a tensor holds whole numbers exactly only up to 16777216."
 
 enum {
@@ -934,6 +937,33 @@ static Tensor *tn_compare(Tensor *a, Tensor *b, int64_t op) {
     return op >= 0 && op < 5 ? tn_pair(a, b, ops[op]) : TN_NONE("unknown op");
 }
 
+/* The gradient of one of the two (x, and the other is y) when each of its
+ * numbers was used very many times: added up in 64 bits. */
+static bool tn_pair_back_many(Tensor *t, Tensor *a, Tensor *b, bool second) {
+    Tensor *x = second ? b : a;
+    double *sums = calloc(x->n ? x->n : 1, 8);
+    if (!sums) return false;
+    TnFit f;
+    tn_fit(a, b, &f);
+    int op = t->op;
+    TN_LINES(f, {
+        const float *p = a->data + pa, *q = b->data + pb, *from = t->grad + at;
+        double *to = sums + (second ? pb : pa);
+        int64_t s = second ? sb : sa;
+        if (op == TN_ADD || (op == TN_SUB && !second)) for (int64_t i = 0; i < n; i++) to[i * s] += from[i];
+        else if (op == TN_SUB) for (int64_t i = 0; i < n; i++) to[i * s] -= from[i];
+        else if (op == TN_MUL && second) for (int64_t i = 0; i < n; i++) to[i * s] += from[i] * p[i * sa];
+        else if (op == TN_MUL) for (int64_t i = 0; i < n; i++) to[i * s] += from[i] * q[i * sb];
+        else if (op == TN_DIV && second) for (int64_t i = 0; i < n; i++) to[i * s] -= from[i] * p[i * sa] / (q[i * sb] * q[i * sb]);
+        else if (op == TN_DIV) for (int64_t i = 0; i < n; i++) to[i * s] += from[i] / q[i * sb];
+        else for (int64_t i = 0; i < n; i++)
+            if ((op == TN_LARGER ? TN_FIRST(>=, p[i * sa], q[i * sb]) : TN_FIRST(<=, p[i * sa], q[i * sb])) != second) to[i * s] += from[i];
+    });
+    for (int64_t i = 0; i < x->n; i++) x->grad[i] += (float)sums[i];
+    free(sums);
+    return true;
+}
+
 static void tn_pair_back(Tensor *t, Tensor *a, Tensor *b) {
     TnFit f;
     tn_fit(a, b, &f);
@@ -944,7 +974,7 @@ static void tn_pair_back(Tensor *t, Tensor *a, Tensor *b) {
         if (b->needs) tn_over(tn_do.add, g, 0, b->grad, t->n);
         return;
     }
-    if (a->needs) TN_LINES(f, {
+    if (a->needs && !(a->n && t->n / a->n > TN_MANY && tn_pair_back_many(t, a, b, false))) TN_LINES(f, {
         float *to = a->grad + pa;
         const float *q = y + pb, *from = g + at;
         if ((op == TN_ADD || op == TN_SUB) && sa == 1) tn_do.add(from, to, n);
@@ -957,7 +987,7 @@ static void tn_pair_back(Tensor *t, Tensor *a, Tensor *b) {
                 if (op == TN_LARGER ? TN_FIRST(>=, p[i * sa], q[i * sb]) : TN_FIRST(<=, p[i * sa], q[i * sb])) to[i * sa] += from[i];
         }
     });
-    if (b->needs) TN_LINES(f, {
+    if (b->needs && !(b->n && t->n / b->n > TN_MANY && tn_pair_back_many(t, a, b, true))) TN_LINES(f, {
         float *to = b->grad + pb;
         const float *p = x + pa, *q = y + pb, *from = g + at;
         if (op == TN_ADD && sb == 1) tn_do.add(from, to, n);
@@ -983,7 +1013,7 @@ static Tensor *tn_each(Tensor *a, int64_t op, double power) {
     case TN_GELU: tn_over(tn_do.gelu, x, 0, y, n); break;
     case TN_LOG: for (int64_t i = 0; i < n; i++) y[i] = logf(x[i]); break;
     case TN_SQRT: for (int64_t i = 0; i < n; i++) y[i] = sqrtf(x[i]); break;
-    case TN_RELU: for (int64_t i = 0; i < n; i++) y[i] = x[i] > 0 ? x[i] : 0; break;
+    case TN_RELU: for (int64_t i = 0; i < n; i++) y[i] = x[i] <= 0 ? 0 : x[i]; break; /* nan stays */
     case TN_TANH: for (int64_t i = 0; i < n; i++) y[i] = tanhf(x[i]); break;
     case TN_SIGMOID: for (int64_t i = 0; i < n; i++) y[i] = 1 / (1 + expf(-x[i])); break;
     case TN_ABS: for (int64_t i = 0; i < n; i++) y[i] = fabsf(x[i]); break;
@@ -1007,7 +1037,7 @@ static void tn_each_back(Tensor *t, Tensor *a) {
     case TN_EXP: for (int64_t i = 0; i < n; i++) to[i] += g[i] * y[i]; break;
     case TN_LOG: for (int64_t i = 0; i < n; i++) to[i] += g[i] / x[i]; break;
     case TN_SQRT: for (int64_t i = 0; i < n; i++) to[i] += g[i] * 0.5f / y[i]; break;
-    case TN_RELU: for (int64_t i = 0; i < n; i++) to[i] += x[i] > 0 ? g[i] : 0; break;
+    case TN_RELU: for (int64_t i = 0; i < n; i++) to[i] += x[i] <= 0 ? 0 : g[i]; break;
     case TN_GELU: tn_over(0, x, g, to, n); break;
     case TN_TANH: for (int64_t i = 0; i < n; i++) to[i] += g[i] * (1 - y[i] * y[i]); break;
     case TN_SIGMOID: for (int64_t i = 0; i < n; i++) to[i] += g[i] * y[i] * (1 - y[i]); break;
@@ -1243,9 +1273,22 @@ static Tensor *tn_total_axis(Tensor *x, int64_t axis) {
     for (int i = (int)axis + 1; i < x->nd; i++) inner *= shape[i];
     Tensor *t = tn_new(x->nd, shape);
     if (!t) return 0;
-    memset(t->data, 0, t->n * 4);
-    for (int64_t o = 0; o < outer; o++)
-        for (int64_t i = 0; i < size; i++) tn_do.add(x->data + (o * size + i) * inner, t->data + o * inner, inner);
+    if (size > TN_MANY) {
+        double *sums = malloc((inner ? inner : 1) * 8);
+        if (!sums) { tn_let_go(t); return TN_NONE("there isn't enough memory to add these up."); }
+        for (int64_t o = 0; o < outer; o++) {
+            memset(sums, 0, inner * 8);
+            const float *p = x->data + o * size * inner;
+            for (int64_t i = 0; i < size; i++, p += inner)
+                for (int64_t j = 0; j < inner; j++) sums[j] += p[j];
+            for (int64_t j = 0; j < inner; j++) t->data[o * inner + j] = (float)sums[j];
+        }
+        free(sums);
+    } else {
+        memset(t->data, 0, t->n * 4);
+        for (int64_t o = 0; o < outer; o++)
+            for (int64_t i = 0; i < size; i++) tn_do.add(x->data + (o * size + i) * inner, t->data + o * inner, inner);
+    }
     t->a = axis;
     return tn_made(t, TN_TOTAL_AXIS, x, 0, 0);
 }

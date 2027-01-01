@@ -103,7 +103,7 @@ Scores by row id, a list for each. This is what grade.versus takes.
 
 ### `evals.cost(run)`
 
-What a run cost in dollars, or nothing if the model has no price.
+What a run cost in dollars, or nothing if the model has no price. Tokens read from a cache count at the full price, so it can be less than this.
 
 
 ---

@@ -108,7 +108,7 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests, small: 
             keeps: HashMap::new(),
             scopes: Vec::new(),
             bindings: HashMap::new(),
-            contexts: vec![Context { section: None, passes_up: false, tasks: false }],
+            contexts: vec![Context { section: None, passes_up: false, tasks: false, promises: None }],
             counter: 0,
             problem: None,
             likely: likely::find(units, &tags, file_id),
@@ -184,6 +184,8 @@ struct Context {
     passes_up: bool,
     /// It starts tasks, so it waits for them before it ends.
     tasks: bool,
+    /// Its name and parameters, when it makes promises.
+    promises: Option<(String, Vec<String>)>,
 }
 
 /// The JavaScript that ends a function.
@@ -715,10 +717,13 @@ impl<'a> Gen<'a> {
             StmtKind::Expr(expr) => {
                 let unseen = self.checked().result_unseen(expr);
                 let waits = crate::blocks::waits(expr);
+                let maps = self.checked().maps(expr);
                 let w = self.rw(expr.span);
                 let expr = self.expr(expr);
                 if waits {
                     out.line(format!("rv_await_line({expr}, {w});"));
+                } else if maps {
+                    out.line(format!("rv_heard_each({expr}, {w});"));
                 } else if unseen {
                     out.line(format!("rv_heard({expr}, {w});"));
                 } else {
@@ -941,7 +946,7 @@ impl<'a> Gen<'a> {
             record
         });
         let tasks = rove_checker::starts_tasks(&function.body);
-        self.contexts.push(Context { section: section.clone(), passes_up: false, tasks });
+        self.contexts.push(Context { section: section.clone(), passes_up: false, tasks, promises: crate::promises_of(function) });
         self.scopes.push(HashMap::new());
         let mut body = Code { indent: out.indent + 2, ..Code::default() };
         let w = self.rw(function.name.span);
@@ -1126,7 +1131,7 @@ impl<'a> Gen<'a> {
     }
 
     fn lambda(&mut self, params: &[Param], body: &Expr, span: Span) -> String {
-        self.contexts.push(Context { section: None, passes_up: false, tasks: false });
+        self.contexts.push(Context { section: None, passes_up: false, tasks: false, promises: None });
         self.scopes.push(HashMap::new());
         let mut out = Code { indent: 2, ..Code::default() };
         let w = self.rw_len(span, 2);
@@ -1205,7 +1210,15 @@ impl<'a> Gen<'a> {
                     return format!("rv_try_top({value}, {w})");
                 }
                 self.contexts.last_mut().unwrap().passes_up = true;
-                format!("rv_try({value})")
+                match self.contexts.last().unwrap().promises.clone() {
+                    // Handing back nothing has to keep the promises too.
+                    Some((name, params)) => {
+                        let checks = self.read_name(&name, expr.span);
+                        let values: Vec<String> = params.iter().map(|p| self.read_name(p, expr.span)).collect();
+                        format!("rv_try_kept({value}, () => rv_call_with({checks}, [null, {}], null, {w}))", values.join(", "))
+                    }
+                    None => format!("rv_try({value})"),
+                }
             }
             ExprKind::Unary { op, operand } => {
                 match op {

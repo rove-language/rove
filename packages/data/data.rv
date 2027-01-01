@@ -95,10 +95,10 @@ fn random_numbers(count) <low: number = 0, high: number = 1, whole: no | yes = n
 #   data.plus([1, 2, 3], [10, 20, 30]) [11, 22, 33]
 
 # a + b, item by item: data.plus([1, 2], [10, 20]) is [11, 22].
-fn plus(a, b) = each_pair(a, b, "plus", fn(x, y) = x + y)
+fn plus(a, b) = each_pair(a, b, "plus", fn(x, y) = tidy(x + y, math.abs(x)))
 
 # a - b, item by item: data.minus([5, 7], 1) is [4, 6].
-fn minus(a, b) = each_pair(a, b, "minus", fn(x, y) = x - y)
+fn minus(a, b) = each_pair(a, b, "minus", fn(x, y) = tidy(x - y, math.abs(x)))
 
 # a * b, item by item: data.times([1, 2, 3], 10) is [10, 20, 30].
 fn times(a, b) = each_pair(a, b, "times", fn(x, y) = x * y)
@@ -139,7 +139,7 @@ fn cumulative(xs):
     var total = 0
     for x in xs:
         if x != nothing:
-            total = tidy(total + x)
+            total = tidy(total + x, math.abs(x))
         out.add(total)
     return out
 
@@ -152,7 +152,7 @@ fn changes(xs):
         if xs[i] == nothing or xs[i - 1] == nothing:
             out.add(nothing)
         else:
-            out.add(tidy(xs[i] - xs[i - 1]))
+            out.add(tidy(xs[i] - xs[i - 1], math.abs(xs[i])))
         i += 1
     return out
 
@@ -249,7 +249,7 @@ fn mean(xs) <missing: skip | stop = skip>:
     var total = 0
     for x in ns:
         total += x
-    return tidy(total / ns.length)
+    return tidy(total / ns.length, biggest(ns))
 
 # The middle value once they're sorted (the mean of the middle two, for
 # an even count). Unlike the mean, one wild value hardly moves it.
@@ -508,7 +508,7 @@ fn fit_line(xs, ys):
     if bottom == 0:
         stop("data.fit_line needs at least two different x values.")
     let slope = tidy(top / bottom)
-    let start = tidy(mb - slope * ma)
+    let start = tidy(mb - slope * ma, math.abs(mb))
     var missed = 0
     var total = 0
     i = 0
@@ -819,8 +819,9 @@ fn group(t, by, columns = []) <how: sum | mean | median | min | max | count = su
                 c.add(nothing)
             else:
                 c.add(summarize(numbers_in(part, "skip", "group"), how))
-        names.add(name)
-        cols[name] = c
+        let called = free_name(name, names, list)
+        names.add(called)
+        cols[called] = c
     return Table(names, cols)
 
 # Put two tables side by side, matching rows that have the same value in
@@ -831,7 +832,7 @@ fn group(t, by, columns = []) <how: sum | mean | median | min | max | count = su
 # <keep: matching> (the usual) keeps only rows of `a` that have a match
 # in `b`; <keep: all> keeps every row of `a`, with nothing in b's columns
 # where there's no match. If both tables have another column with the
-# same name, b's is called NAME_2.
+# same name, b's is called NAME_2 (or NAME_3, if that's taken too).
 fn combine(a, b, on) <keep: matching | all = matching>:
     check_name(a, on, "combine")
     check_name(b, on, "combine")
@@ -847,10 +848,7 @@ fn combine(a, b, on) <keep: matching | all = matching>:
     for name in b.names:
         if name != on:
             b_names.add(name)
-            if out_names.contains(name):
-                out_names.add("{name}_2")
-            else:
-                out_names.add(name)
+            out_names.add(free_name(name, out_names, b.names))
     var cols = {}
     for name in out_names:
         cols[name] = []
@@ -871,6 +869,16 @@ fn combine(a, b, on) <keep: matching | all = matching>:
                 j += 1
         i += 1
     return Table(out_names, cols)
+
+# name, or name_2 and so on if it's taken. A made-up one isn't one of
+# `others` either, which still get their turn.
+fn free_name(name, taken, others = []):
+    var made = name
+    var n = 1
+    while taken.contains(made) or (n > 1 and others.contains(made)):
+        n += 1
+        made = "{name}_{n}"
+    return made
 
 # The rows of b under the rows of a. Columns only one of them has are
 # kept, with nothing in the other's rows.
@@ -1367,14 +1375,27 @@ fn two_to(k):
 # ---- Helpers ----
 
 # Tidy away the tiny leftovers of decimal maths, like 0.30000000000000004,
-# so answers print the way you'd write them.
-fn tidy(x):
+# so answers print the way you'd write them. size is how big the numbers it
+# was made from are: adding up 0.1, 0.2 and -0.3 leaves a little of them.
+fn tidy(x, size = 0):
     if kind(x) != "number":
         return x
+    # Only what's tiny next to x is a leftover: 0.000001 is a number too.
     let r = round(x) <digits: 9>
-    if math.abs(r - x) < 0.000000000001 * (1 + math.abs(x)):
+    if r == 0:
+        return if math.abs(x) < 0.000000000000001 * size: 0 else: x
+    if math.abs(r - x) < 0.000000000001 * math.abs(x):
         return r
     return x
+
+fn biggest(ns):
+    var most = 0
+    for n in ns:
+        if n > most:
+            most = n
+        else if 0 - n > most:
+            most = 0 - n
+    return most
 
 fn raise(x, y):
     if y == math.floor(y) and y >= 0:
@@ -1384,9 +1405,15 @@ fn raise(x, y):
             out *= x
             i += 1
         return out
+    if y == math.floor(y):
+        if x == 0:
+            stop("data.power: 0 to the power {y} would be dividing by 0.")
+        return tidy(1 / raise(x, 0 - y))
     if x < 0:
         stop("data.power: {x} to the power {y} isn't a real number.")
     if x == 0:
+        if y < 0:
+            stop("data.power: 0 to the power {y} would be dividing by 0.")
         return 0
     return tidy(exp(y * log(x)))
 
@@ -1482,7 +1509,7 @@ fn percentile_sorted(s, p):
 
 fn summarize(ns, how):
     match how:
-        "sum" => return tidy(sum(ns))
+        "sum" => return tidy(sum(ns), biggest(ns))
         "min" => return min(ns)
         "max" => return max(ns)
         "median" => return median(ns)
@@ -1681,7 +1708,8 @@ fn csv_rows(source, separator, who):
     for line in clean.split("\n"):
         line_number += 1
         if not quoted and not line.contains("\""):
-            if line.trim() != "":
+            # A line of nothing but tabs is a row of empty values, like ,, is.
+            if line.trim() != "" or (separator == "\t" and line.contains("\t")):
                 out.add(line.split(separator))
             continue
         if quoted:
@@ -1970,3 +1998,38 @@ test "CSV files don't lose anything without a word":
     # Written and read again, it's the same.
     let t = table({"n": [1.0 / 3, nothing, 0.1]})
     expect parse_csv(csv(t)) == t
+
+test "small numbers stay what they are":
+    expect mean([0.0000000000001, 0.0000000000003]) == 0.0000000000002
+    expect math.abs(spread([0.0000010, 0.0000015, 0.0000020, 0.0000025]) - 0.00000064549722) < 0.00000000000001
+    expect dot([0.0000001], [0.0000001]) > 0 and exp(-30) > 0
+    # And the leftovers of decimals are still tidied away.
+    expect minus(plus([0.1], [0.2]), [0.3]) == [0]
+    expect mean([0.1, 0.2, -0.3]) == 0
+    expect plus([0.1], [0.2]) == [0.3]
+
+test "powers below 0":
+    expect power([2, -2, 10], -1) == [0.5, -0.5, 0.1]
+    expect power([-2], -2) == [0.25]
+    match attempt(fn() = power([0], -1)):
+        ok(_) => expect false
+        err(why) => expect why.contains("dividing by 0")
+
+test "columns never end up with the same name":
+    let a = table({"id": [1, 2], "score": [10, 20], "score_2": [11, 21]})
+    let b = table({"id": [1, 2], "score": [90, 80]})
+    let both = combine(a, b, "id")
+    expect both.names == ["id", "score", "score_2", "score_3"]
+    expect column(both, "score_2") == [11, 21] and column(both, "score_3") == [90, 80]
+    let c = table({"id": [1], "score": [5], "score_2": [6]})
+    expect combine(b, c, "id").names == ["id", "score", "score_3", "score_2"]
+    let n = group(table({"n": [1, 1, 2]}), "n", "n")
+    expect n.names == ["n", "n_2"] and column(n, "n_2") == [2, 2]
+
+test "big whole numbers add up exactly in a group":
+    let t = table({"run": ["a", "a"], "n": [9007199254740993, 1000000000000000000]})
+    expect column(group(t, "run", "n"), "n") == [1009007199254740993]
+
+test "a row of empty values is a row, with tabs too":
+    expect row_count(parse_csv("a\tb\n1\t2\n\t\n4\t5") <separator: "\t">) == 3
+    expect row_count(parse_csv("a,b\n1,2\n,\n4,5\n\n")) == 3

@@ -213,6 +213,10 @@ fn make_query(values):
 #   parse_url("http://localhost:8000/a?b=1")
 #   is {"scheme": "http", "host": "localhost", "port": 8000, "target": "/a?b=1"}
 fn parse_url(url):
+    # A new line would end the request's first line, and start one of the
+    # address's own.
+    if url.find_all("[\\x00-\\x20\\x7f]").length > 0:
+        return err("an address can't have a space or a new line in it: http.encode writes them as %20 and %0A")
     var rest = url
     var scheme = "http"
     let marker = url.find("://")
@@ -322,7 +326,10 @@ fn parse_request(got, bytes, limit = 10000000):
         return err("one of its headers isn't written like \"Name: value\": {start[2]}")
     var headers = start[1]
 
-    # The body: as many bytes as Content-Length says.
+    # The body, and whatever came after it, so that a server can see that
+    # more was sent than Content-Length says and hang up. It's cut by bytes,
+    # as it doesn't have to be text: its first byte may be half a letter.
+    let body_at = byte_size(got.slice(0, head_end)) + 4
     var body = ""
     if not headers.contains("transfer-encoding"):
         if headers.contains("content-length"):
@@ -332,9 +339,9 @@ fn parse_request(got, bytes, limit = 10000000):
             let wanted = number(length_text)
             if wanted > limit:
                 return err("its body was too big ({wanted} bytes; the most is {limit})")
-            if bytes - byte_size(got.slice(0, head_end + 4)) < wanted:
+            if bytes - body_at < wanted:
                 return nothing
-        body = got.slice(head_end + 4, got.length)
+        body = got.slice_bytes(body_at, bytes)
 
     let target = words[1]
     var path = target
@@ -443,27 +450,107 @@ fn lines_of(headers):
     return ok(lines)
 
 # An http:// request, sent straight over a connection. It asks in
-# HTTP/1.0, so the server sends the whole body and then hangs up: the end
-# of the connection is the end of the body.
+# HTTP/1.0, so the server sends the whole body and then hangs up. Most
+# also say how long the body is, which shows when some of it is missing.
+# seconds is for all of it, from the first byte to the last.
 fn plain_request(method, parts, body, headers, seconds):
+    let deadline = time.now() + seconds
     let connection = net.connect(parts["host"], parts["port"], seconds)
-    var lines = ["{method} {parts["target"]} HTTP/1.0", "Host: {parts["host"]}"]
+    var lines = ["{method} {parts["target"]} HTTP/1.0"]
+    if filter(headers, fn(line) = line.lower().starts_with("host:")).length == 0:
+        lines.add(if parts["port"] == 80: "Host: {parts["host"]}" else: "Host: {parts["host"]}:{parts["port"]}")
     for line in headers:
         lines.add(line)
     if body != "" or method == "POST" or method == "PUT":
         lines.add("Content-Length: {byte_size(body)}")
     net.send(connection, join(lines) <with: "\r\n"> + "\r\n\r\n" + body)
     var got = ""
-    while true:
-        let more = net.receive(connection, seconds)
+    var bytes = 0
+    # How many bytes the whole answer is, once its headers say so.
+    var whole_size = nothing
+    var head_read = false
+    while whole_size == nothing or bytes < whole_size:
+        let left = deadline - time.now()
+        let more = if left > 0: net.receive(connection, left) else: nothing
         if more == nothing:
             net.close(connection)
             stop("{parts["host"]} took longer than {seconds} seconds to answer")
         if more == "":
             break
         got += more
+        bytes += byte_size(more)
+        if not head_read:
+            match read_head(got):
+                ok(start) =>
+                    head_read = true
+                    let length = body_length(method, start[0])
+                    if length != nothing:
+                        whole_size = bytes - byte_size(start[1]) + length
+                _ => continue
+        # The end of a body in pieces, from a server that doesn't hang up.
+        else if whole_size == nothing and more.ends_with("0\r\n\r\n") and read_whole(method, got) != nothing:
+            break
     net.close(connection)
-    return read_response(got)?
+    match read_whole(method, got):
+        nothing => stop("the answer broke off before its end: only {bytes} bytes of it came")
+        answer => return answer?
+
+# How many bytes an answer's body has, or nothing if it doesn't say.
+fn body_length(method, response):
+    if method == "HEAD" or response.status == 204 or response.status == 304:
+        return 0
+    if response.headers.contains("transfer-encoding"):
+        return nothing
+    let said = response.headers.get("content-length", "")
+    if said.matches("[0-9]+") and said.length < 16:
+        return number(said)
+    return nothing
+
+# The answer, as read_response gives it, with its body checked and put
+# together: nothing if some of it is missing.
+fn read_whole(method, raw):
+    let read = read_response(raw)
+    match read:
+        err(_) => return read
+        ok(response) =>
+            let length = body_length(method, response)
+            if length != nothing:
+                if byte_size(response.body) < length:
+                    return nothing
+                response.body = response.body.slice_bytes(0, length)
+            else if response.headers.get("transfer-encoding", "").lower().ends_with("chunked"):
+                let body = join_pieces(response.body)
+                if body == nothing:
+                    return nothing
+                response.body = body
+            return ok(response)
+
+# A body sent in pieces (Transfer-Encoding: chunked), put together. Each
+# piece has its size in front, in hex, and one of size 0 ends it. Gives
+# back nothing if the end isn't there, or it isn't written like that.
+fn join_pieces(sent):
+    var pieces = []
+    var at = 0
+    while true:
+        # A size is short, so its line is looked for near by.
+        let line = sent.slice_bytes(at, at + 200)
+        let line_end = line.find("\r\n")
+        if line_end == nothing:
+            return nothing
+        let digits = line.slice(0, line_end).split(";")[0].trim().upper()
+        if not digits.matches("[0-9A-F]+") or digits.length > 12:
+            return nothing
+        var size = 0
+        for digit in digits:
+            size = size * 16 + HEX.find(digit)
+        at += byte_size(line.slice(0, line_end)) + 2
+        if size == 0:
+            return join(pieces) <with: "">
+        let piece = sent.slice_bytes(at, at + size)
+        if byte_size(piece) < size:
+            return nothing
+        pieces.add(piece)
+        at += size + 2
 
 # An https:// request, through curl, which handles the encryption.
 fn through_curl(method, url, body, headers, seconds):
@@ -644,11 +731,13 @@ fn read_head(raw):
         let head_end = rest.find("\r\n\r\n")
         if head_end == nothing:
             return nothing
-        let start = parse_head(rest.slice(0, head_end))
+        let head = rest.slice(0, head_end)
+        let start = parse_head(head)
         let words = start[0].split(" ")
         if words.length < 2 or not words[0].starts_with("HTTP/") or not words[1].matches("[0-9]+"):
             return err("the answer wasn't an HTTP response: {start[0]}")
-        rest = rest.slice(head_end + 4, rest.length)
+        # By bytes: a body that isn't text may start with half a letter.
+        rest = rest.slice_bytes(byte_size(head) + 4)
         let status = number(words[1])
         # "100 Continue", and a proxy's "Connection established", come
         # before the real response.
@@ -692,6 +781,31 @@ test "reading requests as they arrive":
             expect r.query == {"x": "1"}
         _ => expect "a request" == ""
     expect parse_request("hello\r\n\r\n", 9) == err("its first line wasn't an HTTP request: hello")
+
+test "addresses can't add lines to the request":
+    for url in ["http://a/b\r\nX: 1", "http://a/b c", "http://a\n/"]:
+        expect is_err(parse_url(url))
+
+test "a body that isn't text":
+    # \u{FFFD} stands in for it here; the real thing is in tools/tests.
+    let sent = "POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\n\u{FFFD}and more"
+    match parse_request(sent, byte_size(sent)):
+        ok(r) => expect r.body == "\u{FFFD}and more"
+        _ => expect "a request" == ""
+
+test "answers that break off":
+    let head = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"
+    expect read_whole("GET", head + "hell") == nothing
+    expect read_whole("GET", head + "hello")?.body == "hello"
+    expect read_whole("HEAD", head)?.body == ""
+    expect read_whole("GET", "HTTP/1.1 200 OK\r\n\r\nhell")?.body == "hell"
+
+test "answers in pieces":
+    let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+    expect read_whole("GET", head + "4;x=1\r\nhell\r\nA\r\no to you..\r\n0\r\n\r\n")?.body == "hello to you.."
+    expect read_whole("GET", head + "4\r\nhell\r\n") == nothing
+    expect read_whole("GET", head + "9\r\nhell") == nothing
+    expect read_whole("GET", head) == nothing
 
 test "headers that could be read in two ways are refused":
     fn with_header(line):

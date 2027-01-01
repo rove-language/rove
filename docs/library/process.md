@@ -47,6 +47,7 @@ What happened when a program ran.
 | `errors: text` | What it printed as errors (its "standard error"). |
 | `code: any` | Its exit code: 0 means it went fine. nothing if it was stopped for taking too long. |
 | `timed_out: bool` | True if it ran past its time limit and was stopped. |
+| `output_cut: bool` | True if it printed more than "most_output" allows, and was stopped. |
 | `ok: bool` | True if it ended by itself with exit code 0. |
 | `seconds: number` | How long it ran, in seconds, and how much of that the processor spent on it. |
 | `cpu_seconds: number` |  |
@@ -67,6 +68,7 @@ Run a program and wait for it to end. `input` is typed into it, as if someone ty
 "env"      environment variables to set, like {"LANG": "C"};
            nothing as a value takes one away
 "memory"   the most memory it may use, in megabytes
+"most_output"  the most it may print, in megabytes, errors included
 "keep_input_open"  true leaves its input open after `input`, so a
            program that wants more waits instead of seeing it end
 "terminal" true runs it on a terminal instead of pipes, as if a

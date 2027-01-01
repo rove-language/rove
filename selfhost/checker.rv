@@ -2028,6 +2028,11 @@ fn expects_something(body):
 
 # Could this line, a call on its own, throw away an err(...) that the
 # checker couldn't know about? Then it's looked at while running.
+# Is this a `map(...)`, whose list may hold an `err(...)` for each item?
+fn maps(checked, e):
+    let callee = checked.calls.get(key(e.span), nothing)
+    return callee != nothing and callee.kind == "builtin" and callee.builtin.module == nothing and callee.builtin.name == "map"
+
 fn result_unseen(checked, e):
     if kind(e) == "Tagged":
         return result_unseen(checked, e.expr)
@@ -2237,6 +2242,8 @@ fn module_arg_types(module, name, arg_types, args):
         let want = wanted[i]
         if known(ty) and known(want) and ty != want:
             let p = error("{module}.{name} needs {shown(want)} here, but this is {shown(ty)}.", args[i].span)
+            if want == "text" and module == "files" and (ty == "dict" or ty == "list"):
+                fail(problems.with_fix(p, "to save it and read it back later, put use json at the top and write json.text(...)"))
             if want == "text":
                 fail(problems.with_fix(p, "turn it into text first with text(...)"))
             fail(p)
@@ -2999,6 +3006,11 @@ fn match_statement(subject, arms):
         if catch_all != nothing:
             fail_with_fix("this case can never be reached: the case on line {catch_all} above fits everything.", p.span, "move this case above it, or remove it.")
         keep(fn() = case_fits(p, subject, subject_ty), nothing)
+        if kind(p) == "PBind" and arm.guard == nothing:
+            let listed = lists_words(subject)
+            let n = p.name.text
+            if listed != nothing and parser.kind_words(listed[0]).contains(n):
+                fail_with_fix("{n} without quotes is a new name, which fits everything, not the word.", p.name.span, "put quotes round it:  \"{n}\" => ...")
         let names = parser.pattern_names(p)
         var i = 0
         while i < names.length:
@@ -3674,6 +3686,8 @@ fn builtin_arg_types(name, arg_types, args, name_span):
             fail_at("{name} needs a list, but got {shown(first)}.", args[0].span)
         if name == "take" and known(first) and first != "list" and first != "text":
             fail_at("take needs a list or text, but got {shown(first)}.", args[0].span)
+        if name == "attempt" and known(first) and first != "function":
+            fail_with_fix("attempt needs a function to run, but got {shown(first)}.", args[0].span, "put fn() = in front, so attempt is what runs it, like: attempt(fn() = number(t))")
         if name == "round" and known(first) and first != "number":
             fail_at("round needs a number, but got {shown(first)}.", args[0].span)
     if arg_types.length > 1 and args.length > 1:
@@ -3703,6 +3717,8 @@ fn method(target, name, arg_count):
         let p = error("{shown(target)} doesn't have an action called \".{name.text}()\".", name.span)
         if name.text == "length":
             fail(problems.with_fix(p, "length is a value, not an action: write .length, without ()"))
+        if name.text == "join" and target == "text":
+            fail(problems.with_fix(p, "join is a built-in that takes the list: join(list) <with: \", \">, with the text that goes in between as with"))
         # .filter(), .sum(), .sort(): built-ins you give the value to.
         let b = catalog.builtin(name.text)
         if b != nothing and b.params.length > 0:

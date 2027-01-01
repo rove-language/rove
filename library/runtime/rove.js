@@ -299,6 +299,7 @@ function rv_flush() {
     rv_write_fd(1, text);
 }
 
+let rv_out_failed = false;
 function rv_write_fd(fd, text) {
     if (rv_page_out) {
         (fd === 1 ? rv_page_out : rv_page_err || rv_page_out)(text);
@@ -309,7 +310,18 @@ function rv_write_fd(fd, text) {
             try {
                 done += rv_fs.writeSync(fd, bytes, done, bytes.length - done);
             } catch (e) {
-                if (e.code !== "EAGAIN") throw e;
+                if (e.code === "EAGAIN") continue;
+                // A full disk, say: the program says so at its end, and its
+                // code isn't 0. Nobody reading any more is fine.
+                if (!rv_out_failed && e.code !== "EPIPE") {
+                    rv_out_failed = true;
+                    process.on("exit", (code) => {
+                        const why = rv_file_why(e);
+                        rv_fs.writeSync(2, `Stopped: some of what was printed couldn't be written: ${why}.\n`);
+                        if (!code) process.exitCode = 1;
+                    });
+                }
+                return;
             }
         }
     } else if (fd === 1) {
@@ -1080,7 +1092,7 @@ function rv_text_order(a, b) {
 // both.
 
 // The exact value of x (0 or more) as num / den, den a power of 2.
-function rv_exact(x) {
+function rv_fraction(x) {
     const view = new DataView(new ArrayBuffer(8));
     view.setFloat64(0, x);
     const bits = view.getBigUint64(0);
@@ -1117,7 +1129,7 @@ function rv_binary_places(d) {
 function rv_printf_f(d, decimals) {
     if (Math.abs(d) < 1e21 && decimals <= 100 && rv_binary_places(d) !== decimals + 1) return d.toFixed(decimals);
     const negative = d < 0 || Object.is(d, -0);
-    const [num, den] = rv_exact(Math.abs(d));
+    const [num, den] = rv_fraction(Math.abs(d));
     const q = rv_round_even(num * 10n ** BigInt(decimals), den);
     const text = q.toString().padStart(decimals + 1, "0");
     const out = decimals ? text.slice(0, text.length - decimals) + "." + text.slice(text.length - decimals) : text;
@@ -1127,7 +1139,7 @@ function rv_printf_f(d, decimals) {
 // x (more than 0) rounded to `precision` significant digits: the digits
 // as a whole number q, and e so the value is about q x 10^(e - precision + 1).
 function rv_significant(x, precision) {
-    const [num, den] = rv_exact(x);
+    const [num, den] = rv_fraction(x);
     let e = Number(x.toExponential().split("e")[1]);
     for (;;) {
         const shift = precision - 1 - e;
@@ -1284,7 +1296,7 @@ function rv_check_key(key, w) {
 function rv_key_tag(key) {
     if (typeof key === "string" || !(key instanceof RvDec)) return key;
     if (Number.isSafeInteger(key.v)) return key.v;
-    if (Math.abs(key.v) < 9.2e18) return BigInt(key.v);
+    if (Number.isInteger(key.v) && key.v >= -(2 ** 63) && key.v < 2 ** 63) return BigInt(key.v);
     return key.v;
 }
 
@@ -1676,6 +1688,10 @@ class RvPairsSeen {
     }
 }
 
+// A number for comparing: JavaScript compares a BigInt with a plain number
+// exactly, also past 2^53.
+const rv_exact = (v) => (v instanceof RvDec ? v.v : v);
+
 function rv_equal(a, b) {
     if (typeof a === "number" && typeof b === "number") return a === b;
     if (typeof a === "string" || typeof b === "string") return a === b;
@@ -1686,7 +1702,7 @@ function rv_equal_inside(a, b, seen, depth) {
     if (typeof a === "number" && typeof b === "number") return a === b;
     if (rv_is_number(a) && rv_is_number(b)) {
         if (rv_is_whole(a) && rv_is_whole(b)) return rv_big(a) === rv_big(b);
-        return rv_as_double(a) === rv_as_double(b);
+        return rv_exact(a) == rv_exact(b);
     }
     const ta = typeof a,
         tb = typeof b;
@@ -1733,7 +1749,9 @@ function rv_order(a, b, depth = 0) {
         // nan has no place among numbers, but a sort has to put it
         // somewhere: after all of them.
         if (x !== x || y !== y) return (x !== x ? 1 : 0) - (y !== y ? 1 : 0);
-        return x > y ? 1 : x < y ? -1 : 0;
+        const p = rv_exact(a),
+            q = rv_exact(b);
+        return p > q ? 1 : p < q ? -1 : 0;
     }
     if (typeof a === "string" && typeof b === "string") return rv_text_order(a, b);
     if (a instanceof RvList && b instanceof RvList && depth < 1000) {
@@ -2541,13 +2559,14 @@ function rv_m_repeat(target, times, w) {
     return target.repeat(Number(times));
 }
 
-// Patterns are POSIX extended regular expressions, like "[0-9]+" or
-// "(yes|no)", with \d \w \s and their opposites. JavaScript's own patterns
-// read the same, once the POSIX classes like [:digit:] are spelled its way.
+// Patterns are regular expressions, like "[0-9]+" or "(yes|no)", with
+// \d \w \s and their opposites. rove.c reads and runs them itself, to the
+// same rules as JavaScript's own, once classes like [:digit:] are spelled
+// its way.
 const rv_patterns = new Map();
 const RV_POSIX_CLASSES = {
-    alnum: "\\p{L}\\p{N}",
-    alpha: "\\p{L}",
+    alnum: "\\p{Alphabetic}\\p{N}",
+    alpha: "\\p{Alphabetic}",
     digit: "0-9",
     lower: "\\p{Ll}",
     upper: "\\p{Lu}",
@@ -2566,11 +2585,29 @@ function rv_pattern_trouble(p) {
     const plain = (c) => c !== undefined && /[A-Za-z0-9]/.test(c);
     let open = 0;
     let before = "nothing"; // what a * or + here would repeat
+    // What's wrong with the \ at i, if anything is.
+    const escape = (i, set) => {
+        if (i + 1 === p.length) return ": it ends with a \\, which needs something after it";
+        const c = p[i + 1];
+        const digits = c === "x" ? 2 : c === "u" ? 4 : 0;
+        if (digits && !new RegExp(`^[0-9A-Fa-f]{${digits}}`).test(p.slice(i + 2)))
+            return `: \\${c} needs ${digits} of 0-9 and a-f after it, like \\${digits === 2 ? "x7f" : "u00e9"}`;
+        if (plain(c) && !(set ? "dDwWsSntrfv0xu" : "dDwWsSntrfv0xubB123456789").includes(c)) {
+            const meant = c === "A" ? ". For the start of the text, write ^" : "Zz".includes(c) ? ". For the end of the text, write $" : "";
+            return `: \\${c} doesn't mean anything here${meant}`;
+        }
+        return "";
+    };
     for (let i = 0; i < p.length; i++) {
         const c = p[i];
         if (c === "\\") {
-            if (i + 1 === p.length) return ": it ends with a \\, which needs something after it";
+            const wrong = escape(i, false);
+            if (wrong) return wrong;
             i++;
+            if (p[i] === "b" || p[i] === "B") {
+                before = "nothing";
+                continue;
+            }
         } else if (c === "[") {
             i++;
             if (p[i] === "^") i++;
@@ -2578,14 +2615,20 @@ function rv_pattern_trouble(p) {
             while (i < p.length && (p[i] !== "]" || i === start)) {
                 const named = p.startsWith("[:", i) ? p.indexOf(":]", i + 2) : -1;
                 if (named > 0) i = named + 1; // like [:alpha:]
-                else if (p[i] === "\\" && i + 1 < p.length) i++;
-                else if (plain(p[i]) && p[i + 1] === "-" && plain(p[i + 2]) && p[i] > p[i + 2])
+                else if (p[i] === "\\") {
+                    const wrong = escape(i, true);
+                    if (wrong) return wrong;
+                    i++;
+                } else if (plain(p[i]) && p[i + 1] === "-" && plain(p[i + 2]) && p[i] > p[i + 2])
                     return `: ${p.slice(i, i + 3)} is the wrong way round`;
                 i++;
             }
             if (i >= p.length) return ": a [ is never closed with a ]";
-        } else if (c === "(" || c === "|" || c === "^") {
+        } else if (c === "(" || c === "|" || c === "^" || c === "$") {
             if (c === "(") open++;
+            if (c === "(" && p.startsWith("?:", i + 1)) i += 2; // a group that \1 doesn't count
+            else if (c === "(" && p[i + 1] === "?")
+                return ": (? isn't something patterns here can do. Only (?: ) is, and a plain ( ) groups";
             before = "nothing";
             continue;
         } else if (c === ")") {
@@ -2606,6 +2649,9 @@ function rv_pattern_trouble(p) {
     return open > 0 ? ": a ( is never closed with a )" : "";
 }
 
+// Inside [ ], what \W takes: all but the letters, digits and _.
+const RV_NOT_WORD = "\\p{M}\\p{Pd}\\p{Ps}\\p{Pe}\\p{Pi}\\p{Pf}\\p{Po}\\u203f\\u2040\\u2054\\ufe33\\ufe34\\ufe4d-\\ufe4f\\uff3f\\p{S}\\p{Z}\\p{C}";
+
 function rv_pattern(pattern, whole, method, w) {
     if (typeof pattern !== "string") rv_stop(w, null, `.${method}() needs a pattern as text, but got ${rv_brief(pattern)}.`);
     rv_uncut_text(pattern, "a pattern", w);
@@ -2622,6 +2668,18 @@ function rv_pattern(pattern, whole, method, w) {
             // \w is letters and digits of every language, as in C.
             if (next === "w" || (next === "W" && !in_brackets)) {
                 source += in_brackets ? `${RV_POSIX_CLASSES.alnum}_` : `[${next === "W" ? "^" : ""}${RV_POSIX_CLASSES.alnum}_]`;
+                continue;
+            }
+            if (next === "W") {
+                // Everything from one end of what \w takes to the other, but
+                // for it, can't be said inside [ ]: see below.
+                source += RV_NOT_WORD;
+                continue;
+            }
+            // The edge of a word, by the same letters as \w.
+            if (!in_brackets && (next === "b" || next === "B")) {
+                const word = `[${RV_POSIX_CLASSES.alnum}_]`;
+                source += next === "b" ? `(?:(?<=${word})(?!${word})|(?<!${word})(?=${word}))` : `(?:(?<=${word})(?=${word})|(?<!${word})(?!${word}))`;
                 continue;
             }
             const plain = !/[\p{L}\p{N}^$\\.*+?()[\]{}|\/]/u.test(next) && !(next === "-" && in_brackets);
@@ -2956,9 +3014,11 @@ function rv_places(v, setting, w) {
 function rv_round(x, digits, w) {
     if (!rv_is_number(x)) rv_stop(w, null, `round needs a number, but got ${rv_type_name(x)}.`);
     const places = rv_places(digits, "digits", w);
-    if (rv_is_whole(x)) return places === 0 ? x : rv_dec(Number(x));
+    if (rv_is_whole(x)) return x;
     const d = rv_as_double(x);
     if (!Number.isFinite(d)) return x;
+    // Nothing after the point to round.
+    if (Number.isInteger(d)) return places === 0 && d >= -(2 ** 63) && d < 2 ** 63 ? rv_whole(BigInt(d), w) : x;
     const text = rv_fixed(x, places);
     if (places === 0) {
         const whole = BigInt(text);
@@ -3009,6 +3069,10 @@ function rv_join(list, with_text, w) {
 
 const rv_to_text = (v) => rv_show(v, false);
 
+// Is a whole number past 64 bits, written out, exactly this decimal? Two
+// ids that differ would become the same number if it were only rounded.
+const rv_digits_kept = (digits, d) => !Number.isFinite(d) || BigInt(digits.trim()) === BigInt(d);
+
 function rv_to_number(v, w) {
     if (rv_is_number(v)) return v;
     if (typeof v === "string") {
@@ -3025,6 +3089,12 @@ function rv_to_number(v, w) {
             if (m && m[0].length === stop && /^[ \t\n\v\f\r]*$/.test(s.slice(stop))) {
                 const d = Number(m[0]);
                 if (!Number.isFinite(d)) rv_stop(w, null, `${rv_brief(v)} is too big to be a number (the most is about 1.8e308).`);
+                if (whole && !rv_digits_kept(s, d))
+                    rv_stop(
+                        w,
+                        "keep it as text, or write it with a point if it may be rounded.",
+                        `${rv_brief(v)} has more digits than a number can hold exactly.`
+                    );
                 return rv_dec(d);
             }
         }
@@ -3172,6 +3242,12 @@ function rv_try(v) {
     return rv_inside(v);
 }
 
+// In a function that makes promises: `checks` asks if nothing keeps them.
+function rv_try_kept(v, checks) {
+    if (v === null) checks();
+    return rv_try(v);
+}
+
 function rv_passes_up(v) {
     return v === null || (v instanceof RvResult && !v.ok);
 }
@@ -3198,6 +3274,11 @@ function rv_heard(v, w) {
     );
 }
 
+// map(items, save) as a line of its own: a failure of one of them.
+function rv_heard_each(v, w) {
+    if (v instanceof RvList) for (const one of v.items) rv_heard(one, w);
+}
+
 // The file and line of a stop, for attempt(...) <place: shown>, and which
 // line called in, when it's inside a library.
 function rv_say_place(w) {
@@ -3210,6 +3291,12 @@ function rv_say_place(w) {
 
 // attempt(f): ok(what f gives back), or err(why) if it stopped.
 function rv_attempt(f, show_place, w) {
+    if (!(f instanceof RvFunc))
+        rv_stop(
+            w,
+            "put fn() = in front, so attempt is what runs it, like: attempt(fn() = number(t))",
+            `attempt needs a function to run, but got ${rv_type_name(f)}.`
+        );
     const saved = rv_save_state();
     let got;
     try {
@@ -3281,6 +3368,17 @@ function rv_await_first(tasks, w) {
 
 // `await task` as a line of its own: an err(...) would go unseen.
 function rv_await_line(got, w) {
+    if (got instanceof RvList) {
+        for (const one of got.items) {
+            if (!rv_is_result(one, false)) continue;
+            rv_stop(
+                w,
+                "keep the list and look at each: let answers = await ...\nTo ignore them on purpose, write: let _ = await ...",
+                `a task gave back err(${rv_brief(one.value)}), and nothing looks at it.`
+            );
+        }
+        return;
+    }
     if (!rv_is_result(got, false)) return;
     rv_stop(
         w,
@@ -3472,7 +3570,11 @@ function rv_files_is_folder(path, w) {
     return info !== null && info.isDirectory();
 }
 
-function rv_files_list_into(out, p, prefix, deep, w) {
+// `outer` has the folders on the way down. A link that leads back to one
+// of them isn't followed: that would never end.
+function rv_files_list_into(out, p, prefix, deep, w, outer = []) {
+    const own = rv_stat_of(p);
+    const inside = own ? [...outer, `${own.dev} ${own.ino}`] : outer;
     let names;
     try {
         names = rv_fs.readdirSync(p);
@@ -3483,7 +3585,8 @@ function rv_files_list_into(out, p, prefix, deep, w) {
     for (const name of names) {
         const full = `${p}/${name}`;
         const info = deep ? rv_stat_of(full) : null;
-        if (info && info.isDirectory()) rv_files_list_into(out, full, `${prefix}${name}/`, deep, w);
+        if (info && info.isDirectory() && !inside.includes(`${info.dev} ${info.ino}`))
+            rv_files_list_into(out, full, `${prefix}${name}/`, deep, w, inside);
         else out.push(prefix + name);
     }
 }
@@ -3573,6 +3676,20 @@ function rv_files_move(from, to, w) {
     try {
         rv_fs.renameSync(a, b);
     } catch (e) {
+        if (e.code === "EXDEV") {
+            // To another disk: copy it next to where it goes, give it its
+            // name once it's whole, and only then delete the old one.
+            const near = `${b.replace(/(.)\/+$/, "$1")}.moving-${process.pid}`;
+            try {
+                rv_fs.cpSync(a, near, { recursive: true, verbatimSymlinks: true });
+                rv_fs.renameSync(near, b);
+            } catch (why) {
+                rv_fs.rmSync(near, { recursive: true, force: true });
+                rv_stop(w, null, `I couldn't move "${a}" to "${b}": ${rv_file_why(why)}.`);
+            }
+            rv_fs.rmSync(a, { recursive: true });
+            return null;
+        }
         if (e.code === "EINVAL") rv_stop(w, null, `files.move can't move the folder "${a}" into itself.`);
         rv_stop(w, null, `I couldn't move "${a}" to "${b}": ${rv_file_why(e)}.`);
     }
@@ -3639,9 +3756,10 @@ function rv_files_delete_folder(path, w) {
     return null;
 }
 
-function rv_snapshot_path(seen, path) {
+function rv_snapshot_path(seen, path, outer = []) {
     const info = rv_stat_of(path);
-    if (!info) return;
+    if (!info || outer.includes(`${info.dev} ${info.ino}`)) return;
+    const inside = [...outer, `${info.dev} ${info.ino}`];
     if (!info.isDirectory()) {
         seen.set(path, `${info.mtimeMs} ${info.size}`);
         return;
@@ -3651,7 +3769,7 @@ function rv_snapshot_path(seen, path) {
     try {
         names = rv_fs.readdirSync(path);
     } catch (e) {}
-    for (const name of names) rv_snapshot_path(seen, `${path}/${name}`);
+    for (const name of names) rv_snapshot_path(seen, `${path}/${name}`, inside);
 }
 
 function rv_snapshot_paths(paths) {
@@ -3856,13 +3974,24 @@ function rv_random_seed(n, w) {
     return null;
 }
 
+// The next decimal down.
+function rv_just_below(d) {
+    if (d === 0) return -Number.MIN_VALUE;
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, d);
+    view.setBigInt64(0, view.getBigInt64(0) + (d > 0 ? -1n : 1n));
+    return view.getFloat64(0);
+}
+
 function rv_random_number(low, high, w) {
     if (!rv_is_number(low) || !rv_is_number(high))
         rv_stop(w, null, `random.number needs two numbers, but got ${rv_brief(low)} and ${rv_brief(high)}.`);
     const a = rv_as_double(low),
         b = rv_as_double(high);
     if (a > b) rv_stop(w, null, `random.number needs low to be no bigger than high, but got ${rv_brief(low)} and ${rv_brief(high)}.`);
-    return rv_dec(a + (b - a) * (Number(rv_random_next() >> 11n) / 9007199254740992.0));
+    const number = a + (b - a) * (Number(rv_random_next() >> 11n) / 9007199254740992.0);
+    // Rounding can reach high, which isn't one of them.
+    return rv_dec(number >= b && b > a ? rv_just_below(b) : number);
 }
 
 function rv_random_whole(low, high, w) {
@@ -3917,7 +4046,7 @@ function rv_system_exit(code, w) {
 
 const rv_system_is_terminal = (w) => rv_node && !!process.stdout.isTTY;
 
-const RV_RUN_OPTIONS = ["input", "seconds", "folder", "env", "memory", "keep_input_open", "terminal", "passthrough"];
+const RV_RUN_OPTIONS = ["input", "seconds", "folder", "env", "memory", "most_output", "keep_input_open", "terminal", "passthrough"];
 
 function rv_option(d, name) {
     return d.get(name);
@@ -3949,7 +4078,7 @@ function rv_job_setup(command, options, w) {
         rv_stop(w, 'like {"input": "Mia\\n", "seconds": 2}', `system.run needs its options as a dictionary, but got ${rv_brief(options)}.`);
     for (const key of options.keys())
         if (typeof key !== "string" || !RV_RUN_OPTIONS.includes(key))
-            rv_stop(w, 'the options are: "input", "seconds", "folder", "env", "memory", "keep_input_open", "terminal" and "passthrough".', `system.run doesn't have an option called ${rv_brief(key)}.`);
+            rv_stop(w, 'the options are: "input", "seconds", "folder", "env", "memory", "most_output", "keep_input_open", "terminal" and "passthrough".', `system.run doesn't have an option called ${rv_brief(key)}.`);
     const input = rv_option(options, "input"),
         seconds = rv_option(options, "seconds"),
         folder = rv_option(options, "folder"),
@@ -3968,6 +4097,12 @@ function rv_job_setup(command, options, w) {
     if (seconds !== undefined) {
         if (!rv_is_number(seconds) || rv_as_double(seconds) < 0) rv_stop(w, null, `the "seconds" option needs 0 or more seconds, but got ${rv_brief(seconds)}.`);
         job.seconds = rv_as_double(seconds);
+    }
+    const most = rv_option(options, "most_output");
+    if (most !== undefined) {
+        if (!rv_is_number(most) || !(rv_as_double(most) > 0))
+            rv_stop(w, null, `the "most_output" option needs a number of megabytes, more than 0, but got ${rv_brief(most)}.`);
+        job.most_output = rv_as_double(most) * 1048576;
     }
     if (folder !== undefined) {
         if (typeof folder !== "string") rv_stop(w, null, `the "folder" option needs a path as text, but got ${rv_brief(folder)}.`);
@@ -3999,17 +4134,18 @@ function rv_run_job(job) {
         cwd: job.folder || undefined,
         env: rv_child_env(job.env),
         timeout: job.seconds > 0 ? job.seconds * 1000 : undefined,
-        maxBuffer: 1 << 30,
+        maxBuffer: job.most_output || 1 << 30,
         stdio: job.passthrough ? ["pipe", "inherit", "inherit"] : "pipe",
     });
     if (job.passthrough) rv_ask_main({rove_ask: "interrupts", on: false});
     const seconds = rv_now() - started;
     const timed_out = !!(got.error && got.error.code === "ETIMEDOUT");
+    const output_cut = !!(job.most_output && got.error && got.error.code === "ENOBUFS");
     const d = new RvDict([]);
     const put = (k, v) => rv_dict_put(d, k, v);
     put("output", got.stdout ? got.stdout.toString("utf8") : "");
     let errors = got.stderr ? got.stderr.toString("utf8") : "";
-    const failed = got.error && !timed_out && got.status === null && !got.signal ? got.error : null;
+    const failed = got.error && !timed_out && !output_cut && got.status === null && !got.signal ? got.error : null;
     if (failed) {
         // Node says ENOENT for a missing folder too.
         const no_folder = job.folder && !rv_fs.existsSync(job.folder);
@@ -4018,15 +4154,16 @@ function rv_run_job(job) {
             : `I couldn't start "${job.words[0]}": ${failed.code === "ENOENT" ? "there's no program with that name" : failed.code === "EACCES" ? "this program isn't allowed to use it" : failed.message}.\n`;
     }
     put("errors", errors);
-    const signal = !timed_out && got.signal ? got.signal : null;
+    const signal = !timed_out && !output_cut && got.signal ? got.signal : null;
     let code = null;
-    if (!timed_out) {
+    if (!timed_out && !output_cut) {
         if (got.status !== null) code = got.status;
         else if (got.signal) code = 128 + (require("os").constants.signals[got.signal] || 0);
         else if (got.error) code = 127;
     }
     put("code", code);
     put("timed_out", timed_out);
+    put("output_cut", output_cut);
     put("signal", signal);
     put("seconds", rv_dec(rv_round_to(seconds, 0.001)));
     put("cpu_seconds", rv_dec(0));
@@ -4664,6 +4801,10 @@ function rv_json_parse(text, w) {
         if (!Number.isFinite(d)) {
             at = from;
             stop("this number is too big for Rove (the most is about 1.8e308)", false);
+        }
+        if (whole && !rv_digits_kept(t, d)) {
+            at = from;
+            stop("this number has more digits than a number can hold exactly (send it as text, in quotes)", false);
         }
         return rv_dec(d);
     };

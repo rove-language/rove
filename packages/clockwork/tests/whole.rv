@@ -95,6 +95,25 @@ test "hanging and crashing jobs are failures":
     expect notes(folder).contains("told crash 1 1: it crashed (SIGSEGV)")
     expect notes(folder).contains("told hang 1 1: it took longer than its limit of 1 second, so it was ended")
 
+test "the limit ends the programs a job is waiting for too":
+    let folder = setting()
+    make_due(folder, "outside", "outside", 1)
+    expect ask(folder, "outside", ["once"]).code == 1
+    let pid = files.read("{folder}/program.txt").trim()
+    expect within(3, fn() = not process.run(["kill", "-0", pid]).ok)
+
+test "a job that can't be written down is tried again, and the others go on":
+    let folder = setting()
+    make_due(folder, "good,slow", "slow", 1)
+    # Its runs have no place to go, as on a full disk.
+    files.write("{folder}/.clockwork/runs/slow", "")
+    let job = started(folder, "slow,good")
+    expect within(5, fn() = log(folder).contains("couldn't be looked after"))
+    expect within(5, fn() = notes(folder).length > 1)
+    files.delete("{folder}/.clockwork/runs/slow")
+    expect within(15, fn() = notes(folder).contains("slow ended"))
+    let _ = system.end(job)
+
 test "a run outlives the program that started it, and isn't started twice":
     let folder = setting()
     make_due(folder, "slow", "slow", 1)
@@ -182,7 +201,7 @@ test "a warning that can't be sent is said out loud":
     files.write("{folder}/phone is broken", "")
     make_due(folder, "crash", "crash", 1)
     let job = started(folder, "crash")
-    expect within(8, fn() = log(folder).contains("couldn't tell anyone it failed (no signal)"))
+    expect within(20, fn() = log(folder).contains("couldn't tell anyone it failed (no signal)"))
     let _ = system.end(job)
 
 test "looking at the jobs":

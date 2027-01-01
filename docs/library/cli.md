@@ -2,7 +2,7 @@
 
 ```text
 use cli
-cli.print("[bold green]Saved![/] 3 files in [cyan]backup/[/]")
+cli.show("[bold green]Saved![/] 3 files in [cyan]backup/[/]")
 cli.success("tests passed")
 cli.table([["Name", "Score"], ["Mia", 91], ["Zed", 78]])
 ```

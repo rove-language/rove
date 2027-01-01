@@ -348,6 +348,10 @@ impl Checker {
             if name == "take" && first.is_known() && !matches!(first, Ty::List | Ty::Text) {
                 return Err(error(format!("take needs a list or text, but got {first}."), arg.span));
             }
+            if name == "attempt" && first.is_known() && first != Ty::Function {
+                return Err(error(format!("attempt needs a function to run, but got {first}."), arg.span)
+                    .with_fix("put fn() = in front, so attempt is what runs it, like: attempt(fn() = number(t))"));
+            }
             if name == "round" && first.is_known() && first != Ty::Number {
                 return Err(error(format!("round needs a number, but got {first}."), arg.span));
             }
@@ -386,6 +390,9 @@ impl Checker {
                 error(format!("{target} doesn't have an action called \".{}()\".", name.text), name.span);
             if name.text == "length" {
                 return Err(err.with_fix("length is a value, not an action: write .length, without ()"));
+            }
+            if name.text == "join" && matches!(target, Ty::Text) {
+                return Err(err.with_fix("join is a built-in that takes the list: join(list) <with: \", \">, with the text that goes in between as with"));
             }
             // .filter(), .sum(), .sort(): built-ins you give the value to.
             if let Some(b) = rove_library::builtin(&name.text).filter(|b| !b.params.is_empty()) {

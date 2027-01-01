@@ -219,7 +219,7 @@ one. A `for` loop over a dictionary goes through its keys.
 ### `system`
 
 ```text
-  system.run(command, options)    run a program and wait. command is text for the shell, or a list like ["ls", "-l"]; options is a dictionary of "input", "seconds" (a time limit), "folder", "env", "memory" (megabytes), "keep_input_open", "terminal" and "passthrough". Gives back a dictionary: output, errors, code, timed_out, signal, seconds, cpu_seconds, memory (peak megabytes), input_used and stopped_while
+  system.run(command, options)    run a program and wait. command is text for the shell, or a list like ["ls", "-l"]; options is a dictionary of "input", "seconds" (a time limit), "folder", "env", "memory" and "most_output" (megabytes), "keep_input_open", "terminal" and "passthrough". Gives back a dictionary: output, errors, code, timed_out, output_cut, signal, seconds, cpu_seconds, memory (peak megabytes), input_used and stopped_while
   system.run_all(jobs, at_once)   run several programs at once: jobs is a list of commands, or dictionaries with a "command" and any of run's options; at_once 0 means one per processor. Gives back run's results (each with its "command"), in order
   system.args()                   the words typed after the program's name, like rove run app.rv these words
   system.env(name)                an environment variable's text, or nothing if it isn't set

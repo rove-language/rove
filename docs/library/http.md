@@ -73,7 +73,7 @@ Send a value as JSON, and read the answer's JSON: ok(value) or err(why).
 
 ### `http.request(method, url, body = "", headers = {}) <seconds: number = 30>`
 
-Ask a server for something. method is "GET", "POST" and so on; headers is a dictionary like {"Accept": "application/json"}. <seconds: 10> sets the most to wait (30 unless you say). Gives back ok(response), or err(why) if no answer came. Any status, 404 included, is an answer: check response.status.
+Ask a server for something. method is "GET", "POST" and so on; headers is a dictionary like {"Accept": "application/json"}. <seconds: 10> sets the most to wait (30 unless you say). Gives back ok(response), or err(why) if no answer came. The seconds are for the whole answer, and one that breaks off is an err. Any status, 404 included, is an answer: check response.status.
 
 ### `http.get(url, headers = {}) <seconds: number = 30>`
 

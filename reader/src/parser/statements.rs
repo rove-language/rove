@@ -218,7 +218,14 @@ impl Parser {
             TokenKind::Dedent | TokenKind::End => Ok(()),
             _ => {
                 let mut err = self.error_here(format!("I didn't expect {} here.", self.peek().describe()));
-                err.fix.get_or_insert_with(|| "each statement goes on its own line.".into());
+                let together = self.is_sym(",");
+                err.fix.get_or_insert_with(|| {
+                    if together {
+                        "for several values together, make a list: [a, b]".into()
+                    } else {
+                        "each statement goes on its own line.".into()
+                    }
+                });
                 Err(err)
             }
         }
@@ -383,6 +390,11 @@ impl Parser {
                 }
                 operators.push(operator);
                 continue;
+            }
+            if !dict && self.is_kw("fn") {
+                return Err(self
+                    .error_here("a type only lists its fields, so a function can't go inside it.")
+                    .with_fix("write it below the type, and give it the record: fn speak(dog):"));
             }
             let field = if dict { self.key_name()? } else { self.expect_name("for a field, like:  name: text")? };
             if fields.iter().any(|f| f.name.text == field.text) {
@@ -607,7 +619,8 @@ impl Parser {
                 Ok(Pattern { kind: PatternKind::List { items, rest }, span })
             }
             _ => {
-                let value = self.expression()?;
+                // An `if` after the value is the case's own question.
+                let value = if self.is_kw("if") { self.expression()? } else { self.deeper(|p| p.or_else())? };
                 let literal = |e: &Expr| {
                     matches!(
                         &e.kind,
@@ -955,7 +968,11 @@ impl Parser {
         if self.is_sym("[") || self.is_sym("<") {
             return Err(self
                 .error_here(format!("{} can't say what kind of values are inside it this way.", kind.text))
-                .with_fix("for a list, write it like this: list of number"));
+                .with_fix(if kind.text == "Optional" {
+                    "if it may be missing, write the kind and or nothing: text or nothing"
+                } else {
+                    "for a list, write it like this: list of number"
+                }));
         }
         if !self.is_kw("or") {
             return Ok((Some(kind), false));

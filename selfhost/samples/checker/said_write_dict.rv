@@ -1,0 +1,6 @@
+use files
+use json
+let path = files.temp_folder() + "/user.json"
+let user = {"name": "Ana", "email": nothing}
+files.write(path, user)
+print(json.parse(files.read(path)))

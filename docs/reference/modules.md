@@ -11,7 +11,8 @@ libraries can't use each other in a circle.
 ## Where a library is found
 
 1. A **built-in library**: `math`, `files`, `time`, `random`, `json`,
-   `system`, `net`.
+   `system`, `net`, and `js` and `board`, which only work in a browser and
+   on a board.
 2. The **standard library**, written in Rove and built into `rove`:
    `process`, `cli`, `compare`, `http`.
 3. *name*`.rv` or *name*`.rove` **next to the file** that has the `use`.

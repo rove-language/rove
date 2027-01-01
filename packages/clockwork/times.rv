@@ -315,16 +315,25 @@ fn next_step(when, after):
 
 fn next_on_calendar(when, after):
     var t = math.floor(after / 60) * 60 + 60
+    var new_day = false
     for _ in 1...3300:
         let now = time.date(t) <zone: when.zone>
         let minute = now["hour"] * 60 + now["minute"]
         if day_fits(when, now):
+            # In some places the clocks jump at midnight, and the day starts
+            # at 1:00. What was due before that runs that much later.
+            var early = nothing
+            if new_day and minute > 0 and when.times.length > 0 and when.times[0] < minute:
+                early = t + when.times[0] * 60
             for wanted in when.times:
                 if wanted >= minute:
                     let found = moment(when, now, t, wanted - minute)
                     if found != nothing:
-                        return found
+                        return if early != nothing and early < found: early else: found
+            if early != nothing:
+                return early
         t = next_midnight(when, now, t, minute)
+        new_day = true
     return nothing
 
 # The moment `ahead` minutes further on the clock on the wall. When the
@@ -483,6 +492,13 @@ test "when the clocks change":
         let after = next_time(often, t)
         expect after - t == 1800
         t = after
+
+test "a day that starts at 1:00 isn't skipped":
+    # Cairo's clocks jump from 0:00 to 1:00 on 30 April 2027.
+    let daily = schedule("day", "", "", "Africa/Cairo")
+    expect coming(daily, 1808946000, 4) == ["4/29 00:00", "4/30 01:00", "5/1 00:00", "5/2 00:00"]
+    let half_past = schedule("day", "00:30", "", "Africa/Cairo")
+    expect coming(half_past, 1808946000, 3) == ["4/29 00:30", "4/30 01:30", "5/1 00:30"]
 
 test "schedules that make no sense stop":
     expect stops_with("can't read every", fn() = schedule("sometimes", "", "", "UTC"))

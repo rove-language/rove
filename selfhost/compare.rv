@@ -42,7 +42,9 @@ fn rv_files(path):
 
 fn run(command, flags, path):
     let result = system.run(command + flags + [path], {})
-    return [result["code"], result["output"], result["errors"]]
+    # Only the tool can write the fixes, so only it says so.
+    let errors = result["errors"].replace("\nrove check --fix writes what was meant, where that's clear.\n", "")
+    return [result["code"], result["output"], errors]
 
 fn main():
     var flags = []

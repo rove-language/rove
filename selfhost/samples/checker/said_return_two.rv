@@ -1,0 +1,4 @@
+fn ends(xs):
+    return min(xs), max(xs)
+
+print(ends([1, 2]))

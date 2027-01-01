@@ -80,7 +80,7 @@ A missing score is noticed. A wrong one isn't.
 | `grade.read_json(work, name)` | what a JSON file holds; `NaN` is refused |
 | `grade.one_number(words)` | the only number in a text, like `0.75` or `3/4`; anything more is an `err` |
 | `grade.close(a, b)` | nearly the same, `<within: 0.000001>` |
-| `grade.run(work, command, input)` | what a program prints, `<seconds: 10, memory: 512>` |
+| `grade.run(work, command, input)` | what a program prints, `<seconds: 10, memory: 512, output: 16>` |
 
 A check gives back true or false, a number from 0 to 1, or `err(why)`. Give
 it a `<weight: 3>`, or `<must: yes>` to make the whole score 0 without it.

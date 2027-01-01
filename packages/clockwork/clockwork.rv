@@ -468,7 +468,12 @@ fn new_run(job, event):
         folder = "{base}-{n}"
         n += 1
     files.make_folder(folder)
-    save("{folder}/event.json", event)
+    match attempt(fn() = save("{folder}/event.json", event)):
+        ok(_) => changed = true
+        err(why) =>
+            # Or every try would leave another folder.
+            let _ = attempt(fn() = files.delete_folder(folder))
+            stop(why)
     return {"folder": folder, "try": 0, "event": event, "started": time.seconds(), "began": 0, "retry_at": 0}
 
 # Start the next try of a run.
@@ -698,6 +703,7 @@ fn look_at_clock(job, about, now):
     if about["next"] == nothing or now < about["next"]:
         return nothing
     let late_by = now - about["next"]
+    about["due"] = about["next"]
     about["next"] = times.next_time(job.when, now)
     changed = true
     if late_by > 90 and job.missed == "skip":
@@ -826,15 +832,63 @@ fn still_telling(telling, now):
 # One look at everything.
 fn tick(at_once):
     let now = time.seconds()
+    if last_look == nothing or now < last_look - 1:
+        clock_went_back(now, if last_look == nothing: 0 else: last_look - now)
+    last_look = now
+    for job in jobs:
+        if now >= stuck.get(job.name, 0):
+            carry_on(job.name, fn() = look_at(job, now, at_once))
+    carry_on("clockwork", fn() = look_at_telling(now))
+    if changed:
+        carry_on("clockwork", save_state)
+
+fn look_at(job, now, at_once):
+    var about = state["jobs"][slug(job.name)]
+    look_at_clock(job, about, now)
+    if job.paths.length > 0:
+        look_at_files(job)
+    look_after(job, about, now, at_once)
+
+# When the last look was. The clock can be set back in between.
+var last_look = nothing
+# For jobs that couldn't be looked after, like on a full disk: when to try
+# again. And what was said about it last, so it's said once.
+var stuck = {}
+var said = {}
+
+# A full disk, say, mustn't end the clock: when there's room again, the jobs
+# have to go on.
+fn carry_on(name, work):
+    match attempt(work):
+        ok(_) => said[name] = ""
+        err(why) =>
+            stuck[name] = time.seconds() + 5
+            if said.get(name, "") != "{why}":
+                said[name] = "{why}"
+                print("{times.clock_time(time.seconds())}  {name}  couldn't be looked after: {why} Trying again every 5 seconds") <to: errors>
+
+# The clock was set back by this much (0 if that isn't known: this has only
+# just started). Everything under way moves along with it, and a job's next
+# time is worked out again, or it could wait for days.
+fn clock_went_back(now, by):
+    stuck = {}
     for job in jobs:
         var about = state["jobs"][slug(job.name)]
-        look_at_clock(job, about, now)
-        if job.paths.length > 0:
-            look_at_files(job)
-        look_after(job, about, now, at_once)
-    look_at_telling(now)
-    if changed:
-        save_state()
+        if about["run"] != nothing:
+            about["run"]["began"] = about["run"]["began"] - by
+            about["run"]["started"] = about["run"]["started"] - by
+            if about["run"]["retry_at"] != nothing:
+                about["run"]["retry_at"] = about["run"]["retry_at"] - by
+        if about["next"] != nothing:
+            let next = times.next_time(job.when, now)
+            let due = about.get("due", nothing)
+            # Set back a little over its time, it doesn't run twice.
+            if next != nothing and next < about["next"] and (due == nothing or next > due or due - now >= 3600):
+                about["next"] = next
+                changed = true
+    for telling in state["telling"]:
+        telling["retry_at"] = telling["retry_at"] - by
+        telling["began"] = telling.get("began", now) - by
 
 # Is anything running, waiting or left to tell?
 fn idle():
@@ -1245,6 +1299,25 @@ fn refused(action):
     match attempt(action):
         ok(_) => return "it was allowed"
         err(why) => return why
+
+test "a clock that's set back doesn't stop the jobs":
+    let steps = Job("steps", echo, times.schedule("10 minutes", "", "", "UTC"), 1, 0, 0, 5)
+    let daily = Job("daily", echo, times.schedule("day", "03:00", "", "UTC"), 1, 0, 0, 5)
+    jobs = [steps, daily]
+    # It was noon on 2 January, and then noon on 1 January.
+    let noon = 1798804800
+    let tomorrow = noon + 86400
+    state = {"jobs": {"steps": {"next": tomorrow + 600, "due": tomorrow, "run": nothing}, "daily": {"next": tomorrow + 15 * 3600, "due": tomorrow - 9 * 3600, "run": {"began": tomorrow - 5, "started": tomorrow - 5, "retry_at": nothing}}}, "telling": []}
+    clock_went_back(noon, 86400)
+    expect state["jobs"]["steps"]["next"] == noon + 600
+    expect state["jobs"]["daily"]["next"] == noon + 15 * 3600
+    expect state["jobs"]["daily"]["run"]["began"] == noon - 5
+    # One second back, right after it ran: not again.
+    state["jobs"]["daily"] = {"next": noon + 39 * 3600, "due": noon + 15 * 3600, "run": nothing}
+    clock_went_back(noon + 15 * 3600 - 1, 2)
+    expect state["jobs"]["daily"]["next"] == noon + 39 * 3600
+    jobs = []
+    state = {}
 
 test "jobs that can't be right are refused":
     expect refused(fn() = job("a/b", echo)).contains("a job's name")

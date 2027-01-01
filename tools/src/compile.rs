@@ -700,7 +700,8 @@ fn cache_dir() -> PathBuf {
 }
 
 /// Keep the cache small: builds not used for a week are removed, and only
-/// the 100 most recently used are kept.
+/// the 100 most recently used are kept. One used a moment ago stays anyway:
+/// with many `rove`s at work at once, it may be about to start.
 fn clean_cache(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
@@ -708,6 +709,7 @@ fn clean_cache(dir: &Path) {
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let moment = std::time::Duration::from_secs(15 * 60);
     let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
     // Rove's own compiled pieces are folders. The ones in use stay.
     let (folders, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|(_, path)| path.is_dir());
@@ -722,8 +724,9 @@ fn clean_cache(dir: &Path) {
         files.into_iter().partition(|(_, path)| path.extension().is_some_and(|e| e == "o"));
     for (files, most) in [(compiled, 1000), (programs, 100)] {
         for (i, (modified, path)) in files.iter().enumerate() {
-            let old = modified.elapsed().is_ok_and(|age| age > week);
-            if old || i >= most {
+            // A time that hasn't come yet is as new as can be.
+            let age = modified.elapsed().unwrap_or_default();
+            if age > week || (i >= most && age > moment) {
                 let _ = fs::remove_file(path);
             }
         }
@@ -738,6 +741,25 @@ pub fn stem(path: &Path) -> String {
 mod tests {
     use super::{own_headers, split_cpp};
     use rove_translator::cpp::MARK;
+
+    #[test]
+    fn a_program_about_to_start_is_kept() {
+        let dir = std::env::temp_dir().join(format!("rove-cleaned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for i in 0..150 {
+            let new = std::fs::File::create(dir.join(format!("new-{i}"))).unwrap();
+            drop(new);
+            std::fs::File::create(dir.join(format!("old-{i}"))).unwrap().set_modified(long_ago).unwrap();
+        }
+        super::clean_cache(&dir);
+        let left = |start: &str| {
+            let names = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+            names.filter(|n| n.starts_with(start)).count()
+        };
+        assert_eq!((left("new-"), left("old-")), (150, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_build_depends_on_headers_and_the_headers_they_include() {

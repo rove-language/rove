@@ -179,7 +179,7 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
             type_defs: Vec::new(),
             scopes: Vec::new(),
             bindings: HashMap::new(),
-            contexts: vec![Context { captures: Vec::new(), section: None, gives: Holds::Anything, tasks: false }],
+            contexts: vec![Context { captures: Vec::new(), section: None, gives: Holds::Anything, tasks: false, promises: None }],
             counter: 0,
             operators: units.iter().any(|u| u.checked.operators),
             looks: Vec::new(),
@@ -250,6 +250,19 @@ struct Binding {
 }
 
 /// The function being written.
+/// The function that checks what this one promises, which everything it gives
+/// back goes through, and its parameters. None when it promises nothing.
+fn promises_of(function: &Function) -> Option<(String, Vec<String>)> {
+    let Some(StmtKind::Return { value: Some(last) }) = function.body.last().map(|s| &s.kind) else { return None };
+    let ExprKind::Call { func, .. } = &last.kind else { return None };
+    match &func.kind {
+        ExprKind::Name(name) if *name == format!("{}'s promises", function.name.text) => {
+            Some((name.clone(), function.params.iter().map(|p| p.name.text.clone()).collect()))
+        }
+        _ => None,
+    }
+}
+
 struct Context {
     /// The cells it was handed, in the order `self->cells` holds them.
     captures: Vec<DeclId>,
@@ -259,6 +272,8 @@ struct Context {
     gives: Holds,
     /// It starts tasks, so it waits for them before it ends.
     tasks: bool,
+    /// The function that checks its promises, and its parameters.
+    promises: Option<(String, Vec<String>)>,
 }
 
 struct Gen<'a> {

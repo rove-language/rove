@@ -465,6 +465,8 @@ struct Prover<'a> {
     rule: bool,
     /// The test can stop somewhere, or go on forever, or expect what isn't so.
     stuck: bool,
+    /// What `?` handed straight back on the line being followed.
+    passed_up: Vec<(Way, Val)>,
     /// An expect in the test was reached.
     reached: bool,
     notes: Vec<RoveError>,
@@ -492,6 +494,7 @@ pub fn find_proofs(statements: &[Stmt], info: &Checked) -> Found {
         unshown: false,
         rule: false,
         stuck: false,
+        passed_up: Vec::new(),
         reached: false,
         notes: Vec::new(),
         examples: Vec::new(),
@@ -681,6 +684,9 @@ impl<'a> Prover<'a> {
     fn takes(&self, f: &Function) -> Vec<Takes> {
         let checks = self.promises_of(f);
         let one = |param: &Param| {
+            if param.or_nothing() {
+                return Takes::Other;
+            }
             let as_list = |name: &str| {
                 let promised = checks.iter().any(|s| used_as_list(name, std::slice::from_ref(*s)));
                 self.lists && (promised || used_as_list(name, &f.body))
@@ -795,6 +801,25 @@ impl<'a> Prover<'a> {
         way
     }
 
+    /// `seen[id] = true` where `seen` could be a dictionary, which gets a
+    /// new key when it hasn't this one. None when it's a list for sure.
+    fn new_key(&mut self, list: &'a Expr, index: &'a Expr, way: &Way) -> Option<Vec<Way>> {
+        let mut out = Vec::new();
+        for (way, value) in self.value(list, way.clone()) {
+            match value {
+                Val::List(at) if !way.lists[at].sure => {
+                    for (mut way, _) in self.value(index, way) {
+                        let outside = way.lists[at].held == Held::Outside;
+                        self.loosen(&mut way, |with, held| with == at || (outside && held == Held::Outside));
+                        out.push(way);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
     /// A list got longer or shorter.
     fn resized(&mut self, way: &mut Way, at: usize, by: i64) {
         match way.lists[at].length.plus(by) {
@@ -869,6 +894,7 @@ impl<'a> Prover<'a> {
     fn ways(&mut self, f: &'a Function) -> Option<Vec<(Way, Val)>> {
         self.met = 0;
         self.steps = 0;
+        self.passed_up.clear();
         let mut way = Way { names: Vec::new(), lists: Vec::new(), facts: Vec::new(), products: Vec::new(), exact: true, sure: true };
         for (param, takes) in f.params.iter().zip(self.takes(f)) {
             let value = match takes {
@@ -1075,6 +1101,12 @@ impl<'a> Prover<'a> {
     }
 
     fn line(&mut self, stmt: &'a Stmt, way: Way) -> Ends {
+        let mut ends = self.line_itself(stmt, way);
+        ends.gives.append(&mut self.passed_up);
+        ends
+    }
+
+    fn line_itself(&mut self, stmt: &'a Stmt, way: Way) -> Ends {
         let mut ends = Ends::default();
         match &stmt.kind {
             StmtKind::Let { name, value, can_change, .. } => {
@@ -1085,8 +1117,14 @@ impl<'a> Prover<'a> {
                 }
             }
             StmtKind::Assign { target, op, value } => {
-                if let ExprKind::Index { .. } = &target.kind {
+                if let ExprKind::Index { target: list, index } = &target.kind {
                     for (way, _) in self.value(value, way) {
+                        if *op == AssignOp::Set {
+                            if let Some(ways) = self.new_key(list, index, &way) {
+                                ends.next.extend(ways);
+                                continue;
+                            }
+                        }
                         // It has to be there to change, and that leaves the
                         // list as long as it was.
                         for (way, _) in self.value(target, way) {
@@ -1636,9 +1674,17 @@ impl<'a> Prover<'a> {
                 let mut out = Vec::new();
                 for (way, value) in self.value(inner, way) {
                     match value {
-                        Val::Err => self.stuck = true, // it goes straight back, held to nothing
+                        // These end the function here. In a test, they end that.
+                        Val::Err | Val::Nothing => {
+                            self.stuck |= value == Val::Err || self.inside.len() == 1;
+                            self.passed_up.push((way, value));
+                        }
                         Val::Ok(value) => out.push((way, *value)),
-                        Val::Unknown => out.push((way.vaguely(), Val::Unknown)),
+                        Val::Unknown => {
+                            let way = way.vaguely();
+                            self.passed_up.push((way.clone(), Val::Unknown));
+                            out.push((way, Val::Unknown));
+                        }
                         value => out.push((way, value)),
                     }
                 }
@@ -2148,6 +2194,8 @@ impl<'a> Prover<'a> {
             ways = met;
         }
         let mut out = Vec::new();
+        // What the caller's line passed up is the caller's.
+        let passed_up = std::mem::take(&mut self.passed_up);
         self.inside.push(f);
         let follow = self.trying || (self.rule && !around);
         if follow && (makes_promises(f) || around) && !deep {
@@ -2211,6 +2259,7 @@ impl<'a> Prover<'a> {
             }
         }
         self.inside.pop();
+        self.passed_up = passed_up;
         for (way, _) in &mut out {
             way.names = outside.clone();
         }
@@ -2312,6 +2361,30 @@ mod tests {
         let checked = crate::check(&program).unwrap();
         let super::Found { notes, proved, .. } = super::find_proofs(&program.statements, &checked);
         (notes.into_iter().map(|n| n.message).collect(), proved.into_iter().map(|p| p.name).collect())
+    }
+
+    #[test]
+    fn what_a_question_mark_hands_back() {
+        let room = "fn room(guest: number):\n    if guest > 1000:\n        return nothing\n    return guest\n\n";
+        let price = format!("{room}fn price(guest: number):\n    promises result == 50\n    let _room = room(guest)?\n    return 50\n");
+        assert_eq!(found(&price).0, ["price doesn't keep this promise when guest is 1001: it gives back nothing."]);
+        let rule = format!("{room}fn plain(guest: number):\n    let _room = room(guest)?\n    return 50\n\ntest \"it\" for any guest:\n    expect plain(guest) == 50\n");
+        assert_eq!(found(&rule).0, ["this fails when guest is 1001."]);
+        // Whether the text has an @ isn't known.
+        let at = "fn at(name: text):\n    promises result == 50\n    let _at = name.find(\"@\")?\n    return 50\n";
+        assert_eq!(found(at), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_number_or_nothing_may_be_nothing() {
+        let pages = "fn pages(size: number or nothing):\n    promises result > 0\n    if size == nothing:\n        return 0\n    return 1\n";
+        assert!(!found(pages).1.contains(&"pages".to_string()));
+    }
+
+    #[test]
+    fn a_new_key_may_be_written() {
+        let keep = "fn remember(seen, id: number):\n    needs id > 0\n    seen[id] = true\n    return seen.length\n";
+        assert_eq!(found(keep).0, Vec::<String>::new());
     }
 
     #[test]

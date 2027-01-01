@@ -324,7 +324,7 @@ fn starts_at(line, i, sym):
 fn unknown_character(c, at):
     let p = problems.problem("I don't know what \"{c}\" means here.", at)
     match c:
-        "&" => return problems.with_fix(p, "Rove uses the word and, like: if a and b:")
+        "&" => return problems.with_fix(p, "to ask if both are true, use the word and: if a and b. Rove has no signs for single bits: n % 2 == 1 asks for the last one.")
         "!" => return problems.with_fix(p, "Rove uses the word not, like: if not done:")
         "'" => return problems.with_fix(p, "text goes in double quotes, like \"hello\".")
         "\{" | "\}" => return problems.with_fix(p, "curly braces only go inside text, like \"Hi \{name\}\".")

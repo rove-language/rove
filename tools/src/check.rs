@@ -78,6 +78,17 @@ fn files_in(paths: &[PathBuf]) -> Result<Vec<PathBuf>, Failure> {
     Ok(files)
 }
 
+/// Is this a link to one of the folders it's in? Following it would never
+/// end.
+pub fn goes_round(path: &Path) -> bool {
+    if !fs::symlink_metadata(path).is_ok_and(|about| about.is_symlink()) {
+        return false;
+    }
+    let real = |p: &Path| fs::canonicalize(if p.as_os_str().is_empty() { Path::new(".") } else { p }).ok();
+    let target = real(path);
+    path.ancestors().skip(1).any(|outer| real(outer) == target)
+}
+
 /// Every Rove file in a folder and the folders inside it, in order. Packages
 /// are somebody else's to check.
 fn collect(folder: &Path, files: &mut Vec<PathBuf>) {
@@ -89,7 +100,7 @@ fn collect(folder: &Path, files: &mut Vec<PathBuf>) {
         let path = folder.join(&name);
         let name = name.to_string_lossy();
         if path.is_dir() {
-            if !name.starts_with('.') && name != "target" && name != "rove_packages" {
+            if !name.starts_with('.') && name != "target" && name != "rove_packages" && !goes_round(&path) {
                 collect(&path, files);
             }
         } else if compile::is_rove_file(&path) {

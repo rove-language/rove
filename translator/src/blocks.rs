@@ -345,10 +345,13 @@ impl<'a> Gen<'a> {
             StmtKind::Expr(expr) => {
                 let unseen = self.checked.result_unseen(expr);
                 let waits = waits(expr);
+                let maps = self.checked.maps(expr);
                 let w = self.rw(expr.span);
                 let expr = self.expr(expr);
                 if waits {
                     out.line(format!("rv_await_line({}, {w});", expr.code));
+                } else if maps {
+                    out.line(format!("rv_heard_each({}, {w});", expr.code));
                 } else if unseen {
                     out.line(format!("rv_heard({}, {w});", expr.code));
                 } else {
