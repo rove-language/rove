@@ -1710,7 +1710,10 @@ test "behind an HTTPS proxy, cookies are kept to HTTPS":
     # No proxy: the header is only something the visitor said.
     match try_request(app, asked):
         ok(r) =>
-            expect json.parse(r.body) == {"ip": "127.0.0.1", "secure": false}
+            let seen = json.parse(r.body)
+            # localhost is ::1 on a Mac.
+            expect ["127.0.0.1", "::1"].contains(seen["ip"])
+            expect seen["secure"] == false
             expect not r.headers["set-cookie"].contains("Secure")
         err(why) => expect why == ""
     app.https = true
@@ -1859,26 +1862,46 @@ test "a slow page doesn't hold up the others":
     expect while_serving({"/slow": slow, "/quick": quick}, visits) == ["quick", "slow"]
     expect done == ["slow starts", "quick starts", "quick ends", "slow ends"]
 
+# Wait until ready() is true, for up to 10 seconds.
+fn wait_until(ready):
+    let start = time.now()
+    while not ready() and time.now() - start < 10:
+        time.sleep(0.005)
+
 test "routes that change something wait for each other":
-    var done = []
     var left = 1
-    # Is there one left? Then ask the bank, and only then sell it.
+    var buying = 0
+    var looked = false
+    var together = false
+    # Is there one left? Then ask the bank, which takes until somebody has
+    # looked, and only then sell it.
     fn buy(request):
         if left == 0:
             return "sold out"
-        time.sleep(0.1)
+        buying += 1
+        wait_until(fn() = looked)
         left -= 1
         return "yours"
-    fn look(request) = takes(0, done, "{left} left")
+    fn look(request):
+        looked = true
+        return "{left} left"
     fn visits(address):
-        let both = [spawn http.post(address + "/buy", ""), spawn http.post(address + "/buy", "")]
-        time.sleep(0.05)
+        let one = spawn http.post(address + "/buy", "")
+        wait_until(fn() = buying == 1)
+        let two = spawn http.post(address + "/buy", "")
+        if together:
+            wait_until(fn() = buying == 2)
+        else:
+            time.sleep(0.1)
         let meanwhile = http.get(address + "/")?.body
-        return map(await both, fn(got) = got?.body) + [meanwhile]
+        return [(await one)?.body, (await two)?.body, meanwhile, buying]
     let routes = {"/": look, "POST /buy": buy}
-    expect while_serving(routes, visits) == ["yours", "sold out", "1 left"]
+    expect while_serving(routes, visits) == ["yours", "sold out", "1 left", 1]
     left = 1
-    expect while_serving(routes, visits, true) == ["yours", "yours", "1 left"]
+    buying = 0
+    looked = false
+    together = true
+    expect while_serving(routes, visits, true) == ["yours", "yours", "1 left", 2]
 
 test "a slow route that stops is told to its visitor alone":
     fn bad(request):
