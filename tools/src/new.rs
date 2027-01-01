@@ -40,10 +40,12 @@ This project is written in Rove. The program is `main.rv`.
 
 - After every change, run `rove check`. It lists every mistake in the project
   at once, and each says how to fix it. Fix them all before running.
+  `rove check --fix` does the plain ones itself and shows the lines it changed.
 - Then run `rove test`. Give each new function a test with `expect` lines.
 - Don't silence a failure to get past the checker. `let _ = ...` is only
   for a failure that really doesn't matter; say why in a comment.
-- `rove run main.rv` runs it. `rove add` lists the packages there are.
+- `rove run main.rv` runs it. `rove add` lists the packages there are,
+  and `rove add NAME` also puts that package's guide at the end of this file.
 
 The rest of this file is Rove in one page: read it before writing Rove.
 
@@ -51,6 +53,53 @@ The rest of this file is Rove in one page: read it before writing Rove.
 
 /// Rove in one page, for AI tools. The docs site serves the same file.
 const GUIDE: &str = include_str!("../../docs/llms.txt");
+
+/// The guide's parts, each from its `## ` line on. What comes before the
+/// first is a part too.
+fn parts() -> impl Iterator<Item = &'static str> {
+    let mut rest = GUIDE;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest[1..].find("\n## ").map_or(rest.len(), |at| at + 2);
+        let (part, after) = rest.split_at(end);
+        rest = after;
+        Some(part)
+    })
+}
+
+/// The package a part is about, in its `## Web servers: the `harbor` package`.
+/// Without one, it's about the language.
+fn is_about(part: &str, package: &str) -> bool {
+    let title = part.lines().next().unwrap_or_default();
+    title.contains(&format!("`{package}`")) || package == "page" && title.contains("the `js` library")
+}
+
+fn is_language(part: &str) -> bool {
+    let title = part.lines().next().unwrap_or_default();
+    !(title.ends_with("package") || title.ends_with("packages") || is_about(part, "page"))
+}
+
+/// An agent reads AGENTS.md again in every conversation, so it starts with
+/// the language alone, and `rove add` brings what's about a package. Gives
+/// back whether there was something to add.
+pub fn add_to_guide(package: &str) -> bool {
+    let path = Path::new("AGENTS.md");
+    let Ok(mut text) = fs::read_to_string(path) else { return false };
+    // Only to a file that `rove new` wrote.
+    if !text.starts_with(HOW_TO_WORK.lines().next().unwrap_or_default()) {
+        return false;
+    }
+    let new: Vec<&str> = parts()
+        .filter(|part| !is_language(part) && is_about(part, package))
+        .filter(|part| !text.contains(part.lines().next().unwrap_or_default()))
+        .collect();
+    for part in &new {
+        text = format!("{}\n\n{}", text.trim_end(), part.trim_end()) + "\n";
+    }
+    !new.is_empty() && fs::write(path, text).is_ok()
+}
 
 const CLAUDE: &str = "@AGENTS.md\n";
 
@@ -83,7 +132,8 @@ pub fn new(args: &[String]) -> Result<ExitCode, Failure> {
         }
     }
     fs::create_dir_all(folder).map_err(|e| couldnt(folder, e))?;
-    let agents = format!("{HOW_TO_WORK}{GUIDE}");
+    let guide: String = parts().filter(|part| is_language(part)).collect();
+    let agents = format!("{HOW_TO_WORK}{guide}");
     for (file, content) in [("main.rv", MAIN), ("AGENTS.md", &agents), ("CLAUDE.md", CLAUDE)] {
         let path = folder.join(file);
         // create_new: never write over a file, even one that just appeared.

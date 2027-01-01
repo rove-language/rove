@@ -176,6 +176,21 @@ mistakes to look for. Any of these gives it to your agent:
 
 Projects made with `rove new` also get a one-page guide, `AGENTS.md`.
 
+**Rove fixes an agent's habits by itself.** Agents learned from Python and
+JavaScript, and it shows. `rove check --fix` turns this
+
+```python
+def names(items: list) -> list:
+    return [i.name for i in items if i is not None]
+```
+
+into this, in a few milliseconds, with nothing for the agent to write again:
+
+```rove check
+fn names(items: list):
+    return map(filter(items, fn(i) = i != nothing), fn(i) = i.name)
+```
+
 An agent goes round one loop all day: change a line, check, run the tests, read
 what they say. The same small program and its five tests, in five languages:
 
@@ -198,7 +213,7 @@ Measured on 1 January 2027 on a 4-core Linux machine. Run it yourself:
 | `rove run app.rv` | compile and run |
 | `rove build app.rv` | make an optimised program to share (`--static`, `--target`, `--web`) |
 | `rove web app.rv` | try a program in the browser, reloading when you save |
-| `rove check` | look for mistakes in the whole project without running, all of them at once (`rove check app.rv` for one file, `--json` for tools) |
+| `rove check` | look for mistakes in the whole project without running, all of them at once (`rove check app.rv` for one file, `--json` for tools, `--fix` to put the plain ones right) |
 | `rove test` | run every `test` block and output test, and try to break each function's promises (`pretend files.read(path) = "..."` in a test stands in for the real one) |
 | `rove settings sort` | list every setting `sort` has |
 | `rove time app.rv` | show how long each named section took |

@@ -23,7 +23,7 @@ rove add [NAME or FOLDER]    list packages, or add one to this project (--update
 ## `rove new`
 
 `rove new my_app` makes a folder with a small program and its tests
-(`main.rv`), and Rove in one page for AI tools (`AGENTS.md`, which
+(`main.rv`), and the language in one page for AI tools (`AGENTS.md`, which
 `CLAUDE.md` points to). It never writes over anything: a folder with
 files in it is refused.
 
@@ -119,10 +119,42 @@ average of an empty list, and calls that break a `needs` line. It only says
 so when it's certain, from values written out in the file, so no note
 doesn't mean nothing can go wrong.
 
+### `rove check --fix`
+
+Code that was written from memory of Python or JavaScript has the same few
+mistakes again and again, and what they mean is never in doubt. `--fix` puts
+those right in your files, shows the lines it changed, and then checks as
+usual:
+
+```console
+$ rove check --fix shop.rv
+Fixed in shop.rv:
+   1 | type Item:
+   2 |     name: text
+   6 | fn names(items: list):
+   7 |     return map(filter(items, fn(i) = i != nothing), fn(i) = i.name)
+
+No mistakes found in shop.rv.
+```
+
+That file had `class Item:`, `name: str`, `def names(items: list) -> list:` and
+`return [i.name for i in items if i is not None]`. It knows about 60 such habits:
+other words (`None`, `elif`, `const`, `def`, `raise`), other signs (`&&`, `!x`,
+`//`, `x ? a : b`), other calls (`len(x)`, `xs.append(x)`, `range(5)`,
+`", ".join(xs)`), `'text'`, `f"{x:.2f}"`, `xs[1:3]`, `lambda`, and a `let` with
+something new in it, like `[]`, that the program changes.
+
+A line without a mistake is never touched, and a mistake that could mean two
+things is told and left to you. `sorted(xs)` is one: it makes a copy, where
+Rove's `sort(xs)` can change `xs` itself.
+
+### `rove check --json`
+
 `rove check main.rv --json` prints the same as JSON: `ok`, then `mistakes`
 and `notes`, each a list of `file`, `line`, `column`, `length`, `message`,
 `hint`, `fix` and `code` (the line of the program). A mistake that's made in
-several places is there once, with the other lines in `also`. It exits with 1 when
+several places is there once, with the other lines in `also`. `fixed` has the
+lines that `--fix` changed: their `file`, `line` and new `code`. It exits with 1 when
 there are mistakes.
 
 ### Proved promises

@@ -16,6 +16,7 @@ lists its commands.
 | `rove web FILE.rv [--port N] [--wasm]` | try a program in the browser: build it, serve it at `http://localhost:8000`, and build again when a file in its folder is saved |
 | `rove check FILE.rv` | look for mistakes without running anything: every mistake, then notes about values nothing uses and lines that would stop |
 | `rove check` | ...the same for every Rove file in this folder and the ones inside it, without the packages |
+| `rove check --fix` | ...and put right what has only one meaning, like `None` for `nothing`, showing the lines it changed |
 | `rove check FILE.rv --json` | ...the same as JSON, for programs and AI tools |
 | `rove test` | run every test in the current folder and the folders inside it |
 | `rove test FOLDER` or `rove test FILE.rv` | run the tests in a folder or file: `test` blocks, and every `.rv` with a `.out` file next to it |

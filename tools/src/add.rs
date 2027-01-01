@@ -78,6 +78,9 @@ fn add_from(what: &str, name: &str, from: &Path, update: bool) -> Result<ExitCod
     fs::rename(&partial, &to).map_err(|e| io_failure(&to, e))?;
     let verb = if exists { "Updated" } else { "Added" };
     println!("{verb} {name} in {}.\nUse it in a program with:  use {name}", to.display());
+    if crate::new::add_to_guide(&name) {
+        println!("AGENTS.md now has its guide, for AI tools.");
+    }
     // Rove's packages that this one uses come along too.
     for needed in rove_file_in(&to, &name).map(|f| packages_used(&f)).unwrap_or_default() {
         if !Path::new("rove_packages").join(&needed).exists() && is_known(&needed) {

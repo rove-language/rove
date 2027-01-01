@@ -24,6 +24,7 @@ mod lsp;
 mod new;
 mod page_part;
 mod files;
+mod fix;
 mod pieces;
 mod project;
 mod reads;
@@ -59,6 +60,7 @@ const USAGE: &str = "Rove
   rove test --js [...]         the same, with every program run as JavaScript
   rove check [FILE or FOLDER]  look for mistakes without running anything: in one file, or in the whole project
       --json                   the same as JSON, for programs and AI tools to read
+      --fix                    write what was meant where that's clear, like nothing for None, and show those lines
   rove settings [NAME]         list the built-ins, or the settings of one, like: rove settings sort
   rove c FILE.rv               show the C code Rove turns a program into
   rove js FILE.rv              show the JavaScript Rove turns a program into

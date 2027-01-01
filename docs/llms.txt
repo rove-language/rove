@@ -10,7 +10,10 @@ This file is for AI tools and people writing Rove. It lists the rules
 that differ from Python and JavaScript, because that is where generated
 Rove goes wrong. After every change, run `rove check`: it lists every mistake
 in the project at once, each with what to change (`rove check FILE.rv` looks at
-one file, `--json` is the same for tools). `rove settings` lists every built-in; `rove settings NAME`
+one file, `--json` is the same for tools). `rove check --fix` rewrites habits
+from Python and JavaScript by itself (`None`, `elif`, `len(x)`, `x in xs`,
+`[f(x) for x in xs]`, `'text'`, `a && b`) and shows the lines it changed, so
+run that first after writing something new. `rove settings` lists every built-in; `rove settings NAME`
 shows one, with its settings.
 
 ## The rules that trip people up
@@ -395,6 +398,13 @@ the distance from UTC, like `"UTC+05:30"` (never a short name like "IST").
 time. `time.sleep` stops the program and so is refused in a browser: wait
 with `page.after(seconds, then)` or `page.every(seconds, then)` instead.
 
+Animation is the `motion` package (`rove add motion`, then `use motion`
+next to `use page`): `let grow = motion.tween(0, 100, 0.8) <curve: back>`
+read with `motion.now_value(grow)`, `var follow = motion.spring(0)` with
+`motion.toward(follow, x)` and `motion.spring_value(follow)`, and
+`node |> motion.reveal(shown) <from: up>`. Call `motion.keep_drawing()`
+once so tweens and springs move.
+
 ## JavaScript, when you need it: the `js` library
 
 ```rove
@@ -466,13 +476,6 @@ harbor itself speaks plain HTTP. Online, put a proxy that does HTTPS (Caddy,
 nginx) in front of it and serve with `harbor.serve(app) <mode: production,
 proxy: https>`: cookies are then Secure and `request.ip` is the visitor's.
 
-Animation is the `motion` package (`rove add motion`, then `use motion`
-next to `use page`): `let grow = motion.tween(0, 100, 0.8) <curve: back>`
-read with `motion.now_value(grow)`, `var follow = motion.spring(0)` with
-`motion.toward(follow, x)` and `motion.spring_value(follow)`, and
-`node |> motion.reveal(shown) <from: up>`. Call `motion.keep_drawing()`
-once so tweens and springs move.
-
 ## Automation: the `clockwork` package
 
 Scripts that run by themselves (schedules, new files, web hooks), instead
@@ -539,12 +542,14 @@ each function is the one with the same name in `lib.js`.
 - `rove run app.rv` (or `rove app.rv`): run it
 - `rove new NAME`: a new project folder with a program, a test and this guide
 - `rove check`: find every mistake in the project without running (`rove check app.rv` for one file, `--json` for tools).
+  `--fix` puts right what has only one meaning, and tells the rest
   Lines starting with `Note:` (a value nothing uses) don't stop the program
 - `rove test`: run every test in the project. Short on purpose: a file that
   passes is one line, a failure is shown whole (`--all` shows every test)
 - `rove web app.rv`: try a browser app, reloading on save
 - `rove build app.rv --web`: a folder for any web host
-- `rove add NAME`: add a package. Web: page, wire, kit, motion, harbor,
+- `rove add NAME`: add a package, and its part of this guide to the project's
+  `AGENTS.md`. Web: page, wire, kit, motion, harbor,
   photo (smaller copies of pictures). Data:
   cellar, data, shape, markdown, chart. Business: login (accounts), pay
   (Stripe, Razorpay), mail, money, calendar, secrets. AI: tensor, llm, grade

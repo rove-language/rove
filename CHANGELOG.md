@@ -13,10 +13,17 @@ change the language.
   tumble and stack, cars ride on springs and jump ramps, things float, hang on
   ropes and blow up. Tests play the game with no screen. `rove add game`, and
   [examples/smash.rv](packages/game/examples/smash.rv) is a whole game in 50 lines.
+- **`rove check --fix` writes what was meant.** Code written from memory of
+  Python or JavaScript has the same mistakes again and again: `None`, `elif`,
+  `len(x)`, `x in xs`, `[f(x) for x in xs]`, `'text'`, `a && b`, `x => x + 1`.
+  Rove now puts about 60 of them right by itself, and shows the lines it changed.
+  What could mean two things is told, and left to you.
 - **[`benchmarks/loop`](benchmarks/loop)** times changing a line, checking and
   testing in Rove, Rust, Go, Python and TypeScript.
 
 ### Changed
+- **The guide for AI tools is shorter.** `AGENTS.md`, which `rove new` writes,
+  starts with the language alone, and `rove add page` puts page's part in it.
 - **`rove test` is much quicker in a real project, and says less.** Packages in
   `rove_packages` are tested by the people who make them, so they're left out
   unless you name one. In a folder, a file whose tests all pass takes one line,

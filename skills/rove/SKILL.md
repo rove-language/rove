@@ -2,7 +2,7 @@
 name: rove
 description: Write, fix, test and run programs in the Rove programming language (.rv and .rove files, the `rove` command). Use when a project has .rv files or a rove_packages folder, or when someone asks for Rove code, a Rove command-line tool, script, web app or server, or a program moved to Rove from Python, JavaScript or another language.
 license: Apache-2.0
-compatibility: Linux or macOS (or WSL), with the `rove` command and a C compiler. Written for Rove 0.7.
+compatibility: Linux or macOS (or WSL), with the `rove` command and a C compiler. Written for Rove 0.8.
 ---
 
 # Writing Rove
@@ -17,9 +17,11 @@ other languages**: it looks like Python and differs in the ways below.
    first if you need permission to install things):
    `curl -fsSL https://raw.githubusercontent.com/rove-language/rove/main/install.sh | sh`
 2. New project: `rove new NAME`. It writes an `AGENTS.md` that matches the
-   installed version. If that file and this skill disagree, trust the file.
-3. Write a small piece, then run `rove check`. It lists **every** mistake in
-   the project at once, nearly always with a `Fix:` line. Do what the `Fix:`
+   installed version, and `rove add NAME` puts the package's guide in it. If that
+   file and this skill disagree, trust the file.
+3. Write a small piece, then run `rove check --fix`. It puts right what has only
+   one meaning, shows those lines, and lists **every** other mistake in the
+   project at once, nearly always with a `Fix:` line. Do what the `Fix:`
    says, also on the lines named in `The same on lines ...`.
    `rove check --json` gives the same as data.
 4. `rove test` runs the project's tests. A file that passes takes one line,
@@ -109,43 +111,30 @@ run early.
 
 ## What to write instead
 
+`rove check --fix` rewrites these by itself, so a slip costs nothing: `None`,
+`null`, `True`, `&&`, `!x`, `elif`, `const`, `x = 5` for a new name, `def f(a: int)
+-> str:`, `lambda x: x`, `x => x`, `a if c else b`, `c ? a : b`, `f"{x:.2f}"`,
+`'text'`, `len(x)`, `str(x)`, `xs.append(x)`, `xs[1:3]`, `x in xs`,
+`[f(x) for x in xs]`, `", ".join(xs)`, `range(5)`, `enumerate(xs)`, `d.items()` in a
+loop, `d.get(k)`, `//`, `**`, `print(x, end="")`. It shows each line it changed.
+These are yours to write the right way:
+
 | You may want to write | In Rove |
 | --- | --- |
-| `import json`, `from files import read` | `use json`, then `json.parse(x)`; `use` lines come first, no renaming |
-| `x = 5`, `const x`, `let x` that changes | `let x = 5` never changes; `var x = 5` can. Then `x = 6`, `x += 1` |
-| `None`, `null`, `x is None` | `nothing`, `x == nothing` |
-| `True`, `&&`, `\|\|`, `!x` | `true`, `and`, `or`, `not x` |
-| `elif` | `else if` |
-| `a if c else b`, `c ? a : b` | `if c: a else: b` (one line, always with `else`) |
-| `def f(a: int) -> str:` | `fn f(a: number):`, with no return type |
-| `lambda x: x * 2`, `x => x * 2` | `fn(x) = x * 2`, one expression only. For more, name a function (it can be inside another) |
+| `from files import read` | `use files` at the top, then `files.read(path)`; no renaming |
+| `x = 5` for something that changes | `var x = 5`, then `x = 6`, `x += 1`. `let x = 5` never changes |
 | `class Dog:` with methods | `type Dog:` with fields only; write `fn bark(dog: Dog):` |
 | `try:` / `except:` / `raise` | `attempt(fn() = work())` gives `ok` or `err`; `return err("why")`; `stop("why")` |
-| `f"{x:.2f}"`, `f"{n:,}"`, `f"{s:>8}"` | `"{x <digits: 2>}"`, `"{n <commas: yes>}"`, `"{s <width: 8, align: right>}"` |
-| `'text'`, `"""long"""` | `"text"` on one line, with `\n`; join a list for long text |
-| `"a" + 1` | `"a{1}"` or `"a" + text(1)` |
-| `"ab" * 2` | `"ab".repeat(2)` |
-| `len(x)`, `x.size()` | `x.length`, no brackets |
-| `xs.append(x)`, `xs.push(x)` | `xs.add(x)` |
-| `xs[1:3]`, `xs[:3]`, `xs[-3:]` | `xs.slice(1, 3)`, `take(xs, 3)`, `take(xs, 3) <from: end>` |
-| `x in xs`, `key in d` | `xs.contains(x)`, `d.contains(key)` |
-| `xs.filter(f)`, `[f(x) for x in xs]` | `filter(xs, f)`, `map(xs, f)` |
+| a function value with several lines | name a function (it can be inside another); `fn(x) = x * 2` holds one expression |
+| `"""long"""` | `"text"` on one line, with `\n`; join a list for long text |
+| `xs[-3:]`, `xs[:3]` | `take(xs, 3) <from: end>`, `take(xs, 3)` |
 | `any(f(x) for x in xs)` | `filter(xs, f).length > 0` |
 | `sorted(xs, key=f, reverse=True)` | `sort(xs) <by: f, order: high_first>` |
-| `", ".join(xs)` | `join(xs) <with: ", ">` |
-| `range(5)`, `range(1, 6)` | `0...4`, `1...5`: both ends are included |
-| `for i, x in enumerate(xs)` | `for i in 0...xs.length - 1:`, then `xs[i]` |
-| `for k, v in d.items()` | `for k in d:`, then `d[k]` |
+| `range(5)`, counting | `0...4`, `1...5`: both ends are included |
 | `a, b = b, a`, `return a, b` | one name a line; `return [a, b]` or a `type` |
-| `d.get(k)` | `d.get(k, nothing)`: the second value is always needed |
-| `{name: "x"}` | `{"name": "x"}`: a bare `name` is a variable |
-| `//`, `**`, `math.trunc` | `math.floor(a / b)`, `math.pow(a, b)` |
-| `0xff`, `1_000`, `5 & 3`, `x << 1` | `255`, `1000`; there are no bit operators |
+| `5 & 3`, `x << 1` | there are no bit operators |
 | `case 1 \| 2:` | one line for each case; `3...9 =>` is a range, `_ =>` the rest |
 | `async def`, `Promise.all`, threads | `spawn f(x)`, `await tasks`: see below |
-| `pass`, and `;` at the end of a line | `return` or `continue`, and no `;` |
-| `if x: go()` on one line | the block goes on the next line, indented 4 spaces |
-| `print(x, end="")`, `file=sys.stderr` | `print(x) <end: nothing>`, `print(x) <to: errors>` |
 
 ## Mistakes the checker can't see
 
