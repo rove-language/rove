@@ -4,7 +4,8 @@
 an app (`rove run app.rv`, `rove build app.rv`). Light, shadows, sky, water,
 grass and touch controls come by themselves: say what's in the world and
 what the rules are. Lengths are metres. y is up. Turn 0 faces +z, and grows
-to the left: ahead is `x + math.sin(turn), z + math.cos(turn)`.
+to the left: ahead is `x + math.sin(turn), z + math.cos(turn)`. So for a camera
+looking along +z the right of the screen is **-x**: on a map with north at +z, east is -x.
 
 ```rove check
 use game
@@ -36,7 +37,7 @@ game.play(frame) <title: "Coins">
 Order: sky, sea, roads, `level`, `bare`, land, then things, then `play` last.
 
 ## The world
-- `sky(hour) <cloud, mist, wind, warm: 0 to 1>`; call it in every frame for a passing day. `is_night()`. `<rain: 0 to 1>` wets the world: puddles, mirrors, drops; `<wet: 1>` alone is after the rain
+- `sky(hour) <cloud, mist, wind, warm: 0 to 1>`; call it in every frame for a passing day. `is_night()`. `<rain: 0 to 1>` wets the world: puddles, mirrors, drops; `<wet: 1>` alone is after the rain. `<west: 0.2>` says in which turn the sun goes down: `sky(17.3) <west: 0.2>` puts a low golden sun before a camera that looks along +z, with long shadows coming towards you, which looks best of all
 - `sea(height) <waves: 0.3, color>`; call it again to let it rise. `sea_height()`, `depth(x, z)`
 - `road(points, width = 7) <loop: yes, sides: 2, look: sand | stone | wood…, color, lines: no>` gives a road with `.spots`, `[[x, z], …]` 2 m apart
 - `let town = city(3, 3) <names: "JAZZ, NOODLES", floors: 6, parks: 1>` is a whole city: streets with lights, shops, towers. Then `land(440, fn(x, z) = 0) <look: concrete, color: "grey">`. Blocks are 62 m apart round 0, 0. `.corners` `[[x, z], …]`, `.spots` on the pavements `[[x, z, turn along the street], …]`, `.streets` `.blocks` `.parks`. `random.seed` first keeps it the same
@@ -103,6 +104,7 @@ cones and cars have a weight already. Everything `put` is solid, sloped boxes to
 ## Moving
 - `walk(thing, dt) <speed, run, jump>` and `drive(car, dt) <speed, power, grip>` from keys, touch stick or gamepad. After `drive`: `car.bump` is how hard it hit, `car.skid` how much it slides
 - By themselves: `go(thing, x, z, dt) <speed>` and `drive_to(car, x, z, dt) <speed>`, true once there; `move(thing, wx, wz, dt)`; `drive_by(car, gas, wheel, dt)`
+- `hunt(wolf, hero, dt) <speed: 4.5, sees: 12, loses: 20, roams: 10, rest: 2>` an enemy: wanders where it was added, chases, goes round things, keeps out of water. True when it catches them, then nobody does for `rest` seconds. `creature("wolf" | "fox" | "deer" | "sheep" | "pig" | "chicken" | "slime" | "ghoul")` is a model that walks with its own legs
 - `far(a, b)`, `touching(a, b, room)`
 - Walls, houses, trees, ramps, other things, hills and deep water are handled
 
@@ -143,9 +145,9 @@ game.play(frame)
 - `remember("world", me)` every frame keeps it all for next time: blocks, bag, goals, place. Or only the blocks: `save("world", built())`, and after `blocks(same seed)`: `build_again(load("world"))`
 
 ## Camera, keys, screen
-- `follow(thing) <far, high, style: behind | above | side | first>`, `look(x, y, z, at_x, at_y, at_z)`, `face(turn)`, `shake(0.4)`, `lens(metres in focus) <blur: 0.5, film: natural | warm | cold | noir | vivid | dream>`: 0 keeps all sharp
+- `follow(thing) <far, high, style: behind | fixed | above | side | first>` (`fixed` never turns, so up is always +z, or the way of `face(turn)`, and it sees through trees and walls in front of the thing), `look(x, y, z, at_x, at_y, at_z)`, `face(turn)`, `shake(0.4)`, `lens(metres in focus) <blur: 0.5, film: natural | warm | cold | noir | vivid | dream>`: 0 keeps all sharp
 - `held("e")`, `pressed("space")`, `stick()` {x, y}, `pointer()`, `button("e", "OPEN")` a thumb button on touch screens, `on_touch()`
-- `words(text, x, y) <size, color, align: left | center | right, bold: no>`, `panel(x, y, w, h)`, `bar(x, y, w, share)`, `ring(x, y, r, share)`, `dot(x, y, r)`, `map_of(thing, x, y, r, [[x, z, color]], route)`, `marker(text, x, y, z)`, `say(big, small)`, `wide()`, `high()`. A y below 0 counts from the bottom; with `align: right`, x counts from the right
+- `words(text, x, y) <size, color, align: left | center | right, bold: no>`, `♥ ★` work too, `panel(x, y, w, h)`, `bar(x, y, w, share)`, `ring(x, y, r, share)`, `dot(x, y, r)`, `map_of(thing, x, y, r, [[x, z, color]], route)`, `marker(text, x, y, z)`, `say(big, small)`, `wide()`, `high()`. A y below 0 counts from the bottom; with `align: right`, x counts from the right
 - `menu(["Play", ["Buy", "20 coins"]], y)` gives the number chosen, or nothing. `tapped(x, y, w, h)`
 
 ## Light, puffs, sound
@@ -168,7 +170,7 @@ test "walking ahead reaches the coin":
 - `clear()` takes away all that was added (not what was `put`): for another go, and first in each test
 - `hold("up shift")`, `press("e")`, `try_out(frame, seconds, until)` plays much faster than real time
 - `seen()` what the camera sees, in words; `words_shown()`, `things_said()`, `sounds_heard()`
-- A picture, when you need one: `SHOT=a.png@3 HOLD="up" SIZE=960x600 rove run main.rv` plays 3 s, saves a.png and prints `seen()`. Look at one picture after building the world, then rely on tests
+- A picture, when you need one: `SHOT=a.png@3 HOLD="up" SIZE=960x600 rove run main.rv` plays 3 s, saves a.png and prints `seen()`. Look at one picture after building the world, then rely on tests. In a browser without a graphics card (a cloud computer) a picture takes up to a second: `?level=1` after the address is lighter, `?level=3` is what players with a graphics card see. The game keeps its own speed either way, in steps of at most 0.05 s
 - A film: `FILM=folder@2@6` saves 60 pictures a second, from second 2 to 6
 - `random.seed(1)` first in a test makes it the same every run
 

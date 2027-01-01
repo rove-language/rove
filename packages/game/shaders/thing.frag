@@ -8,6 +8,7 @@ uniform sampler2DArray u_pile;
 uniform vec4 u_lights[16];       // place, reach
 uniform vec4 u_light_colors[16]; // colour, share of light that's a beam (0 or 1)
 uniform vec4 u_light_ways[16];   // where a beam points, how wide (cosine)
+uniform vec4 u_hero;             // whom nothing may hide, how wide around them (0: nobody)
 uniform vec4 u_counts;           // lights, sea height, 1 if there's a sea, night
 layout(location = 0) out vec4 o_color;
 
@@ -420,6 +421,16 @@ void main() {
     vec3 way = u_eye.xyz - v_at;
     float far = length(way);
     vec3 v = way / far;
+    if (u_hero.w > 0.) { // a tree between the camera and the one it follows is seen through
+        vec3 to = u_hero.xyz - u_eye.xyz;
+        float along = dot(-way, to) / dot(to, to);
+        if (along < .93 && along > 0. && v_at.y > u_hero.y - u_hero.w * .25) {
+            float off = length(-way - to * along) / u_hero.w;
+            ivec2 d = ivec2(gl_FragCoord.xy) & 3;
+            float grain = float(((d.x ^ d.y) & 1) * 8 + (d.y & 1) * 4 + (((d.x ^ d.y) >> 1) & 1) * 2 + (d.y >> 1)) / 16.;
+            if (grain + .06 > smoothstep(.55, 1., off) * 1.1) discard;
+        }
+    }
     vec3 n = normalize(v_normal);
     vec3 face_way = cross(dFdx(v_at), dFdy(v_at));
     if (dot(face_way, v) < 0.) face_way = -face_way;

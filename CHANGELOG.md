@@ -33,6 +33,12 @@ change the language.
   park to drive round. `game.neon("OPEN")` bends words out of glass tubes, and a
   house can have a shop: `<shop: "RAMEN">`. `route` shares its work, so twenty
   cars after the same goal cost as much as one. Cars that hang on an edge get free.
+- **Evenings and hunters in `game`.** A low sun lights the clouds and the land in
+  gold, and `sky(17.3) <west: 0.2>` says where it goes down. `game.hunt(wolf, hero, dt)`
+  is an enemy that wanders, chases and gives up; `game.creature("wolf")` is a wolf.
+  `follow(hero) <style: fixed>` is a camera that never turns and sees through what
+  stands before the hero. Apps can write ♥ and ★. A slow computer gets lighter
+  pictures within seconds, and the game keeps its own speed there.
 - **More physics in `game`.** Hinges, sliders and ball joints with motors, ends and a
   breaking force (`joint`), springs, platforms that carry people and things
   (`held: yes`), people who go limp when hit and get up again, and `ray`.

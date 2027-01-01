@@ -711,7 +711,7 @@ static unsigned rg_letter(const char **at) { /* one letter of UTF-8 */
     *at = (const char *)p;
     return v;
 }
-static const float *rg_letter_of(unsigned code) { for (int i = 0; i < RG_LETTERS_N; i++) if ((unsigned)rg_letters[i][0] == code) return rg_letters[i]; return rg_letters['?' - 32]; }
+static const float *rg_letter_of(unsigned code) { if (code == 10084 || code == 9829) code = 9829; if (code == 11088) code = 9733; for (int i = 0; i < RG_LETTERS_N; i++) if ((unsigned)rg_letters[i][0] == code) return rg_letters[i]; return rg_letters['?' - 32]; }
 static double rg_words_width(const char *text, double size, bool bold) { double w = 0; (void)bold; while (*text) w += rg_letter_of(rg_letter(&text))[7]; return w * size / RG_LETTERS_SIZE; }
 static void rg_words(const char *text, double x, double y, double size, int align, bool bold, double r, double g, double b, double a) {
     double k = size / RG_LETTERS_SIZE, wide = align ? rg_words_width(text, size, bold) : 0;

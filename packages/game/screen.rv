@@ -336,6 +336,7 @@ type Eye:
     fov: number = 60
     shift: number = 0
     rush: list = [0, 0, 0]   # how fast it moves
+    hero: list = [0, 0, 0, 0] # whom nothing may hide, and how wide around them
     lens: list = [0, 0, 0]   # sharp at this many metres, how soft the rest, which film
 
 fn share(name, c, last):
@@ -403,6 +404,7 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
     share("u_sun", sky["sun"], if sky["day"]: 1 else: 0)
     share("u_sunlight", sky["sunlight"], sky["cloud"])
     share("u_zenith", sky["zenith"], sky["stars"])
+    share("u_hero", eye.hero, eye.hero[3])
     share("u_horizon", sky["horizon"], sky["mist"])
     share("u_ground", sky["ground"], sky["low"])
     share("u_glare", sky["glare"], sky["wind"])
@@ -641,7 +643,8 @@ var quick = 0
 var most = 3
 fn keep_smooth(seconds):
     if seconds > 0.024:
-        slow += 1
+        # The slower it is, the sooner something has to go.
+        slow += max([min([seconds / 0.024, 12]), 1])
         quick = 0
     else if seconds < 0.0175:
         quick += 1
@@ -654,7 +657,7 @@ fn keep_smooth(seconds):
             level -= 1
             most = level
         else if quality > 0.5:
-            quality -= 0.1
+            quality = max([quality - (if seconds > 0.15: 0.3 else: 0.1), 0.4])
     else if quick > 300 and level < most:
         quick = 0
         level += 1

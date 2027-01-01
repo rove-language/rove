@@ -1,7 +1,7 @@
 # Rove documentation
 
 Welcome to the documentation for **Rove**, the language that reads like
-Python and runs like C. Everything works with sensible defaults, and when
+Python and compiles to C. Everything works with sensible defaults, and when
 you need more control, you change one setting on one thing with a
 *settings tag*:
 

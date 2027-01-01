@@ -1802,7 +1802,7 @@ fn mine(me, dt) <far: number = 5.5, free: yes | no = no, speed: number = 1>:
         button("f", if making: "" else: "build")
     let first = first_slot()
     let was_in_hand = in_hand
-    let wheel = if pretend: 0 else: screen.axis(4)
+    let wheel = if pretend: 0 else: moved_axis(4)
     let size = slot_size()
     let many = min([bar_names.length, 9])
     for i in 0...many - 1:
@@ -2065,10 +2065,10 @@ var hurt = 0.0
 var beside = 0.0       # until the next one may come
 var calls = 0.0
 
-# An animal or a monster as a model, to game.add: sheep, pig, chicken, deer, fox, slime or ghoul.
+# An animal or a monster as a model, to game.add: sheep, pig, chicken, deer, fox, wolf, slime or ghoul.
 fn creature(kind):
-    if not WILD.contains(kind):
-        stop("game.creature knows {join(WILD.keys()) <with: ", ">}, not \"{kind}\"")
+    if not WILD.contains(kind) and kind != "wolf":
+        stop("game.creature knows wolf, {join(WILD.keys()) <with: ", ">}, not \"{kind}\"")
     return once("creature {kind}", fn() = new_creature(kind))
 
 # Four legs, a body and a head: where they are, and how big.
@@ -2116,6 +2116,15 @@ fn new_creature(kind):
                 head.add(box(0.08, 0.13, 0.04, 0.085 * s, 0.14, 0.02) <look: cloth, color: "#33241c", round: 0.015>)
             return beast([box(0.26, 0.26, 0.6, 0, 0.26) <look: cloth, color: fur, round: 0.06>, box(0.2, 0.08, 0.5, 0, 0.245) <look: cloth, color: "ivory", round: 0.03>, box(0.17, 0.17, 0.42, 0, 0.4, -0.48) <look: cloth, color: fur, round: 0.06, tilt: 0.35>, box(0.13, 0.13, 0.14, 0, 0.49, -0.74) <look: cloth, color: "ivory", round: 0.05>],
                 head, 0.085, 0.28, 0.08, 0.2, "#33241c", 0.52, 0.34)
+        "wolf" =>
+            let fur = "#5d6068"
+            let dark = "#3a3c44"
+            var head = [hull([[-0.16, 0.13, -0.14, 0.13], [0.06, 0.15, -0.1, 0.15], [0.2, 0.09, -0.08, 0.07], [0.42, 0.055, -0.07, 0.02]], 0, 0, 0) <look: cloth, color: fur>, ball(0.035, 0, -0.03, 0.43) <color: "#15110f">, box(0.1, 0.02, 0.2, 0, -0.085, 0.28) <color: "#e9e4da", round: 0.008>]
+            for s in [-1, 1]:
+                head.add(tube(0.055, 0.17, 0.085 * s, 0.11, -0.01) <top: 0.004, look: cloth, color: dark>)
+                head.add(ball(0.022, 0.095 * s, 0.05, 0.155) <color: "#ffb52e", glow: 3>)
+            return beast([hull([[-0.56, 0.13, 0.5, 0.78], [-0.34, 0.18, 0.44, 0.84], [0.02, 0.17, 0.42, 0.84], [0.34, 0.23, 0.36, 0.92], [0.56, 0.15, 0.48, 0.94]], 0, 0, 0) <look: cloth, color: fur>, hull([[-0.3, 0.1, 0.8, 0.88], [0.3, 0.17, 0.84, 0.97], [0.58, 0.12, 0.82, 1.0]], 0, 0, 0) <look: cloth, color: dark>, hull([[-1.05, 0.03, 0.34, 0.4], [-0.86, 0.1, 0.4, 0.6], [-0.5, 0.06, 0.62, 0.76]], 0, 0, 0) <look: cloth, color: dark>],
+                head, 0.1, 0.5, 0.13, 0.36, dark, 0.93, 0.62, "#26272c")
         "chicken" =>
             var body = model([box(0.3, 0.3, 0.4, 0, 0.2) <look: cloth, color: "#f4efe6", round: 0.08>, box(0.16, 0.2, 0.1, 0, 0.36, -0.22) <look: cloth, color: "#f4efe6", round: 0.03, tilt: -0.4>])
             let leg = model([box(0.035, 0.2, 0.035, 0, -0.2) <color: "#e0a030", round: 0>, box(0.1, 0.025, 0.12, 0, -0.2, 0.03) <color: "#e0a030", round: 0>])
@@ -2880,7 +2889,9 @@ fn stick():
     return {"x": x, "y": y}
 
 # The pointer: {x, y, dx, dy, wheel}.
-fn pointer() = {"x": screen.axis(0), "y": screen.axis(1), "dx": screen.axis(2), "dy": screen.axis(3), "wheel": screen.axis(4)}
+fn pointer() = {"x": screen.axis(0), "y": screen.axis(1), "dx": moved_axis(2), "dy": moved_axis(3), "wheel": moved_axis(4)}
+
+fn moved_axis(n) = if step_again: 0 else: screen.axis(n)
 
 # A round button for thumbs, which presses `key`. Only shown on a touch screen. "" takes it away.
 fn button(key, label) = screen.button(key, label)
@@ -2991,6 +3002,58 @@ fn go(thing, x, z, dt) <speed: number = 1.6, near: number = 0.6>:
         return true
     move(thing, dx / gap * settings.speed, dz / gap * settings.speed, dt)
     hop(thing, dx / gap, dz / gap)
+    return false
+
+# Someone who hunts: wanders round the place where they were added, runs after
+# `prey` once it's within `sees` metres, goes round what's in the way, stays out of
+# the water, and gives up beyond `loses`. True at the moment they catch it; for
+# `rest` seconds after that nobody catches it again. Call it in every frame.
+fn hunt(thing, prey, dt) <speed: number = 4.5, sees: number = 12, loses: number = 20, roams: number = 10, rest: number = 2, reach: number = 1.1>:
+    if not thing.data.contains("home"):
+        thing.data["home"] = [thing.x, thing.z]
+        thing.data["goal"] = [thing.x, thing.z]
+        thing.data["wait"] = random.number(0, 2)
+        thing.data["after"] = false
+        thing.data["round"] = 0
+        thing.data["stuck"] = 0
+    let gap = far(thing, prey)
+    let safe = prey.data.get("safe", 0)
+    thing.data["after"] = safe <= clock and gap < (if thing.data["after"]: settings.loses else: settings.sees)
+    thing.data["wait"] = thing.data["wait"] - dt
+    if thing.data["after"]:
+        if gap < settings.reach and math.abs(thing.y - prey.y) < 1.6:
+            prey.data["safe"] = clock + settings.rest
+            thing.data["goal"] = thing.data["home"]
+            thing.data["wait"] = 0
+            return true
+        thing.data["goal"] = [prey.x, prey.z]
+    else if thing.data["wait"] > 0:
+        move(thing, 0, 0, dt)
+        return false
+    let goal = thing.data["goal"]
+    let quick = if thing.data["after"]: settings.speed else: settings.speed * 0.35
+    if not thing.data["after"] and (math.hypot(goal[0] - thing.x, goal[1] - thing.z) < 0.8 or thing.data["wait"] < -12):
+        let way = random.number(0, math.tau)
+        let out = random.number(0.3, 1) * settings.roams
+        let home = thing.data["home"]
+        thing.data["goal"] = [home[0] + math.sin(way) * out, home[1] + math.cos(way) * out]
+        thing.data["wait"] = random.number(0.5, 3)
+        return false
+    # Against something for a moment: a while at an angle, to this side or that.
+    thing.data["stuck"] = if thing.speed < quick * 0.35: thing.data["stuck"] + dt else: max([thing.data["stuck"] - dt, 0])
+    if thing.data["stuck"] > 0.35:
+        thing.data["stuck"] = -0.3
+        thing.data["round"] = random.pick([-1, 1]) * random.number(0.5, 1.1)
+    let side = thing.data["round"]
+    thing.data["round"] = if math.abs(side) < dt: 0 else: side - dt * (if side > 0: 1 else: -1)
+    var way = math.atan2(goal[0] - thing.x, goal[1] - thing.z) + (if side > 0: 1.3 else: if side < 0: -1.3 else: 0)
+    for turn in [0, 0.8, -0.8, 1.6, -1.6, 3.1]:
+        let x = thing.x + math.sin(way + turn) * 1.2
+        let z = thing.z + math.cos(way + turn) * 1.2
+        if depth(x, z) < 0.3:
+            way += turn
+            break
+    move(thing, math.sin(way) * quick, math.cos(way) * quick, dt)
     return false
 
 # Drives a car with the stick: up is gas, down brakes and reverses, space is the handbrake.
@@ -3770,8 +3833,9 @@ var shake_left = 0.0
 var eye_set = false
 
 # Keeps the camera on a thing, from behind. Drag or move the mouse to look
-# round. Call it once in every frame.
-fn follow(thing) <far: number = 0, high: number = 0, style: behind | above | side | first = behind, fov: number = 62, free: yes | no = yes>:
+# round. Call it once in every frame. `fixed` never turns by itself: it looks along
+# +z, or the way that game.face(turn) says, so up is always the same way.
+fn follow(thing) <far: number = 0, high: number = 0, style: behind | fixed | above | side | first = behind, fov: number = 62, free: yes | no = yes>:
     let dt = step_now
     let quick = math.abs(thing.speed)
     let tall = thing.model.tall * thing.size
@@ -3782,14 +3846,26 @@ fn follow(thing) <far: number = 0, high: number = 0, style: behind | above | sid
         aim_eye(thing.x, thing.y + from * 3, thing.z - from * 1.6, thing.x, thing.y, thing.z, 8 * dt)
         view_turn = 0
         return nothing
+    if settings.style == "fixed":
+        if not eye_set:
+            view_turn = 0
+        let back = if settings.far > 0: settings.far else: from * 1.9
+        let over = if settings.high > 0: settings.high else: back * 0.72
+        let sx = math.sin(view_turn)
+        let sz = math.cos(view_turn)
+        let x = thing.x - sx * back
+        let z = thing.z - sz * back
+        aim_eye(x, max([thing.y + over, ground(x, z) + 1]), z, thing.x + sx * back * 0.25, thing.y + tall * 0.6, thing.z + sz * back * 0.25, 10 * dt)
+        eye.hero = [thing.x, thing.y + tall * 0.55, thing.z, tall * 1.3]
+        return nothing
     if settings.style == "side":
         aim_eye(thing.x, thing.y + up + 1, thing.z - from * 2.4, thing.x, thing.y + up, thing.z, 8 * dt)
         view_turn = 0
         return nothing
     if not pretend and settings.free == "yes" and not making:
         let mouse = if held("mouse") or not on_touch(): 1 else: 0
-        let turned = (screen.axis(2) * 0.0032 * mouse + screen.axis(7) * 0.0075 + screen.axis(9) * dt * 2.6)
-        let tilted = (screen.axis(3) * 0.0026 * mouse + screen.axis(8) * 0.006 + screen.axis(10) * dt * 1.8)
+        let turned = (moved_axis(2) * 0.0032 * mouse + moved_axis(7) * 0.0075 + screen.axis(9) * dt * 2.6)
+        let tilted = (moved_axis(3) * 0.0026 * mouse + moved_axis(8) * 0.006 + screen.axis(10) * dt * 1.8)
         view_turn -= turned
         view_tilt = clamp(view_tilt + tilted, -0.35, 1.2)
         if math.abs(turned) + math.abs(tilted) > 0.0005:
@@ -3884,8 +3960,8 @@ let HOURS = [
     [-1.0, [0.005, 0.009, 0.026], [0.020, 0.034, 0.070], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
     [-0.24, [0.008, 0.014, 0.042], [0.035, 0.050, 0.100], [0.0, 0.0, 0.0], [0.03, 0.02, 0.03]],
     [-0.10, [0.035, 0.060, 0.170], [0.300, 0.190, 0.220], [0.0, 0.0, 0.0], [0.45, 0.20, 0.10]],
-    [0.02, [0.085, 0.140, 0.330], [0.800, 0.440, 0.260], [1.7, 0.62, 0.22], [1.10, 0.45, 0.16]],
-    [0.16, [0.100, 0.260, 0.620], [0.900, 0.700, 0.520], [3.7, 2.15, 1.05], [0.95, 0.52, 0.22]],
+    [0.02, [0.210, 0.160, 0.440], [1.150, 0.430, 0.260], [2.8, 0.74, 0.24], [1.50, 0.50, 0.15]],
+    [0.16, [0.190, 0.240, 0.640], [1.200, 0.640, 0.400], [5.0, 2.20, 0.88], [1.25, 0.56, 0.20]],
     [0.42, [0.075, 0.310, 0.900], [0.720, 0.920, 1.150], [4.0, 3.30, 2.50], [0.45, 0.36, 0.24]],
     [1.0, [0.060, 0.300, 0.950], [0.640, 0.900, 1.200], [4.2, 3.80, 3.20], [0.32, 0.30, 0.26]],
 ]
@@ -3895,8 +3971,9 @@ var sea_now = {"on": false, "high": 0, "waves": 0, "color": [0, 0, 0], "shore": 
 var hour_now = 15.0
 
 # The time of day (0 to 24) and the weather. Call it in every frame for a
-# day that passes. All settings are 0 to 1.
-fn sky(hour) <cloud: number = 0.35, mist: number = 0.3, wind: number = 0.35, warm: number = 0.4, rain: number = 0, wet: number = -1>:
+# day that passes. The settings are 0 to 1, but for `west`, the turn in which the
+# sun goes down: 0 puts a low sun in front of a camera that looks along +z.
+fn sky(hour) <cloud: number = 0.35, mist: number = 0.3, wind: number = 0.35, warm: number = 0.4, rain: number = 0, wet: number = -1, west: number = -1>:
     hour_now = hour % 24
     let turn = (hour_now - 6) / 12 * math.pi
     let up = math.sin(turn) * 0.88
@@ -3907,7 +3984,9 @@ fn sky(hour) <cloud: number = 0.35, mist: number = 0.3, wind: number = 0.35, war
     let b = HOURS[i + 1]
     let share = clamp((up - a[0]) / (b[0] - a[0]), 0, 1)
     let cloud = clamp(max([settings.cloud, settings.rain * 0.55 + (if settings.rain > 0: 0.4 else: 0)]), 0, 1)
-    let grey = cloud * cloud * 0.8
+    # A low sun colours the clouds instead of going behind them.
+    let low = 1 - ease(clamp(math.abs(up - 0.1) / 0.3, 0, 1))
+    let grey = cloud * cloud * (0.8 - low * 0.5 * (1 - settings.rain))
     var zenith = mixed(a[1], b[1], share)
     var edge = mixed(a[2], b[2], share)
     var light = mixed(a[3], b[3], share)
@@ -3921,6 +4000,10 @@ fn sky(hour) <cloud: number = 0.35, mist: number = 0.3, wind: number = 0.35, war
     if not day:
         way = [0 - math.cos(turn) * 0.8, 0.35 - up * 0.6, 0.5]
         light = times([0.17, 0.23, 0.38], (1 - grey) * clamp((0 - up - 0.02) * 6, 0, 1))
+    if settings.west != -1:
+        let flat = math.hypot(way[0], way[2])
+        let at = settings.west + (if way[0] > 0: math.pi else: 0) + 0.35
+        way = [math.sin(at) * flat, way[1], math.cos(at) * flat]
     let long = math.sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2])
     sky_now = {
         "sun": [way[0] / long, max([way[1] / long, 0.035]), way[2] / long], "day": day, "night": night, "cloud": cloud,
@@ -3928,7 +4011,7 @@ fn sky(hour) <cloud: number = 0.35, mist: number = 0.3, wind: number = 0.35, war
         "ground": times(mixed([0.20, 0.17, 0.11], edge, 0.35), 0.25 + 0.75 * clamp(up + 0.25, 0, 1)),
         "mist": 0.00035 + settings.mist * settings.mist * 0.012, "low": 28, "wind": settings.wind, "warm": settings.warm,
         "rain": clamp(settings.rain, 0, 1), "wet": clamp(if settings.wet < 0: settings.rain * 1.3 else: settings.wet, 0, 1), "thick": 0.004 + settings.mist * 0.035 + settings.rain * 0.02,
-        "film": between(between(0.60, 0.40, ease(clamp((up - 0.15) / 0.5, 0, 1))), 1.35, night), "rays": clamp(1 - math.abs(up - 0.12) * 2.2, 0, 1) * 0.5 * (1 - grey),
+        "film": between(between(0.60 + low * 0.14, 0.40, ease(clamp((up - 0.15) / 0.5, 0, 1))), 1.35, night), "rays": clamp(1 - math.abs(up - 0.12) * 2.2, 0, 1) * 0.5 * (1 - grey),
     }
 
 # Water everywhere at this height. Call it in every frame to let it rise.
@@ -4427,6 +4510,7 @@ fn make_film(frame, ask):
     screen.close()
 
 var last_time = 0.0
+var step_again = false # a second step for the same picture: the mouse has been counted
 
 fn one_picture(frame):
     if not running:
@@ -4439,17 +4523,28 @@ fn one_frame(frame):
     let now = screen.time()
     let gap = if last_time == 0: 0.016 else: now - last_time
     last_time = now
-    if clock > 1 and gap < 0.2:
+    if clock > 1 and gap < 3:
         screen.keep_smooth(gap)
-    let dt = paced(clamp(gap, 0.001, 0.05))
-    clock += dt
-    step(frame, dt)
+    # A slow computer shows fewer pictures, but the game goes on at its own speed:
+    # several small steps for one picture, as long as they're quick to work out.
+    let whole = clamp(gap, 0.001, 0.3)
+    let parts = math.ceil(whole / 0.05)
+    step_again = false
+    for i in 1...parts:
+        let dt = paced(whole / parts)
+        clock += dt
+        step(frame, dt)
+        step_again = true
+        if screen.time() - now > 0.06:
+            break
+    step_again = false
     play_music()
     draw_world(if clock < 0.2: 1000 else: 3)
-    draw_said(dt)
+    draw_said(whole)
 
 fn step(frame, dt):
     step_now = dt
+    eye.hero = [0, 0, 0, 0]
     shown = []
     flashes = []
     eyes_of = -1

@@ -5,7 +5,7 @@
 <h1 align="center">Rove</h1>
 
 <p align="center">
-  <strong>Reads like Python. Runs like C. Tune any one thing, right where you use it.</strong>
+  <strong>Reads like Python. Compiles to C. Tune any one thing, right where you use it.</strong>
 </p>
 
 <p align="center">
