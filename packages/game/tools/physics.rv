@@ -9,7 +9,7 @@
 use files
 
 let SWAPS = [
-    ["static num *", "let "], ["(unsigned char *)", ""], ["static int ", "let "], ["static num ", "let "], ["(void)", "()"], ["(int)", ""], ["(float)", ""],
+    ["static num *", "let "], ["(unsigned char *)", ""], ["static int ", "let "], ["static num ", "let "], ["(void)", "()"], ["(int)", ""], ["(float)", ""], ["(num)", ""],
     ["for (int ", "for (let "], ["for (num ", "for (let "], ["(num ", "("], ["(int ", "("], ["num *", "let "], [", *", ", "], ["static void ", "function "],
 ]
 

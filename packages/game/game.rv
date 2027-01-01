@@ -270,6 +270,14 @@ fn from_file(path, far, shadow, tall, turn, solid) = once("file {path} {far} {sh
 fn new_from_file(path, far, shadow, tall, turn, solid):
     let f = glb.read(path, tall, turn, solid == "parts")
     var made = Model(models.length, [])
+    fill_model(made, f, path)
+    made.far = if far > 0: far else: made.far
+    made.shade = shadow
+    if solid == "no":
+        made.solid_boxes = []
+    return made
+
+fn fill_model(made, f, path):
     made.file = f
     made.path = path
     made.moves = f["clips"].keys()
@@ -278,15 +286,116 @@ fn new_from_file(path, far, shadow, tall, turn, solid):
     made.high = [s[3], s[4], s[5]]
     made.tall = s[4]
     made.reach = max([0 - s[0], s[3], 0 - s[2], s[5], 0.1])
-    made.far = if far > 0: far else: clamp(max([made.reach, made.tall]) * 260, 60, 1200)
-    made.shade = shadow
-    if solid != "no":
-        for b in f["boxes"]:
-            made.solid_boxes.add([(b[0] + b[3]) / 2, (b[2] + b[5]) / 2, max([(b[3] - b[0]) / 2, 0.01]), max([(b[5] - b[2]) / 2, 0.01]), 0, b[1], b[4], 0])
+    made.far = clamp(max([made.reach, made.tall]) * 260, 60, 1200)
+    for b in f["boxes"]:
+        made.solid_boxes.add([(b[0] + b[3]) / 2, (b[2] + b[5]) / 2, max([(b[3] - b[0]) / 2, 0.01]), max([(b[5] - b[2]) / 2, 0.01]), 0, b[1], b[4], 0])
     models.add(made)
     stills.add([])
     sent.add(0)
+
+# ---- A whole scene from a file ----
+
+# A place in a scene: where something stands that never moves, or an empty one.
+type Spot:
+    name: text
+    x: number
+    y: number
+    z: number
+    turn: number = 0
+    data: dict = {}
+
+# Puts a whole scene there, as it was laid out in Blender. Gives what's in it
+# by name, always as a list: level["coin"] has coin, coin.001, coin.002... What's
+# named in `moves` is a thing to move, hide and remove, like one from game.add;
+# so is what has a weight. All else stays where it is, and costs almost nothing.
+fn scene(path, moves = []):
+    let found = glb.scene(path, if kind(moves) == "text": [moves] else: moves)
+    var out = {}
+    var models_of = {}
+    fn note(name, thing):
+        if not out.contains(name):
+            out[name] = []
+        out[name].add(thing)
+    for w in if kind(moves) == "text": [moves] else: moves:
+        if filter(found, fn(o) = o["name"] == w and o["what"] == "shape").length == 0:
+            stop("the scene {path} has no shape called \"{w}\". It has {join(names_in(found)) <with: ", ">}")
+    for o in found:
+        let d = o["data"]
+        if o["what"] == "light":
+            scene_light(o)
+            note(o["name"], Spot(o["name"], o["x"], o["y"], o["z"], o["turn"], d))
+            continue
+        if o["what"] == "spot":
+            note(o["name"], Spot(o["name"], o["x"], o["y"], o["z"], o["turn"], d))
+            continue
+        let free = moves.contains(o["name"]) or d.contains("weight") or d.contains("held")
+        let key = "{o["key"]} {free}"
+        if not models_of.contains(key):
+            models_of[key] = scene_model(path, o["made"], free)
+        var m = models_of[key]
+        let solid = d.get("solid", true) != false and d.get("solid", true) != 0
+        if free:
+            let held = d.get("held", false) != false and d.get("held", false) != 0
+            var t = if held: add(m, o["x"], o["z"]) <y: o["y"], turn: o["turn"], name: o["name"], held: yes> else: if solid: add(m, o["x"], o["z"]) <y: o["y"], turn: o["turn"], name: o["name"], weight: d.get("weight", 0), bounce: d.get("bounce", 0), grip: d.get("grip", 0.6), breaks: d.get("breaks", 0)> else: add(m, o["x"], o["z"]) <y: o["y"], turn: o["turn"], name: o["name"], solid: no>
+            t.data = d
+            note(o["name"], t)
+            continue
+        put(m, o["x"], o["z"]) <y: o["y"], turn: o["turn"], solid: no>
+        if solid and not scene_ground(o, m):
+            if not m.file.contains("solids"):
+                m.file["solids"] = if m.file["bones"] > 0: m.solid_boxes else: glb.solids(m.file["model"])
+            let s = math.sin(o["turn"])
+            let c = math.cos(o["turn"])
+            for b in m.file["solids"]:
+                rp_wall(o["x"] + b[0] * c + b[1] * s, o["z"] + b[1] * c - b[0] * s, b[2], b[3], o["turn"] + b[4], o["y"] + b[5], o["y"] + b[6], b[7])
+        note(o["name"], Spot(o["name"], o["x"], o["y"], o["z"], o["turn"], d))
+    return out
+
+fn names_in(found):
+    var names = []
+    for o in found:
+        if o["what"] == "shape" and not names.contains(o["name"]):
+            names.add(o["name"])
+    return names
+
+fn scene_model(path, f, free):
+    var made = Model(models.length, [])
+    fill_model(made, f, path)
+    if free:
+        made.round = f["bones"] == 0 and glb.is_ball(f["model"])
     return made
+
+# Wide and bumpy, like a landscape: then it's the ground that's walked and driven on.
+fn scene_ground(o, m):
+    let wide = max([m.high[0] - m.low[0], m.high[2] - m.low[2]])
+    if land_now.cells > 0 or world["on"] or wide < 30 or m.file["bones"] > 0 or o["turn"] != 0:
+        return false
+    if glb.solids(m.file["model"]).length == 1:
+        return false
+    let size = 2 * max([math.abs(o["x"] + m.low[0]), math.abs(o["x"] + m.high[0]), math.abs(o["z"] + m.low[2]), math.abs(o["z"] + m.high[2])])
+    let cells = clamp(math.ceil(size / 0.5), 32, 256)
+    let gap = size / cells
+    let heights = glb.heights(m.file["model"], cells + 1, gap, o["x"], o["y"], o["z"])
+    rp_land(cells + 1, size, gap, size / 2 - 0.5)
+    for i in 0...heights.length - 1:
+        rp_height(i, heights[i])
+    land_now = Land(size, cells, gap, heights, map(heights, fn(h) = 0), 0, [1, 1, 1], nothing, false, false)
+    return true
+
+fn scene_light(o):
+    let l = o["light"]
+    let c = l.get("color", [1, 1, 1])
+    if l["type"] == "directional":
+        return nothing
+    # Blender says watts; the file has them as candela.
+    let watts = l.get("intensity", 100) * 4 * math.pi / 683
+    let reach = clamp(math.sqrt(watts) * 0.9, 5, 45)
+    var way = nothing
+    var thin = 0
+    if l["type"] == "spot":
+        way = o["way"]
+        thin = math.cos(l.get("spot", {}).get("outerConeAngle", 0.785))
+    lamps.add([o["x"], o["y"], o["z"], reach, times(c, watts / 30), way, thin, false])
 
 fn half_size(s):
     if s.form == "block":
@@ -319,8 +428,12 @@ fn build(m):
         let f = m.file
         # A movement can reach further than the model does at rest.
         m.mesh = screen.model_mesh(f["model"], math.hypot(m.reach * 1.42, m.tall) * (if f["bones"] > 0: 1.5 else: 1))
-        m.pile = screen.pile(f["pictures"], f["size"])
-        glb.let_go(f["file"])
+        # What comes from one file wears one pile of pictures.
+        let key = "pile {f["file"]}"
+        if not made_before.contains(key):
+            made_before[key] = screen.pile(f["pictures"], f["size"])
+            glb.let_go(f["file"])
+        m.pile = made_before[key]
         m.still = screen.batch()
         m.live = screen.batch()
         return nothing
@@ -762,6 +875,7 @@ type Land:
     color: list = [1, 1, 1]
     height
     grassy: bool = false
+    drawn: bool = true       # no, when a scene brought its own
 
 type Road:
     spots: list
@@ -995,7 +1109,7 @@ fn road_share(x, z):
 var ground_pieces = []
 
 fn build_land():
-    if land_now.cells == 0:
+    if land_now.cells == 0 or not land_now.drawn:
         return nothing
     let cells = land_now.cells
     let gap = land_now.gap
@@ -3142,7 +3256,7 @@ fn lights_now():
         if all.length < 16:
             let l = n[1]
             let dim = clamp((95 - n[0]) / 25, 0, 1) * (if l[7]: night else: 1)
-            all.add([l[0], l[1], l[2], l[3], times(l[4], dim), nothing, 0])
+            all.add([l[0], l[1], l[2], l[3], times(l[4], dim), l[5], l[6]])
     return take(all, 16)
 
 # ---- Smoke, dust, sparks and glow ----

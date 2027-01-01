@@ -112,3 +112,17 @@ fn a_page_gets_nothing_that_only_the_server_uses() {
 
     let _ = fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn a_page_takes_along_the_files_it_names() {
+    let folder = std::env::temp_dir().join(format!("rove-web-assets-test-{}", std::process::id()));
+    fs::create_dir_all(folder.join("models")).unwrap();
+    fs::write(folder.join("app.rv"), "print(\"models/fox.glb\")\n").unwrap();
+    fs::write(folder.join("models/fox.glb"), "a fox").unwrap();
+    fs::write(folder.join("models/other.glb"), "not named").unwrap();
+    let said = rove(&folder, &["build", "app.rv", "--web", "-o", "out"]);
+    assert!(said.contains("With 1 of its files"), "{said}");
+    assert_eq!(fs::read_to_string(folder.join("out/models/fox.glb")).unwrap(), "a fox");
+    assert!(!folder.join("out/models/other.glb").exists());
+    let _ = fs::remove_dir_all(&folder);
+}

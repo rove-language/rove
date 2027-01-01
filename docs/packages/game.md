@@ -61,7 +61,8 @@ Order: sky, sea, roads, `level`, `bare`, land, then things, then `play` last.
 - Standing, walking, running and jumping play by themselves as it moves, when the file has movements named so. Others: `act(thing, "wave") <how: once | loop | stay, speed>`; part of the name will do; `act(thing, "")` ends it. `thing.model.moves` has the names, `thing.plays` the one it's in
 - `.glb` only, not packed with Draco. Blender: File, Export, glTF 2.0. Free ones to use in any game (CC0): quaternius.com, kenney.nl, poly.pizza (look at each one's licence)
 - `sound_file("door.wav", x, z) <loud: 0.6, pitch, far: 50>`, softer from afar; without a place, the same everywhere. `music("theme.wav")` goes round and round. An app plays `.wav`; a page also what its browser knows (mp3)
-- Paths start from the folder the game runs in. For a page, copy the files into the folder that `rove build --web` made, at the same paths
+- Paths start from the folder the game runs in. `rove build --web` takes along the files whose paths are written out in the program; one put together like `"{name}.wav"` you copy yourself
+- `rove web app.rv` shows a model, sound or picture again as soon as another tool saves it
 
 ```rove ignore
 var hero = game.add(game.model("models/robot.glb") <tall: 1.8>, 0, 0) <name: "hero">
@@ -71,6 +72,14 @@ fn frame(dt):
     if game.pressed("e"):
         game.act(hero, "wave")
 ```
+
+### A whole level from Blender
+`var level = game.scene("level.glb", ["coin", "door"])` puts everything there as it stands in Blender, with its lights.
+- `level["coin"]` is a list of all called coin, coin.001, coin.002...; `level["door"][0]` is the one door. Names in the second list are things, like from `add`: move, hide, `remove` them. All else never moves and costs almost nothing, and has `.x .y .z .turn`
+- An empty in Blender is a place: `let start = level["start"][0]`. Someone's front is -Y in Blender
+- Custom properties are `.data`: `coin.data["worth"]`. Some do something: `weight` (it falls and can be pushed), `held`, `bounce`, `grip`, `breaks`, `solid` (false: walk through it)
+- Everything is solid as it looks, arches and stairs too. Wide bumpy ground is the land: `ground(x, z)` works, so leave out `land`. Slopes that are a plain box are smooth, others are small steps
+- Export with "Custom Properties" and "Punctual Lights" ticked, under Include. What's moved by an animation in Blender is only seen to move: move lifts and doors in code
 
 ## Physics
 Nothing to set up. `add(model, x, z) <weight: 20>` (kilos; also `bounce: 0 to 1, grip, tilt, breaks`)

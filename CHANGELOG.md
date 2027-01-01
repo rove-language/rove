@@ -29,6 +29,11 @@ change the language.
   reads a 3D model as Blender saves it, with its pictures, bones and movements.
   Standing, walking and running play by themselves as it moves, `game.act` plays
   the others, and `game.sound_file` and `game.music` play sound files.
+- **Whole levels from Blender in `game`.** `game.scene("level.glb", ["coin", "door"])`
+  puts a scene there as it was laid out, with its lights, and gives everything in it by
+  name. Custom properties come along, and what's solid is as it looks, arches and hills too.
+- **`rove build --web` takes along the models, sounds and pictures a program names**, and
+  `rove web` reloads the page when another tool saves one.
 - **Block worlds in `game`.** `game.blocks(10)` is a world of blocks with hills,
   woods, lakes and caves that goes on as far as you walk, and `game.mine` gives
   the player hands to dig and build with. Torches light caves, water runs into

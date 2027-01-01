@@ -46,7 +46,7 @@ $ rove build walk.rv --web   # a folder for any web host
 
 - **Good pictures without trying.** Trees with thousands of leaves, sun and shadows that move with the hour, clouds, stars, water that mirrors the shore, grass, mist, lit windows with rooms behind them, glow. Light bounces, wet streets mirror what's above them, lamps glow in the fog, and clouds have depth. Everything is drawn from numbers: no image files.
 - **Things behave.** Give a thing a weight and it falls, tumbles, stacks, floats and gets knocked about. Hit it hard enough and it breaks to pieces. Cars ride on springs and jump ramps. Ropes, hinges, motors, springs, pushes and explosions are one call each, and people go limp when a car hits them. The same numbers come out on a computer and in a browser.
-- **Your own models and sounds.** `game.model("fox.glb") <tall: 0.9>` brings in what Blender and the free libraries save, with its pictures and bones. It stands, walks and runs by itself as it moves.
+- **Your own models and sounds.** `game.model("fox.glb") <tall: 0.9>` brings in what Blender and the free libraries save, with its pictures and bones. It stands, walks and runs by itself as it moves. `game.scene("level.glb")` brings in a whole level laid out in Blender, with everything findable by its name there.
 - **Worlds of blocks.** Hills, woods, lakes and caves from one number, as far as anyone walks. Digging, building, torchlight and running water are there already.
 - **Little to write.** Walking, driving, cameras, collisions, touch controls, gamepads, sound and a map are one line each.
 - **Tests that play.** `game.try_out` holds the keys and plays your game much faster than real time, with no screen.
@@ -64,7 +64,7 @@ $ rove build walk.rv --web   # a folder for any web host
 
 ## Not there yet
 
-Your own image textures and 3D model files, playing together over the network, Windows, and app stores.
+Playing together over the network, Windows, and app stores.
 
 The letters in `letters.h` are made from Roboto Bold, Apache 2.0.
 
