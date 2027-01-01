@@ -63,7 +63,7 @@ price: any
 
 ## Functions
 
-### `evals.run(name, rows, model, score) <tries: number = 1, at_once: number = 20, seconds: number = 600, retries: number = 3, folder: text = "runs">`
+### `evals.run(name, rows, model, score) <tries: number = 1, at_once: number = 20, seconds: number = 600, retries: number = 5, folder: text = "runs">`
 
 Ask the model every row's "prompt" (text, or a list of messages) and score the answers. `score` gets the row and the answer, and gives back true or false, a number from 0 to 1, or err(why) for a wrong answer. A row can have an "id" (its place in the list otherwise) and a "group" for the report.
 

@@ -57,6 +57,49 @@ impl Mistake {
     }
 }
 
+/// A mistake that's made in more than one place of a file, like a field
+/// that's called something else, and the lines of the other places.
+pub struct Repeated<'a> {
+    pub first: &'a Mistake,
+    pub also: Vec<usize>,
+}
+
+/// The mistakes, each said once: whoever reads them, often an AI tool that
+/// pays for each word, needs the lines of the rest and not the same words.
+pub fn together(mistakes: &[Mistake]) -> Vec<Repeated<'_>> {
+    let mut all: Vec<Repeated> = Vec::new();
+    for mistake in mistakes {
+        let (new, error) = (mistake, &mistake.error);
+        let same = |old: &&mut Repeated| {
+            let first = old.first;
+            (&first.error.message, &first.error.pointer, &first.error.fix, &first.filename, &first.text)
+                == (&error.message, &error.pointer, &error.fix, &new.filename, &new.text)
+        };
+        let Some(old) = all.iter_mut().find(same) else {
+            all.push(Repeated { first: mistake, also: Vec::new() });
+            continue;
+        };
+        if let Some(line) = error.span.map(|s| s.line) {
+            if old.first.error.span.map(|s| s.line) != Some(line) && !old.also.contains(&line) {
+                old.also.push(line);
+            }
+        }
+    }
+    all
+}
+
+impl Repeated<'_> {
+    pub fn shown(&self) -> String {
+        let report = self.first.shown();
+        let lines: Vec<String> = self.also.iter().map(usize::to_string).collect();
+        match lines.split_last() {
+            None => report,
+            Some((only, [])) => format!("{report}\n\n  The same on line {only}."),
+            Some((last, rest)) => format!("{report}\n\n  The same on lines {} and {last}.", rest.join(", ")),
+        }
+    }
+}
+
 impl Report {
     pub fn one(error: RoveError, source: &Source) -> Report {
         Report(vec![Mistake::new(error, source)])
@@ -65,10 +108,10 @@ impl Report {
 
 impl std::fmt::Display for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let shown: Vec<String> = self.0.iter().map(Mistake::shown).collect();
+        let shown: Vec<String> = together(&self.0).iter().map(Repeated::shown).collect();
         f.write_str(&shown.join("\n\n"))?;
-        if self.0.len() > 1 {
-            write!(f, "\n\nThat's {} mistakes.", self.0.len())?;
+        if shown.len() > 1 {
+            write!(f, "\n\nThat's {} mistakes.", shown.len())?;
         }
         Ok(())
     }
@@ -162,9 +205,7 @@ pub struct Looked {
 /// Everything `rove check` does, giving back the notes on the program's
 /// own file. (A library's notes are for the people who write it.)
 pub fn notes(source: &Source) -> Result<Looked, Failure> {
-    to_c(source)?;
-    let again = source.clone();
-    let mut loaded = crate::load::load_all(again)?;
+    let mut loaded = crate::load::load_all(source.clone())?;
     let found = crate::project::notes(&loaded);
     let main = loaded.pop().expect("the program itself is last");
     let rove_checker::Found { notes: broken, proved, .. } = rove_checker::find_proofs(&main.program.statements, &main.checked);

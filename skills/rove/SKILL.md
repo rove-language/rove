@@ -20,8 +20,11 @@ other languages**: it looks like Python and differs in the ways below.
    installed version. If that file and this skill disagree, trust the file.
 3. Write a small piece, then run `rove check`. It lists **every** mistake in
    the project at once, nearly always with a `Fix:` line. Do what the `Fix:`
-   says. `rove check --json` gives the same as data.
-4. `rove test` runs the tests, `rove run app.rv words here` runs the program.
+   says, also on the lines named in `The same on lines ...`.
+   `rove check --json` gives the same as data.
+4. `rove test` runs the project's tests. A file that passes takes one line,
+   and failures are shown whole, so read all of it. `rove run app.rv words
+   here` runs the program.
 5. Not sure something exists? Ask, don't guess: `rove settings` lists the
    built-ins and libraries, `rove settings sort` one built-in's settings,
    `rove settings files` one library's functions. For a package, read

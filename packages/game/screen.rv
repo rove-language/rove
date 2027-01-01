@@ -1,0 +1,478 @@
+# How a game gets onto the screen: the sun's shadows, then everything that
+# stands in the world, the sky, the water, smoke and sparks, and last the
+# glow and the colours of the finished picture. game.rv decides what's
+# drawn; this file draws it, through game.h on a computer and game.js in a
+# browser.
+use c "game.h" <link: m, web: "game.js">
+use c <link: dl>
+use js
+use math
+use shaders
+
+c fn rg_problem() -> text
+c fn rg_open(title: text, wide: int, high: int) -> bool
+c fn rg_close()
+c fn rg_width() -> int
+c fn rg_height() -> int
+c fn rg_wide() -> double
+c fn rg_high() -> double
+c fn rg_time() -> double
+c fn rg_next() -> bool
+c fn rg_swap()
+c fn rg_down(name: text) -> bool
+c fn rg_pressed(name: text) -> bool
+c fn rg_axis(i: int) -> double
+c fn rg_button(key: text, label: text)
+c fn rg_grab(on: bool)
+c fn rg_program(vs: text, fs: text) -> int
+c fn rg_built(i: int) -> bool
+c fn rg_use(i: int)
+c fn rg_share(name: text, a: double, b: double, c: double, d: double)
+c fn rg_share_list(name: text, i: int, a: double, b: double, c: double, d: double)
+c fn rg_share_matrix(name: text, m: int)
+c fn rg_share_texture(name: text, t: int)
+c fn rg_eye(i: int, fov: double, wide: double, near: double, far: double, ox: double, oy: double)
+c fn rg_flat(i: int, w: double, h: double, near: double, far: double)
+c fn rg_look(i: int, ex: double, ey: double, ez: double, fx: double, fy: double, fz: double, ux: double, uy: double, uz: double)
+c fn rg_times(i: int, a: int, b: int)
+c fn rg_undo(i: int, a: int)
+c fn rg_matrix(i: int, k: int) -> double
+c fn rg_target(w: int, h: int, kind: int, samples: int) -> int
+c fn rg_drop_target(i: int)
+c fn rg_color_of(i: int) -> int
+c fn rg_depth_of(i: int) -> int
+c fn rg_into(i: int)
+c fn rg_copy(a: int, b: int, color: bool, depth: bool)
+c fn rg_clear(r: double, g: double, b: double)
+c fn rg_rules(test: bool, write: bool, blend: int, side: int)
+c fn rg_push_back(on: bool)
+c fn rg_screen()
+c fn rg_shape()
+c fn rg_place(x: double, y: double, z: double, turn: double, tilt: double, roll: double, sx: double, sy: double, sz: double)
+c fn rg_paint(r: double, g: double, b: double, glow: double, look: double)
+c fn rg_corner(x: double, y: double, z: double, nx: double, ny: double, nz: double) -> int
+c fn rg_three(a: int, b: int, c: int)
+c fn rg_mesh() -> int
+c fn rg_batch() -> int
+c fn rg_batch_clear(i: int)
+c fn rg_put(i: int, x: double, y: double, z: double, turn: double, tilt: double, roll: double, sx: double, sy: double, sz: double, r: double, g: double, b: double, glow: double)
+c fn rg_base(x: double, y: double, z: double, turn: double, tilt: double, roll: double, size: double)
+c fn rg_put_on(i: int, x: double, y: double, z: double, turn: double, tilt: double, roll: double, r: double, g: double, b: double, glow: double)
+c fn rg_put_puff(i: int, x: double, y: double, z: double, size: double, kind: double, turn: double, r: double, g: double, b: double, a: double)
+c fn rg_draw(mesh: int, batch: int, m: int, ex: double, ez: double, least: double, most: double) -> int
+c fn rg_draw_one(mesh: int)
+c fn rg_triangles() -> int
+c fn rg_words(text: text, x: double, y: double, size: double, align: int, bold: bool, r: double, g: double, b: double, a: double)
+c fn rg_words_width(text: text, size: double, bold: bool) -> double
+c fn rg_rect(x: double, y: double, w: double, h: double, round: double, r: double, g: double, b: double, a: double)
+c fn rg_disc(x: double, y: double, size: double, from: double, to: double, wide: double, r: double, g: double, b: double, a: double)
+c fn rg_line(x: double, y: double, x2: double, y2: double, wide: double, r: double, g: double, b: double, a: double)
+c fn rg_wedge(x: double, y: double, x2: double, y2: double, x3: double, y3: double, r: double, g: double, b: double, a: double)
+c fn rg_tone(pitch: double, slide: double, seconds: double, loud: double, shape: int, wait: double)
+c fn rg_hum(id: int, pitch: double, loud: double, shape: int)
+c fn rg_loud(v: double)
+c fn rg_keep(name: text, words: text)
+c fn rg_kept(name: text) -> text
+c fn rg_picture(path: text) -> bool
+c fn rg_setting(name: text) -> text
+
+# False until there's a window. Tests never open one, so they need no screen.
+var ready = false
+var programs = {}
+var targets = {}
+var quality = 1.0       # share of the screen's dots that are worked out
+var level = 3           # 3 everything, 2 no water mirror, 1 no soft corners too
+var made_for = [0, 0, 0]
+var puff_shape = 0
+var puff_batch = 0
+var sea_shape = 0
+let SHADE = 2048
+
+# ---- What game.rv asks for, passed on ----
+
+fn is_ready() = ready
+fn time() = rg_time()
+fn wide() = if ready: rg_wide() else: 1280
+fn high() = if ready: rg_high() else: 720
+fn down(key) = ready and rg_down(key)
+fn pressed(key) = ready and rg_pressed(key)
+fn axis(i) = if ready: rg_axis(i) else: 0
+fn grab(on):
+    if ready:
+        rg_grab(on)
+fn button(key, label):
+    if ready:
+        rg_button(key, label)
+fn setting(name) = rg_setting(name)
+fn keep(name, words) = rg_keep(name, words)
+fn kept(name) = rg_kept(name)
+fn picture(path) = rg_picture(path)
+fn close() = rg_close()
+fn next() = rg_next()
+fn swap() = rg_swap()
+fn problem() = rg_problem()
+
+fn words(what, x, y, size, align, bold, c, a):
+    if ready:
+        rg_words(what, x, y, size, align, bold, c[0], c[1], c[2], a)
+fn words_width(what, size, bold) = if ready: rg_words_width(what, size, bold) else: what.length * size * 0.55
+fn rect(x, y, w, h, round, c, a):
+    if ready:
+        rg_rect(x, y, w, h, round, c[0], c[1], c[2], a)
+fn disc(x, y, size, from, to, wide, c, a):
+    if ready:
+        rg_disc(x, y, size, from, to, wide, c[0], c[1], c[2], a)
+fn line(x, y, x2, y2, wide, c, a):
+    if ready:
+        rg_line(x, y, x2, y2, wide, c[0], c[1], c[2], a)
+fn wedge(x, y, x2, y2, x3, y3, c, a):
+    if ready:
+        rg_wedge(x, y, x2, y2, x3, y3, c[0], c[1], c[2], a)
+fn tone(pitch, slide, seconds, loud, shape, wait):
+    if ready:
+        rg_tone(pitch, slide, seconds, loud, shape, wait)
+fn hum(id, pitch, loud, shape):
+    if ready:
+        rg_hum(id, pitch, loud, shape)
+fn loud(v):
+    if ready:
+        rg_loud(v)
+
+# ---- Shapes ----
+
+fn shape_start():
+    if ready:
+        rg_shape()
+fn place(x, y, z, turn, tilt, roll, sx, sy, sz):
+    if ready:
+        rg_place(x, y, z, turn, tilt, roll, sx, sy, sz)
+fn paint(c, glow, look):
+    if ready:
+        rg_paint(c[0], c[1], c[2], glow, look)
+fn corner(x, y, z, nx, ny, nz) = if ready: rg_corner(x, y, z, nx, ny, nz) else: 0
+fn three(a, b, c):
+    if ready:
+        rg_three(a, b, c)
+fn four(a, b, c, d):
+    if ready:
+        rg_three(a, b, c)
+        rg_three(a, c, d)
+fn mesh() = if ready: rg_mesh() else: 0
+fn batch() = if ready: rg_batch() else: 0
+fn batch_clear(b):
+    if ready:
+        rg_batch_clear(b)
+fn put(b, x, y, z, turn, tilt, roll, sx, sy, sz, c, glow):
+    if ready:
+        rg_put(b, x, y, z, turn, tilt, roll, sx, sy, sz, c[0], c[1], c[2], glow)
+fn base(x, y, z, turn, tilt, roll, size):
+    if ready:
+        rg_base(x, y, z, turn, tilt, roll, size)
+fn put_on(b, x, y, z, turn, tilt, roll, c, glow):
+    if ready:
+        rg_put_on(b, x, y, z, turn, tilt, roll, c[0], c[1], c[2], glow)
+fn puff(x, y, z, size, look, turn, c, a):
+    if ready:
+        rg_put_puff(puff_batch, x, y, z, size, look, turn, c[0], c[1], c[2], a)
+fn puffs_clear():
+    if ready:
+        rg_batch_clear(puff_batch)
+
+# ---- Starting ----
+
+fn open(title, w, h):
+    if not rg_open(title, w, h):
+        return err(rg_problem())
+    let pairs = {
+        "things": [shaders.thing_vert, shaders.thing_frag], "shade": [shaders.thing_vert, shaders.shade_frag],
+        "sky": [shaders.screen_vert, shaders.sky_frag], "water": [shaders.water_vert, shaders.water_frag],
+        "puffs": [shaders.puff_vert, shaders.puff_frag], "corners": [shaders.screen_vert, shaders.corners_frag],
+        "settle": [shaders.screen_vert, shaders.settle_frag], "down": [shaders.screen_vert, shaders.down_frag],
+        "up": [shaders.screen_vert, shaders.up_frag], "final": [shaders.screen_vert, shaders.final_frag],
+    }
+    for name in pairs:
+        let pair = pairs[name]
+        programs[name] = rg_program(pair[0], pair[1])
+    for name in programs:
+        if not rg_built(programs[name]):
+            return err("the {name} shader didn't build: {rg_problem()}")
+    ready = true
+    targets["near"] = rg_target(SHADE, SHADE, 2, 1)
+    targets["far"] = rg_target(SHADE, SHADE, 2, 1)
+    puff_batch = rg_batch()
+    rg_shape()
+    rg_place(0, 0, 0, 0, 0, 0, 1, 1, 1)
+    let a = rg_corner(-1, -1, 0, 0, 0, 1)
+    let b = rg_corner(1, -1, 0, 0, 0, 1)
+    let c = rg_corner(1, 1, 0, 0, 0, 1)
+    let d = rg_corner(-1, 1, 0, 0, 0, 1)
+    four(a, b, c, d)
+    puff_shape = rg_mesh()
+    sea_shape = sea_sheet()
+    return ok(true)
+
+# A round sheet: many small squares in the middle, few big ones far out.
+fn sea_sheet():
+    rg_shape()
+    rg_place(0, 0, 0, 0, 0, 0, 1, 1, 1)
+    let rings = 90
+    let ways = 96
+    for r in 0...rings:
+        let far = r / rings
+        for w in 0...ways - 1:
+            let turn = w / ways * math.tau
+            rg_corner(math.cos(turn) * far, 0, math.sin(turn) * far, 0, 1, 0)
+    for r in 0...rings - 1:
+        for w in 0...ways - 1:
+            let next_way = (w + 1) % ways
+            four(r * ways + w, r * ways + next_way, (r + 1) * ways + next_way, (r + 1) * ways + w)
+    return rg_mesh()
+
+fn fit():
+    let w = math.floor(max([rg_width() * quality, 64]))
+    let h = math.floor(max([rg_height() * quality, 64]))
+    if made_for == [w, h, level]:
+        return nothing
+    made_for = [w, h, level]
+    for name in ["many", "world", "wet", "corners"]:
+        if targets.contains(name):
+            rg_drop_target(targets[name])
+    for i in 0...5:
+        if targets.contains("glow{i}"):
+            rg_drop_target(targets["glow{i}"])
+    targets["many"] = rg_target(w, h, 1, if level > 1: 4 else: 2)
+    targets["world"] = rg_target(w, h, 1, 1)
+    targets["wet"] = rg_target(w, h, 1, 1)
+    targets["corners"] = rg_target(math.ceil(w / 2), math.ceil(h / 2), 3, 1)
+    var gw = w
+    var gh = h
+    for i in 0...5:
+        gw = max([math.ceil(gw / 2), 2])
+        gh = max([math.ceil(gh / 2), 2])
+        targets["glow{i}"] = rg_target(gw, gh, 0, 1)
+        targets["glow{i} size"] = [gw, gh]
+    targets["glow_count"] = 6
+
+# ---- A picture ----
+
+# The camera: its place, the way it looks (length 1), how wide it sees.
+type Eye:
+    x: number = 0
+    y: number = 5
+    z: number = 10
+    fx: number = 0
+    fy: number = 0
+    fz: number = -1
+    fov: number = 60
+    shift: number = 0
+
+fn share(name, c, last):
+    rg_share(name, c[0], c[1], c[2], last)
+
+# Slots for matrices: 0 lens, 1 way, 2 both, 3 back again, 4 the sun's way,
+# 5 and 6 lens and both for near shadows, 7 and 8 for far ones.
+fn aim(eye):
+    let w = rg_width() / rg_height()
+    # A tall phone sees less from side to side, so it sees more up and down.
+    let fov = math.radians(if w < 1: eye.fov * (1 + (1 - w) * 0.45) else: eye.fov)
+    rg_eye(0, fov, w, 0.15, 1600, 0, eye.shift)
+    rg_look(1, eye.x, eye.y, eye.z, eye.fx, eye.fy, eye.fz, 0, 1, 0)
+    rg_times(2, 0, 1)
+    rg_undo(3, 2)
+
+# Where a place in the world is on the screen: [x, y, how far], or nothing
+# when it's behind the camera.
+fn on_screen(x, y, z):
+    if not ready:
+        return nothing
+    let deep = rg_matrix(2, 3) * x + rg_matrix(2, 7) * y + rg_matrix(2, 11) * z + rg_matrix(2, 15)
+    if deep < 0.1:
+        return nothing
+    let sx = rg_matrix(2, 0) * x + rg_matrix(2, 4) * y + rg_matrix(2, 8) * z + rg_matrix(2, 12)
+    let sy = rg_matrix(2, 1) * x + rg_matrix(2, 5) * y + rg_matrix(2, 9) * z + rg_matrix(2, 13)
+    return [(sx / deep * 0.5 + 0.5) * rg_wide(), (0.5 - sy / deep * 0.5) * rg_high(), deep]
+
+fn shade_box(slot, sky, eye, half, ahead):
+    # Moves in whole dots of the shadow picture, so edges don't crawl.
+    let sun = sky["sun"]
+    let cx = eye.x + eye.fx * ahead
+    let cy = eye.y + eye.fy * ahead * 0.5
+    let cz = eye.z + eye.fz * ahead
+    rg_look(4, 0, 0, 0, 0 - sun[0], 0 - sun[1], 0 - sun[2], 0, 1, 0.001)
+    let dot = half * 2 / SHADE
+    let rx = rg_matrix(4, 0) * cx + rg_matrix(4, 4) * cy + rg_matrix(4, 8) * cz
+    let ry = rg_matrix(4, 1) * cx + rg_matrix(4, 5) * cy + rg_matrix(4, 9) * cz
+    let rz = rg_matrix(4, 2) * cx + rg_matrix(4, 6) * cy + rg_matrix(4, 10) * cz
+    let ox = rx - math.floor(rx / dot) * dot
+    let oy = ry - math.floor(ry / dot) * dot
+    let px = cx - ox * rg_matrix(4, 0) - oy * rg_matrix(4, 1)
+    let py = cy - ox * rg_matrix(4, 4) - oy * rg_matrix(4, 5)
+    let pz = cz - ox * rg_matrix(4, 8) - oy * rg_matrix(4, 9)
+    let back = 260
+    rg_look(4, px + sun[0] * back, py + sun[1] * back, pz + sun[2] * back, 0 - sun[0], 0 - sun[1], 0 - sun[2], 0, 1, 0.001)
+    rg_flat(slot, half, half, 1, 520)
+    rg_times(slot + 1, slot, 4)
+
+# `sky` is the light of this moment, `lights` a list of [x, y, z, reach,
+# colour, way or nothing, width], and `draws` a list of [mesh, batch, how
+# far off it's still drawn, whether it throws a shadow, moves].
+fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
+    fit()
+    aim(eye)
+    let w = made_for[0]
+    let h = made_for[1]
+    rg_share("u_eye", eye.x, eye.y, eye.z, seconds)
+    share("u_sun", sky["sun"], if sky["day"]: 1 else: 0)
+    share("u_sunlight", sky["sunlight"], sky["cloud"])
+    share("u_zenith", sky["zenith"], sky["stars"])
+    share("u_horizon", sky["horizon"], sky["mist"])
+    share("u_ground", sky["ground"], sky["low"])
+    share("u_glare", sky["glare"], sky["wind"])
+    rg_share("u_size", w, h, 1 / w, 1 / h)
+    rg_share("u_shore", sea["shore"], 0, 0, 0)
+    rg_share("u_counts", lights.length, sea["high"], if sea["on"]: 1 else: 0, sky["night"])
+    for i in 0...lights.length - 1:
+        let l = lights[i]
+        rg_share_list("u_lights", i, l[0], l[1], l[2], l[3])
+        let c = l[4]
+        let way = l[5]
+        rg_share_list("u_light_colors", i, c[0], c[1], c[2], if way == nothing: 0 else: 1)
+        if way != nothing:
+            rg_share_list("u_light_ways", i, way[0], way[1], way[2], l[6])
+
+    # The sun's view, twice: sharp near the camera, rough far off.
+    let shaded = level > 0
+    rg_share("u_shade", 1 / SHADE, 0, 0, if shaded: 1 else: 0)
+    if shaded:
+        shade_box(5, sky, eye, 24, 17)
+        shade_box(7, sky, eye, 130, 80)
+        for box in [["near", 6, 70], ["far", 8, 240]]:
+            rg_into(targets[box[0]])
+            rg_rules(true, true, 0, 0)
+            rg_clear(0, 0, 0)
+            rg_push_back(true)
+            rg_share_matrix("u_view", box[1])
+            rg_use(programs["shade"])
+            for d in draws:
+                if d[3]:
+                    rg_draw(if d[4] > 0 and box[1] == 8: d[4] else: d[0], d[1], box[1], eye.x, eye.z, 0, min([d[2], box[2]]))
+            rg_push_back(false)
+    rg_share_texture("u_shade_near", rg_depth_of(targets["near"]))
+    rg_share_texture("u_shade_far", rg_depth_of(targets["far"]))
+    rg_share_matrix("u_to_near", 6)
+    rg_share_matrix("u_to_far", 8)
+    rg_share_matrix("u_view", 2)
+    rg_share_matrix("u_back", 3)
+
+    # Everything solid, then the sky behind it.
+    rg_into(targets["many"])
+    rg_rules(true, true, 0, 0)
+    rg_clear(0, 0, 0)
+    rg_use(programs["things"])
+    for d in draws:
+        if d[4] > 0:
+            let split = d[5] * (if level > 1: 1 else: 0.6)
+            rg_draw(d[0], d[1], 2, eye.x, eye.z, 0, split)
+            rg_draw(d[4], d[1], 2, eye.x, eye.z, split, d[2])
+        else:
+            rg_draw(d[0], d[1], 2, eye.x, eye.z, 0, d[2])
+    rg_rules(true, false, 0, 0)
+    rg_use(programs["sky"])
+    rg_screen()
+    rg_copy(targets["many"], targets["world"], true, true)
+
+    # Darker corners, worked out at half size.
+    let deep = rg_depth_of(targets["world"])
+    rg_share_texture("u_deep", deep)
+    rg_rules(false, false, 0, 0)
+    if level > 1:
+        rg_into(targets["corners"])
+        rg_use(programs["corners"])
+        rg_screen()
+    rg_copy(targets["world"], targets["wet"], false, true)
+    rg_into(targets["wet"])
+    rg_share_texture("u_scene", rg_color_of(targets["world"]))
+    rg_share_texture("u_corners", rg_color_of(targets["corners"]))
+    rg_share("u_corner_size", 2 / w, 2 / h, if level > 1: 0.85 else: 0, 0)
+    rg_use(programs["settle"])
+    rg_screen()
+
+    # Water looks through itself at the picture so far, and mirrors it.
+    if sea["on"]:
+        rg_share("u_sea", sea["high"], sea["waves"], 0, 0)
+        share("u_sea_color", sea["color"], if level > 2: 1 else: 0)
+        rg_rules(true, true, 0, 0)
+        rg_use(programs["water"])
+        rg_draw_one(sea_shape)
+    if puff_count > 0:
+        rg_share("u_right", rg_matrix(1, 0), rg_matrix(1, 4), rg_matrix(1, 8), 0)
+        rg_share("u_up", rg_matrix(1, 1), rg_matrix(1, 5), rg_matrix(1, 9), 0)
+        rg_rules(true, false, 1, 0)
+        rg_use(programs["puffs"])
+        rg_draw(puff_shape, puff_batch, -1, 0, 0, 0, 0)
+
+    # Glow: what's bright, smaller and smaller, then added back up.
+    rg_rules(false, false, 0, 0)
+    var from = "wet"
+    var from_w = w
+    var from_h = h
+    for i in 0...5:
+        rg_into(targets["glow{i}"])
+        rg_share_texture("u_from", rg_color_of(targets[from]))
+        rg_share("u_from_size", 1 / from_w, 1 / from_h, if i == 0: 1 else: 0, 0)
+        rg_use(programs["down"])
+        rg_screen()
+        from = "glow{i}"
+        let size = targets["glow{i} size"]
+        from_w = size[0]
+        from_h = size[1]
+    for back in 1...5:
+        let i = 5 - back
+        let size = targets["glow{i + 1} size"]
+        rg_into(targets["glow{i}"])
+        rg_rules(false, false, 1, 0)
+        rg_share_texture("u_from", rg_color_of(targets["glow{i + 1}"]))
+        rg_share("u_from_size", 1 / size[0], 1 / size[1], 0, 0.85)
+        rg_use(programs["up"])
+        rg_screen()
+
+    # The finished picture.
+    let sun = sky["sun"]
+    let there = on_screen(eye.x + sun[0] * 500, eye.y + sun[1] * 500, eye.z + sun[2] * 500)
+    var strong = 0
+    if there != nothing and sky["day"]:
+        strong = sky["rays"]
+    rg_share("u_rays", if there == nothing: 0 else: there[0] / rg_wide(), if there == nothing: 0 else: 1 - there[1] / rg_high(), strong, w / h)
+    rg_share("u_film", sky["film"], 0.10, 0.55, sky["warm"])
+    rg_rules(false, false, 0, 0)
+    rg_into(0)
+    rg_share_texture("u_scene", rg_color_of(targets["wet"]))
+    rg_share_texture("u_bloom", rg_color_of(targets["glow0"]))
+    rg_use(programs["final"])
+    rg_screen()
+
+# Called with how long pictures take: a slow computer works out fewer dots,
+# then leaves out the costly parts, so the game stays smooth.
+var slow = 0
+var quick = 0
+fn keep_smooth(seconds):
+    if seconds > 0.024:
+        slow += 1
+        quick = 0
+    else if seconds < 0.0175:
+        quick += 1
+        slow = max([slow - 1, 0])
+    if slow > 40:
+        slow = 0
+        if quality > 0.75:
+            quality -= 0.15
+        else if level > 1:
+            level -= 1
+        else if quality > 0.5:
+            quality -= 0.1
+
+fn set_quality(q, l):
+    quality = q
+    level = l
+
+fn count_triangles() = if ready: rg_triangles() else: 0

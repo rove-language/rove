@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rove_checker::{expressions, key, parts, without_name, Callee, Checked, Shape};
 use rove_library::catalog::Returns;
@@ -47,7 +48,7 @@ pub fn notes(loaded: &[Loaded]) -> Vec<RoveError> {
     // The database's tables: a folder of steps, or SQL written in the code.
     let mut folders = BTreeSet::new();
     let mut tables = Vec::new();
-    let every = loaded.iter().filter(|l| l.module != "cellar").map(|l| &l.program).chain(&beside);
+    let every = loaded.iter().filter(|l| l.module != "cellar").map(|l| &*l.program).chain(beside.iter().map(|p| &**p));
     for program in every {
         each_expr(&program.statements, &mut |e| match &e.kind {
             ExprKind::Text(sql) if makes_tables(sql) => tables.push(sql.as_str()),
@@ -122,7 +123,7 @@ pub fn note(message: String, span: Span) -> RoveError {
 
 /// The other Rove files in the program's folder, read. One that has a
 /// mistake is left out.
-fn files_beside(folder: &Path, loaded: &[Loaded]) -> Vec<Program> {
+fn files_beside(folder: &Path, loaded: &[Loaded]) -> Vec<Arc<Program>> {
     let known: HashSet<_> = loaded.iter().filter_map(|l| l.source.path.canonicalize().ok()).collect();
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
     let mut paths: Vec<_> = entries
@@ -134,9 +135,7 @@ fn files_beside(folder: &Path, loaded: &[Loaded]) -> Vec<Program> {
     paths
         .iter()
         .filter_map(|p| {
-            let mut program = rove_reader::read(&std::fs::read_to_string(p).ok()?).ok()?;
-            rove_reader::lower::lower(&mut program).ok()?;
-            Some(program)
+            crate::load::read(&std::fs::read_to_string(p).ok()?).ok()
         })
         .collect()
 }

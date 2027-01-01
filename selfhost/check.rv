@@ -30,7 +30,7 @@ fn main():
     for note in notes:
         print("{load.shown(note)}\n")
     let checked = if one: load.file_name(found[0]) else: counted(found.length, "file")
-    let problems = map(mistakes, load.shown) + others
+    let problems = load.reports(mistakes) + others
     if problems.length == 0:
         print("No mistakes found in {checked}.")
         let keeping = filter(proved, fn(p) = not p.rule)

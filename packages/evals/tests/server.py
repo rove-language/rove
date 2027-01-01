@@ -1,6 +1,6 @@
 # A stand-in for a model server, for the tests: python3 server.py PORT_FILE
 # It answers "What is A + B?" and does what the prompt says goes wrong.
-import http.server, json, os, re, sys, threading, time
+import http.server, json, os, re, socketserver, sys, threading, time
 
 seen, lock = {}, threading.Lock()
 open_now = most = asked = 0
@@ -68,8 +68,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
 
 
-http.server.ThreadingHTTPServer.request_queue_size = 512
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+class Server(http.server.ThreadingHTTPServer):
+    request_queue_size = 512
+
+    # Python's own looks up this computer's name, which takes 30 seconds on
+    # some Macs.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+server = Server(("127.0.0.1", 0), Handler)
 with open(sys.argv[1], "w") as f:
     f.write(str(server.server_port))
 threading.Timer(300, lambda: server.shutdown()).start()

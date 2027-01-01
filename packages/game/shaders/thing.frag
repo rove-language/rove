@@ -1,0 +1,258 @@
+in vec3 v_at, v_local, v_normal, v_local_normal;
+in vec4 v_color;
+flat in float v_look, v_own;
+uniform vec4 u_lights[16];       // place, reach
+uniform vec4 u_light_colors[16]; // colour, share of light that's a beam (0 or 1)
+uniform vec4 u_light_ways[16];   // where a beam points, how wide (cosine)
+uniform vec4 u_shore;            // where the sea began: sand reaches a bit above
+uniform vec4 u_counts;           // lights, sea height, 1 if there's a sea, night
+layout(location = 0) out vec4 o_color;
+
+float g_blur; // 1 where a pattern is finer than the picture's dots
+float g_high; // how far the surface sticks out here, for the bumps
+
+void surface(int look, vec3 p, vec3 n, float far, inout vec3 c, inout float rough, inout float metal, inout float glow, inout float clear) {
+    vec3 side = abs(n);
+    vec2 uv = side.y > .6 ? p.xz : side.x > side.z ? p.zy : p.xy;
+    float fine = 1. - smoothstep(20., 70., far);
+    g_high = 0.;
+    float dots = max(length(dFdx(uv)), length(dFdy(uv)));
+    g_blur = smoothstep(.02, .085, dots);
+    if (look == 0) { // plain
+        rough = .75;
+        c *= .95 + .1 * noise(uv * 3.);
+    } else if (look == 1) { // metal
+        rough = .32 + .15 * noise(uv * vec2(2., 30.));
+        metal = 1.;
+        c *= .9 + .15 * noise(uv * 2.);
+    } else if (look == 2) { // glass
+        rough = .04;
+        clear = 1.;
+        c *= .35;
+    } else if (look == 3) { // brick
+        vec2 b = uv / vec2(.44, .15);
+        b.x += .5 * mod(floor(b.y), 2.);
+        vec2 f = fract(b), id = floor(b);
+        vec2 e = min(f, 1. - f) * vec2(.44, .15);
+        float joint = smoothstep(.006, .018, min(e.x, e.y));
+        float r = hash1(id);
+        vec3 one = c * (.72 + .5 * r) * (.85 + .3 * noise(uv * 26.));
+        c = mix(mix(vec3(.55, .52, .47) * (.8 + .3 * noise(uv * 40.)), one, joint), mix(vec3(.55, .52, .47), c, .8), g_blur);
+        g_high = joint * (.010 + .004 * r) * fine;
+        rough = .88;
+    } else if (look == 4) { // wood planks
+        vec2 b = side.y > .6 ? uv.yx : uv;
+        float id = floor(b.y / .2);
+        float f = fract(b.y / .2);
+        float grain = cloudy(vec2(b.x * 1.6 + id * 9.1, b.y * 34.), 3);
+        float joint = smoothstep(.0, .05, min(f, 1. - f));
+        c *= (.68 + .3 * hash1(vec2(id, 3.)) + .4 * (grain - .4)) * mix(mix(.45, 1., joint), .93, g_blur);
+        g_high = (joint * .008 + grain * .002) * fine;
+        rough = .7;
+    } else if (look == 5) { // cut stone
+        vec2 b = uv / vec2(.8, .4);
+        b.x += .37 * mod(floor(b.y), 2.) + .2 * hash1(vec2(floor(b.y), 1.));
+        vec2 f = fract(b), id = floor(b);
+        vec2 e = min(f, 1. - f) * vec2(.8, .4);
+        float joint = smoothstep(.004, .035, min(e.x, e.y));
+        float spots = cloudy(uv * 7. + id * 3., 3);
+        c *= (.7 + .3 * hash1(id) + .35 * (spots - .45)) * mix(mix(.5, 1., joint), .93, g_blur);
+        g_high = (joint * .02 + spots * .012) * fine;
+        rough = .85;
+    } else if (look == 6 || look == 14) { // grass ground, and wild land
+        vec2 w = v_at.xz;
+        float big = cloudy(w * .035, 3), mid = noise(w * .45), tiny = noise(w * 9.) * .6 + noise(w * 23.) * .4;
+        vec3 green = c * mix(vec3(.86, .92, .95), vec3(1.42, 1.16, 1.15), smoothstep(.25, .7, big));
+        green *= .8 + .28 * mid;
+        green *= mix(1., .62 + .76 * tiny, fine);
+        g_high = tiny * .03 * fine;
+        rough = .95;
+        c = green;
+        if (look == 14) { // stone on slopes, sand by the sea
+            float steep = 1. - normalize(v_normal).y;
+            float rocky = smoothstep(.2, .34, steep + (mid - .5) * .12);
+            float layers = cloudy(vec2(v_at.y * 1.3 + big * 3., (w.x + w.y) * .12), 3);
+            vec3 stone = vec3(.40, .37, .34) * (.6 + .8 * layers) * (.85 + .3 * tiny);
+            c = mix(c, stone, rocky);
+            g_high = mix(g_high, layers * .35 * fine, rocky);
+            if (u_counts.z > .5) {
+                float over = v_at.y - u_counts.y, shore = 1. - smoothstep(.7, 2.3, v_at.y - u_shore.x + (mid - .5) * 1.4);
+                vec3 sand = vec3(.60, .49, .33) * (.88 + .16 * tiny + .1 * mid);
+                c = mix(c, sand, shore * (1. - .7 * rocky));
+                // Sand the tide has left: rippled, darker, with pools that mirror the sky.
+                float flats = shore * (1. - smoothstep(-.1, .9, v_at.y - u_shore.x)) * (1. - rocky);
+                float ripple = sin(w.y * 7. + 5. * noise(w * .35) + w.x * 1.5) * .5 + .5;
+                float pool = flats * smoothstep(.57, .66, cloudy(w * .11 + 9., 3) + .06 * ripple);
+                c *= 1. - flats * (.22 + .12 * ripple * fine);
+                g_high = mix(g_high, ripple * .02 * fine, flats * (1. - pool));
+                float wet = max(1. - smoothstep(-.05, .45, over), pool);
+                c *= mix(1., .48, wet);
+                rough = mix(mix(rough, .6, flats), mix(.25, .05, pool), wet);
+            }
+        }
+    } else if (look == 7) { // sand
+        float ripple = sin((uv.x + 1.5 * noise(uv * .7)) * 14. + uv.y * 3.) * .5 + .5;
+        c *= .86 + .1 * ripple * fine + .14 * noise(uv * 19.);
+        g_high = ripple * .012 * fine;
+        rough = .92;
+    } else if (look == 8) { // road
+        float bits = noise(uv * 42.) * .6 + noise(uv * 90.) * .4;
+        float patchy = cloudy(uv * .5, 3);
+        c *= (.75 + .5 * patchy) * mix(1., .7 + .6 * bits, fine);
+        g_high = bits * .006 * fine;
+        rough = .82 - .2 * smoothstep(.55, .75, patchy);
+    } else if (look == 9 || look == 10) { // leaves, grass blades
+        rough = .8;
+        float clumps = noise(uv * 4.5 + v_own * 40.) * .6 + noise(uv * 13.) * .4;
+        c *= .55 + .85 * clumps;
+        c *= mix(vec3(.85, .95, .9), vec3(1.2, 1.05, .8), v_own);
+        if (look == 10) c *= .45 + .75 * clamp(p.y * 2.2, 0., 1.);
+        else g_high = clumps * .22 * fine;
+    } else if (look == 20) { // a window's glass, lit at night in some rooms
+        rough = .05;
+        vec2 id = floor(p.xz / 2.1 + .5) + floor(p.y / 2.8) * 7. + floor(v_own * 97.);
+        float lit = step(.45, hash1(id + 5.)) * u_counts.w;
+        vec3 warm = mix(vec3(1., .46, .13), vec3(1., .68, .32), hash1(id + 9.));
+        c = mix(c * .35, warm, lit);
+        glow += lit * (.55 + .5 * hash1(id));
+        clear = mix(1., .4, lit);
+    } else if (look == 19) { // one leaf of many
+        rough = .62;
+        c *= mix(vec3(.88, .95, .9), vec3(1.16, 1.04, .85), v_own);
+    } else if (look == 11) { // a wall with windows, lit at night
+        vec2 b = uv / vec2(1.9, 2.8);
+        vec2 f = fract(b), id = floor(b) + floor(v_own * 97.);
+        rough = .85;
+        if (side.y < .6) {
+            float in_x = smoothstep(.27, .285, f.x) * (1. - smoothstep(.715, .73, f.x));
+            float in_y = smoothstep(.27, .28, f.y) * (1. - smoothstep(.77, .78, f.y));
+            float pane = in_x * in_y;
+            float frame = smoothstep(.22, .23, f.x) * (1. - smoothstep(.77, .78, f.x)) * smoothstep(.235, .24, f.y) * (1. - smoothstep(.805, .81, f.y));
+            float bars = max(step(abs(f.x - .5), .012), step(abs(f.y - .55), .008));
+            c *= .92 + .12 * noise(uv * 11.) - .1 * smoothstep(.5, 0., p.y) * noise(uv * 2.);
+            c = mix(c, vec3(.82, .80, .75), frame * (1. - pane));
+            float lit = step(.42, hash1(id + 5.)) * u_counts.w;
+            vec3 warm = mix(vec3(1., .62, .27), vec3(1., .83, .55), hash1(id + 9.));
+            vec3 inside = mix(vec3(.05, .065, .08), warm, lit);
+            c = mix(c, mix(inside, vec3(.75), bars), pane);
+            glow = mix(glow, lit * (1.6 + 1.2 * hash1(id)) * (1. - bars) * (.65 + .5 * f.y), pane);
+            rough = mix(rough, .06, pane * (1. - bars));
+            clear = pane * (1. - bars) * .8;
+            g_high = (frame - pane * 2.) * .025 * fine;
+        }
+    } else if (look == 12) { // shiny paint
+        rough = .3;
+        clear = .55;
+    } else if (look == 13) { // roof tiles
+        vec2 b = vec2(uv.x / .32, p.y / .26 + uv.y * .001);
+        if (side.y > .95) b = uv / .3;
+        b.x += .5 * mod(floor(b.y), 2.);
+        vec2 f = fract(b), id = floor(b);
+        float curve = 1. - pow(abs(f.x - .5) * 2., 2.);
+        float lap = smoothstep(0., .16, f.y);
+        c *= mix((.7 + .45 * hash1(id)) * mix(.5, 1., lap) * (.75 + .3 * curve), .84, g_blur);
+        g_high = (curve * .02 + (1. - f.y) * .025) * fine;
+        rough = .8;
+    } else if (look == 15) { // rough rock
+        float big = cloudy(uv * .9 + v_own * 31., 4), small = noise(uv * 8.);
+        c *= .55 + .75 * big + .15 * small;
+        c = mix(c, vec3(.22, .30, .12), smoothstep(.55, .95, n.y) * smoothstep(.35, .6, big) * .8);
+        g_high = (big * .16 + small * .012) * fine;
+        rough = .92;
+    } else if (look == 16) { // concrete
+        vec2 b = fract(uv / 2.4);
+        float seam = smoothstep(.0, .012, min(min(b.x, 1. - b.x), min(b.y, 1. - b.y)));
+        c *= (.82 + .3 * cloudy(uv * 1.3, 4)) * mix(.65, 1., seam);
+        g_high = seam * .01 * fine;
+        rough = .85;
+    } else if (look == 17) { // snow
+        rough = .65;
+        c *= .93 + .09 * noise(uv * 2.);
+        g_high = noise(uv * 3.) * .02 * fine;
+    } else if (look == 18) { // cloth and skin
+        rough = .9;
+        c *= .94 + .1 * noise(uv * 60.) * fine;
+    }
+}
+
+vec3 bumpy(vec3 n, vec3 at) {
+    vec3 px = dFdx(at), py = dFdy(at);
+    float hx = dFdx(g_high), hy = dFdy(g_high);
+    vec3 a = cross(py, n), b = cross(n, px);
+    float det = dot(px, a);
+    vec3 slope = sign(det) * (hx * a + hy * b);
+    return normalize(max(abs(det), 1e-9) * n - slope);
+}
+
+// How light bounces off: the usual GGX, with cheap visibility.
+float shine(vec3 n, vec3 v, vec3 l, float rough) {
+    vec3 h = normalize(v + l);
+    float a = rough * rough, a2 = a * a;
+    float nh = max(dot(n, h), 0.), d = nh * nh * (a2 - 1.) + 1.;
+    float lh = max(dot(l, h), .05);
+    return a2 / (PI * d * d) / (4. * lh * lh * (rough + .5));
+}
+
+void main() {
+    vec3 way = u_eye.xyz - v_at;
+    float far = length(way);
+    vec3 v = way / far;
+    vec3 n = normalize(v_normal);
+    vec3 face_way = cross(dFdx(v_at), dFdy(v_at));
+    if (dot(face_way, v) < 0.) face_way = -face_way;
+    if (dot(n, face_way) < 0. && int(v_look + .5) != 19) n = -n;
+    vec3 c = v_color.rgb;
+    float rough = .8, metal = 0., glow = v_color.a, clear = 0.;
+    int look = int(v_look + .5);
+    surface(look, v_local, normalize(v_local_normal), far, c, rough, metal, glow, clear);
+    vec3 flat_n = n;
+    n = bumpy(n, v_at);
+    bool leafy = look == 9 || look == 10 || look == 19;
+    if (look == 10) n = normalize(vec3(n.x * .3, 1., n.z * .3));
+
+    float nl = max(dot(n, u_sun.xyz), 0.);
+    float lit = nl > 0. || leafy ? sunny(v_at, look == 10 ? vec3(0., 1., 0.) : flat_n) : 0.;
+    vec3 f0 = mix(vec3(.04), c, metal);
+    vec3 matte = c * (1. - metal);
+    vec3 sum = matte * u_sunlight.rgb * nl * lit;
+    sum += u_sunlight.rgb * nl * lit * shine(n, v, u_sun.xyz, max(rough, .12)) * f0;
+    if (clear > 0.) sum += u_sunlight.rgb * nl * lit * shine(flat_n, v, u_sun.xyz, .12) * .04 * clear;
+    if (leafy) { // light comes through
+        float through = pow(max(dot(-v, u_sun.xyz), 0.), 3.) * .9 + max(dot(-n, u_sun.xyz), 0.) * .35;
+        sum += matte * vec3(1.1, 1.15, .5) * u_sunlight.rgb * through * lit;
+    }
+    // Light from the whole sky, from the ground, and a little bounce.
+    vec3 high = mix(u_horizon.rgb, u_zenith.rgb, .55);
+    vec3 around = mix(u_ground.rgb * 1.5, high * 1.55, n.y * .5 + .5) + u_horizon.rgb * .3 * max(dot(n, vec3(u_sun.x, 0., u_sun.z)), 0.);
+    sum += matte * around * (leafy ? 1.25 : 1.);
+    float edge = pow(1. - max(dot(n, v), 0.), 5.);
+    vec3 mirror = air(reflect(-v, n));
+    mirror = mix(mirror, mix(u_ground.rgb, mirror, smoothstep(-.25, .15, reflect(-v, n).y)), .9);
+    float smooth_ = 1. - rough;
+    sum += mirror * (f0 + (max(vec3(smooth_), f0) - f0) * edge) * smooth_ * smooth_ * (metal > .5 ? 1.6 : 1.);
+    if (clear > 0.) {
+        float rim = .04 + .96 * pow(1. - max(dot(flat_n, v), 0.), 5.);
+        vec3 r = reflect(-v, flat_n);
+        sum = mix(sum, mix(u_ground.rgb, air(r), smoothstep(-.15, .1, r.y)), rim * clear);
+    }
+    int count = int(u_counts.x);
+    for (int i = 0; i < 16; i++) {
+        if (i >= count) break;
+        vec3 to = u_lights[i].xyz - v_at;
+        float d2 = dot(to, to), reach = u_lights[i].w;
+        if (d2 > reach * reach) continue;
+        vec3 l = to * inversesqrt(d2);
+        float fade = 1. - d2 / (reach * reach);
+        float power = fade * fade / (1. + d2 * .35);
+        if (u_light_colors[i].w > .5) {
+            float cone = dot(-l, u_light_ways[i].xyz);
+            power = fade * fade / (1. + d2 * .02) * smoothstep(u_light_ways[i].w, mix(u_light_ways[i].w, 1., .55), cone);
+        }
+        float face = max(dot(n, l), 0.);
+        if (leafy) face = face * .6 + .4;
+        vec3 bright = u_light_colors[i].rgb * power * face;
+        sum += matte * bright + bright * f0 * min(shine(n, v, l, max(rough, .15)), 8.);
+    }
+    sum += c * glow;
+    o_color = vec4(misty(sum, v_at), 1.);
+}

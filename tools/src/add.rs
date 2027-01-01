@@ -140,6 +140,7 @@ const PACKAGES: &[(&str, &str)] = &[
     ("clockwork", "jobs that run by themselves: on a schedule, when files arrive, or when a service calls"),
     ("data", "numbers and tables: statistics, CSV files, grouping, lines of best fit and grids"),
     ("evals", "ask a model many questions, and get a score only when no answer is missing"),
+    ("game", "3D games from one file, for the browser and as an app: physics, cars, people, roads, weather and sound"),
     ("grade", "score an AI's work, with graders that prove themselves first"),
     ("harbor", "web apps and sites: routes, pages, forms, sessions and live pages"),
     ("kit", "tabs, dialogs, toasts and more, for page apps"),

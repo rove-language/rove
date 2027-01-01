@@ -12,9 +12,10 @@
 //!
 //! `math` and the other built-in libraries need no file.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rove_checker::{interface, Checked, Import, Imports};
 use rove_reader::ast::Name;
@@ -30,7 +31,7 @@ pub struct Loaded {
     pub source: Source,
     /// The library's name, or "" for the program itself.
     pub module: String,
-    pub program: Program,
+    pub program: Arc<Program>,
     pub checked: Checked,
     pub resolved: Resolved,
     /// The Rove libraries this file uses, and where they are in the list.
@@ -48,6 +49,27 @@ pub fn load_with(main: Source, texts: HashMap<PathBuf, String>) -> Result<Vec<Lo
     let mut loader = Loader { done: Vec::new(), by_path: HashMap::new(), stack: Vec::new(), texts };
     loader.load(main, String::new())?;
     Ok(loader.done)
+}
+
+/// A file's text, read and lowered. One command often needs the same file
+/// many times, like a package that every file of a project uses, so what a
+/// text became is kept. An editor's helper runs all day and reads a file
+/// again for every change, so it starts over when there are many.
+pub fn read(text: &str) -> Result<Arc<Program>, RoveError> {
+    static KEPT: Mutex<BTreeMap<String, Arc<Program>>> = Mutex::new(BTreeMap::new());
+    let kept = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(program) = kept().get(text) {
+        return Ok(program.clone());
+    }
+    let mut program = rove_reader::read(text)?;
+    rove_reader::lower::lower(&mut program)?;
+    let program = Arc::new(program);
+    let mut all = kept();
+    if all.len() >= 1000 {
+        all.clear();
+    }
+    all.insert(text.to_string(), program.clone());
+    Ok(program)
 }
 
 struct Loader {
@@ -68,8 +90,7 @@ impl Loader {
             source.text = text.clone();
         }
         let report = |err: RoveError| Failure::Rove(Report::one(err, &source));
-        let mut program = rove_reader::read(&source.text).map_err(report)?;
-        rove_reader::lower::lower(&mut program).map_err(report)?;
+        let program = read(&source.text).map_err(report)?;
         self.stack.push((module.clone(), full_path(&source.path)));
 
         let mut imports = Imports::new();

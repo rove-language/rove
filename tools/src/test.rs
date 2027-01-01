@@ -13,19 +13,29 @@
 //! named on it, has each of its Rove examples run and checked: see
 //! examples.rs. `--fix` rewrites the output blocks that differ.
 //!
+//! A file found in a folder takes one line when its tests all pass, and shows
+//! only what failed when one doesn't: whoever reads it, often an AI tool that
+//! pays for each word, looks for what's wrong. A file that's named shows every
+//! test, and `--all` does that for all of them.
+//!
+//! Packages in `rove_packages` are somebody else's to test, so they're left
+//! out unless they're named.
+//!
 //! `rove test FILE '<section>'` runs only the tests inside that section, and
 //! `rove test FILE adding` only the tests whose names have "adding" in them.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::{fs, io};
 
 use crate::compile;
 
 pub fn run_tests(args: &[String]) -> ExitCode {
     let fix = args.iter().any(|a| a == "--fix");
-    let args: Vec<String> = args.iter().filter(|a| *a != "--fix").cloned().collect();
+    let every = args.iter().any(|a| a == "--all");
+    let args: Vec<String> = args.iter().filter(|a| *a != "--fix" && *a != "--all").cloned().collect();
     let args = &args[..];
     let (paths, filters): (Vec<&String>, Vec<&String>) =
         args.iter().partition(|a| Path::new(a.as_str()).exists());
@@ -91,13 +101,15 @@ pub fn run_tests(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    let mut ready = Vec::new().into_iter();
     for (i, file) in files.iter().enumerate() {
         if i % AT_A_TIME == 0 {
-            build_side_by_side(&files[i..files.len().min(i + AT_A_TIME)]);
+            ready = get_ready(&files[i..files.len().min(i + AT_A_TIME)]).into_iter();
         }
+        let ready = ready.next().flatten().unwrap_or_else(|| Ready::new(file));
         if only.is_none() && file.with_extension("out").exists() {
             let expected = fs::read_to_string(file.with_extension("out")).unwrap_or_default();
-            let (got, _) = output_of(file, None);
+            let (got, _) = output_of(file, &ready, None);
             if got == expected {
                 passed += 1;
                 println!("ok      {}", file.display());
@@ -106,9 +118,10 @@ pub fn run_tests(args: &[String]) -> ExitCode {
                 println!("FAILED  {}\n--- expected ---\n{expected}--- got ---\n{got}", file.display());
             }
         }
+        let short = !every && !named.contains(file);
         let has_out = only.is_none() && file.with_extension("out").exists();
         if has_test_blocks(file) || has_promises(file) || (!has_out && named.contains(file)) {
-            let (p, f) = test_blocks(file, only, has_out);
+            let (p, f) = test_blocks(file, &ready, only, has_out, short);
             passed += p;
             failed += f;
         }
@@ -124,28 +137,60 @@ pub fn run_tests(args: &[String]) -> ExitCode {
 /// So few that the kept programs still have room for them all.
 const AT_A_TIME: usize = 32;
 
+/// A file's program, built, and what its tests need to know.
+struct Ready {
+    program: Result<compile::Built, String>,
+    /// See compile::for_tests. Empty when the file has nothing to try.
+    found: Vec<(&'static str, String)>,
+    /// For a program that runs as JavaScript, which is built when it runs.
+    source: Option<compile::Source>,
+}
+
+impl Ready {
+    fn new(file: &Path) -> Ready {
+        let source = match compile::load(file) {
+            Ok(source) => source,
+            Err(why) => return Ready { program: Err(why.to_string()), found: Vec::new(), source: None },
+        };
+        let tested = has_test_blocks(file) || has_promises(file);
+        let found = if tested { compile::for_tests(&source).into() } else { Vec::new() };
+        if runs_as_js() {
+            return Ready { program: Err(String::new()), found, source: Some(source) };
+        }
+        let program = compile::cached_program(&source).map_err(|why| why.to_string());
+        Ready { program, found, source: None }
+    }
+}
+
+fn runs_as_js() -> bool {
+    std::env::var_os("ROVE_JS").is_some()
+}
+
 /// Build the programs of these files at the same time, one for each part of
 /// the processor, so they are ready when their turn comes. They still run
 /// one after another: two tests may use the same file or the same port.
-/// A mistake in one is told when its turn comes.
-fn build_side_by_side(files: &[PathBuf]) {
+/// A mistake in one is told when its turn comes. None for a file that
+/// wasn't built yet.
+fn get_ready(files: &[PathBuf]) -> Vec<Option<Ready>> {
     const STACK: usize = 64 * 1024 * 1024;
     let workers = std::thread::available_parallelism().map_or(1, usize::from).min(files.len());
-    if workers < 2 || std::env::var_os("ROVE_JS").is_some() {
-        return;
+    let done: Vec<Mutex<Option<Ready>>> = files.iter().map(|_| Mutex::new(None)).collect();
+    if workers >= 2 && !runs_as_js() {
+        let next = AtomicUsize::new(0);
+        let work = || loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(file) = files.get(at) else { break };
+            let ready = Ready::new(file);
+            *done[at].lock().unwrap_or_else(PoisonError::into_inner) = Some(ready);
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                // Without another thread, each is built when its turn comes.
+                let _ = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, work);
+            }
+        });
     }
-    let next = AtomicUsize::new(0);
-    let work = || {
-        while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let _ = compile::load(file).and_then(|source| compile::cached_program(&source));
-        }
-    };
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            // Without another thread, each is built when its turn comes.
-            let _ = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, work);
-        }
-    });
+    done.into_iter().map(|one| one.into_inner().unwrap_or_else(PoisonError::into_inner)).collect()
 }
 
 /// Does this file have a `test "..."` block?
@@ -168,9 +213,10 @@ fn starts_a_value(rest: &str) -> bool {
 }
 
 /// Run a file's test blocks, and try its promises: how many passed and
-/// failed. `has_out` says its output was checked already.
-fn test_blocks(file: &Path, only: Option<&str>, has_out: bool) -> (usize, usize) {
-    let (out, compiled) = output_of(file, Some(only.unwrap_or("")));
+/// failed. `has_out` says its output was checked already, and `short` to show
+/// only what failed.
+fn test_blocks(file: &Path, ready: &Ready, only: Option<&str>, has_out: bool, short: bool) -> (usize, usize) {
+    let (out, compiled) = output_of(file, ready, Some(only.unwrap_or("")));
     let mut counts = None;
     let mut lines = Vec::new();
     for line in out.lines() {
@@ -186,6 +232,14 @@ fn test_blocks(file: &Path, only: Option<&str>, has_out: bool) -> (usize, usize)
     // trying its promises. That's not a failure.
     if counts.is_none() && has_out && !has_test_blocks(file) {
         return (0, 0);
+    }
+    if let (true, Some((p, f))) = (short, counts) {
+        // Only what passed without a word can be left out.
+        lines.retain(|line| !line.starts_with("ok      "));
+        if lines.is_empty() && p + f > 0 {
+            println!("ok      {} ({p} test{})", file.display(), if p == 1 { "" } else { "s" });
+            return (p, f);
+        }
     }
     println!("{}", file.display());
     for line in &lines {
@@ -234,7 +288,7 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {
-            if !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.') || n == "target") {
+            if !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.') || n == "target" || n == "rove_packages") {
                 collect(&path, files)?;
             }
         } else if crate::compile::is_rove_file(&path) {
@@ -248,23 +302,19 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
 /// With `testing`, the program runs its test blocks (only those matching
 /// the text in it, if any).
 /// The second part is false when it couldn't be compiled.
-fn output_of(file: &Path, testing: Option<&str>) -> (String, bool) {
-    let source = match compile::load(file) {
-        Ok(source) => source,
-        Err(why) => return (why.to_string() + "\n", false),
-    };
-    if std::env::var_os("ROVE_JS").is_some() {
-        return js_output_of(file, &source, testing);
+fn output_of(file: &Path, ready: &Ready, testing: Option<&str>) -> (String, bool) {
+    if let Some(source) = &ready.source {
+        return js_output_of(file, source, testing, &ready.found);
     }
-    let program = match compile::cached_program(&source) {
+    let program = match &ready.program {
         Ok(program) => program,
-        Err(why) => return (why.to_string() + "\n", false),
+        Err(why) => return (format!("{why}\n"), false),
     };
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut command = Command::new(&program.path);
     command.current_dir(dir).stdin(Stdio::null());
     if let Some(only) = testing {
-        command.env("ROVE_TESTING", "1").env("ROVE_TEST_ONLY", only).envs(compile::for_tests(&source));
+        command.env("ROVE_TESTING", "1").env("ROVE_TEST_ONLY", only).envs(ready.found.iter().map(|(name, value)| (name, value)));
     }
     match command.output() {
         Ok(out) => {
@@ -281,7 +331,12 @@ fn output_of(file: &Path, testing: Option<&str>) -> (String, bool) {
 }
 
 /// The same as output_of, with the program built as JavaScript and run by node.
-fn js_output_of(file: &Path, source: &compile::Source, testing: Option<&str>) -> (String, bool) {
+fn js_output_of(
+    file: &Path,
+    source: &compile::Source,
+    testing: Option<&str>,
+    found: &[(&'static str, String)],
+) -> (String, bool) {
     let js = match compile::to_js(source).and_then(|js| compile::node().map(|node| (js, node))) {
         Ok(both) => both,
         Err(why) => return (why.to_string() + "\n", false),
@@ -295,7 +350,7 @@ fn js_output_of(file: &Path, source: &compile::Source, testing: Option<&str>) ->
     let mut command = Command::new(node);
     command.arg(&temp).current_dir(dir).stdin(Stdio::null());
     if let Some(only) = testing {
-        command.env("ROVE_TESTING", "1").env("ROVE_TEST_ONLY", only).envs(compile::for_tests(source));
+        command.env("ROVE_TESTING", "1").env("ROVE_TEST_ONLY", only).envs(found.iter().map(|(name, value)| (name, value)));
     }
     let result = match command.output() {
         Ok(out) => {

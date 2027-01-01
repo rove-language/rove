@@ -504,6 +504,20 @@ $ rove test
 $ rove test src
 ```
 
+To keep that short, a file whose tests all pass takes one line, and a file with
+a failure shows only what failed. Add `--all` to see every test:
+
+```console
+$ rove test
+ok      ./prices.rv (4 tests)
+ok      ./stock.rv (1 test)
+
+5 passed, 0 failed
+```
+
+The packages you've added, in `rove_packages`, are left out: they're tested by
+the people who make them. Name one to test it: `rove test rove_packages/login`.
+
 ### Output tests: `.out` files
 
 There's a second kind of test that needs no code at all. If a file

@@ -303,3 +303,15 @@ fn files_that_are_not_utf_8() {
     let (fine, said) = run(&["check"]);
     assert!(!fine && said.matches(refused).count() == 1 && said.ends_with("\n1 mistake in 3 files.\n"), "{said}");
 }
+
+#[test]
+fn the_same_mistake_is_told_once() {
+    let code = "use math\nprint(math.sine(1) + math.sine(2))\nprint(math.sine(3))\nprint(math.sine(4))\nprint(math.cosine(4))\n";
+    let project = Project::new("repeated", &[("a.rv", code)]);
+    let said = project.check("a.rv");
+    assert_eq!(said.matches("called \"sine\"").count(), 1, "{said}");
+    assert!(said.contains("\n\n  The same on lines 3 and 4.\n"), "{said}");
+    assert!(said.trim_end().ends_with("That's 2 mistakes."), "{said}");
+    let (_, json) = project.run(&["check", "--json", "a.rv"]);
+    assert!(json.contains("\"line\":2,\"also\":[3,4]"), "{json}");
+}

@@ -19,6 +19,7 @@ lists its commands.
 | `rove check FILE.rv --json` | ...the same as JSON, for programs and AI tools |
 | `rove test` | run every test in the current folder and the folders inside it |
 | `rove test FOLDER` or `rove test FILE.rv` | run the tests in a folder or file: `test` blocks, and every `.rv` with a `.out` file next to it |
+| `rove test --all` | show every test, also those that pass in a folder's files |
 | `rove test FILE.rv NAME` | only the tests with `NAME` in their name, or in a section like `'<setup>'` |
 | `rove time FILE.rv` | run, then show how long each named section took |
 | `rove settings` | list the built-in functions and libraries |

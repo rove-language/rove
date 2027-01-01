@@ -8,6 +8,9 @@
 // values of every kind, and builds each one twice: as it is, and with
 // RV_QUICK=0, which always goes the ordinary way. Both have to print the
 // same, and here a number is printed with its kind and every bit of it.
+//
+// The JavaScript does the same (translator/src/js_straight.rs), so that is
+// run both ways too.
 
 const { spawnSync } = require("child_process");
 const fs = require("fs");
@@ -155,6 +158,23 @@ for (let seed = firstSeed; seed < firstSeed + count; seed++) {
     if (quick === "1") quickly += Number(/\d+$/.exec(ran.stderr)?.[0] ?? 0);
     return ran.stdout + ran.stderr.replace(/\d+$/, "") + ran.status;
   });
+  // In JavaScript nothing counts as a plain number in the ordinary way.
+  const script = spawnSync(rove, ["js", file], { encoding: "utf8", maxBuffer: 1 << 28 });
+  const quickTests = [/const rv_quick = .*;/, /const rv_is_dec = .*;/];
+  if (!quickTests.every((t) => t.test(script.stdout))) throw new Error("the JavaScript tests numbers some other way now");
+  const bits = `function rv_show_number(v) {
+    const exact = typeof v === "bigint" ? NaN : rv_as_double(v);
+    if (v instanceof RvDec || (typeof v === "number" && !Number.isInteger(v)) || Object.is(v, -0)) return "decimal " + (exact === exact ? Buffer.from(new Float64Array([exact]).buffer).toString("hex") : "nan");`;
+  const inScript = [true, false].map((quick) => {
+    let code = script.stdout.replace("function rv_show_number(v) {", bits);
+    if (!quick) code = code.replace(quickTests[0], "const rv_quick = (v) => false;").replace(quickTests[1], "const rv_is_dec = (v) => false;");
+    const program = path.join(folder, "lines.js");
+    fs.writeFileSync(program, code);
+    const ran = spawnSync("node", [program], { encoding: "utf8", timeout: 20000 });
+    return ran.stdout + ran.stderr + ran.status;
+  });
+  if (!inScript[0].includes("decimal ")) throw new Error(`the JavaScript printed no decimals: ${inScript[0].slice(0, 400)}`);
+  if (inScript[0] !== inScript[1]) answers.splice(0, 2, ...inScript);
   if (answers[0] !== answers[1]) {
     problems++;
     const kept = path.join(os.tmpdir(), `straight-${seed}.rv`);

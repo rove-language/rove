@@ -1,0 +1,101 @@
+# Things that fall, tumble, float, hang and crash, with no screen.
+use game
+use math
+
+game.sky(12)
+game.sea(0)
+game.land(200, fn(x, z) = if z > 60: -4 else: 2) <detail: 4>
+
+fn nothing_more(dt):
+    let _ = dt
+
+fn clear_all(list):
+    for t in list:
+        game.remove(t)
+
+test "a crate falls and comes to rest on the ground":
+    var it = game.add(game.crate(), 0, 0) <y: 6, tilt: 0.5>
+    let _ = game.try_out(nothing_more, 4)
+    expect math.abs(it.y - 2) < 0.6 and it.speed < 0.1
+    game.remove(it)
+
+test "eight crates stand on each other":
+    var tower = []
+    for i in 0...7:
+        tower.add(game.add(game.crate(), 20, 0) <y: 2 + i * 1.01>)
+    let _ = game.try_out(nothing_more, 5)
+    expect math.abs(tower[7].y - 9) < 0.1
+    expect math.abs(tower[7].x - 20) < 0.1
+    clear_all(tower)
+
+test "a car at speed scatters a pile of crates, and a parked car is shoved":
+    var pile = []
+    for i in 0...5:
+        pile.add(game.add(game.crate(), i % 3 * 1.05 - 1, 0) <y: 2 + math.floor(i / 3) * 1.01>)
+    var car = game.add(game.car(), 0, -45)
+    var parked = game.add(game.car(), 0, 14) <turn: 1.57>
+    var worst = 0
+    fn frame(dt):
+        game.drive(car, dt)
+        worst = max([worst, car.bump])
+    let _ = game.try_out(frame, 5.5) <hold: "up">
+    expect worst > 8
+    expect filter(pile, fn(c) = math.hypot(c.x, c.z) > 4).length >= 3
+    expect math.hypot(parked.x, parked.z - 14) > 1
+    clear_all(pile + [car, parked])
+
+test "a car jumps off a ramp and lands on its wheels":
+    game.put(game.ramp(), -40, 0)
+    var car = game.add(game.car(), -40, -40)
+    var top = 0
+    var flew = 0
+    fn frame(dt):
+        game.drive(car, dt)
+        top = max([top, car.y])
+        if not car.on_ground:
+            flew += dt
+    let _ = game.try_out(frame, 6, fn() = car.z > 45) <hold: "up">
+    expect top > 3.2 and flew > 0.5
+    expect car.on_ground and math.abs(car.roll) < 0.2
+    game.remove(car)
+
+test "wood floats, and a crate can be walked up to, pushed and stood on":
+    var wet = game.add(game.crate(), 0, 80) <y: 3>
+    let _ = game.try_out(nothing_more, 6)
+    expect wet.y > -1 and wet.y < 0.2
+    var it = game.add(game.crate(), 0, 4)
+    var who = game.add(game.person(), 0, 0)
+    fn frame(dt) = game.move(who, 0, 2, dt)
+    let _ = game.try_out(frame, 4)
+    expect it.z > 5
+    expect who.z < it.z - 0.6
+    who.x = it.x
+    who.z = it.z
+    who.y = 5.0
+    let _ = game.try_out(fn(dt) = game.move(who, 0, 0, dt), 2)
+    expect math.abs(who.y - 3) < 0.1
+    clear_all([wet, it, who])
+
+test "a ball bounces, a rope holds, and a blast throws":
+    var ball = game.add(game.model([game.ball(0.4)]), 30, 30) <y: 7, weight: 4, bounce: 0.8>
+    var low = 9
+    var back = 0
+    fn watch(dt):
+        let _ = dt
+        low = min([low, ball.y])
+        if low < 2.3:
+            back = max([back, ball.y])
+    let _ = game.try_out(watch, 2.4)
+    expect back > 4 and back < 7
+    var hung = game.add(game.crate(), 33, 30) <y: 6>
+    let rope = game.tie(hung, [30, 11, 30])
+    let _ = game.try_out(nothing_more, 6)
+    expect hung.y > 4
+    game.untie(rope)
+    let _ = game.try_out(nothing_more, 3)
+    expect hung.y < 2.7
+    let before = hung.x
+    game.blast(hung.x - 1, 2, hung.z)
+    let _ = game.try_out(nothing_more, 2)
+    expect hung.x > before + 2
+    clear_all([ball, hung])

@@ -91,7 +91,7 @@ fn read_price(words):
 # <tries:> asks each question many times. <at_once:> is how many requests are
 # open together, <seconds:> how long one may take, and <retries:> how many
 # times to go back for answers that didn't arrive.
-fn run(name, rows, model, score) <tries: number = 1, at_once: number = 20, seconds: number = 600, retries: number = 3, folder: text = "runs">:
+fn run(name, rows, model, score) <tries: number = 1, at_once: number = 20, seconds: number = 600, retries: number = 5, folder: text = "runs">:
     if rows.length == 0:
         stop("there are no rows to ask.")
     files.make_folder(settings.folder)
@@ -219,12 +219,14 @@ fn ask_api(model, asks, path, have, problems, at_once, seconds):
 # waiting for shouldn't be paid for.
 let WATCH = "p=$PPID; curl --parallel --parallel-max \"$2\" --config \"$1/config\" & c=$!; while kill -0 $c 2>/dev/null; do if ! kill -0 $p 2>/dev/null; then kill $c; rm -rf \"$1\"; exit 1; fi; sleep 0.3; done; wait $c"
 
+# curl's own retries are left off: with --parallel, curl 8.18 waits forever
+# after one. `run` asks again instead.
 fn run_curl(model, asks, path, have, problems, at_once, seconds, headers, folder):
     var parts = []
     for i in 0...asks.length - 1:
         files.write("{folder}/{i}.json", asks[i]["body"])
         var lines = ["url = \"{model.url}\"", "data-binary = \"@{folder}/{i}.json\"", "output = \"{folder}/{i}.out\"",
-            "max-time = {seconds}", "connect-timeout = 30", "retry = 2", "silent",
+            "max-time = {seconds}", "connect-timeout = 30", "silent",
             "write-out = \"%\{stderr\}%\{http_code\} {i} %\{time_total\} %\{exitcode\}\\n\""]
         for header in headers:
             lines.add("header = \"{header}\"")

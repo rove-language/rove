@@ -335,6 +335,15 @@ Two files that use the same C header are compiled as one, because the header
 can keep something in a variable and there would be two of it. `rove build`
 does the same for a big program (`BIG` in `pieces.rs`), with `-O2`.
 
+For `rove run` and `rove test`, a file with more than about 1,000 lines of C
+(`LONG` in `files.rs`) is compiled in parts, at the same time. A part ends at
+a function, and where depends only on what comes before, so changing something
+near the end of a file leaves its first parts as they were. If parts can't be
+joined, the program is compiled whole, and an `apart-....whole` file in the
+cache says so: if one turns up for an ordinary program, something is wrong.
+`rove build` keeps files whole, as the C compiler makes quicker programs when
+it sees all of one.
+
 ## Calling C
 
 `use c "h.h" <link: lib>` and `c fn name(p: type) -> type` are read into

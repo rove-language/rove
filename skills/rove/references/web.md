@@ -173,6 +173,7 @@ wrong. `wire.again(notes)` asks again.
 | business | `login` (accounts), `pay` (Stripe, Razorpay), `mail`, `money` (exact amounts), `calendar` (days and dates), `secrets` (passwords, signing) |
 | jobs that run by themselves | `clockwork` (schedules, new files, web hooks) |
 | models | `tensor` (number grids that learn), `llm` (small language models), `talk` (ask a model), `evals` and `grade` (test and score models) |
+| games | `game`: 3D, in the browser and as an app. Read `rove_packages/game/AI-GUIDE.md`, one page, before writing any |
 | robots | `robot`, `robot_sim` |
 
 `rove add` on its own lists them all. Use one of these before writing your own

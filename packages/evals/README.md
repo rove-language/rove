@@ -64,7 +64,7 @@ or false, a number from 0 to 1, or `err(why)` for a wrong answer.
 | `<at_once: 20>` | how many requests are open together |
 | `<tries: 1>` | ask each question many times |
 | `<seconds: 600>` | how long one answer may take |
-| `<retries: 3>` | how many times to go back for answers that didn't arrive |
+| `<retries: 5>` | how many times to go back for answers that didn't arrive |
 | `<folder: "runs">` | where answers are saved |
 
 `evals.report(run)` also shows the first answers that lost marks. Read them:

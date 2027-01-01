@@ -1,0 +1,47 @@
+# Smash: a fast car, a ramp, and a street full of things to hit. Red barrels
+# blow up. Run it with: rove run smash.rv
+use game
+use math
+use random
+
+game.sky(18) <cloud: 0.4>
+random.seed(4)
+let street = game.road([[0, -150], [0, 150]], 10) <sides: 2>
+game.land(340, fn(x, z) = 3 + math.abs(x) * 0.03)
+for i in 0...6:
+    game.put(game.house() <color: random.pick(["cream", "rose", "sky"])>, -16, i * 30 - 90) <turn: 1.57>
+    game.put(game.house(8, 7, 2) <wall: brick, color: "brick">, 16, i * 30 - 78) <turn: -1.57>
+let _ = game.scatter([game.tree("round"), game.tree("pine"), game.tree("birch")], 250, fn(x, z) = math.abs(x) > 24) <apart: 5>
+game.light_road(street)
+game.put(game.ramp(5, 1.6, 8), 0, -25)
+
+var targets = []
+fn stack(x, z, rows):
+    for row in 0...rows - 1:
+        for i in 0...rows - 1 - row:
+            targets.add(game.add(game.crate(), x + (i - (rows - 1 - row) / 2) * 1.05, z) <y: 3 + row * 1.02>)
+stack(0, 12, 6)
+stack(-2.5, 60, 4)
+stack(3, 90, 4)
+for i in 0...5:
+    targets.add(game.add(game.cone(), 3.6, i * 7 - 75))
+    targets.add(game.add(game.car() <color: random.pick(["teal", "gold", "ivory"])>, 3.4, 26 + i * 15) <turn: 3.14>)
+var barrels = map([[-1, 15.5], [0.6, 15.8], [-2.6, 62], [2.6, 92], [0, 45]], fn(p) = game.add(game.barrel(), p[0], p[1]))
+let starts = map(targets, fn(t) = [t.x, t.z])
+
+var car = game.add(game.car() <color: "red", body: sport>, 0, -95) <name: "you">
+
+fn frame(dt):
+    game.drive(car, dt) <speed: 36, power: 15>
+    game.follow(car)
+    for b in barrels:
+        if b.bump > 3:
+            b.hidden = true
+            game.blast(b.x, b.y, b.z)
+    barrels = filter(barrels, fn(b) = not b.hidden)
+    let hit = filter(0...targets.length - 1, fn(i) = math.hypot(targets[i].x - starts[i][0], targets[i].z - starts[i][1]) > 1.5).length
+    game.words("{hit} of {targets.length} smashed", 24, 40) <size: 26>
+    if hit == targets.length:
+        game.say("All of it!", "You smashed the whole street.")
+
+game.play(frame) <title: "Smash">

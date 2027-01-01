@@ -209,24 +209,60 @@ pub fn split(code: &str) -> (String, String) {
     (header, bodies.remove(0))
 }
 
-/// The same, with what the functions do and what the variables start as
-/// shared out over `parts` files. Each file has the rest as the header does.
+/// Some C as files of about `size` lines each, to compile at the same time.
+/// Where one ends depends only on what comes before it, so a change near the
+/// end of the program leaves the first files as they were.
+pub fn split_by_size(code: &str, size: usize) -> Vec<String> {
+    let mut start = 0;
+    let (_, bodies) = split_with(code, 1, |line, part, is_function| {
+        // Everything is named before the first function, in one place.
+        if is_function && start == 0 {
+            start = line;
+        }
+        if is_function && line - start >= size {
+            start = line;
+            return part + 1;
+        }
+        part
+    });
+    bodies
+}
+
+/// The same as [`split`], with what the functions do and what the variables
+/// start as shared out over `parts` files. Each file has the rest as the
+/// header does.
+fn split_into(code: &str, parts: usize) -> (String, Vec<String>) {
+    let lines = code.lines().count();
+    split_with(code, parts, |line, _, _| line * parts / lines)
+}
+
+/// `part_of` picks the file for what starts at a line, given the one before
+/// it and whether it's a function with its code. It can name one more file
+/// than there are.
 ///
 /// This leans on how rove.c is laid out: everything at the top level starts
 /// at the edge of the line, and a function or a struct ends with a `}` there.
-fn split_into(runtime: &str, parts: usize) -> (String, Vec<String>) {
-    let lines: Vec<&str> = runtime.lines().collect();
+fn split_with(
+    code: &str,
+    parts: usize,
+    mut part_of: impl FnMut(usize, usize, bool) -> usize,
+) -> (String, Vec<String>) {
+    let lines: Vec<&str> = code.lines().collect();
     let mut header = Vec::<String>::new();
     let mut bodies = vec![Vec::<String>::new(); parts];
+    let mut part = 0;
     let everywhere = |header: &mut Vec<String>, bodies: &mut Vec<Vec<String>>, line: &str| {
         for file in bodies.iter_mut().chain([header]) {
             file.push(line.into());
         }
     };
     // What one part has, the others only hear about.
-    let in_one = |header: &mut Vec<String>, bodies: &mut Vec<Vec<String>>, at: usize, said: String, whole: String| {
-        for (part, body) in bodies.iter_mut().enumerate() {
-            body.push(if part == at * parts / lines.len() { whole.clone() } else { said.clone() });
+    let in_one = |header: &mut Vec<String>, bodies: &mut Vec<Vec<String>>, part: usize, said: String, whole: String| {
+        if part == bodies.len() {
+            bodies.push(header.clone());
+        }
+        for (at, body) in bodies.iter_mut().enumerate() {
+            body.push(if at == part { whole.clone() } else { said.clone() });
         }
         header.push(said);
     };
@@ -261,7 +297,8 @@ fn split_into(runtime: &str, parts: usize) -> (String, Vec<String>) {
                 whole = format!("{whole}\n{}", lines[end + 1..=last].join("\n"));
                 end = last;
             }
-            in_one(&mut header, &mut bodies, i, said, whole);
+            part = part_of(i, part, opens);
+            in_one(&mut header, &mut bodies, part, said, whole);
         } else if is_constant(line) {
             // A table that never changes: each side has its own.
             while !without_comment(lines[end]).ends_with(';') {
@@ -278,7 +315,8 @@ fn split_into(runtime: &str, parts: usize) -> (String, Vec<String>) {
                 shared
             };
             let said = format!("extern {}", if opens { whole.clone() } else { without_values(&whole) });
-            in_one(&mut header, &mut bodies, i, said, whole);
+            part = part_of(i, part, false);
+            in_one(&mut header, &mut bodies, part, said, whole);
         }
         i = end + 1;
     }
@@ -343,6 +381,22 @@ mod tests {
              T e(T (*x)(void),\n           T y);\nvoid f(void);\n"
         );
         assert!(body.contains("\nT e(T (*x)(void),\n           T y) {\n    return x;\n}\nvoid f(void) { }\n"), "{body}");
+    }
+
+    #[test]
+    fn a_long_file_becomes_several() {
+        let code = "static int a = 1;\nint f(void);\nint f(void) {\n    return a;\n}\nint g(void) {\n    return f();\n}\n";
+        assert_eq!(split_by_size(code, 100).len(), 1);
+        assert_eq!(
+            split_by_size(code, 3),
+            [
+                "int a = 1;\nint f(void);\nint f(void) {\n    return a;\n}\nint g(void);\n",
+                "extern int a ;\nint f(void);\nint f(void);\nint g(void) {\n    return f();\n}\n",
+            ]
+        );
+        // A change at the end leaves the first as it was.
+        let changed = code.replace("return f()", "return f() + 1");
+        assert_eq!(split_by_size(code, 3)[0], split_by_size(&changed, 3)[0]);
     }
 
     /// Whoever changes rove.c finds out here if the pieces stop working:

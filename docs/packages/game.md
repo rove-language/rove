@@ -1,0 +1,107 @@
+# `game`: 3D games
+
+3D games from one file, for the browser (`rove build app.rv --web`) and as
+an app (`rove run app.rv`, `rove build app.rv`). Light, shadows, sky, water,
+grass and touch controls come by themselves: say what's in the world and
+what the rules are. Lengths are metres. y is up. Turn 0 faces +z, and grows
+to the left: ahead is `x + math.sin(turn), z + math.cos(turn)`.
+
+```rove ignore
+use game
+
+game.sky(17)                       # the hour, 0 to 24
+game.sea(0)
+let way = game.road([[-60, -40], [0, 0], [60, 20]]) <sides: 2>
+game.land(300, fn(x, z) = 3 + 0.02 * x)   # after the roads: they shape it
+game.put(game.house(), 14, 20) <turn: 3.14>
+let _ = game.scatter([game.tree("round"), game.tree("pine")], 150, fn(x, z) = game.ground(x, z) > 2) <apart: 5>
+game.light_road(way)
+var hero = game.add(game.person() <hat: "red">, 9, 0) <name: "hero">
+var coin = game.add(game.model([game.tube(0.5, 0.1) <look: metal, color: "gold", glow: 0.6>]), 9, 6) <name: "coin", solid: no>
+var coins = 0
+
+fn frame(dt):                      # called for every picture
+    game.walk(hero, dt)
+    game.follow(hero)
+    if not coin.hidden and game.touching(hero, coin):
+        coin.hidden = true
+        coins += 1
+        game.sound("coin")
+        game.say("Found it!")
+    game.words("{coins} coins", 20, 34)
+
+game.play(frame) <title: "Coins">
+```
+
+Order: sky, sea, roads, `level`, `bare`, land, then things, then `play` last.
+
+## The world
+- `sky(hour) <cloud, mist, wind, warm: 0 to 1>`; call it in every frame for a passing day. `is_night()`
+- `sea(height) <waves: 0.3, color>`; call it again to let it rise. `sea_height()`, `depth(x, z)`
+- `road(points, width = 7) <loop: yes, sides: 2, look: sand | stone | wood…, color, lines: no>` gives a road with `.spots`, `[[x, z], …]` 2 m apart
+- `level(x, z, r, height)` flat ground. `bare(x, z, w, d)` no grass or scattered things
+- `land(size, fn(x, z) = height) <look: land | lawn | sand | snow | rock, color, detail: 2>`
+- `ground(x, z)`, `slope(x, z)`, `on_road(x, z)`, `floor_at(x, y, z)`
+- `route(x, z, to_x, to_z)` the way along roads as `[[x, z], …]`, round what's flooded; `[]` if there's none
+- `wall(x, z, w, d) <turn, y, h>` invisible wall
+
+## Things
+- Ready-made: `tree("round" | "pine" | "birch" | "bush" | "palm", which)`, `rock(which)`, `house(w, d, floors) <color, roof, shutters, wall: windows | brick | wood | stone, top: flat>` (door on +z), `car() <body: small | van | truck | sport, color>`, `person() <shirt, trousers, hair, skin, hat>`, `lamp_post()`, `light_road(way, apart)`. To knock about: `crate(size) <color>`, `barrel() <color>`, `cone()`, `ramp(w, h, d)` (rises towards +z)
+- Your own: `model([shapes])`. Shapes: `box(w, h, d, x, y, z)`, `ball(r, x, y, z) <tall>`, `tube(r, h, x, y, z) <top: r2>`, `roof(w, h, d, x, y, z)`, `blob(r, x, y, z) <rough>`, `outline([[z, y], …], w, x, y, z)`, `lathe([[r, y], …], x, y, z) <flat>` (smooth turned things: vases, limbs), `hull([[z, half width, bottom, top], …], x, y, z) <boxy, axle, trim>` (smooth bodies: cars, boats, planes). A shape's y is its underside. All take `<look, color, glow, turn, tilt, roll, solid: no>`
+- Looks: plain metal glass brick wood stone concrete paint tiles cloth leaves rock snow sand road lawn windows
+- Colours: `"#c9a676"` or a name: red orange yellow gold green lime forest teal sky blue navy purple pink rose tan brown sand stone slate grey silver charcoal black white cream ivory terracotta…
+- Moving parts: `m.parts.add(part(model, x, y, z) <moves: spin | sail | flap, speed>)`; `m` made with `var`
+- `put(model, x, z) <turn, size, y, tint, solid: no>`: never moves, costs almost nothing. Use it for scenery
+- `scatter(model or [models], count, fn(x, z) = where) <apart, size, vary, area, x, z, solid: no>`
+- `add(model, x, z) <name, turn, y, solid: no>`: can move. Fields to read and set: `x y z turn tilt roll size vx vy vz speed on_ground bump skid hidden lights tint glow r data` (`data` is a dict of your own). `remove(thing)`. Keep it in a `var`: a `let` is a locked copy
+
+## Physics
+Nothing to set up. `add(model, x, z) <weight: 20>` (kilos; also `bounce: 0 to 1, grip, tilt`)
+makes a thing fall, tumble, stack, float and get knocked about. Crates, barrels,
+cones and cars have a weight already. Everything `put` is solid, sloped boxes too.
+- `thing.bump` is how hard it was hit this frame, in m/s: over 3 is a good knock
+- `push(thing, x, y, z)` adds speed. `blast(x, y, z) <power: 14, reach: 9>` throws everything near, with fire, smoke and sound
+- `let rope = tie(a, b)` or `tie(a, [x, y, z]) <long>`; `untie(rope)`. Ropes are drawn by themselves
+- People push light things, stand on them, and are thrown aside by cars. Setting `x y z turn` moves a thing at once
+- Your own car: a model with `weight`, and `wheels = [half the track, radius, front z, back z]`
+- Things at rest cost nothing; a few hundred at once is fine
+
+## Moving
+- `walk(thing, dt) <speed, run, jump>` and `drive(car, dt) <speed, power, grip>` from keys, touch stick or gamepad. After `drive`: `car.bump` is how hard it hit, `car.skid` how much it slides
+- By themselves: `go(thing, x, z, dt) <speed>` and `drive_to(car, x, z, dt) <speed>`, true once there; `move(thing, wx, wz, dt)`; `drive_by(car, gas, wheel, dt)`
+- `far(a, b)`, `touching(a, b, room)`
+- Walls, houses, trees, ramps, other things, hills and deep water are handled
+
+## Camera, keys, screen
+- `follow(thing) <far, high, style: behind | above | side | first>`, `look(x, y, z, at_x, at_y, at_z)`, `face(turn)`, `shake(0.4)`
+- `held("e")`, `pressed("space")`, `stick()` {x, y}, `pointer()`, `button("e", "OPEN")` a thumb button on touch screens, `on_touch()`
+- `words(text, x, y) <size, color, align: left | center | right, bold: no>`, `panel(x, y, w, h)`, `bar(x, y, w, share)`, `ring(x, y, r, share)`, `dot(x, y, r)`, `map_of(thing, x, y, r, [[x, z, color]], route)`, `marker(text, x, y, z)`, `say(big, small)`, `wide()`, `high()`. A y below 0 counts from the bottom; with `align: right`, x counts from the right
+- `menu(["Play", ["Buy", "20 coins"]], y)` gives the number chosen, or nothing. `tapped(x, y, w, h)`
+
+## Light, puffs, sound
+- `lamp(x, y, z)` stays, lit at night. For this frame: `light(x, y, z) <color, bright, reach>`, `beam(x, y, z, turn)`. `thing.lights = true` for a car's
+- `puff(x, y, z) <what: smoke | dust | spray | sparks | glow | fire, count, size>`
+- `sound("coin" | "hit" | "jump" | "win" | "lose" | "click" | "splash" | "horn" | "step" | "power")`, `tone(pitch) <seconds, loud, slide, shape>`, `hum(name, pitch, loud)` each frame, `music("calm" | "bright" | "tense" | "")`
+- `save(name, value)`, `load(name, default)` keep text between visits. `time()`, `finish()`
+
+## Test it without a screen
+Keep the game in `mygame.rv` with a `start()` that calls `play`, and `main.rv` that
+only calls it, so tests can `use mygame`. Nothing needs a window until `play`.
+
+```rove ignore
+test "walking ahead reaches the coin":
+    game.hold("up")
+    let took = game.try_out(mygame.frame, 20, fn() = mygame.coins == 1)
+    expect took < 20
+```
+
+- `hold("up shift")`, `press("e")`, `try_out(frame, seconds, until)` plays much faster than real time
+- `seen()` what the camera sees, in words; `words_shown()`, `things_said()`, `sounds_heard()`
+- A picture, when you need one: `SHOT=a.png@3 HOLD="up" SIZE=960x600 rove run main.rv` plays 3 s, saves a.png and prints `seen()`. Look at one picture after building the world, then rely on tests
+- A film: `FILM=folder@2@6` saves 60 pictures a second, from second 2 to 6
+- `random.seed(1)` first in a test makes it the same every run
+
+## Going fast
+`put` over `add`. Aim for under 300 things that move. Skip work for what's
+far from the player. Far models get fewer corners, and slow computers
+fewer effects, by themselves.
