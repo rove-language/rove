@@ -46,6 +46,14 @@ languages, for as little as possible, is refused: say what may come in
 between instead, like `"[^"]*"` for text in quotes. To look for a sign that
 means something in a pattern, put it in square brackets: `[)]`, `[*]`, `[\{]`.
 
+Don't repeat a group that already repeats, like `([a-z]+)*` or `(a+)+`. As
+JavaScript (in the browser, or with `rove run --js`), a text that almost fits
+such a pattern is tried in every possible way: each extra letter doubles the
+time, so 30 letters take seconds and 40 about an hour. `(a|a)*`,
+where two choices fit the same text, does the same. Repeat once instead:
+`[a-z]*` and `a+` fit exactly the same texts, at once. This matters most for
+text a visitor types.
+
 ```rove
 let t = "  Mia, 91 , Lisbon  "
 print(map(t.split(","), fn(p) = p.trim()), t.trim().length)

@@ -34,6 +34,8 @@ change the language.
 - **A mistake made in several places is told once**, with the lines of the
   others, instead of with the same words each time. `--json` has them in `also`.
 - **`rove check` takes about a third of the time it did on a whole project.**
+- The docs and the book say which patterns can hang a browser, like
+  `([a-z]+)*`, and what to write instead.
 - **secrets** (and so login): inside a `test` block, new passwords get a light
   hash. Everywhere else they get the full one, as before.
 - **Number work in the browser is about 5 times faster.** Lines that only do
