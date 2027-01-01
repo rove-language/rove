@@ -732,10 +732,14 @@ impl File {
             return self.put(row, open, open + 1, "[");
         }
         if message.contains("doesn't exist yet") {
-            // One that looks like another name is more likely a slip.
+            // One that looks like another name, and that no other line reads,
+            // is more likely a slip.
             let others = self.made_names();
-            let slip = mistake.pointer.is_some()
-                || did_you_mean(&here, others.iter().map(String::as_str).filter(|n| *n != here)).is_some();
+            let near =
+                did_you_mean(&here, others.iter().map(String::as_str).filter(|n| *n != here)).is_some();
+            let reads = |l: &Vec<char>| string(l).split(|c: char| !is_word(c)).any(|word| word == here);
+            let slip =
+                (near || mistake.pointer.is_some()) && self.lines.iter().filter(|l| reads(l)).count() < 2;
             let new = !slip && col == start && starts(line, skip_spaces(line, end), "= ");
             return if new { self.put(row, start, start, "var ") } else { None };
         }

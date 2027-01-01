@@ -34,6 +34,8 @@ fn habits_from_other_languages() {
         ("const y = 5\nprint(y)", "let y = 5\nprint(y)"),
         ("y = 5\nprint(y)", "var y = 5\nprint(y)"),
         ("let a, b = 1, \"c, d\"\nprint(a, b)", "let a = 1\nlet b = \"c, d\"\nprint(a, b)"),
+        ("rows = [1]\nfor row in rows:\n    print(row)", "var rows = [1]\nfor row in rows:\n    print(row)"),
+        ("row = 1\nrows = [row]\nprint(rows)", "var row = 1\nvar rows = [row]\nprint(rows)"),
         ("x++", "x += 1"),
         (
             "def f(a: int) -> str:\n    return \"{a}\"\nprint(f(1))",
@@ -173,4 +175,14 @@ fn a_whole_program_and_what_is_said() {
     let out = rove(&["check", "--fix", "--json"], &path);
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(said.contains(r#""fixed":[{"file":"app.rv","line":1,"code":"print(nothing)"}]"#), "{said}");
+}
+
+/// A program as somebody new to Rove would write it, from top to bottom.
+#[test]
+fn a_program_from_memory_of_python_works() {
+    let path = file("python", include_str!("habits.txt"));
+    let out = rove(&["check", "--fix"], &path);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = rove(&["test"], &path);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 }
