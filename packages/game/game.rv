@@ -35,6 +35,15 @@ c fn rp_rope_at(rope: int, field: int) -> double
 c fn rp_car(body: int, across: double, low: double, front: double, back: double) -> int
 c fn rp_drive(car: int, gas: double, wheel: double, braking: int, top: double, power: double, hold: double)
 c fn rp_car_at(car: int, field: int) -> double
+c fn rp_hold(body: int)
+c fn rp_join(what: int, a: int, b: int, x: double, y: double, z: double, ax: double, ay: double, az: double) -> int
+c fn rp_unjoin(joint: int)
+c fn rp_spring_end(joint: int, x: double, y: double, z: double)
+c fn rp_joint_set(joint: int, field: int, value: double)
+c fn rp_joint_at(joint: int, field: int) -> double
+c fn rp_group(body: int, group: int)
+c fn rp_ray(x: double, y: double, z: double, dx: double, dy: double, dz: double, far: double, skip: int)
+c fn rp_ray_hit(what: int) -> double
 c fn rp_step(dt: double)
 c fn rp_count(what: int) -> int
 c fn rp_clear()
@@ -61,7 +70,7 @@ c fn rb_changed(tower: int) -> int
 
 # ---- What things look like ----
 
-let LOOKS = ["plain", "metal", "glass", "brick", "wood", "stone", "lawn", "sand", "road", "leaves", "blades", "windows", "paint", "tiles", "land", "rock", "concrete", "snow", "cloth", "leaf", "pane", "plaster"]
+let LOOKS = ["plain", "metal", "glass", "brick", "wood", "stone", "lawn", "sand", "road", "leaves", "blades", "windows", "paint", "tiles", "land", "rock", "concrete", "snow", "cloth", "leaf", "pane", "plaster", "marble", "rust", "chrome", "gravel", "bark", "leather", "ice", "lava", "look 30", "look 31"]
 
 let COLORS = {
     "white": "#f4f2ec", "cream": "#efe2c4", "black": "#16171a", "grey": "#8b8d8f", "silver": "#c3c7cc", "charcoal": "#3a3d42",
@@ -123,14 +132,14 @@ type Shape:
     points: list = []
     trim: list = []     # a second colour, where a shape has one
 
-fn box(w, h, d, x = 0, y = 0, z = 0) <look: plain | metal | glass | brick | wood | stone | lawn | sand | road | leaves | windows | paint | tiles | land | rock | concrete | snow | cloth = plain, color: text = "white", glow: number = 0, turn: number = 0, tilt: number = 0, roll: number = 0, round: number = 0.03, solid: yes | no = yes>:
+fn box(w, h, d, x = 0, y = 0, z = 0) <look: plain | metal | glass | brick | wood | stone | lawn | sand | road | leaves | windows | paint | tiles | land | rock | concrete | snow | cloth | marble | rust | chrome | gravel | bark | leather | ice | lava = plain, color: text = "white", glow: number = 0, turn: number = 0, tilt: number = 0, roll: number = 0, round: number = 0.03, solid: yes | no = yes>:
     return Shape("box", w, h, d, x, y, z, settings.turn, settings.tilt, settings.roll, look_number(settings.look), color(settings.color), settings.glow, settings.round, settings.solid == "yes")
 
-fn ball(r, x = 0, y = 0, z = 0) <look: plain | metal | glass | leaves | paint | rock | snow | cloth | stone = plain, color: text = "white", glow: number = 0, tall: number = 1, solid: yes | no = yes>:
+fn ball(r, x = 0, y = 0, z = 0) <look: plain | metal | glass | leaves | paint | rock | snow | cloth | stone | marble | rust | chrome | gravel | bark | leather | ice | lava = plain, color: text = "white", glow: number = 0, tall: number = 1, solid: yes | no = yes>:
     return Shape("ball", r, settings.tall, 0, x, y, z, 0, 0, 0, look_number(settings.look), color(settings.color), settings.glow, 0, settings.solid == "yes")
 
 # A tube standing up. `top` is the radius of its top: 0 makes a cone.
-fn tube(r, h, x = 0, y = 0, z = 0) <top: number = -1, look: plain | metal | glass | brick | wood | stone | paint | tiles | rock | concrete | snow | cloth | leaves | windows = plain, color: text = "white", glow: number = 0, turn: number = 0, tilt: number = 0, roll: number = 0, solid: yes | no = yes>:
+fn tube(r, h, x = 0, y = 0, z = 0) <top: number = -1, look: plain | metal | glass | brick | wood | stone | paint | tiles | rock | concrete | snow | cloth | leaves | windows | marble | rust | chrome | gravel | bark | leather | ice | lava = plain, color: text = "white", glow: number = 0, turn: number = 0, tilt: number = 0, roll: number = 0, solid: yes | no = yes>:
     return Shape("tube", r, h, if settings.top < 0: r else: settings.top, x, y, z, settings.turn, settings.tilt, settings.roll, look_number(settings.look), color(settings.color), settings.glow, 0, settings.solid == "yes")
 
 # A roof with two slopes; its ridge runs along x.
@@ -138,23 +147,23 @@ fn roof(w, h, d, x = 0, y = 0, z = 0) <look: tiles | wood | metal | snow | plain
     return Shape("roof", w, h, d, x, y, z, settings.turn, 0, 0, look_number(settings.look), color(settings.color), 0, 0, true, trim: color(settings.gable) + [look_number(settings.gable_look)])
 
 # A lumpy ball: leaves of a tree, or a rock.
-fn blob(r, x = 0, y = 0, z = 0) <look: leaves | rock | snow | plain | stone = leaves, color: text = "green", tall: number = 1, rough: number = 0.22, solid: yes | no = no>:
+fn blob(r, x = 0, y = 0, z = 0) <look: leaves | rock | snow | plain | stone | marble | rust | chrome | gravel | bark | leather | ice | lava = leaves, color: text = "green", tall: number = 1, rough: number = 0.22, solid: yes | no = no>:
     return Shape("blob", r, settings.tall, settings.rough, x, y, z, 0, 0, 0, look_number(settings.look), color(settings.color), 0, 0, settings.solid == "yes")
 
 # A flat outline, [[z, y], ...] seen from the side, made `w` wide along x.
 # Good for car bodies, boats, stairs and signs.
-fn outline(points, w, x = 0, y = 0, z = 0) <look: plain | metal | glass | brick | wood | stone | paint | tiles | concrete | cloth | rock = plain, color: text = "white", glow: number = 0, turn: number = 0, narrow: number = 0, solid: yes | no = yes>:
+fn outline(points, w, x = 0, y = 0, z = 0) <look: plain | metal | glass | brick | wood | stone | paint | tiles | concrete | cloth | rock | marble | rust | chrome | gravel | bark | leather | ice | lava = plain, color: text = "white", glow: number = 0, turn: number = 0, narrow: number = 0, solid: yes | no = yes>:
     return Shape("outline", w, settings.narrow, 0, x, y, z, settings.turn, 0, 0, look_number(settings.look), color(settings.color), settings.glow, 0, settings.solid == "yes", points)
 
 # Something turned on a wheel: [[radius, height], ...] from the bottom up, made
 # smooth. Vases, bottles, bells, arms and legs. `flat` squeezes it front to back.
-fn lathe(points, x = 0, y = 0, z = 0) <flat: number = 1, look: plain | metal | glass | wood | stone | paint | concrete | cloth | rock | leaves | snow = plain, color: text = "white", glow: number = 0, turn: number = 0, tilt: number = 0, roll: number = 0, solid: yes | no = yes>:
+fn lathe(points, x = 0, y = 0, z = 0) <flat: number = 1, look: plain | metal | glass | wood | stone | paint | concrete | cloth | rock | leaves | snow | marble | rust | chrome | gravel | bark | leather | ice | lava = plain, color: text = "white", glow: number = 0, turn: number = 0, tilt: number = 0, roll: number = 0, solid: yes | no = yes>:
     return Shape("lathe", settings.flat, 0, 0, x, y, z, settings.turn, settings.tilt, settings.roll, look_number(settings.look), color(settings.color), settings.glow, 0, settings.solid == "yes", points)
 
 # A long smooth body through these slices, [[z, half its width, bottom, top],
 # ...] from back to front: cars, boats, planes, fish. `boxy` 0 is round, 1 square. `trim` colours
 # its underside, `axle` makes room for wheels that far from the middle.
-fn hull(slices, x = 0, y = 0, z = 0) <boxy: number = 0.55, axle: number = 0, arch: number = 0.41, look: plain | metal | glass | wood | stone | paint | concrete | cloth | rock | snow = paint, color: text = "white", trim: text = "", turn: number = 0, solid: yes | no = yes>:
+fn hull(slices, x = 0, y = 0, z = 0) <boxy: number = 0.55, axle: number = 0, arch: number = 0.41, look: plain | metal | glass | wood | stone | paint | concrete | cloth | rock | snow | marble | rust | chrome | gravel | bark | leather | ice | lava = paint, color: text = "white", trim: text = "", turn: number = 0, solid: yes | no = yes>:
     return Shape("hull", 1 - settings.boxy, settings.axle, settings.arch, x, y, z, settings.turn, 0, 0, look_number(settings.look), color(settings.color), 0, 0, settings.solid == "yes", slices, if settings.trim == "": [] else: color(settings.trim))
 
 # A car's windows and roof: [[z, half its width, where the windows start, top], ...].
@@ -196,6 +205,7 @@ type Model:
     round: bool = false      # it rolls
     weight: number = 0
     breaks: number = 0       # hit harder than this, it goes to pieces
+    person: bool = false
     wheels: list = []        # for a car: how far out, how big, and where front and back
 
 var models = []
@@ -1771,20 +1781,25 @@ type Thing:
     wheels: number = -1
     last: list = []          # where the physics left it
     dips: list = []          # how far each wheel is pushed up
+    held: bool = false       # goes only where it's put, and carries or pushes the others
+    limp: bool = false       # a person whose body hangs loose
+    limbs: list = []         # then: the bodies of their parts
+    up_in: number = 0        # seconds until they get up, below 0 never
 
 var things = []
 var last_id = 0
 
 # Something that can move. It stands on the ground unless y is given. With a
 # weight in kilos it falls, tumbles, floats and gets knocked about by itself.
-fn add(model, x, z) <name: text = "", y: number = -1000, turn: number = 0, tilt: number = 0, size: number = 1, solid: yes | no = yes, weight: number = 0, bounce: number = 0, grip: number = 0.6, breaks: number = -1>:
+fn add(model, x, z) <name: text = "", y: number = -1000, turn: number = 0, tilt: number = 0, size: number = 1, solid: yes | no = yes, weight: number = 0, bounce: number = 0, grip: number = 0.6, breaks: number = -1, held: yes | no = no>:
     check_model(model, "game.add")
     let y = if settings.y < -999: floor_at(x, 100, z, 0) else: settings.y
     var made = Thing(model, x * 1.0, y * 1.0, z * 1.0, name: settings.name, turn: settings.turn, tilt: settings.tilt, size: settings.size, solid: settings.solid == "yes", r: clamp(model.reach * settings.size, 0.2, 6))
     made.data = {}
     last_id += 1
     made.id = last_id
-    made.weight = if settings.weight > 0: settings.weight else: if made.solid: model.weight * settings.size else: 0
+    made.held = settings.held == "yes"
+    made.weight = if made.held: 0 else: if settings.weight > 0: settings.weight else: if made.solid: model.weight * settings.size else: 0
     made.bounce = settings.bounce
     made.grip = settings.grip
     made.breaks = if settings.breaks >= 0: settings.breaks else: model.breaks
@@ -1797,6 +1812,18 @@ fn remove(thing):
         if t.id == thing.id:
             take_body(t)
     things = filter(things, fn(t) = t.id != thing.id)
+
+# Takes away everything that moves, with its joints and ropes: for a new round,
+# or a new test. What was put stays.
+fn clear():
+    for t in things:
+        take_body(t)
+    things = []
+    ropes = []
+    joints = []
+    puffs = []
+    bits = []
+    marks = []
 
 # Something that stays where it is. Much cheaper than game.add: use it for
 # houses, trees and everything else that never moves.
@@ -1912,7 +1939,7 @@ fn walk(thing, dt) <speed: number = 3.4, run: number = 7, jump: number = 5.2>:
     let cs = math.cos(view_turn)
     let wx = (s["y"] * sn - s["x"] * cs) * fast
     let wz = (s["y"] * cs + s["x"] * sn) * fast
-    if settings.jump > 0 and pressed("space") and thing.on_ground:
+    if settings.jump > 0 and pressed("space") and thing.on_ground and not thing.limp:
         thing.vy = settings.jump
         thing.on_ground = false
     move(thing, wx, wz, dt)
@@ -1924,7 +1951,7 @@ fn clear_of(thing, x, z, r):
     var px = x
     var pz = z
     for t in things:
-        if t.weight > 0 or not t.solid or t.hidden or math.abs(t.x - px) > 3 or math.abs(t.z - pz) > 3 or math.abs(t.y - thing.y) > 2.5:
+        if t.weight > 0 or t.held or not t.solid or t.hidden or math.abs(t.x - px) > 3 or math.abs(t.z - pz) > 3 or math.abs(t.y - thing.y) > 2.5:
             continue
         if t.body == thing.body:
             continue
@@ -1939,6 +1966,8 @@ fn clear_of(thing, x, z, r):
 
 # Moves a thing at this speed, along the ground and round what's solid.
 fn move(thing, wx, wz, dt):
+    if thing.limp:
+        return nothing
     let quick = clamp(dt * (if thing.on_ground: 12 else: 2.5), 0, 1)
     let wading = 1 - clamp((water_at(thing.x, thing.y, thing.z) - thing.y) * 0.6, 0, 0.6)
     thing.vx = between(thing.vx, wx * wading, quick)
@@ -2035,21 +2064,28 @@ fn give_body(t):
         return nothing
     let m = t.model
     let k = t.size
-    if t.weight <= 0:
+    if t.weight <= 0 and not t.held:
         t.body = rp_add(0, 0, max([m.tall * k, 0.8]), 0, clamp(t.r, 0.2, 0.6), 0, 0.5)
         return nothing
     let hw = max([(m.high[0] - m.low[0]) / 2 * k, 0.03])
     let hh = max([(m.high[1] - m.low[1]) / 2 * k, 0.03])
     let hd = max([(m.high[2] - m.low[2]) / 2 * k, 0.03])
-    t.body = rp_add(t.weight, hw, hh, hd, if m.round: (hw + hh + hd) / 3 else: 0, t.bounce, t.grip)
+    t.body = rp_add(if t.held: 1 else: t.weight, hw, hh, hd, if m.round: (hw + hh + hd) / 3 else: 0, t.bounce, t.grip)
+    if t.held:
+        rp_hold(t.body)
+        place_body(t)
+        return nothing
     if m.wheels.length > 0:
         let w = m.wheels
         t.wheels = rp_car(t.body, w[0] * k, 0 - middle(m, 1) * k, (w[2] - middle(m, 2)) * k, (w[3] - middle(m, 2)) * k)
     place_body(t)
 
 fn take_body(t):
+    if t.limp:
+        stand(t)
     if t.body > 0:
         rp_drop(t.body)
+        mind_joints(false) # its joints are gone too
         t.body = 0
         t.wheels = -1
 
@@ -2082,10 +2118,14 @@ fn place_body(t):
 # and the things follow them.
 fn move_bodies(dt):
     for t in things:
+        if t.limp:
+            continue
         if t.body == 0:
             give_body(t)
         else if t.hidden or not (t.solid or t.weight > 0):
             take_body(t)
+        else if t.held:
+            carry(t, dt)
         else if t.weight <= 0:
             rp_set(t.body, 0, t.x)
             rp_set(t.body, 1, t.y)
@@ -2101,9 +2141,14 @@ fn move_bodies(dt):
                 rp_set(t.body, 7, t.vx)
                 rp_set(t.body, 8, t.vy)
                 rp_set(t.body, 9, t.vz)
+    mind_joints(true)
     rp_step(dt)
+    mind_joints(false)
     for t in things:
-        if t.body == 0:
+        if t.limp:
+            follow_limbs(t, dt)
+            continue
+        if t.body == 0 or t.held:
             continue
         if t.weight <= 0:
             # Whoever is hit by something fast is knocked out of its way.
@@ -2115,6 +2160,8 @@ fn move_bodies(dt):
                 if hit > 4:
                     t.vy = min([hit * 0.35, 5])
                     t.on_ground = false
+                if hit > 5 and t.model.person:
+                    limp(t) <seconds: 3>
             continue
         t.bump = rp_about(t.body, 3)
         if rp_about(t.body, 4) == 1:
@@ -2134,6 +2181,46 @@ fn move_bodies(dt):
         shatter(t)
     to_break = []
     clear_bits()
+
+# What's held goes where the game put it. Whoever stands on it comes along.
+fn carry(t, dt):
+    let l = t.last
+    let dx = t.x - l[0]
+    let dy = t.y - l[1]
+    let dz = t.z - l[2]
+    let spun = t.turn - l[3]
+    let still = dx == 0 and dy == 0 and dz == 0 and spun == 0 and t.tilt == l[4] and t.roll == l[5]
+    if still and l[6] == 0 and l[7] == 0 and l[8] == 0:
+        return nothing
+    if not still:
+        for o in things:
+            if o.weight <= 0 and not o.held and not o.limp and o.body > 0 and math.abs(o.x - l[0]) < t.r + 8 and math.abs(o.z - l[2]) < t.r + 8:
+                let top = rp_floor(o.x, o.y + 0.3, o.z)
+                if top > ground(o.x, o.z) + 0.02 and math.abs(top - o.y) < 0.3 and on_it(t, o):
+                    let s = math.sin(spun)
+                    let c = math.cos(spun)
+                    let ox = o.x - l[0]
+                    let oz = o.z - l[2]
+                    o.x = t.x + ox * c + oz * s
+                    o.z = t.z + oz * c - ox * s
+                    o.y += dy
+    t.vx = dx / dt
+    t.vy = dy / dt
+    t.vz = dz / dt
+    t.speed = math.hypot(t.vx, t.vz)
+    place_body(t)
+    rp_set(t.body, 11, spun / dt)
+    for o in things: # what lies on it wakes up
+        if o.weight > 0 and o.body > 0 and math.abs(o.x - t.x) < t.r + o.r + 1 and math.abs(o.z - t.z) < t.r + o.r + 1:
+            rp_wake(o.body)
+
+fn on_it(t, o):
+    let l = t.last
+    let s = math.sin(l[3])
+    let c = math.cos(l[3])
+    let x = (o.x - l[0]) * c - (o.z - l[2]) * s
+    let z = (o.x - l[0]) * s + (o.z - l[2]) * c
+    return x > t.model.low[0] * t.size - 0.2 and x < t.model.high[0] * t.size + 0.2 and z > t.model.low[2] * t.size - 0.2 and z < t.model.high[2] * t.size + 0.2 and math.abs(o.y - l[1] - t.model.high[1] * t.size) < 0.35
 
 fn still_now(t):
     t.vx = 0.0
@@ -2305,6 +2392,11 @@ fn paced(dt):
 
 # Gives a thing a push: this much faster, in metres a second.
 fn push(thing, x, y, z):
+    for b in thing.limbs:
+        rp_wake(b)
+        rp_set(b, 7, rp_get(b, 7) + x)
+        rp_set(b, 8, rp_get(b, 8) + y)
+        rp_set(b, 9, rp_get(b, 9) + z)
     thing.vx += x
     thing.vy += y
     thing.vz += z
@@ -2327,11 +2419,13 @@ fn blast(x, y, z) <power: number = 14, reach: number = 9, seen: yes | no = yes>:
             t.last[8] = t.vz
             if t.breaks > 0 and math.hypot(math.hypot(t.x - x, t.z - z), t.y + t.model.tall * t.size / 2 - y) < settings.reach * 0.3 * settings.power / 14:
                 to_break.add(t)
-        else if t.body > 0:
+        else if t.body > 0 and not t.held:
             let gap = math.hypot(t.x - x, t.z - z) + 0.01
             if gap < settings.reach:
                 let p = settings.power * (1 - gap / settings.reach) * 0.8
                 push(t, (t.x - x) / gap * p, p * 0.45, (t.z - z) / gap * p)
+                if p > 4 and t.model.person:
+                    limp(t) <seconds: 3>
     for t in to_break:
         shatter(t)
     to_break = []
@@ -2356,6 +2450,262 @@ fn move_ahead():
             rp_set(t.body, 9, t.vz)
 
 var bangs = []
+
+# ---- Joints ----
+
+type Joint:
+    number: number
+    a
+    b
+    motor: number = 0        # how fast it turns (or slides, in metres) a second
+    power: number = 0        # how hard, in kilos at one metre
+    low: number = -1e9       # how far it goes
+    high: number = 1e9
+    angle: number = 0        # where it is now
+    force: number = 0        # what it holds now, in kilos
+    broken: bool = false
+
+let JOINTS = {"ball": 1, "hinge": 2, "fixed": 3, "slide": 4}
+let AXES = {"x": [1, 0, 0], "y": [0, 1, 0], "z": [0, 0, 1]}
+var joints = []
+
+# Joins a thing to another one, or to the world with `nothing`, at a place.
+# A hinge turns about its axis: doors, wheels, flaps. A ball turns every way,
+# fixed doesn't turn, a slide goes along its axis: lifts, pistons. The axis is
+# the thing's own. `motor` is its speed and `power` how hard it tries. It goes
+# from `low` to `high`, and lets go when it has to hold more than `breaks` kilos.
+fn joint(a, b, x, y, z) <kind: hinge | ball | fixed | slide = hinge, axis: x | y | z = y, motor: number = 0, power: number = 0, low: number = -1e9, high: number = 1e9, breaks: number = 0>:
+    for t in [a, b]:
+        if kind(t) == "Thing":
+            if t.body == 0:
+                give_body(t)
+            if t.weight > 0 and t.last.length > 0 and (t.x != t.last[0] or t.y != t.last[1] or t.z != t.last[2] or t.turn != t.last[3] or t.tilt != t.last[4] or t.roll != t.last[5]):
+                place_body(t)
+        else if t != nothing:
+            stop("game.joint joins two things, or a thing and nothing, which is the world. This was given {kind(t)}")
+    if kind(a) != "Thing" or (a.weight <= 0 and not a.held and (b == nothing or b.weight <= 0)):
+        stop("game.joint needs something that can move: give it a weight, like game.add(model, x, z) <weight: 20>")
+    let w = AXES[settings.axis]
+    let way = turned_by(a, w[0], w[1], w[2])
+    # The world, or what's held, comes first, so that angles are those of what moves.
+    let flip = b == nothing or (b != nothing and b.weight <= 0)
+    let n = if flip: rp_join(JOINTS[settings.kind], if b == nothing: 0 else: b.body, a.body, x, y, z, way[0], way[1], way[2]) else: rp_join(JOINTS[settings.kind], b.body, a.body, x, y, z, way[0], way[1], way[2])
+    var made = Joint(n, a, b, settings.motor, if settings.power > 0: settings.power else: if settings.motor != 0: max([a.weight, 1]) * 2 else: 0, settings.low, settings.high)
+    if settings.breaks > 0:
+        rp_joint_set(n, 4, settings.breaks * 14)
+    joints.add(made)
+    set_joint(made)
+    return made
+
+# A spring between two things, or a thing and a place [x, y, z]. It pulls and
+# pushes towards its length. `stiff` is how many kilos it takes to pull it a
+# metre longer, `damp` from 0 to 1 how soon it stops swinging.
+fn spring(a, b) <long: number = 0, stiff: number = 0, damp: number = 0.2>:
+    for t in [a, b]:
+        if kind(t) == "Thing" and t.body == 0:
+            give_body(t)
+    let p = end_of(a, b)
+    let q = end_of(b, a)
+    let gap = math.hypot(math.hypot(p[0] - q[0], p[1] - q[1]), p[2] - q[2])
+    let weight = if kind(a) == "Thing" and a.weight > 0: a.weight else: if kind(b) == "Thing" and b.weight > 0: b.weight else: 1
+    let stiff = (if settings.stiff > 0: settings.stiff else: weight * 4) * 14
+    let n = rp_join(5, body_of(a), body_of(b), p[0], p[1], p[2], 0, 1, 0)
+    # Its other end is somewhere else.
+    rp_spring_end(n, q[0], q[1], q[2])
+    rp_joint_set(n, 5, stiff)
+    rp_joint_set(n, 6, settings.damp * 2 * math.sqrt(stiff * weight))
+    rp_joint_set(n, 7, if settings.long > 0: settings.long else: gap)
+    var made = Joint(n, a, b)
+    made.low = -2e9 # drawn as a coil
+    joints.add(made)
+    return made
+
+fn unjoin(j):
+    if not j.broken:
+        rp_unjoin(j.number)
+    for k in joints:
+        if k.number == j.number:
+            k.broken = true
+    joints = filter(joints, fn(k) = not k.broken)
+
+fn set_joint(j):
+    if j.low < -1.5e9:
+        return nothing
+    rp_joint_set(j.number, 0, j.low)
+    rp_joint_set(j.number, 1, j.high)
+    rp_joint_set(j.number, 2, j.motor)
+    rp_joint_set(j.number, 3, j.power * 14)
+
+fn mind_joints(before):
+    if joints.length == 0:
+        return nothing
+    var gone = false
+    for j in joints:
+        if before:
+            set_joint(j)
+        else if rp_joint_at(j.number, 0) == 0:
+            j.broken = true
+            gone = true
+        else:
+            j.angle = rp_joint_at(j.number, 1)
+            j.force = rp_joint_at(j.number, 2) / 14
+    if gone:
+        joints = filter(joints, fn(j) = not j.broken)
+
+# A way of a thing's own, as it is in the world.
+fn turned_by(t, x, y, z):
+    let sz = math.sin(t.roll)
+    let cz = math.cos(t.roll)
+    let sx = math.sin(t.tilt)
+    let cx = math.cos(t.tilt)
+    let sy = math.sin(t.turn)
+    let cy = math.cos(t.turn)
+    let a = x * cz - y * sz
+    let b = x * sz + y * cz
+    let c = b * sx + z * cx
+    return [a * cy + c * sy, b * cx - z * sx, c * cy - a * sy]
+
+fn draw_springs():
+    for j in joints:
+        if j.low > -1.5e9:
+            continue
+        let m = models[once("spring", fn() = model([tube(0.022, 1, 0, 0, 0) <look: metal, color: "silver", tilt: 1.5708>]) <far: 120>).id]
+        if not m.built:
+            continue
+        let p = map([3, 4, 5], fn(k) = rp_joint_at(j.number, k))
+        let q = map([6, 7, 8], fn(k) = rp_joint_at(j.number, k))
+        let way = [q[0] - p[0], q[1] - p[1], q[2] - p[2]]
+        let long = math.sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]) + 0.0001
+        let side = math.hypot(way[0], way[2])
+        let ux = if side < 0.01: 1 else: way[2] / side
+        let uz = if side < 0.01: 0 else: 0 - way[0] / side
+        let wx = (way[1] * uz) / long
+        let wy = (way[2] * ux - way[0] * uz) / long
+        let wz = (0 - way[1] * ux) / long
+        var was = p
+        let parts = 56
+        for i in 1...parts:
+            let s = i / parts
+            let thick = 0.11 * clamp(min([s, 1 - s]) * 12, 0, 1)
+            let c = math.cos(s * 50.27) * thick
+            let n = math.sin(s * 50.27) * thick
+            let at = [p[0] + way[0] * s + ux * c + wx * n, p[1] + way[1] * s + wy * n, p[2] + way[2] * s + uz * c + wz * n]
+            let dx = at[0] - was[0]
+            let dy = at[1] - was[1]
+            let dz = at[2] - was[2]
+            screen.put(m.live, was[0], was[1], was[2], math.atan2(dx, dz), 0 - math.atan2(dy, math.hypot(dx, dz)), 0, 1, 1, math.hypot(math.hypot(dx, dy), dz) * 1.06, [1, 1, 1], 0)
+            was = at
+
+# ---- People who go limp ----
+
+var groups = 0
+
+# A person's body goes loose: they fall over whatever is there, down stairs,
+# off roofs. They get up again after `seconds`, or never with 0. It happens by
+# itself to whoever is hit hard.
+fn limp(thing) <seconds: number = 3>:
+    if not thing.model.person:
+        stop("game.limp works on people made with game.person()")
+    if thing.limp:
+        return nothing
+    take_body(thing)
+    groups += 1
+    let k = thing.size
+    let flat = [thing.vx, thing.vy, thing.vz]
+    # Each part: where its middle is from the person's feet, how big, how heavy, and where it's joined.
+    let plan = [
+        [0, 1.1, 0, 0.17, 0.36, 0.11, 0, 38, 0],
+        [0, 1.66, 0, 0.1, 0.15, 0.12, 0.14, 5, 1.5],
+        [0.225, 1.06, 0, 0.05, 0.32, 0.055, 0, 4, 1.37], [-0.225, 1.06, 0, 0.05, 0.32, 0.055, 0, 4, 1.37],
+        [0.1, 0.42, 0, 0.075, 0.42, 0.085, 0, 11, 0.84], [-0.1, 0.42, 0, 0.075, 0.42, 0.085, 0, 11, 0.84],
+    ]
+    var limbs = []
+    for i in 0...5:
+        let p = plan[i]
+        let at = turned_by(thing, p[0] * k, p[1] * k, p[2] * k)
+        let b = rp_add(p[7] * k, p[3] * k, p[4] * k, p[5] * k, p[6] * k, 0.05, 0.75)
+        rp_place(b, thing.x + at[0], thing.y + at[1] + 0.04, thing.z + at[2], thing.turn, thing.tilt, thing.roll)
+        rp_group(b, groups)
+        for c in 0...2:
+            rp_set(b, 7 + c, flat[c] * (if i == 0 or i == 1: 1 else: 0.85))
+        limbs.add(b)
+        if i > 0:
+            let on = turned_by(thing, p[0] * k, p[8] * k, p[2] * k)
+            let down = turned_by(thing, 0, 1, 0)
+            let j = rp_join(1, limbs[0], b, thing.x + on[0], thing.y + on[1] + 0.04, thing.z + on[2], down[0], down[1], down[2])
+            rp_joint_set(j, 1, if i == 1: 0.6 else: if i < 4: 2.4 else: 1.35)
+            rp_joint_set(j, 3, if i == 1: 40 else: if i < 4: 12 else: 30) # stiff enough not to swing for ever
+    thing.limbs = limbs
+    thing.limp = true
+    thing.on_ground = false
+    thing.up_in = if settings.seconds > 0: settings.seconds else: -1
+
+# Gets a limp person up, where they lie.
+fn stand(thing):
+    if not thing.limp:
+        return nothing
+    for b in thing.limbs:
+        rp_drop(b)
+    thing.limbs = []
+    thing.limp = false
+    thing.tilt = 0
+    thing.roll = 0
+    thing.y = floor_at(thing.x, thing.y + 0.6, thing.z)
+    thing.vx = 0
+    thing.vy = 0
+    thing.vz = 0
+    thing.speed = 0
+    thing.on_ground = true
+
+fn follow_limbs(t, dt):
+    let b = t.limbs[0]
+    t.x = rp_get(b, 0)
+    t.y = rp_get(b, 1) - 0.25 * t.size
+    t.z = rp_get(b, 2)
+    t.vx = rp_get(b, 7)
+    t.vy = rp_get(b, 8)
+    t.vz = rp_get(b, 9)
+    t.turn = rp_about(b, 0)
+    t.speed = math.hypot(t.vx, t.vz)
+    t.bump = max(map(t.limbs, fn(l) = rp_about(l, 3)))
+    if t.up_in > 0 and t.speed < 1.2 and math.abs(t.vy) < 1:
+        t.up_in -= dt
+        if t.up_in <= 0:
+            stand(t)
+
+# ---- What's in the way ----
+
+type Hit:
+    x: number
+    y: number
+    z: number
+    far: number
+    nx: number      # which way the surface faces
+    ny: number
+    nz: number
+    thing           # what it is, or nothing for the ground and what's been put
+
+# Looks from one place towards another: the first thing in the way, or nothing.
+# For shots, lines of sight, and what's under something. `skip` is who looks.
+fn ray(x, y, z, to_x, to_y, to_z, skip = nothing) <far: number = 0>:
+    let dx = to_x - x
+    let dy = to_y - y
+    let dz = to_z - z
+    let long = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if long < 0.0001:
+        return nothing
+    let far = if settings.far > 0: settings.far else: long
+    rp_ray(x, y, z, dx / long, dy / long, dz / long, far, if skip == nothing: -1 else: skip.body)
+    let who = rp_ray_hit(4)
+    if who < 0:
+        return nothing
+    let d = rp_ray_hit(0)
+    var what = nothing
+    if who > 0:
+        for t in things:
+            if t.body == who or t.limbs.contains(who):
+                what = t
+    return Hit(x + dx / long * d, y + dy / long * d, z + dz / long * d, d, rp_ray_hit(1), rp_ray_hit(2), rp_ray_hit(3), what)
 
 type Rope:
     number: number
@@ -2401,7 +2751,9 @@ fn untie(rope):
 fn draw_ropes():
     if ropes.length == 0:
         return nothing
-    let m = rope_model()
+    let m = models[rope_model().id]
+    if not m.built: # made just now: it's there from the next picture
+        return nothing
     for r in ropes:
         let n = r.number
         if rp_rope_at(n, 6) < 0:
@@ -2513,6 +2865,18 @@ fn look(x, y, z, at_x, at_y, at_z):
     aim_eye(x, y, z, at_x, at_y, at_z, 1)
     view_turn = math.atan2(at_x - x, at_z - z)
 
+let FILMS = ["natural", "warm", "cold", "noir", "vivid", "dream"]
+var lens_now = [0, 0, 0]
+
+# The camera's lens: sharp at `focus` metres, or at a thing, and softer before
+# and behind it. 0 is sharp everywhere. `film` is the colour of the whole picture.
+fn lens(focus = 0) <blur: number = 0.5, film: natural | warm | cold | noir | vivid | dream = natural>:
+    let far = if kind(focus) == "Thing": math.hypot(math.hypot(focus.x - eye.x, focus.z - eye.z), focus.y + focus.model.tall * focus.size / 2 - eye.y) else: focus
+    lens_now = [far, if far > 0: clamp(settings.blur, 0, 1) else: 0, 0]
+    for i in 0...5:
+        if FILMS[i] == settings.film:
+            lens_now[2] = i
+
 fn aim_eye(x, y, z, tx, ty, tz, share):
     let s = if eye_set: clamp(share, 0, 1) else: 1
     eye.x = between(eye.x, x, s)
@@ -2553,7 +2917,7 @@ var hour_now = 15.0
 
 # The time of day (0 to 24) and the weather. Call it in every frame for a
 # day that passes. All settings are 0 to 1.
-fn sky(hour) <cloud: number = 0.35, mist: number = 0.3, wind: number = 0.35, warm: number = 0.4>:
+fn sky(hour) <cloud: number = 0.35, mist: number = 0.3, wind: number = 0.35, warm: number = 0.4, rain: number = 0, wet: number = -1>:
     hour_now = hour % 24
     let turn = (hour_now - 6) / 12 * math.pi
     let up = math.sin(turn) * 0.88
@@ -2563,7 +2927,7 @@ fn sky(hour) <cloud: number = 0.35, mist: number = 0.3, wind: number = 0.35, war
     let a = HOURS[i]
     let b = HOURS[i + 1]
     let share = clamp((up - a[0]) / (b[0] - a[0]), 0, 1)
-    let cloud = clamp(settings.cloud, 0, 1)
+    let cloud = clamp(max([settings.cloud, settings.rain * 0.55 + (if settings.rain > 0: 0.4 else: 0)]), 0, 1)
     let grey = cloud * cloud * 0.8
     var zenith = mixed(a[1], b[1], share)
     var edge = mixed(a[2], b[2], share)
@@ -2584,6 +2948,7 @@ fn sky(hour) <cloud: number = 0.35, mist: number = 0.3, wind: number = 0.35, war
         "sunlight": light, "zenith": zenith, "horizon": edge, "glare": mixed(a[4], b[4], share), "stars": night * night * night * (1 - grey),
         "ground": times(mixed([0.20, 0.17, 0.11], edge, 0.35), 0.25 + 0.75 * clamp(up + 0.25, 0, 1)),
         "mist": 0.00035 + settings.mist * settings.mist * 0.012, "low": 28, "wind": settings.wind, "warm": settings.warm,
+        "rain": clamp(settings.rain, 0, 1), "wet": clamp(if settings.wet < 0: settings.rain * 1.3 else: settings.wet, 0, 1), "thick": 0.004 + settings.mist * 0.035 + settings.rain * 0.02,
         "film": between(between(0.60, 0.40, ease(clamp((up - 0.15) / 0.5, 0, 1))), 1.35, night), "rays": clamp(1 - math.abs(up - 0.12) * 2.2, 0, 1) * 0.5 * (1 - grey),
     }
 
@@ -3010,7 +3375,9 @@ fn take_shot(frame, ask):
         step(frame, dt)
     if screen.next():
         step(frame, 1 / 30)
-        draw_world(1000)
+        # Bounced light settles over a few pictures.
+        for i in 1...10:
+            draw_world(1000)
         if screen.picture(parts[0]):
             print("Saved {parts[0]}: {screen.count_triangles()} triangles. In view:")
             for line in seen():
@@ -3111,6 +3478,7 @@ fn draw_world(grass_most):
         if not t.hidden and t.id != eyes_of and not in_the_eye(t):
             draw_thing(t)
     draw_ropes()
+    draw_springs()
     if marks.length > 0:
         let m = mark_model()
         build(models[m.id])
@@ -3129,6 +3497,7 @@ fn draw_world(grass_most):
     for p in puffs:
         let left = 1 - p.age / p.life
         screen.puff(p.x, p.y, p.z, p.size, p.look, p.turn + p.age * 0.4, p.color, p.solid * left * clamp(p.age * 12, 0, 1))
+    eye.lens = lens_now
     screen.draw(eye, sky_now, sea_now, lights_now(), draws, clock, puffs.length, ponds)
 
 # A loose thing that flies right through the camera isn't drawn meanwhile.
@@ -3139,6 +3508,9 @@ fn in_the_eye(t):
     return math.hypot(math.hypot(t.x - eye.x, t.z - eye.z), t.y + half - eye.y) < max([t.model.reach * t.size, half]) * 1.25 + 0.35
 
 fn draw_thing(t):
+    if t.limp:
+        draw_limbs(t)
+        return nothing
     let tint = if world["on"]: times(t.tint, light_at(t.x, t.y + 0.6, t.z)) else: t.tint
     screen.base(t.x, t.y, t.z, t.turn, t.tilt, t.roll, t.size)
     if t.model.shapes.length > 0:
@@ -3169,6 +3541,15 @@ fn draw_thing(t):
         if not t.on_ground and (p.moves == "leg" or p.moves == "arm"):
             tilt = -0.5 * p.side
         screen.put_on(models[p.model.id].live, p.x, y, p.z, turn, tilt, roll, if p.moves == "leg" or p.moves == "arm" or p.moves == "head": times([1, 1, 1], tint[0] / max([t.tint[0], 0.001])) else: tint, t.glow)
+
+# Each part where its own body is.
+fn draw_limbs(t):
+    let middles = [[0, -1.1, 0], [0, -0.16, 0], [-0.013, 0.31, 0], [0.013, 0.31, 0], [0, 0.42, 0], [0, 0.42, 0]]
+    for i in 0...5:
+        let b = t.limbs[i]
+        let m = middles[i]
+        screen.base(rp_get(b, 0), rp_get(b, 1), rp_get(b, 2), rp_about(b, 0), rp_about(b, 1), rp_about(b, 2), t.size)
+        screen.put_on(models[if i == 0: t.model.id else: t.model.parts[i - 1].model.id].live, m[0], m[1], m[2], 0, 0, 0, if i == 0: t.tint else: [1, 1, 1], t.glow)
 
 # ---- Trying a game without a screen ----
 
@@ -3661,6 +4042,7 @@ fn person() <shirt: text = "teal", trousers: text = "navy", hair: text = "brown"
         Part(arm, 0.212, 1.37, 0, 0, "arm", 1), Part(arm, -0.212, 1.37, 0, 0, "arm", -1),
         Part(leg, 0.1, 0.84, 0, 0, "leg", 1), Part(leg, -0.1, 0.84, 0, 0, "leg", -1),
     ]
+    body.person = true
     body.reach = 0.35
     body.tall = 1.8
     return body

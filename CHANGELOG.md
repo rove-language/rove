@@ -17,6 +17,14 @@ change the language.
   tumble, stack and break into planks, cars ride on springs and jump ramps, things float, hang on
   ropes and blow up. Tests play the game with no screen. `rove add game`, and
   [examples/smash.rv](packages/game/examples/smash.rv) is a whole game in about 50 lines.
+- **Better pictures in `game`.** Rain and wet streets that mirror what's above them
+  (`sky(22) <rain: 0.6>`), light that bounces, lamps that glow in fog, clouds with
+  depth, rooms behind windows, eight new looks (marble, rust, chrome, ice, lava…)
+  and a film camera (`lens`). Slower computers leave out the costly parts by themselves.
+- **More physics in `game`.** Hinges, sliders and ball joints with motors, ends and a
+  breaking force (`joint`), springs, platforms that carry people and things
+  (`held: yes`), people who go limp when hit and get up again, and `ray`.
+  [examples/night.rv](packages/game/examples/night.rv) uses them all but the last.
 - **Block worlds in `game`.** `game.blocks(10)` is a world of blocks with hills,
   woods, lakes and caves that goes on as far as you walk, and `game.mine` gives
   the player hands to dig and build with. Torches light caves, water runs into

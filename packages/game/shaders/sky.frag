@@ -23,17 +23,10 @@ void main() {
         vec3 m = d - u_sun.xyz * to_sun;
         c = mix(c, vec3(1.7, 1.75, 1.9) * (.7 + .45 * cloudy(m.xy * 90. + 3., 3)), disc);
     }
-    if (d.y > .008) { // clouds, on a sheet high up
-        vec2 q = d.xz / (d.y + .09) * 1.15 + u_eye.w * .006 + u_eye.xz * .0004;
-        float share = u_sunlight.a;
-        float shape = cloudy(q, 6);
-        float thick = smoothstep(.72 - .5 * share, 1.0 - .42 * share, shape + .14 * cloudy(q * 4.1 + 3., 3));
-        float toward = cloudy(q + normalize(u_sun.xz + .0001) * .16, 4);
-        float dark = clamp((shape - toward) * 2.6 + .55, 0., 1.);
-        vec3 bright = u_sunlight.rgb * (.24 + .5 * pow(max(to_sun, 0.), 8.)) + u_horizon.rgb * .75;
-        vec3 under = mix(u_zenith.rgb, u_horizon.rgb, .6) * .72 + u_sunlight.rgb * .04;
-        vec3 cloud = mix(under, bright, dark * (1. - .55 * share * thick));
-        c = mix(c, cloud, thick * smoothstep(.008, .16, d.y) * .95);
+    if (d.y > 0.) {
+        vec4 k = texture(u_dome, d.xz / (1. + d.y) * .5 + .5);
+        float low = smoothstep(.0, .035, d.y);
+        c = mix(c, c * k.a + k.rgb, low);
     }
     o_color = vec4(c, 1.);
 }

@@ -42,7 +42,7 @@ RG_SDL(X)
 #undef X
 
 #define RG_GL(X) \
-    X(void, Enable, (GLenum)) X(void, Disable, (GLenum)) X(void, DepthFunc, (GLenum)) X(void, DepthMask, (GLboolean)) X(void, BlendFunc, (GLenum, GLenum)) \
+    X(void, Scissor, (GLint, GLint, GLsizei, GLsizei)) X(void, Enable, (GLenum)) X(void, Disable, (GLenum)) X(void, DepthFunc, (GLenum)) X(void, DepthMask, (GLboolean)) X(void, BlendFunc, (GLenum, GLenum)) \
     X(void, CullFace, (GLenum)) X(void, PolygonOffset, (GLfloat, GLfloat)) X(void, Viewport, (GLint, GLint, GLsizei, GLsizei)) \
     X(void, ClearColor, (GLfloat, GLfloat, GLfloat, GLfloat)) X(void, Clear, (GLuint)) X(void, DrawArrays, (GLenum, GLint, GLsizei)) \
     X(void, DrawElements, (GLenum, GLsizei, GLenum, const void *)) X(void, DrawElementsInstanced, (GLenum, GLsizei, GLenum, const void *, GLsizei)) \
@@ -406,6 +406,8 @@ static void rg_drop_target(int i) {
 static int rg_color_of(int i) { return rg.targets.at[i].color; }
 static int rg_depth_of(int i) { return rg.targets.at[i].depth; }
 static void rg_into(int i) { RgTarget *t = &rg.targets.at[i]; glBindFramebuffer(RG_FRAME, t->f); glViewport(0, 0, i ? t->w : rg.w, i ? t->h : rg.h); }
+/* Only the rows from `from` to `to` (shares of the height) are drawn, until rg_strip(i, 0, 1). */
+static void rg_strip(int i, double from, double to) { RgTarget *t = &rg.targets.at[i]; if (from <= 0 && to >= 1) { glDisable(0x0C11); return; } glEnable(0x0C11); int y = (int)(from * t->h); glScissor(0, y, t->w, (int)(to * t->h + 0.999) - y); }
 static void rg_copy(int a, int b, bool color, bool depth) {
     RgTarget *s = &rg.targets.at[a], *d = &rg.targets.at[b];
     glBindFramebuffer(0x8CA8, s->f); glBindFramebuffer(0x8CA9, d->f);

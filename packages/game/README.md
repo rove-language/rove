@@ -6,6 +6,10 @@
 
 [examples/smash.rv](examples/smash.rv) is the whole game in that picture, in about 50 lines.
 
+![Midnight: a red sports car on a rainy street, with neon signs mirrored in the wet road](midnight.jpg)
+
+[examples/night.rv](examples/night.rv): rain, neon, a wrecking ball and crash-test dummies, in about 80 lines. [Play it](https://rove.conorg.live/midnight).
+
 ![Deepwood: a cave lit by torches, with blue crystals](deepwood.jpg)
 
 [examples/blocks.rv](examples/blocks.rv) is a world of blocks that never ends: dig, build, and look for crystals in the caves. About 75 lines.
@@ -40,8 +44,8 @@ $ rove build walk.rv --web   # a folder for any web host
 
 ## What you get
 
-- **Good pictures without trying.** Trees with thousands of leaves, sun and shadows that move with the hour, clouds, stars, water that mirrors the shore, grass, mist, lit windows at night, glow. Everything is drawn from numbers: no image files.
-- **Things behave.** Give a thing a weight and it falls, tumbles, stacks, floats and gets knocked about. Hit it hard enough and it breaks to pieces. Cars ride on springs and jump ramps. Ropes, pushes and explosions are one call each. The same numbers come out on a computer and in a browser.
+- **Good pictures without trying.** Trees with thousands of leaves, sun and shadows that move with the hour, clouds, stars, water that mirrors the shore, grass, mist, lit windows with rooms behind them, glow. Light bounces, wet streets mirror what's above them, lamps glow in the fog, and clouds have depth. Everything is drawn from numbers: no image files.
+- **Things behave.** Give a thing a weight and it falls, tumbles, stacks, floats and gets knocked about. Hit it hard enough and it breaks to pieces. Cars ride on springs and jump ramps. Ropes, hinges, motors, springs, pushes and explosions are one call each, and people go limp when a car hits them. The same numbers come out on a computer and in a browser.
 - **Worlds of blocks.** Hills, woods, lakes and caves from one number, as far as anyone walks. Digging, building, torchlight and running water are there already.
 - **Little to write.** Walking, driving, cameras, collisions, touch controls, gamepads, sound and a map are one line each.
 - **Tests that play.** `game.try_out` holds the keys and plays your game much faster than real time, with no screen.

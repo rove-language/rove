@@ -36,7 +36,7 @@ game.play(frame) <title: "Coins">
 Order: sky, sea, roads, `level`, `bare`, land, then things, then `play` last.
 
 ## The world
-- `sky(hour) <cloud, mist, wind, warm: 0 to 1>`; call it in every frame for a passing day. `is_night()`
+- `sky(hour) <cloud, mist, wind, warm: 0 to 1>`; call it in every frame for a passing day. `is_night()`. `<rain: 0 to 1>` wets the world: puddles, mirrors, drops; `<wet: 1>` alone is after the rain
 - `sea(height) <waves: 0.3, color>`; call it again to let it rise. `sea_height()`, `depth(x, z)`
 - `road(points, width = 7) <loop: yes, sides: 2, look: sand | stone | wood…, color, lines: no>` gives a road with `.spots`, `[[x, z], …]` 2 m apart
 - `level(x, z, r, height)` flat ground. `bare(x, z, w, d)` no grass or scattered things
@@ -48,7 +48,7 @@ Order: sky, sea, roads, `level`, `bare`, land, then things, then `play` last.
 ## Things
 - Ready-made: `tree("round" | "pine" | "birch" | "bush" | "palm", which)`, `rock(which)`, `house(w, d, floors) <color, roof, shutters, wall: windows | brick | wood | stone, door, top: flat>` (door on +z), `car() <body: small | van | truck | sport, color>`, `person() <shirt, trousers, hair, skin, hat>`, `lamp_post()`, `light_road(way, apart)`, `fence(long) <color>`, `hedge(long, h)`. To knock about: `crate(size) <color>`, `barrel() <color>`, `cone()`, `ramp(w, h, d)` (rises towards +z)
 - Your own: `model([shapes])`. Shapes: `box(w, h, d, x, y, z)`, `ball(r, x, y, z) <tall>`, `tube(r, h, x, y, z) <top: r2>`, `roof(w, h, d, x, y, z)`, `blob(r, x, y, z) <rough>`, `outline([[z, y], …], w, x, y, z)`, `lathe([[r, y], …], x, y, z) <flat>` (smooth turned things: vases, limbs), `hull([[z, half width, bottom, top], …], x, y, z) <boxy, axle, trim>` (smooth bodies: cars, boats, planes). A shape's y is its underside. All take `<look, color, glow, turn, tilt, roll, solid: no>`
-- Looks: plain metal glass brick wood stone concrete paint tiles cloth leaves rock snow sand road lawn windows
+- Looks: plain metal glass brick wood stone concrete paint tiles cloth leaves rock snow sand road lawn windows marble rust chrome gravel bark leather ice lava. `glow: 3` is neon, and lights the fog and wet ground
 - Colours: `"#c9a676"` or a name: red orange yellow gold green lime forest teal sky blue navy purple pink rose tan brown sand stone slate grey silver charcoal black white cream ivory terracotta…
 - Moving parts: `m.parts.add(part(model, x, y, z) <moves: spin | sail | flap, speed>)`; `m` made with `var`
 - `put(model, x, z) <turn, size, y, tint, solid: no>`: never moves, costs almost nothing. Use it for scenery
@@ -65,6 +65,11 @@ cones and cars have a weight already. Everything `put` is solid, sloped boxes to
 - `push(thing, x, y, z)` adds speed. `blast(x, y, z) <power: 14, reach: 9>` throws everything near, with fire, smoke and sound
 - `let rope = tie(a, b)` or `tie(a, [x, y, z]) <long>`; `untie(rope)`. Ropes are drawn by themselves
 - People push light things, stand on them, and are thrown aside by cars. Setting `x y z turn` moves a thing at once
+- `add(...) <held: yes>` moves only as you set it, and carries who and what stands on it: lifts, ferries, platforms
+- `var j = joint(a, b, x, y, z) <axis: y>` joins two things at a place (`b` nothing: to the world). `kind: hinge | ball | fixed | slide`, `motor` (speed, rad/s or m/s) with `power`, `low` and `high` ends, `breaks` (force). Read `j.angle j.force j.broken`, set `j.motor j.low j.high`. `unjoin(j)`
+- `spring(a, b or [x, y, z]) <long, stiff, damp: 0.2>`: `stiff` is how many kilos pull it a metre longer
+- `limp(person) <seconds: 3>` lets someone fall like a doll, then get up; `stand(person)` at once. Cars and blasts do it by themselves. `person.limp` tells
+- `ray(x, y, z, to_x, to_y, to_z, skip)` what's in the way: nothing, or `.thing .x .y .z .far .nx .ny .nz` (`.thing` is nothing for walls and ground). For shots, sight and sensors
 - Your own car: a model with `weight`, and `wheels = [half the track, radius, front z, back z]`
 - Things at rest cost nothing; a few hundred at once is fine
 
@@ -104,7 +109,7 @@ game.play(frame)
 - `save("world", built())`, and after `blocks(same seed)`: `build_again(load("world"))`
 
 ## Camera, keys, screen
-- `follow(thing) <far, high, style: behind | above | side | first>`, `look(x, y, z, at_x, at_y, at_z)`, `face(turn)`, `shake(0.4)`
+- `follow(thing) <far, high, style: behind | above | side | first>`, `look(x, y, z, at_x, at_y, at_z)`, `face(turn)`, `shake(0.4)`, `lens(metres in focus) <blur: 0.5, film: natural | warm | cold | noir | vivid | dream>`: 0 keeps all sharp
 - `held("e")`, `pressed("space")`, `stick()` {x, y}, `pointer()`, `button("e", "OPEN")` a thumb button on touch screens, `on_touch()`
 - `words(text, x, y) <size, color, align: left | center | right, bold: no>`, `panel(x, y, w, h)`, `bar(x, y, w, share)`, `ring(x, y, r, share)`, `dot(x, y, r)`, `map_of(thing, x, y, r, [[x, z, color]], route)`, `marker(text, x, y, z)`, `say(big, small)`, `wide()`, `high()`. A y below 0 counts from the bottom; with `align: right`, x counts from the right
 - `menu(["Play", ["Buy", "20 coins"]], y)` gives the number chosen, or nothing. `tapped(x, y, w, h)`
@@ -126,6 +131,7 @@ test "walking ahead reaches the coin":
     expect took < 20
 ```
 
+- `clear()` takes away all that was added (not what was `put`): for another go, and first in each test
 - `hold("up shift")`, `press("e")`, `try_out(frame, seconds, until)` plays much faster than real time
 - `seen()` what the camera sees, in words; `words_shown()`, `things_said()`, `sounds_heard()`
 - A picture, when you need one: `SHOT=a.png@3 HOLD="up" SIZE=960x600 rove run main.rv` plays 3 s, saves a.png and prints `seen()`. Look at one picture after building the world, then rely on tests

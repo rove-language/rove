@@ -223,6 +223,7 @@ function rg_drop_target(i) {
 function rg_color_of(i) { return G.targets[i].color; }
 function rg_depth_of(i) { return G.targets[i].depth; }
 function rg_into(i) { const gl = G.gl, t = G.targets[i]; gl.bindFramebuffer(gl.FRAMEBUFFER, t ? t.f : null); gl.viewport(0, 0, t ? t.w : G.canvas.width, t ? t.h : G.canvas.height); }
+function rg_strip(i, from, to) { const gl = G.gl, t = G.targets[i]; if (from <= 0 && to >= 1) { gl.disable(gl.SCISSOR_TEST); return; } gl.enable(gl.SCISSOR_TEST); const y = Math.floor(from * t.h); gl.scissor(0, y, t.w, Math.ceil(to * t.h) - y); }
 function rg_copy(a, b, color, depth) { const gl = G.gl, s = G.targets[a], d = G.targets[b]; gl.bindFramebuffer(gl.READ_FRAMEBUFFER, s.f); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, d.f); if (color) gl.blitFramebuffer(0, 0, s.w, s.h, 0, 0, d.w, d.h, gl.COLOR_BUFFER_BIT, gl.NEAREST); if (depth) gl.blitFramebuffer(0, 0, s.w, s.h, 0, 0, d.w, d.h, gl.DEPTH_BUFFER_BIT, gl.NEAREST); }
 function rg_clear(r, g, b) { const gl = G.gl; gl.depthMask(true); gl.clearColor(r, g, b, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); }
 function rg_rules(test, write, blend, side) { // blend: 0 none, 1 over (colours already times how solid), side: 0 both, 1 front, 2 back

@@ -42,6 +42,7 @@ c fn rg_drop_target(i: int)
 c fn rg_color_of(i: int) -> int
 c fn rg_depth_of(i: int) -> int
 c fn rg_into(i: int)
+c fn rg_strip(i: int, from: double, to: double)
 c fn rg_copy(a: int, b: int, color: bool, depth: bool)
 c fn rg_clear(r: double, g: double, b: double)
 c fn rg_rules(test: bool, write: bool, blend: int, side: int)
@@ -84,10 +85,14 @@ var targets = {}
 var quality = 1.0       # share of the screen's dots that are worked out
 var level = 3           # 3 everything, 2 no water mirror, 1 no soft corners too
 var made_for = [0, 0, 0]
+var pictures = 0        # drawn since the size last changed
 var puff_shape = 0
 var puff_batch = 0
 var sea_shape = 0
 let SHADE = 2048
+let DOME = 640          # the round picture of the clouds
+let STRIPS = 20         # a part of it is drawn anew in each picture
+var strip = -1
 
 # ---- What game.rv asks for, passed on ----
 
@@ -187,8 +192,10 @@ fn open(title, w, h):
     if not rg_open(title, w, h):
         return err(rg_problem())
     let pairs = {
-        "things": [shaders.thing_vert, shaders.thing_frag], "shade": [shaders.thing_vert, shaders.shade_frag],
-        "sky": [shaders.screen_vert, shaders.sky_frag], "water": [shaders.water_vert, shaders.water_frag],
+        "shade": [shaders.thing_vert, shaders.shade_frag],
+        "clouds": [shaders.screen_vert, shaders.clouds_frag], "sky": [shaders.screen_vert, shaders.sky_frag], "water": [shaders.water_vert, shaders.water_frag],
+        "soft": [shaders.screen_vert, shaders.soft_frag], "calm": [shaders.screen_vert, shaders.calm_frag],
+        "haze": [shaders.screen_vert, shaders.haze_frag], "add": [shaders.screen_vert, shaders.add_frag],
         "puffs": [shaders.puff_vert, shaders.puff_frag], "corners": [shaders.screen_vert, shaders.corners_frag],
         "settle": [shaders.screen_vert, shaders.settle_frag], "down": [shaders.screen_vert, shaders.down_frag],
         "up": [shaders.screen_vert, shaders.up_frag], "final": [shaders.screen_vert, shaders.final_frag],
@@ -202,6 +209,7 @@ fn open(title, w, h):
     ready = true
     targets["near"] = rg_target(SHADE, SHADE, 2, 1)
     targets["far"] = rg_target(SHADE, SHADE, 2, 1)
+    targets["dome"] = rg_target(DOME, DOME, 0, 1)
     puff_batch = rg_batch()
     rg_shape()
     rg_place(0, 0, 0, 0, 0, 0, 1, 1, 1)
@@ -237,7 +245,8 @@ fn fit():
     if made_for == [w, h, level]:
         return nothing
     made_for = [w, h, level]
-    for name in ["many", "world", "wet", "corners"]:
+    pictures = 0
+    for name in ["many", "world", "wet", "corners", "before", "soft0", "soft1", "soft", "air0", "air"]:
         if targets.contains(name):
             rg_drop_target(targets[name])
     for i in 0...5:
@@ -247,6 +256,12 @@ fn fit():
     targets["world"] = rg_target(w, h, 1, 1)
     targets["wet"] = rg_target(w, h, 1, 1)
     targets["corners"] = rg_target(math.ceil(w / 2), math.ceil(h / 2), 3, 1)
+    let hw = math.ceil(w / 2)
+    let hh = math.ceil(h / 2)
+    # The last picture is kept, with what was worked out from it, for mirrors and bounced light.
+    targets["before"] = rg_target(if level > 2: w else: 2, if level > 2: h else: 2, 1, 1)
+    for name in ["soft0", "soft1", "soft", "air0", "air"]:
+        targets[name] = rg_target(if level > 2: hw else: 2, if level > 2: hh else: 2, 0, 1)
     var gw = w
     var gh = h
     for i in 0...5:
@@ -269,6 +284,7 @@ type Eye:
     fov: number = 60
     shift: number = 0
     rush: list = [0, 0, 0]   # how fast it moves
+    lens: list = [0, 0, 0]   # sharp at this many metres, how soft the rest, which film
 
 fn share(name, c, last):
     rg_share(name, c[0], c[1], c[2], last)
@@ -322,6 +338,12 @@ fn shade_box(slot, sky, eye, half, ahead):
 # far off it's still drawn, whether it throws a shadow, moves].
 fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
     fit()
+    # Slot 9 keeps what 2 was for the last picture.
+    if pictures > 0:
+        rg_times(9, 2, 10)
+    else:
+        rg_flat(10, 1, 1, 1, -1)
+        rg_flat(9, 1, 1, 1, -1)
     aim(eye)
     let w = made_for[0]
     let h = made_for[1]
@@ -343,6 +365,16 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
         rg_share_list("u_light_colors", i, c[0], c[1], c[2], if way == nothing: 0 else: 1)
         if way != nothing:
             rg_share_list("u_light_ways", i, way[0], way[1], way[2], l[6])
+
+    draw_clouds(sky, seconds)
+    let full = level > 2
+    let seen = if full and pictures > 0: 1 else: 0
+    rg_share("u_weather", sky["rain"], sky["wet"], pictures, sky["thick"])
+    rg_share("u_seen", seen, seen, seen, 0)
+    rg_share_matrix("u_was", 9)
+    rg_share_texture("u_last", rg_color_of(targets["before"]))
+    rg_share_texture("u_last_deep", rg_depth_of(targets["before"]))
+    rg_share_texture("u_soft", rg_color_of(targets["soft"]))
 
     # The sun's view, twice: sharp near the camera, rough far off.
     let shaded = level > 0
@@ -372,7 +404,7 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
     rg_into(targets["many"])
     rg_rules(true, true, 0, 0)
     rg_clear(0, 0, 0)
-    rg_use(programs["things"])
+    rg_use(things_program(full))
     for d in draws:
         if d[4] > 0:
             let split = d[5] * (if level > 1: 1 else: 0.6)
@@ -397,7 +429,7 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
     rg_into(targets["wet"])
     rg_share_texture("u_scene", rg_color_of(targets["world"]))
     rg_share_texture("u_corners", rg_color_of(targets["corners"]))
-    rg_share("u_corner_size", 2 / w, 2 / h, if level > 1: 0.85 else: 0, 0)
+    rg_share("u_corner_size", 2 / w, 2 / h, if full: 0.25 else: if level > 1: 0.85 else: 0, 0)
     rg_use(programs["settle"])
     rg_screen()
 
@@ -422,6 +454,8 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
         rg_use(programs["puffs"])
         rg_draw(puff_shape, puff_batch, -1, 0, 0, 0, 0)
 
+    if full:
+        half_work()
     # Glow: what's bright, smaller and smaller, then added back up.
     rg_rules(false, false, 0, 0)
     var from = "wet"
@@ -461,6 +495,7 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
         rg_share("u_rush", 0, 0, 0, 0)
     else:
         rg_share("u_rush", goal[0] / rg_wide(), 1 - goal[1] / rg_high(), (quick - 8) / 100, 0)
+    rg_share("u_lens", eye.lens[0], if level > 1: eye.lens[1] else: 0, eye.lens[2], if level > 1: 1 else: 0)
     rg_share("u_film", sky["film"], 0.10, 0.55, sky["warm"])
     rg_rules(false, false, 0, 0)
     rg_into(0)
@@ -469,10 +504,75 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
     rg_use(programs["final"])
     rg_screen()
 
+# The big shader, in two kinds: with mirrors and bounced light, or without.
+fn things_program(full):
+    let name = if full: "things" else: "light things"
+    if not programs.contains(name):
+        programs[name] = rg_program(shaders.thing_vert, (if full: "" else: "#define LITE\n") + shaders.thing_frag)
+        if not rg_built(programs[name]):
+            stop("the {name} shader didn't build: {rg_problem()}")
+    return programs[name]
+
+fn draw_clouds(sky, seconds):
+    let all = strip < 0
+    strip = (strip + 1) % STRIPS
+    let windy = seconds * (4 + sky["wind"] * 14)
+    rg_share("u_strip", 0, 0, windy, windy * 0.4)
+    rg_share_texture("u_dome", 0)
+    rg_into(targets["dome"])
+    rg_rules(false, false, 0, 0)
+    rg_use(programs["clouds"])
+    if not all:
+        rg_strip(targets["dome"], strip / STRIPS, (strip + 1) / STRIPS)
+    rg_screen()
+    rg_strip(targets["dome"], 0, 1)
+    rg_share_texture("u_dome", rg_color_of(targets["dome"]))
+
+# Worked out at half size: bounced light for the next picture, and air that glows.
+fn half_work():
+    let w = made_for[0]
+    let h = made_for[1]
+    let now = pictures % 2
+    let px = 1 / math.ceil(w / 2)
+    let py = 1 / math.ceil(h / 2)
+    rg_rules(false, false, 0, 0)
+    rg_share_matrix("u_view", 2)
+    rg_share_matrix("u_back", 3)
+    rg_share_texture("u_deep", rg_depth_of(targets["world"]))
+    rg_share_texture("u_scene", rg_color_of(targets["wet"]))
+    rg_share_texture("u_before", rg_color_of(targets["soft{1 - now}"]))
+    rg_into(targets["soft{now}"])
+    rg_use(programs["soft"])
+    rg_screen()
+    rg_into(targets["soft"])
+    rg_share_texture("u_from", rg_color_of(targets["soft{now}"]))
+    rg_share("u_from_size", px, py, 1.5, 0)
+    rg_use(programs["calm"])
+    rg_screen()
+    rg_into(targets["air0"])
+    rg_use(programs["haze"])
+    rg_screen()
+    rg_into(targets["air"])
+    rg_share_texture("u_from", rg_color_of(targets["air0"]))
+    rg_share("u_from_size", px, py, 1, 0)
+    rg_use(programs["calm"])
+    rg_screen()
+    # Mirrors see the picture from before the air's glow.
+    rg_copy(targets["wet"], targets["before"], true, false)
+    rg_copy(targets["world"], targets["before"], false, true)
+    rg_into(targets["wet"])
+    rg_rules(false, false, 1, 0)
+    rg_share_texture("u_from", rg_color_of(targets["air"]))
+    rg_use(programs["add"])
+    rg_screen()
+    pictures += 1
+
 # Called with how long pictures take: a slow computer works out fewer dots,
-# then leaves out the costly parts, so the game stays smooth.
+# then leaves out the costly parts, so the game stays smooth. One that started
+# low and is never late gets more, until that turns out to be too much.
 var slow = 0
 var quick = 0
+var most = 3
 fn keep_smooth(seconds):
     if seconds > 0.024:
         slow += 1
@@ -482,12 +582,16 @@ fn keep_smooth(seconds):
         slow = max([slow - 1, 0])
     if slow > 40:
         slow = 0
-        if quality > 0.75:
+        if level == 3 and quality > 0.9:
             quality -= 0.15
         else if level > 1:
             level -= 1
+            most = level
         else if quality > 0.5:
             quality -= 0.1
+    else if quick > 300 and level < most:
+        quick = 0
+        level += 1
 
 fn set_quality(q, l):
     quality = q

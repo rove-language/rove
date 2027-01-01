@@ -41,7 +41,7 @@ void main() {
     // The mirror: the scene where the screen has it, or else the sky.
     vec3 r = reflect(d, normalize(vec3(n.x * .6, 1., n.z * .6)));
     r.y = abs(r.y);
-    vec3 mirror = air(r);
+    vec3 mirror = heaven(r);
     if (u_sea_color.a > .5) {
         float step_ = .35 + far * .012, gone = 0.;
         vec3 q = v_at;

@@ -1,0 +1,88 @@
+# Midnight: a rainy street full of things to crash into, with a minute on the
+# clock. Shows the rain, mirrors, neon, hinges, motors, springs, ropes and people
+# who go limp. Run it with: rove run night.rv
+use game
+use math
+use random
+
+let neon = ["#ff2f6e", "#28d7ff", "#ffb428", "#8a4dff"]
+game.sky(22) <cloud: 0.5, mist: 0.35, rain: 0.6>
+game.lens() <film: vivid>
+random.seed(3)
+let street = game.road([[0, -170], [0, 170]], 12) <sides: 2.5>
+game.land(380, fn(x, z) = 3)
+for i in 0...20:
+    for s in [-1, 1]:
+        game.put(game.house(11, 9, random.whole(3, 7)) <wall: brick, color: random.pick(["brick", "slate", "cream", "charcoal"]), top: flat>, s * 16, i * 13 - 130) <turn: -1.57 * s>
+        game.put(game.model([game.box(0.15, 1.1, 3.2) <color: random.pick(neon), glow: 3>]), s * 10.3, i * 13 - 127) <y: 6.2, solid: no>
+game.light_road(street)
+game.put(game.model([game.box(0.6, 14, 0.6, -7.4) <look: rust>, game.box(8.5, 0.5, 0.5, -3.4, 13) <look: rust>]), 0, -45) <y: 3>
+
+var things = []
+var barrels = []
+var hit = []       # which of the things were hit
+var starts = []
+var car = nothing
+var left = 60
+let gate = game.model([game.box(3.4, 1.3, 0.12, 1.75) <look: chrome>, game.box(3.3, 0.2, 0.16, 1.75, 0.55) <color: "red", glow: 1>])
+
+fn drop(thing):
+    things.add(thing)
+    return thing
+
+# What can be hit, put there again for every go.
+fn start():
+    game.clear()
+    things = []
+    barrels = []
+    # Gates on hinges, a wrecking ball on a rope, and a bar that a motor turns.
+    for s in [-1, 1]:
+        let _ = game.joint(drop(game.add(gate, s * 3.7, -95) <weight: 40, y: 3.2, turn: if s < 0: 0 else: math.pi>), nothing, s * 3.7, 3.9, -95)
+    var wrecker = game.add(game.model([game.ball(1.1) <look: rust>]), 6, -45) <weight: 900, y: 5>
+    let _ = game.tie(wrecker, [0, 16, -45])
+    var bar = game.add(game.model([game.box(9, 0.5, 0.5) <look: chrome>, game.ball(0.5, -4.5, -0.25) <color: "#ff2f6e", glow: 2>, game.ball(0.5, 4.5, -0.25) <color: "#28d7ff", glow: 2>]), 0, 20) <weight: 300, y: 3.7>
+    let _ = game.joint(bar, nothing, 0, 3.95, 20) <motor: 1.6, power: 6000>
+
+    # Signs on springs, crates, barrels, and crash-test dummies.
+    for z in [-70, 0, 70]:
+        var sign = drop(game.add(game.model([game.box(3, 1, 0.15) <color: random.pick(neon), glow: 2>]), 0, z) <weight: 15, y: 4.6>)
+        for s in [-1, 1]:
+            let _ = game.spring(sign, [s * 5, 11, z])
+    for at in [[-2, -20], [2, 45], [0, 95]]:
+        for row in 0...3:
+            for i in 0...3 - row:
+                let _ = drop(game.add(game.crate(), at[0] + (i - (3 - row) / 2) * 1.05, at[1]) <y: 3 + row * 1.02>)
+        barrels.add(drop(game.add(game.barrel(), at[0] + 0.5, at[1] + 2.5)))
+    for i in 0...11:
+        let _ = drop(game.add(game.person() <shirt: "yellow", trousers: "charcoal", hat: "yellow">, random.number(-4, 4), i * 22 - 105))
+    starts = map(things, fn(t) = [t.x, t.z])
+
+    car = game.add(game.car() <color: "red", body: sport>, 0, -135) <name: "you">
+    car.lights = true
+    left = 60
+    hit = map(things, fn(t) = false)
+
+fn frame(dt):
+    if left > 0:
+        left -= dt
+        game.drive(car, dt) <speed: 34, power: 15>
+    game.follow(car)
+    for b in barrels:
+        if b.bump > 4 and not b.hidden:
+            b.hidden = true
+            game.blast(b.x, b.y, b.z)
+            game.slow(0.25)
+    for i in 0...things.length - 1:
+        let t = things[i]
+        if t.broken or t.hidden or t.limp or math.hypot(t.x - starts[i][0], t.z - starts[i][1]) > 1:
+            hit[i] = true
+    let hits = filter(hit, fn(h) = h).length
+    game.words("{hits} of {things.length} hit", 24, 40) <size: 26>
+    game.words("{math.ceil(math.clamp(left, 0, 60))}", 24, 40) <size: 34, align: right>
+    if left <= 0 or hits == things.length:
+        game.say("{hits} of {things.length}", if left > 0: "The whole street!" else: "Time's up.")
+        if game.menu(["Again"], game.high() * 0.7) != nothing:
+            start()
+
+start()
+game.play(frame) <title: "Midnight">

@@ -512,7 +512,10 @@ const CAR = 52;
 const HITX = 53;
 const HITZ = 54;
 const HITV = 55;
-const NB = 56;
+const HELD = 56;
+const JOINED = 57;
+const GROUP = 58;
+const NB = 59;
 const NOTHING = 0;
 const SOLID = 1;
 const WALKER = 2;
@@ -599,6 +602,33 @@ const FLOOD = 13;
 const SPOTS = 14;
 const DIPS = 26;
 const NC = 30;
+const LK = 0;
+const L1 = 1;
+const L2 = 2;
+const LP = 3;
+const LQ = 6;
+const LX = 9;
+const LY = 12;
+const LU = 15;
+const LV = 18;
+const LLOW = 21;
+const LHIGH = 22;
+const LMOTOR = 23;
+const LPOWER = 24;
+const LBREAK = 25;
+const LSTIFF = 26;
+const LDAMP = 27;
+const LLONG = 28;
+const LI = 29;
+const LFORCE = 38;
+const LANGLE = 39;
+const NJ = 40;
+const GONE = 0;
+const BALL_JOINT = 1;
+const HINGE = 2;
+const FIXED = 3;
+const SLIDE = 4;
+const SPRING = 5;
 const RA = 0;
 const RB = 1;
 const OX = 2;
@@ -614,9 +644,12 @@ const STEPS = 4;
 
 let B = 0, T = 0, LAST = 0, K = 0, R = 0, W = 0, G = 0, H = 0, LH = 0, Z = 0;
 let nb = 1, room_b = 0, nt = 0, nl = 0, room_t = 0, nk = 0, room_k = 0, nr = 0, room_r = 0, nw = 0, room_w = 0, ng = 0, room_g = 0;
+let J = 0;
+let nj = 0, room_j = 0;
 let cells = 0;
 let land_size = 0, land_gap = 1, sea_y = -1000, edge_ = 1e9, PULL = 14, SAG = 0.13;
 let back_rate = 0, back_share = 1, back_less = 0;
+const V_ = new Float64Array(48);
 const F = new Float64Array(15), E = new Float64Array(15), M = new Float64Array(9), MA = new Float64Array(9), P2 = new Float64Array(64), Q2 = new Float64Array(64), P3 = new Float64Array(3), Q3 = new Float64Array(3); 
 
 function clamp_(v, low, high) { return v < low ? low : v > high ? high : v; }
@@ -724,7 +757,7 @@ function face(b) { /* the turn as nine numbers, and how hard it is to turn in th
     B[b + I00] = a * a * p + c * c * q + d * d * r; B[b + I01] = a * e * p + c * f * q + d * g * r; B[b + I02] = a * h * p + c * i * q + d * j * r;
     B[b + I11] = e * e * p + f * f * q + g * g * r; B[b + I12] = e * h * p + f * i * q + g * j * r; B[b + I22] = h * h * p + i * i * q + j * j * r;
 }
-function wake(b) { B[b + ASLEEP] = 0; B[b + STILL] = 0; }
+function wake(b) { if (B[b + HELD] == 1) return; B[b + ASLEEP] = 0; B[b + STILL] = 0; }
 function wake_near(x, y, z, far) {
     for (let i = 1; i < nb; i++) {
         let b = i * NB;
@@ -760,11 +793,14 @@ function rp_add(weight, hw, hh, hd, ball, bounce, rub) {
     face(b);
     return i;
 }
+/* One that goes only where it's put, and carries or pushes the others: a lift, a moving bridge. */
+function rp_hold(i) { let b = i * NB; B[b + HELD] = 1; B[b + ASLEEP] = 1; B[b + LIGHT] = B[b + LA] = B[b + LB] = B[b + LC] = 0; B[b + WEIGHT] = 0; face(b); }
 function rp_drop(i) {
     let b = i * NB;
     wake_near(B[b], B[b + 1], B[b + 2], B[b + REACH] + 0.5);
     B[b + KIND] = NOTHING;
     for (let r = 0; r < nr; r++) if (R[r * NR + RA] == i || R[r * NR + RB] == i) R[r * NR + LONG] = -1;
+    for (let j = 0; j < nj; j++) if (J[j * NJ + L1] == b || J[j * NJ + L2] == b) rp_unjoin(j);
     if (B[b + CAR] >= 0) K[B[b + CAR] * NC + BODY] = -1;
 }
 function rp_get(i, k) { return B[i * NB + k]; }
@@ -1025,6 +1061,11 @@ function pair(a, b, room) {
     else if (B[b + BALL] > 0) { first_box(a); ball_box(a, b, key, B[b], B[b + 1], B[b + 2], B[b + BALL], 0, room); }
     else { first_box(a); second_box(b); boxes(a, b, key, room); }
 }
+function linked(a, b) { /* held together by a joint, or parts of one body */
+    if (B[a + GROUP] > 0 && B[a + GROUP] == B[b + GROUP]) return 1;
+    for (let j = 0; j < nj; j++) { let o = j * NJ; if (J[o + LK] != GONE && J[o + LK] != SPRING && ((J[o + L1] == a && J[o + L2] == b) || (J[o + L1] == b && J[o + L2] == a))) return 1; }
+    return 0;
+}
 /* The blocks round a body, as few boxes as they make: a level floor is one,
  * so nothing catches on the seams between its blocks. */
 const BB = new Float64Array(240);
@@ -1107,6 +1148,7 @@ function find_touches(dt) {
             let far = r + B[b + REACH] + room, dx = x - B[b], dy = y - B[b + 1], dz = z - B[b + 2];
             if (dx > far || dx < -far || dz > far || dz < -far || dx * dx + dy * dy + dz * dz > far * far) continue;
             let before = nt;
+            if (B[a + JOINED] > 0 && B[b + JOINED] > 0 && linked(a, b)) continue;
             if (i < j) pair(a, b, room); else pair(b, a, room);
             if (nt > before && B[b + ASLEEP] == 1 && (fast > 0.3 || B[a + CAR] >= 0)) wake(b);
         }
@@ -1295,6 +1337,264 @@ function pull_rope(r, small) {
     hit(b, Q3[0], Q3[1], Q3[2], -nx * pull, -ny * pull, -nz * pull);
 }
 
+/* ---- Joints: hinges, balls, fixed ones, slides and springs ----
+ *
+ * Each holds two bodies by a place on both. In every small step it pushes
+ * them so that what it forbids stops, starting from what it took last time. */
+function rp_unjoin(j) {
+    let o = j * NJ;
+    if (J[o + LK] == GONE) return;
+    J[o + LK] = GONE;
+    B[J[o + L1] + JOINED] -= 1; B[J[o + L2] + JOINED] -= 1;
+    wake(J[o + L1]); wake(J[o + L2]);
+}
+/* V_[to] on: a way kept in the body's own ways, as it is in the world now. */
+function now_(b, from, to) { for (let c = 0; c < 3; c++) V_[to + c] = B[b + R00 + c * 3] * J[from] + B[b + R01 + c * 3] * J[from + 1] + B[b + R02 + c * 3] * J[from + 2]; }
+function own_(b, x, y, z, to) { for (let c = 0; c < 3; c++) J[to + c] = B[b + R00 + c] * x + B[b + R10 + c] * y + B[b + R20 + c] * z; }
+/* kind, the two bodies (0 is the world), a place and an axis in the world now. */
+function rp_join(kind, i, k, x, y, z, ax, ay, az) {
+    first_body();
+    let j = 0;
+    while (j < nj && J[j * NJ + LK] != GONE) j++;
+    if (j == nj) { if (nj == room_j) { J = more_room(J, (room_j + 64) * NJ); room_j += 64; } nj++; }
+    let o = j * NJ, a = i * NB, b = k * NB;
+    for (let c = 0; c < NJ; c++) J[o + c] = 0;
+    J[o + LK] = kind; J[o + L1] = a; J[o + L2] = b; J[o + LLOW] = -1e9; J[o + LHIGH] = 1e9; J[o + LBREAK] = 1e18;
+    face(a); face(b);
+    let n = sqrt(ax * ax + ay * ay + az * az);
+    ax /= n; ay /= n; az /= n;
+    own_(a, x - B[a], y - B[a + 1], z - B[a + 2], o + LP); own_(b, x - B[b], y - B[b + 1], z - B[b + 2], o + LQ);
+    own_(a, ax, ay, az, o + LX); own_(b, ax, ay, az, o + LY);
+    let ux = 0, uy = 0, uz = 0;
+    if (fabs(ay) > 0.7) { let m = sqrt(ay * ay + az * az); uy = -az / m; uz = ay / m; } else { let m = sqrt(ax * ax + az * az); ux = az / m; uz = -ax / m; }
+    own_(a, ux, uy, uz, o + LU); own_(b, ux, uy, uz, o + LV);
+    B[a + JOINED] += 1; B[b + JOINED] += 1;
+    wake(a); wake(b);
+    return j;
+}
+function rp_spring_end(j, x, y, z) { let b = J[j * NJ + L2]; own_(b, x - B[b], y - B[b + 1], z - B[b + 2], j * NJ + LQ); }
+/* 0 lowest and 1 highest angle or way, 2 speed it's driven at, 3 how hard, 4 what it takes before it breaks, 5 stiffness, 6 damping, 7 length. */
+function rp_joint_set(j, k, v) { let o = j * NJ; if (J[o + LLOW + k] != v) { J[o + LLOW + k] = v; if (J[o + LK] != GONE) { wake(J[o + L1]); wake(J[o + L2]); } } }
+/* 0 kind (0 when it's gone), 1 the angle or how far along, 2 the force it takes now, 3 to 5 and 6 to 8: its place on each body. */
+function rp_joint_at(j, k) {
+    let o = j * NJ;
+    if (k == 0) return J[o + LK];
+    if (k == 1) return J[o + LANGLE];
+    if (k == 2) return J[o + LFORCE];
+    let b = J[o + (k < 6 ? L1 : L2)];
+    now_(b, o + (k < 6 ? LP : LQ), 0);
+    return B[b + k % 3] + V_[k % 3];
+}
+function rp_group(i, g) { B[i * NB + GROUP] = g; B[i * NB + JOINED] += 1; }
+function spin_(b, x, y, z) {
+    B[b + WX] += B[b + I00] * x + B[b + I01] * y + B[b + I02] * z; B[b + WY] += B[b + I01] * x + B[b + I11] * y + B[b + I12] * z; B[b + WZ] += B[b + I02] * x + B[b + I12] * y + B[b + I22] * z;
+}
+function hard_to_spin(b, x, y, z) {
+    return x * (B[b + I00] * x + B[b + I01] * y + B[b + I02] * z) + y * (B[b + I01] * x + B[b + I11] * y + B[b + I12] * z) + z * (B[b + I02] * x + B[b + I12] * y + B[b + I22] * z);
+}
+/* phase 0: give what it took last time. 1: also take back what's wrong, a bit at a time. 2: only stop it getting worse. */
+function more_(speed, off, under, was, phase) {
+    if (phase == 1) return -back_share / under * (speed + clamp_(off * back_rate, -8, 8)) - back_less * was;
+    return -speed / under;
+}
+/* Turning about n: kept between low and high, as pushes. */
+function turn_row(o, slot, a, b, x, y, z, off, low, high, phase) {
+    let was = J[o + LI + slot], add = was;
+    if (phase > 0) {
+        let under = hard_to_spin(a, x, y, z) + hard_to_spin(b, x, y, z);
+        if (under <= 0) return;
+        let speed = (B[b + WX] - B[a + WX]) * x + (B[b + WY] - B[a + WY]) * y + (B[b + WZ] - B[a + WZ]) * z;
+        let now = clamp_(was + more_(speed, off, under, was, phase), low, high);
+        J[o + LI + slot] = now; add = now - was;
+    }
+    spin_(a, -x * add, -y * add, -z * add); spin_(b, x * add, y * add, z * add);
+}
+/* Moving along n, at the places V_[0] on (from a) and V_[3] on (from b). `soft` above 0 is a spring's give. */
+function way_row(o, slot, a, b, x, y, z, off, low, high, soft, phase) {
+    let was = J[o + LI + slot], add = was, ax = V_[0], ay = V_[1], az = V_[2], bx = V_[3], by = V_[4], bz = V_[5];
+    if (phase > 0) {
+        let under = hard_to_pull(a, ax, ay, az, x, y, z) + hard_to_pull(b, bx, by, bz, x, y, z);
+        if (under <= 0) return;
+        let vx = B[b + VX] + B[b + WY] * bz - B[b + WZ] * by - B[a + VX] - B[a + WY] * az + B[a + WZ] * ay, vy = B[b + VY] + B[b + WZ] * bx - B[b + WX] * bz - B[a + VY] - B[a + WZ] * ax + B[a + WX] * az, vz = B[b + VZ] + B[b + WX] * by - B[b + WY] * bx - B[a + VZ] - B[a + WX] * ay + B[a + WY] * ax;
+        let speed = vx * x + vy * y + vz * z, go = 0;
+        if (soft > 0) go = -(speed + off + soft * was) / (under + soft); else go = more_(speed, off, under, was, phase);
+        let now = clamp_(was + go, low, high);
+        J[o + LI + slot] = now; add = now - was;
+    }
+    hit(a, B[a] + ax, B[a + 1] + ay, B[a + 2] + az, -x * add, -y * add, -z * add); hit(b, B[b] + bx, B[b + 1] + by, B[b + 2] + bz, x * add, y * add, z * add);
+}
+/* Holds the two places together, all three ways at once. */
+function hold_place(o, a, b, phase) {
+    let ax = V_[0], ay = V_[1], az = V_[2], bx = V_[3], by = V_[4], bz = V_[5], x = J[o + LI], y = J[o + LI + 1], z = J[o + LI + 2];
+    if (phase > 0) {
+        let vx = B[b + VX] + B[b + WY] * bz - B[b + WZ] * by - B[a + VX] - B[a + WY] * az + B[a + WZ] * ay, vy = B[b + VY] + B[b + WZ] * bx - B[b + WX] * bz - B[a + VY] - B[a + WZ] * ax + B[a + WX] * az, vz = B[b + VZ] + B[b + WX] * by - B[b + WY] * bx - B[a + VZ] - B[a + WX] * ay + B[a + WY] * ax;
+        let l = B[a + LIGHT] + B[b + LIGHT];
+        /* How much each way gives when pushed: a table of three by three, the same across its middle. */
+        let p = l, q = 0, r = 0, s = l, t = 0, u = l;
+        for (let n = 0; n < 2; n++) {
+            let c = n == 0 ? a : b;
+            let i = n == 0 ? ax : bx, j = n == 0 ? ay : by, k = n == 0 ? az : bz;
+            let A = B[c + I00], D = B[c + I01], E_ = B[c + I02], F_ = B[c + I11], G_ = B[c + I12], H_ = B[c + I22];
+            p += k * k * F_ - 2 * j * k * G_ + j * j * H_; q += -k * k * D + i * k * G_ + j * k * E_ - i * j * H_; r += j * k * D - j * j * E_ - i * k * F_ + i * j * G_;
+            s += k * k * A - 2 * i * k * E_ + i * i * H_; t += -j * k * A + i * k * D + i * j * E_ - i * i * G_; u += j * j * A - 2 * i * j * D + i * i * F_;
+        }
+        let share = 1, less = 0;
+        if (phase == 1) {
+            share = back_share; less = back_less;
+            vx += clamp_((B[b] + bx - B[a] - ax) * back_rate, -12, 12); vy += clamp_((B[b + 1] + by - B[a + 1] - ay) * back_rate, -12, 12); vz += clamp_((B[b + 2] + bz - B[a + 2] - az) * back_rate, -12, 12);
+        }
+        let c1 = s * u - t * t, c2 = r * t - q * u, c3 = q * t - r * s, all = p * c1 + q * c2 + r * c3;
+        if (all <= 0) return;
+        let gx = -(c1 * vx + c2 * vy + c3 * vz) / all * share - less * x, gy = -(c2 * vx + (p * u - r * r) * vy + (q * r - p * t) * vz) / all * share - less * y, gz = -(c3 * vx + (q * r - p * t) * vy + (p * s - q * q) * vz) / all * share - less * z;
+        J[o + LI] = x + gx; J[o + LI + 1] = y + gy; J[o + LI + 2] = z + gz;
+        x = gx; y = gy; z = gz;
+    }
+    hit(a, B[a] + ax, B[a + 1] + ay, B[a + 2] + az, -x, -y, -z); hit(b, B[b] + bx, B[b + 1] + by, B[b + 2] + bz, x, y, z);
+}
+function do_joint(j, small, phase) {
+    let o = j * NJ, kind = J[o + LK], a = J[o + L1], b = J[o + L2];
+    if (kind == GONE || (B[a + ASLEEP] == 1 && (B[b + ASLEEP] == 1 || B[b + LIGHT] == 0)) || (B[a + LIGHT] == 0 && B[b + ASLEEP] == 1)) return;
+    let most = J[o + LPOWER] * small, low = J[o + LLOW], high = J[o + LHIGH];
+    if (phase != 2) { if (B[a + LIGHT] > 0) face(a); if (B[b + LIGHT] > 0) face(b); }
+    now_(a, o + LP, 0); now_(b, o + LQ, 3);
+    let dx = B[b] + V_[3] - B[a] - V_[0], dy = B[b + 1] + V_[4] - B[a + 1] - V_[1], dz = B[b + 2] + V_[5] - B[a + 2] - V_[2];
+    if (kind == SPRING) {
+        let d = sqrt(dx * dx + dy * dy + dz * dz);
+        if (d < 0.001) return;
+        let give = small * (J[o + LDAMP] + small * J[o + LSTIFF]), soft = give > 0 ? 1 / give : 0;
+        J[o + LANGLE] = d;
+        if (phase != 2 && soft > 0) way_row(o, 0, a, b, dx / d, dy / d, dz / d, (d - J[o + LLONG]) * small * J[o + LSTIFF] * soft, -1e18, 1e18, soft, phase);
+        J[o + LFORCE] = fabs(J[o + LI]) / small;
+        return;
+    }
+    now_(a, o + LX, 6); now_(b, o + LY, 9); now_(a, o + LU, 12); now_(b, o + LV, 15);
+    let x = V_[6], y = V_[7], z = V_[8], ux = V_[12], uy = V_[13], uz = V_[14], wx = y * uz - z * uy, wy = z * ux - x * uz, wz = x * uy - y * ux;
+    /* How b's axis leans away from a's. */
+    let ex = y * V_[11] - z * V_[10], ey = z * V_[9] - x * V_[11], ez = x * V_[10] - y * V_[9];
+    if (kind == BALL_JOINT) {
+        let lean = atan2(sqrt(ex * ex + ey * ey + ez * ez), x * V_[9] + y * V_[10] + z * V_[11]);
+        J[o + LANGLE] = lean;
+        if (most > 0) { turn_row(o, 3, a, b, 1, 0, 0, 0, -most, most, phase == 1 ? 2 : phase); turn_row(o, 4, a, b, 0, 1, 0, 0, -most, most, phase == 1 ? 2 : phase); turn_row(o, 5, a, b, 0, 0, 1, 0, -most, most, phase == 1 ? 2 : phase); }
+        if (lean > high && lean < 3.1) { let n = sqrt(ex * ex + ey * ey + ez * ez); turn_row(o, 7, a, b, ex / n, ey / n, ez / n, lean - high, -1e18, 0, phase); } else J[o + LI + 7] = 0;
+    } else {
+        let turned = atan2(x * (uy * V_[17] - uz * V_[16]) + y * (uz * V_[15] - ux * V_[17]) + z * (ux * V_[16] - uy * V_[15]), ux * V_[15] + uy * V_[16] + uz * V_[17]);
+        /* The axis of one stays the axis of the other. */
+        turn_row(o, 3, a, b, ux, uy, uz, ex * ux + ey * uy + ez * uz, -1e18, 1e18, phase);
+        turn_row(o, 4, a, b, wx, wy, wz, ex * wx + ey * wy + ez * wz, -1e18, 1e18, phase);
+        if (kind == HINGE) {
+            /* Angles go on past half a turn. */
+            let was = J[o + LANGLE], jump = turned - was;
+            jump -= 6.283185307 * FLOOR(jump / 6.283185307 + 0.5);
+            turned = was + jump;
+            J[o + LANGLE] = turned;
+            if (most > 0) { let goal = J[o + LMOTOR]; B[b + WX] -= x * goal; B[b + WY] -= y * goal; B[b + WZ] -= z * goal; turn_row(o, 5, a, b, x, y, z, 0, -most, most, phase == 1 ? 2 : phase); B[b + WX] += x * goal; B[b + WY] += y * goal; B[b + WZ] += z * goal; }
+            if (turned < low) turn_row(o, 7, a, b, x, y, z, turned - low, 0, 1e18, phase);
+            else if (turned > high) turn_row(o, 7, a, b, x, y, z, turned - high, -1e18, 0, phase);
+            else J[o + LI + 7] = 0;
+        } else turn_row(o, 5, a, b, x, y, z, turned, -1e18, 1e18, phase);
+    }
+    if (kind == SLIDE) {
+        V_[0] += dx; V_[1] += dy; V_[2] += dz; /* both push at the same place */
+        let along = dx * x + dy * y + dz * z;
+        J[o + LANGLE] = along;
+        way_row(o, 0, a, b, ux, uy, uz, dx * ux + dy * uy + dz * uz, -1e18, 1e18, 0, phase);
+        way_row(o, 1, a, b, wx, wy, wz, dx * wx + dy * wy + dz * wz, -1e18, 1e18, 0, phase);
+        if (most > 0) { let goal = J[o + LMOTOR]; B[b + VX] -= x * goal; B[b + VY] -= y * goal; B[b + VZ] -= z * goal; way_row(o, 2, a, b, x, y, z, 0, -most, most, 0, phase == 1 ? 2 : phase); B[b + VX] += x * goal; B[b + VY] += y * goal; B[b + VZ] += z * goal; }
+        if (along < low) way_row(o, 6, a, b, x, y, z, along - low, 0, 1e18, 0, phase);
+        else if (along > high) way_row(o, 6, a, b, x, y, z, along - high, -1e18, 0, 0, phase);
+        else J[o + LI + 6] = 0;
+    } else hold_place(o, a, b, phase);
+    if (phase == 2) {
+        let f = sqrt(J[o + LI] * J[o + LI] + J[o + LI + 1] * J[o + LI + 1] + J[o + LI + 2] * J[o + LI + 2]) / small;
+        if (kind == FIXED) f += sqrt(J[o + LI + 3] * J[o + LI + 3] + J[o + LI + 4] * J[o + LI + 4] + J[o + LI + 5] * J[o + LI + 5]) / small * 2;
+        J[o + LFORCE] = f;
+        if (f > J[o + LBREAK]) rp_unjoin(j);
+    }
+}
+/* Those joined fall asleep together, and a motor keeps them awake. */
+function joints_rest() {
+    for (let j = 0; j < nj; j++) {
+        let o = j * NJ, a = J[o + L1], b = J[o + L2];
+        if (J[o + LK] == GONE) continue;
+        if (J[o + LMOTOR] != 0 && J[o + LPOWER] > 0) {
+            let stuck = J[o + LANGLE] >= J[o + LHIGH] - 0.01 && J[o + LMOTOR] > 0 ? 1 : J[o + LANGLE] <= J[o + LLOW] + 0.01 && J[o + LMOTOR] < 0 ? 1 : 0;
+            if (!stuck) { wake(a); wake(b); continue; }
+        }
+        if (B[a + LIGHT] == 0 || B[b + LIGHT] == 0) continue;
+        if (B[a + ASLEEP] != B[b + ASLEEP]) { B[a + ASLEEP] = 0; B[b + ASLEEP] = 0; }
+    }
+}
+
+/* ---- What's in the way ---- */
+const Y_ = new Float64Array(8);
+/* how far, which way the surface faces, and which body (0 the world, -1 nothing) */
+function ray_box(x, y, z, dx, dy, dz, who) { /* against the box in F */
+    let in_ = -1e9, out = 1e9;
+    let side = 0;
+    let sign = 1;
+    for (let k = 0; k < 3; k++) {
+        let o = (x - F[0]) * F[3 + k * 3] + (y - F[1]) * F[4 + k * 3] + (z - F[2]) * F[5 + k * 3], d = dx * F[3 + k * 3] + dy * F[4 + k * 3] + dz * F[5 + k * 3], h = F[12 + k];
+        if (fabs(d) < 1e-9) { if (fabs(o) > h) return; continue; }
+        let p = (-h - o) / d, q = (h - o) / d, s = -1;
+        if (p > q) { let swap = p; p = q; q = swap; s = 1; }
+        if (p > in_) { in_ = p; side = k; sign = s; }
+        if (q < out) out = q;
+    }
+    if (in_ > out || in_ < 0 || in_ >= Y_[0]) return;
+    Y_[0] = in_; Y_[1] = F[3 + side * 3] * sign; Y_[2] = F[4 + side * 3] * sign; Y_[3] = F[5 + side * 3] * sign; Y_[4] = who;
+}
+function rp_ray(x, y, z, dx, dy, dz, far, skip) { /* dx, dy, dz: length 1 */
+    Y_[0] = far; Y_[1] = 0; Y_[2] = 1; Y_[3] = 0; Y_[4] = -1;
+    for (let i = 1; i < nb; i++) {
+        let b = i * NB;
+        if (i == skip || B[b + KIND] == NOTHING || (skip > 0 && B[b + GROUP] > 0 && B[b + GROUP] == B[skip * NB + GROUP])) continue;
+        let ox = B[b] - x, oy = B[b + 1] - y, oz = B[b + 2] - z, r = B[b + REACH];
+        if (B[b + KIND] == WALKER) { oy += B[b + HH] / 2; r = B[b + HH]; }
+        let along = ox * dx + oy * dy + oz * dz, off = ox * ox + oy * oy + oz * oz - along * along;
+        if (off > r * r || along < -r || along - r > Y_[0]) continue;
+        if (B[b + BALL] > 0 && B[b + KIND] == SOLID) {
+            let t = along - sqrt(r * r - off);
+            if (t < 0 || t >= Y_[0]) continue;
+            Y_[0] = t; Y_[1] = (dx * t - ox) / r; Y_[2] = (dy * t - oy) / r; Y_[3] = (dz * t - oz) / r; Y_[4] = i;
+            continue;
+        }
+        first_box(b);
+        if (B[b + KIND] == WALKER) { F[1] += B[b + HH] / 2; F[12] = F[14] = B[b + BALL] * 0.8; F[13] = B[b + HH] / 2; }
+        ray_box(x, y, z, dx, dy, dz, i);
+    }
+    /* Walls, square by square. Each is kept in all the squares it's near, so steps of 4 metres miss none. */
+    let last = -1;
+    let flat = sqrt(dx * dx + dz * dz), step = flat > 0.001 ? 4 / flat : 1e9;
+    if (nw > 0) for (let t = 0; t < Y_[0] + step; t += step) {
+        let q = square(x + dx * t, z + dz * t);
+        if (q != last) for (let g = G[q]; g >= 0; g = H[g * 2 + 1]) { wall_box(H[g * 2] * NW); ray_box(x, y, z, dx, dy, dz, 0); }
+        last = q;
+    }
+    if (bhigh > 0) {
+        if (rb_ray(x, y, z, dx, dy, dz, Y_[0]) != 0 && hit_[6] < Y_[0]) { Y_[0] = hit_[6]; for (let c = 0; c < 3; c++) Y_[1 + c] = hit_[3 + c] - hit_[c]; Y_[4] = 0; }
+        return;
+    }
+    /* The ground: on in steps until under it, then closer in. */
+    if (cells == 0 && dy >= 0) return;
+    let low = 0, t = 0, pace = clamp_(land_gap / 2, 0.25, 2);
+    if (y < ground(x, z)) return;
+    while (t < Y_[0]) {
+        low = t; t += pace;
+        if (t > Y_[0]) t = Y_[0];
+        let px = x + dx * t, pz = z + dz * t;
+        if (y + dy * t < ground(px, pz)) {
+            for (let k = 0; k < 14; k++) { let mid = (low + t) / 2; if (y + dy * mid < ground(x + dx * mid, z + dz * mid)) t = mid; else low = mid; }
+            px = x + dx * t; pz = z + dz * t;
+            let nx = (ground(px - 0.3, pz) - ground(px + 0.3, pz)) / 0.6, nz = (ground(px, pz - 0.3) - ground(px, pz + 0.3)) / 0.6, n = sqrt(1 + nx * nx + nz * nz);
+            Y_[0] = t; Y_[1] = nx / n; Y_[2] = 1 / n; Y_[3] = nz / n; Y_[4] = 0;
+            return;
+        }
+        if (dy > 0 && y + dy * t > 1000) return;
+        pace *= 1.03;
+    }
+}
+function rp_ray_hit(k) { return Y_[k]; }
+
 /* ---- Cars: a body on four springs, with tyres that grip ---- */
 function rp_car(i, across, low, front, back) {
     let c = 0;
@@ -1416,13 +1716,16 @@ function rp_step(dt) {
         }
         for (let r = 0; r < nr; r++) pull_rope(r, small);
         for (let k = 0; k < nt; k++) { let t = k * NT; shove(t, T[t + TA], T[t + TB], T[t + JN], T[t + JS], T[t + JU]); }
+        for (let j = 0; j < nj; j++) do_joint(j, small, 0);
+        for (let j = 0; j < nj; j++) do_joint(j, small, 1);
         for (let k = 0; k < nt; k++) { let t = k * NT; press(t, T[t + TA], T[t + TB], small, 1); }
         for (let i = 1; i < nb; i++) {
             let b = i * NB;
             if (B[b + KIND] != SOLID) continue;
             if (B[b + ASLEEP] == 0) move(b, small);
-            else for (let k = 0; k < 6; k++) B[b + VX + k] = 0; /* asleep, it's as good as a wall */
+            else if (B[b + HELD] == 0) for (let k = 0; k < 6; k++) B[b + VX + k] = 0; /* asleep, it's as good as a wall */
         }
+        for (let j = 0; j < nj; j++) do_joint(j, small, 2);
         for (let k = 0; k < nt; k++) { let t = k * NT; press(t, T[t + TA], T[t + TB], small, 0); }
     }
     for (let k = 0; k < nt; k++) {
@@ -1443,6 +1746,7 @@ function rp_step(dt) {
         if (speed > B[b + BUMP]) B[b + BUMP] = speed;
     }
     for (let i = 1; i < nb; i++) if (B[i * NB + KIND] == SOLID && B[i * NB + ASLEEP] == 0) settle(i * NB, dt);
+    joints_rest();
 }
 function rp_count(what) { /* 0 touches, 1 bodies that are awake */
     if (what == 0) return nt;
@@ -1451,4 +1755,4 @@ function rp_count(what) { /* 0 touches, 1 bodies that are awake */
     return n;
 }
 function rb_put(x, y, z, k) { rb_write(x, y, z, k); rb_relight(x, z); wake_near(x + 0.5, y + 0.5, z + 0.5, 1.2); }
-function rp_clear() { nb = 1; nt = 0; nl = 0; nk = 0; nr = 0; nw = 0; ng = 0; cells = 0; bhigh = 0; sea_y = -1000; edge_ = 1e9; if (G) for (let i = 0; i < HASH; i++) G[i] = -1; }
+function rp_clear() { nb = 1; nt = 0; nl = 0; nk = 0; nr = 0; nj = 0; nw = 0; ng = 0; cells = 0; bhigh = 0; sea_y = -1000; edge_ = 1e9; if (G) for (let i = 0; i < HASH; i++) G[i] = -1; }

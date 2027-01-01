@@ -9,7 +9,7 @@ use files
 
 let SWAPS = [
     ["static num *", "let "], ["(unsigned char *)", ""], ["static int ", "let "], ["static num ", "let "], ["(void)", "()"], ["(int)", ""],
-    ["for (int ", "for (let "], ["(num ", "("], ["(int ", "("], ["num *", "let "], [", *", ", "], ["static void ", "function "],
+    ["for (int ", "for (let "], ["for (num ", "for (let "], ["(num ", "("], ["(int ", "("], ["num *", "let "], [", *", ", "], ["static void ", "function "],
 ]
 
 fn swapped(line):
