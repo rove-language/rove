@@ -1,0 +1,61 @@
+# game
+
+3D games in [Rove](https://github.com/rove-language/rove), for the browser and as an app, from one file.
+
+![Smash: a car bursting through crates and an exploding barrel](smash.jpg)
+
+[examples/smash.rv](examples/smash.rv) is the whole game in that picture, in 50 lines.
+
+This is a whole game world, with roads, houses, trees, a sea and someone to walk around as:
+
+```rove check
+use game
+use math
+
+game.sky(17) <cloud: 0.4>
+game.sea(0)
+let way = game.road([[-60, -40], [-20, -10], [10, 10], [40, -20], [90, -10]])
+game.land(300, fn(x, z) = 3 + 5 * math.sin(x / 40) * math.cos(z / 35))
+game.put(game.house(), 12, 24) <turn: 3.14>
+let _ = game.scatter([game.tree("round"), game.tree("pine")], 220, fn(x, z) = game.ground(x, z) > 2) <apart: 5>
+var hero = game.add(game.person() <hat: "red">, 4, 0)
+
+fn frame(dt):
+    game.walk(hero, dt)
+    game.follow(hero)
+
+game.play(frame) <title: "A walk">
+```
+
+```console
+$ rove add game
+$ rove run walk.rv           # an app
+$ rove web walk.rv           # in the browser
+$ rove build walk.rv --web   # a folder for any web host
+```
+
+## What you get
+
+- **Good pictures without trying.** Trees with thousands of leaves, sun and shadows that move with the hour, clouds, stars, water that mirrors the shore, grass, mist, lit windows at night, glow. Everything is drawn from numbers: no image files.
+- **Things behave.** Give a thing a weight and it falls, tumbles, stacks, floats and gets knocked about. Cars ride on springs and jump ramps. Ropes, pushes and explosions are one call each. The same numbers come out on a computer and in a browser.
+- **Little to write.** Walking, driving, cameras, collisions, touch controls, gamepads, sound and a map are one line each.
+- **Tests that play.** `game.try_out` holds the keys and plays your game much faster than real time, with no screen.
+- **Small.** The page above is about 1 MB, 250 KB compressed, with nothing else to download.
+
+[AI-GUIDE.md](AI-GUIDE.md) is the whole guide on one page. [Tidepost](https://rove.conorg.live/tidepost) is a full game made with it:
+
+![Tidepost: a post van by the sea in the evening](tidepost.jpg)
+
+## What it needs
+
+- In a browser: WebGL 2, which every current browser has.
+- As an app on Linux or a Mac: SDL2 (`apt install libsdl2-2.0-0`, or `brew install sdl2`) and OpenGL 3.3. Tried on Linux; not yet on a Mac.
+- Rove 0.8 or newer.
+
+## Not there yet
+
+Your own image textures and 3D model files, playing together over the network, Windows, and app stores.
+
+The letters in `letters.h` are made from Roboto Bold, Apache 2.0.
+
+Copyright 2026 The Rove Project Developers. Licensed under the [Apache License 2.0](LICENSE-APACHE).

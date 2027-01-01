@@ -550,6 +550,7 @@ each function is the one with the same name in `lib.js`.
   (Stripe, Razorpay), mail, money, calendar, secrets. AI: tensor, llm, grade
   (graders), evals (test a model on many questions), talk (ask Claude, GPT
   and others, with answers word by word).
+  Games: game (3D, browser and app; read its AI-GUIDE.md first).
   Jobs that run by themselves: clockwork. `rove add` lists all
 - `rove settings [NAME]`: the built-ins and their settings
 - `rove lsp`: editor help (mistakes as you type, hover, completion)

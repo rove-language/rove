@@ -1,0 +1,2790 @@
+# Games in 3D, for a browser and for a computer, from the same file.
+#
+#     use game
+#     game.land(200, fn(x, z) = 0)
+#     var hero = game.add(game.person(), 0, 0)
+#     fn frame(dt):
+#         game.walk(hero, dt)
+#         game.follow(hero)
+#     game.play(frame) <title: "A walk">
+#
+# Lengths are metres, times seconds, angles radians, hours 0 to 24. y is up,
+# and a shape's y is its underside. Something with turn 0 looks along +z.
+# AI-GUIDE.md has everything on one page.
+use js
+use math
+use random
+use screen
+use c "physics.h" <link: m, web: "physics.js">
+c fn rp_land(n: int, size: double, gap: double, half: double)
+c fn rp_height(i: int, y: double)
+c fn rp_sea(y: double)
+c fn rp_wall(x: double, z: double, hw: double, hd: double, turn: double, low: double, high: double, tilt: double)
+c fn rp_floor(x: double, y: double, z: double) -> double
+c fn rp_add(weight: double, hw: double, hh: double, hd: double, ball: double, bounce: double, rub: double) -> int
+c fn rp_drop(body: int)
+c fn rp_get(body: int, field: int) -> double
+c fn rp_set(body: int, field: int, value: double)
+c fn rp_wake(body: int)
+c fn rp_place(body: int, x: double, y: double, z: double, turn: double, tilt: double, roll: double)
+c fn rp_hit(body: int, x: double, y: double, z: double, ix: double, iy: double, iz: double)
+c fn rp_blast(x: double, y: double, z: double, power: double, far: double)
+c fn rp_rope(a: int, b: int, ax: double, ay: double, az: double, bx: double, by: double, bz: double, far: double) -> int
+c fn rp_untie(rope: int)
+c fn rp_rope_at(rope: int, field: int) -> double
+c fn rp_car(body: int, across: double, low: double, front: double, back: double) -> int
+c fn rp_drive(car: int, gas: double, wheel: double, braking: int, top: double, power: double, hold: double)
+c fn rp_car_at(car: int, field: int) -> double
+c fn rp_step(dt: double)
+c fn rp_count(what: int) -> int
+c fn rp_clear()
+c fn rp_about(body: int, what: int) -> double
+c fn rp_out(me: int, x: double, y: double, z: double, r: double, tall: double, step: double)
+c fn rp_way_out(what: int) -> double
+c fn rp_inside(x: double, y: double, z: double) -> int
+
+# ---- What things look like ----
+
+let LOOKS = ["plain", "metal", "glass", "brick", "wood", "stone", "lawn", "sand", "road", "leaves", "blades", "windows", "paint", "tiles", "land", "rock", "concrete", "snow", "cloth", "leaf", "pane"]
+
+let COLORS = {
+    "white": "#f4f2ec", "cream": "#efe2c4", "black": "#16171a", "grey": "#8b8d8f", "silver": "#c3c7cc", "charcoal": "#3a3d42",
+    "red": "#b8322a", "brick": "#a4553b", "orange": "#e0802c", "yellow": "#e8bd3a", "gold": "#e0a83c", "green": "#4d8a3d", "lime": "#93b83f",
+    "forest": "#2f5a2c", "grass": "#5f7a3c", "olive": "#6f7036", "teal": "#2a8580", "sky": "#7fb6d9", "blue": "#2f62b0", "navy": "#1f2f55",
+    "purple": "#6c4a94", "pink": "#dd8a9c", "tan": "#c9a676", "brown": "#74492b", "bark": "#5b4332", "sand": "#d9c08d", "stone": "#9a9184",
+    "slate": "#56606b", "asphalt": "#4b4c4f", "skin": "#c98f6b", "terracotta": "#c06a45", "mint": "#a8d3b7", "rose": "#c05368", "ivory": "#f3ead7",
+    "fire": "#ff8b2e", "moon": "#b9cdf2", "lamp": "#ffc27a", "sea": "#12586b",
+}
+var known_colors = {}
+
+# A colour's light: from a name ("tan"), "#rrggbb", or [red, green, blue] of 0 to 1.
+fn color(name):
+    if kind(name) == "list":
+        return name
+    let known = known_colors.get(name, nothing)
+    if known != nothing:
+        return known
+    let code = if name.starts_with("#"): name else: COLORS.get(name, nothing)
+    if code == nothing:
+        stop("game knows no colour \"{name}\". Write it like \"#c9a676\", or use one of: {join(COLORS.keys()) <with: ", ">}")
+    if not code.matches("#[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]"):
+        stop("\"{code}\" isn't a colour. Write six digits, like \"#c9a676\"")
+    let made = map([1, 3, 5], fn(i) = math.pow((digit(code[i]) * 16 + digit(code[i + 1])) / 255.0, 2.2))
+    known_colors[name] = made
+    return made
+
+fn digit(letter) = "0123456789abcdef".find(letter.lower())
+
+fn look_number(look):
+    for i in 0...LOOKS.length - 1:
+        if LOOKS[i] == look:
+            return i
+    return 0
+
+fn between(a, b, share) = a + (b - a) * share
+fn mixed(a, b, share) = [between(a[0], b[0], share), between(a[1], b[1], share), between(a[2], b[2], share)]
+fn times(c, n) = [c[0] * n, c[1] * n, c[2] * n]
+fn clamp(x, low, high) = if x < low: low else: if x > high: high else: x
+
+# ---- Shapes ----
+
+type Shape:
+    form
+    a: number
+    b: number
+    c: number
+    x: number
+    y: number
+    z: number
+    turn: number
+    tilt: number
+    roll: number
+    look: number
+    color: list
+    glow: number
+    round: number
+    solid: bool
+    points: list = []
+    trim: list = []     # a second colour, where a shape has one
+
+fn box(w, h, d, x = 0, y = 0, z = 0) <look: plain | metal | glass | brick | wood | stone | lawn | sand | road | leaves | windows | paint | tiles | land | rock | concrete | snow | cloth = plain, color: text = "white", glow: number = 0, turn: number = 0, tilt: number = 0, roll: number = 0, round: number = 0.03, solid: yes | no = yes>:
+    return Shape("box", w, h, d, x, y, z, settings.turn, settings.tilt, settings.roll, look_number(settings.look), color(settings.color), settings.glow, settings.round, settings.solid == "yes")
+
+fn ball(r, x = 0, y = 0, z = 0) <look: plain | metal | glass | leaves | paint | rock | snow | cloth | stone = plain, color: text = "white", glow: number = 0, tall: number = 1, solid: yes | no = yes>:
+    return Shape("ball", r, settings.tall, 0, x, y, z, 0, 0, 0, look_number(settings.look), color(settings.color), settings.glow, 0, settings.solid == "yes")
+
+# A tube standing up. `top` is the radius of its top: 0 makes a cone.
+fn tube(r, h, x = 0, y = 0, z = 0) <top: number = -1, look: plain | metal | glass | brick | wood | stone | paint | tiles | rock | concrete | snow | cloth | leaves | windows = plain, color: text = "white", glow: number = 0, turn: number = 0, tilt: number = 0, roll: number = 0, solid: yes | no = yes>:
+    return Shape("tube", r, h, if settings.top < 0: r else: settings.top, x, y, z, settings.turn, settings.tilt, settings.roll, look_number(settings.look), color(settings.color), settings.glow, 0, settings.solid == "yes")
+
+# A roof with two slopes; its ridge runs along x.
+fn roof(w, h, d, x = 0, y = 0, z = 0) <look: tiles | wood | metal | snow | plain | stone = tiles, color: text = "terracotta", gable: text = "ivory", gable_look: plain | brick | wood | stone = plain, turn: number = 0>:
+    return Shape("roof", w, h, d, x, y, z, settings.turn, 0, 0, look_number(settings.look), color(settings.color), 0, 0, true, trim: color(settings.gable) + [look_number(settings.gable_look)])
+
+# A lumpy ball: leaves of a tree, or a rock.
+fn blob(r, x = 0, y = 0, z = 0) <look: leaves | rock | snow | plain | stone = leaves, color: text = "green", tall: number = 1, rough: number = 0.22, solid: yes | no = no>:
+    return Shape("blob", r, settings.tall, settings.rough, x, y, z, 0, 0, 0, look_number(settings.look), color(settings.color), 0, 0, settings.solid == "yes")
+
+# A flat outline, [[z, y], ...] seen from the side, made `w` wide along x.
+# Good for car bodies, boats, stairs and signs.
+fn outline(points, w, x = 0, y = 0, z = 0) <look: plain | metal | glass | brick | wood | stone | paint | tiles | concrete | cloth | rock = plain, color: text = "white", glow: number = 0, turn: number = 0, narrow: number = 0, solid: yes | no = yes>:
+    return Shape("outline", w, settings.narrow, 0, x, y, z, settings.turn, 0, 0, look_number(settings.look), color(settings.color), settings.glow, 0, settings.solid == "yes", points)
+
+# Something turned on a wheel: [[radius, height], ...] from the bottom up, made
+# smooth. Vases, bottles, bells, arms and legs. `flat` squeezes it front to back.
+fn lathe(points, x = 0, y = 0, z = 0) <flat: number = 1, look: plain | metal | glass | wood | stone | paint | concrete | cloth | rock | leaves | snow = plain, color: text = "white", glow: number = 0, turn: number = 0, tilt: number = 0, roll: number = 0, solid: yes | no = yes>:
+    return Shape("lathe", settings.flat, 0, 0, x, y, z, settings.turn, settings.tilt, settings.roll, look_number(settings.look), color(settings.color), settings.glow, 0, settings.solid == "yes", points)
+
+# A long smooth body through these slices, [[z, half its width, bottom, top],
+# ...] from back to front: cars, boats, planes, fish. `boxy` 0 is round, 1 square. `trim` colours
+# its underside, `axle` makes room for wheels that far from the middle.
+fn hull(slices, x = 0, y = 0, z = 0) <boxy: number = 0.55, axle: number = 0, arch: number = 0.41, look: plain | metal | glass | wood | stone | paint | concrete | cloth | rock | snow = paint, color: text = "white", trim: text = "", turn: number = 0, solid: yes | no = yes>:
+    return Shape("hull", 1 - settings.boxy, settings.axle, settings.arch, x, y, z, settings.turn, 0, 0, look_number(settings.look), color(settings.color), 0, 0, settings.solid == "yes", slices, if settings.trim == "": [] else: color(settings.trim))
+
+# A car's windows and roof: [[z, half its width, where the windows start, top], ...].
+fn cabin(slices, pillar, c) = Shape("cabin", 0.42, pillar, 0, 0, 0, 0, 0, 0, 0, 12, color(c), 0, 0, false, slices)
+
+# ---- Models: shapes put together, ready to stand anywhere ----
+
+type Part:
+    model
+    x: number
+    y: number
+    z: number
+    turn: number = 0
+    moves: text = ""
+    side: number = 1
+
+# A part that moves by itself: "spin" turns round, "sail" turns like a
+# windmill, "flap" beats like a wing. `speed` below 0 goes the other way. Add it to a model: m.parts.add(...).
+fn part(model, x = 0, y = 0, z = 0) <moves: spin | sail | flap | none = none, speed: number = 1, turn: number = 0> = Part(model, x, y, z, settings.turn, settings.moves, settings.speed)
+
+type Model:
+    id: number
+    shapes: list
+    parts: list = []
+    mesh: number = 0
+    rough: number = 0   # the same with fewer corners, for far off
+    split: number = 40  # where the rough one takes over
+    still: number = 0
+    live: number = 0
+    built: bool = false
+    far: number = 400
+    shade: bool = true
+    beams: list = []
+    reach: number = 0.5
+    tall: number = 1
+    solid_boxes: list = []
+    low: list = [0, 0, 0]    # the corners of what's solid in it
+    high: list = [0, 0, 0]
+    round: bool = false      # it rolls
+    weight: number = 0
+    wheels: list = []        # for a car: how far out, how big, and where front and back
+
+var models = []
+# Where each model stands for good, by its id, and how many of those the
+# screen has. Kept apart from the model, so a model can be a `let`.
+var stills = []
+var sent = []
+
+# One thing from several shapes: game.model([game.box(1, 1, 1), ...]).
+fn model(shapes) <far: number = 0, shadow: yes | no = yes>:
+    var made = Model(models.length, if kind(shapes) == "list": shapes else: [shapes])
+    var most = 0.1
+    var up = 0.1
+    var out = 0.1
+    let some_solid = filter(made.shapes, fn(s) = s.solid).length > 0
+    var low = [1000, 1000, 1000]
+    var high = [-1000, -1000, -1000]
+    for s in made.shapes:
+        let half = half_size(s)
+        let off = math.hypot(s.x, s.z)
+        most = max([most, off + math.hypot(half[0], half[2]), s.y + half[1] * 2])
+        up = max([up, s.y + half[1] * 2])
+        out = max([out, math.abs(s.x) + half[0], math.abs(s.z) + half[2]])
+        if s.solid or not some_solid:
+            let side = math.abs(math.sin(s.turn))
+            let w = between(half[0], half[2], side)
+            let d = between(half[2], half[0], side)
+            low = [min([low[0], s.x - w]), min([low[1], s.y]), min([low[2], s.z - d])]
+            high = [max([high[0], s.x + w]), max([high[1], s.y + half[1] * 2]), max([high[2], s.z + d])]
+        if s.solid and s.form == "box" and s.tilt != 0:
+            # Leans, like a ramp: it turns about the middle of its underside.
+            let up = math.cos(s.tilt) * s.b / 2
+            let on = math.sin(s.tilt) * s.b / 2
+            made.solid_boxes.add([s.x + math.sin(s.turn) * on, s.z + math.cos(s.turn) * on, half[0], half[2], s.turn, s.y + up - half[1], s.y + up + half[1], s.tilt])
+        else if s.solid:
+            made.solid_boxes.add([s.x, s.z, half[0], half[2], s.turn, s.y, s.y + half[1] * 2, 0])
+    made.low = low
+    made.high = high
+    made.round = made.shapes.length > 0 and filter(made.shapes, fn(s) = s.form != "ball" and s.form != "blob").length == 0
+    made.reach = out
+    made.tall = up
+    made.far = if settings.far > 0: settings.far else: clamp(most * 260, 60, 1200)
+    made.split = clamp(24 + most * 3, 24, 90)
+    made.shade = settings.shadow == "yes"
+    models.add(made)
+    stills.add([])
+    sent.add(0)
+    return made
+
+fn half_size(s):
+    if s.form == "ball" or s.form == "blob":
+        return [s.a, s.a * s.b, s.a]
+    if s.form == "tube":
+        let r = max([s.a, s.c])
+        if math.abs(s.tilt) > 0.8:
+            return [r, r, s.b / 2]
+        if math.abs(s.roll) > 0.8:
+            return [s.b / 2, r, r]
+        return [r, s.b / 2, r]
+    if s.form == "lathe":
+        let r = max(map(s.points, fn(p) = p[0]))
+        return [r, max(map(s.points, fn(p) = p[1])) / 2, r * s.a]
+    if s.form == "hull" or s.form == "cabin":
+        return [max(map(s.points, fn(p) = p[1])), max(map(s.points, fn(p) = p[3])) / 2, max(map(s.points, fn(p) = math.abs(p[0])))]
+    if s.form == "outline":
+        let zs = map(s.points, fn(p) = p[0])
+        let ys = map(s.points, fn(p) = p[1])
+        return [s.a / 2, max(ys) / 2, max([max(zs), 0 - min(zs)])]
+    return [s.a / 2, s.b / 2, s.c / 2]
+
+fn build(m):
+    if m.built or not screen.is_ready():
+        return nothing
+    m.built = true
+    for rough in [false, true]:
+        screen.shape_start()
+        for s in m.shapes:
+            shape_corners(s, rough)
+        if rough:
+            m.rough = screen.mesh()
+        else:
+            m.mesh = screen.mesh()
+    m.still = screen.batch()
+    m.live = screen.batch()
+
+fn shape_corners(s, rough):
+    screen.place(s.x, s.y, s.z, s.turn, s.tilt, s.roll, 1, 1, 1)
+    screen.paint(s.color, s.glow, s.look)
+    match s.form:
+        "box" => box_corners(s.a / 2, s.b, s.c / 2, if rough: 0 else: min([s.round, s.a / 3, s.b / 3, s.c / 3]))
+        "ball" => round_corners(s, 0, if rough: 6 else: 14, if rough: 9 else: 22)
+        "blob" => round_corners(s, s.c, if rough: 5 else: 10, if rough: 8 else: 15)
+        "tube" => tube_corners(s.a, s.b, s.c, if s.a > 1.2: (if rough: 14 else: 28) else: if rough: 6 else: if s.a < 0.12: 10 else: 18)
+        "roof" => roof_corners(s.a / 2, s.b, s.c / 2, s.trim)
+        "lathe" => lathe_corners(s.points, s.a, if rough: 7 else: 18, if rough: 1 else: 3)
+        "hull" => hull_corners(s, rough)
+        "cabin" => hull_corners(s, rough)
+        "crown" => crown_corners(s, rough)
+        "needles" => needle_corners(s, rough)
+        "outline" => outline_corners(s.points, s.a / 2, s.b)
+        _ => nothing
+
+# A box with soft edges: each corner is three points, one for each side it's on.
+fn box_corners(w, h, d, r):
+    var at = []
+    for i in 0...7:
+        let sx = if i % 2 == 0: -1 else: 1
+        let sy = if math.floor(i / 2) % 2 == 0: -1 else: 1
+        let sz = if i < 4: -1 else: 1
+        let x = sx * w
+        let y = h / 2 + sy * h / 2
+        let z = sz * d
+        at.add([
+            screen.corner(x, y - sy * r, z - sz * r, sx, 0, 0),
+            screen.corner(x - sx * r, y, z - sz * r, 0, sy, 0),
+            screen.corner(x - sx * r, y - sy * r, z, 0, 0, sz),
+        ])
+    for f in [[0, 0, 2, 6, 4], [0, 1, 3, 7, 5], [1, 0, 1, 5, 4], [1, 2, 3, 7, 6], [2, 0, 1, 3, 2], [2, 4, 5, 7, 6]]:
+        screen.four(at[f[1]][f[0]], at[f[2]][f[0]], at[f[3]][f[0]], at[f[4]][f[0]])
+    if r <= 0:
+        return nothing
+    for e in [[0, 1, 1, 2], [2, 3, 1, 2], [4, 5, 1, 2], [6, 7, 1, 2], [0, 2, 0, 2], [1, 3, 0, 2], [4, 6, 0, 2], [5, 7, 0, 2], [0, 4, 0, 1], [1, 5, 0, 1], [2, 6, 0, 1], [3, 7, 0, 1]]:
+        screen.four(at[e[0]][e[2]], at[e[1]][e[2]], at[e[1]][e[3]], at[e[0]][e[3]])
+    for c in at:
+        screen.three(c[0], c[1], c[2])
+
+fn lump(x, y, z) = math.sin(x * 3.1 + y * 1.7) * 0.5 + math.sin(y * 4.3 - z * 2.9) * 0.35 + math.sin(z * 5.7 + x * 4.9) * 0.25
+
+fn round_corners(s, rough, rows, ways):
+    let r = s.a
+    let tall = s.b
+    let seed = (s.x * 13.1 + s.y * 7.7 + s.z * 3.3) % 50
+    var first = -1
+    for i in 0...rows:
+        let up = i / rows * math.pi
+        for j in 0...ways:
+            let turn = j % ways / ways * math.tau
+            let x = math.sin(up) * math.cos(turn)
+            let y = math.cos(up)
+            let z = math.sin(up) * math.sin(turn)
+            let far = if rough > 0: 1 + rough * lump(x * 1.3 + seed, y * 1.3, z * 1.3) else: 1
+            let n = screen.corner(x * r * far, (y * far + 1) * r * tall, z * r * far, x + rough * 0.8 * math.sin(z * 9 + seed), y / tall, z + rough * 0.8 * math.sin(x * 9 + seed))
+            if first < 0:
+                first = n
+    for i in 0...rows - 1:
+        for j in 0...ways - 1:
+            let a = first + i * (ways + 1) + j
+            screen.four(a, a + 1, a + ways + 2, a + ways + 1)
+
+fn tube_corners(r, h, top, ways):
+    let slope = (r - top) / h
+    var low = []
+    var high = []
+    for j in 0...ways:
+        let turn = j / ways * math.tau
+        let x = math.cos(turn)
+        let z = math.sin(turn)
+        low.add(screen.corner(x * r, 0, z * r, x, slope, z))
+        high.add(screen.corner(x * top, h, z * top, x, slope, z))
+    for j in 0...ways - 1:
+        screen.four(low[j], low[j + 1], high[j + 1], high[j])
+    for cap in [[r, 0, -1], [top, h, 1]]:
+        if cap[0] > 0:
+            let middle = screen.corner(0, cap[1], 0, 0, cap[2], 0)
+            var rim = []
+            for j in 0...ways:
+                let turn = j / ways * math.tau
+                rim.add(screen.corner(math.cos(turn) * cap[0], cap[1], math.sin(turn) * cap[0], 0, cap[2], 0))
+            for j in 0...ways - 1:
+                screen.three(middle, rim[j], rim[j + 1])
+
+fn roof_corners(w, h, d, gable):
+    let thick = 0.14
+    for side in [-1, 1]:
+        for layer in [0, 1]:
+            let up = layer * thick
+            let ny = if layer == 1: d else: 0 - d
+            let nz = if layer == 1: h * side else: 0 - h * side
+            let a = screen.corner(0 - w, up, d * side, 0, ny, nz)
+            let b = screen.corner(w, up, d * side, 0, ny, nz)
+            let c = screen.corner(w, h + up, 0, 0, ny, nz)
+            let e = screen.corner(0 - w, h + up, 0, 0, ny, nz)
+            screen.four(a, b, c, e)
+        let p = screen.corner(0 - w, 0, d * side, 0, 0, side)
+        let q = screen.corner(w, 0, d * side, 0, 0, side)
+        screen.four(p, q, screen.corner(w, thick, d * side, 0, 0, side), screen.corner(0 - w, thick, d * side, 0, 0, side))
+        for end in [-1, 1]:
+            let i = screen.corner(w * end, 0, d * side, end, 0, 0)
+            let j = screen.corner(w * end, thick, d * side, end, 0, 0)
+            let k = screen.corner(w * end, h + thick, 0, end, 0, 0)
+            let l = screen.corner(w * end, h, 0, end, 0, 0)
+            screen.four(i, j, k, l)
+    screen.paint(gable, 0, gable[3])
+    for end in [-1, 1]:
+        let x = (w - 0.3) * end
+        screen.three(screen.corner(x, 0, 0.3 - d, end, 0, 0), screen.corner(x, 0, d - 0.3, end, 0, 0), screen.corner(x, h * (1 - 0.3 / d), 0, end, 0, 0))
+
+# The place between row i and the next, with a smooth curve through all of them.
+fn smooth_row(rows, i, t):
+    let last = rows.length - 1
+    let a = rows[max([i - 1, 0])]
+    let b = rows[i]
+    let c = rows[min([i + 1, last])]
+    let d = rows[min([i + 2, last])]
+    return map(0...b.length - 1, fn(k) = curve(a[k], b[k], c[k], d[k], t))
+
+fn smooth_rows(rows, steps):
+    var out = []
+    for i in 0...rows.length - 2:
+        for k in 0...steps - 1:
+            out.add(smooth_row(rows, i, k / steps))
+    out.add(rows[rows.length - 1])
+    return out
+
+fn lathe_corners(points, flat, ways, steps):
+    let rows = smooth_rows(points, steps)
+    var first = -1
+    for i in 0...rows.length - 1:
+        let r = max([rows[i][0], 0])
+        let p = rows[max([i - 1, 0])]
+        let q = rows[min([i + 1, rows.length - 1])]
+        let up = p[0] - q[0]
+        let out = q[1] - p[1]
+        for j in 0...ways:
+            let turn = j / ways * math.tau
+            let x = math.cos(turn)
+            let z = math.sin(turn)
+            let n = screen.corner(x * r, rows[i][1], z * r * flat, x * out, up, z * out / flat)
+            if first < 0:
+                first = n
+    for i in 0...rows.length - 2:
+        for j in 0...ways - 1:
+            let a = first + i * (ways + 1) + j
+            screen.four(a, a + 1, a + ways + 2, a + ways + 1)
+
+fn bent(v, e) = if v < 0: 0 - math.pow(0 - v, e) else: math.pow(v, e)
+
+# A body, or the upper half of one: a car's cabin, which is glass but for
+# its roof, its corners and a pillar.
+fn hull_corners(s, rough):
+    let rows = smooth_rows(s.points, if rough: 1 else: 4)
+    let is_cabin = s.form == "cabin"
+    let ways = if rough: 12 else: 32
+    let n = rows.length
+    let top = max(map(rows, fn(r) = r[3]))
+    var at = []
+    for r in rows:
+        for j in 0...ways:
+            let turn = if is_cabin: j / ways * math.pi else: j / ways * math.tau
+            let up = bent(math.sin(turn), s.a)
+            if is_cabin:
+                at.add([r[1] * bent(math.cos(turn), s.a) * (1 - 0.2 * up), r[2] + (r[3] - r[2]) * up, r[0]])
+            else:
+                # Sides lean in a little towards the top.
+                at.add([r[1] * bent(math.cos(turn), s.a) * (1 - 0.05 * max([up, 0])), (r[2] + r[3]) / 2 + (r[3] - r[2]) / 2 * up, r[0]])
+    let wide = ways + 1
+    fn spot(i, j):
+        let k = if is_cabin: clamp(j, 0, ways) else: (j + ways) % ways
+        return at[clamp(i, 0, n - 1) * wide + k]
+    fn corner_at(i, j):
+        let a = spot(i, j - 1)
+        let b = spot(i, j + 1)
+        let c = spot(i - 1, j)
+        let d = spot(i + 1, j)
+        let ux = b[0] - a[0]
+        let uy = b[1] - a[1]
+        let uz = b[2] - a[2]
+        let vx = d[0] - c[0]
+        let vy = d[1] - c[1]
+        let vz = d[2] - c[2]
+        let p = spot(i, j)
+        return screen.corner(p[0], p[1], p[2], uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
+    for part in [0, 1]:
+        if part == 1:
+            if is_cabin:
+                screen.paint(color("#18222b"), 0, 2)
+            else if s.trim.length > 0:
+                screen.paint(s.trim, 0, 0)
+            else:
+                break
+        for i in 0...n - 2:
+            for j in 0...ways - 1:
+                let turn = (j + 0.5) / ways * (if is_cabin: math.pi else: math.tau)
+                var second = false
+                if is_cabin:
+                    let flat = min([rows[i][3], rows[i + 1][3]]) > rows[i][2] + (top - rows[i][2]) * 0.86
+                    let high = math.sin(turn)
+                    let mid = (rows[i][0] + rows[i + 1][0]) / 2
+                    second = if flat: high > 0.03 and high < 0.5 and math.abs(mid - s.b) > 0.07 else: high > 0.74
+                else if s.trim.length > 0:
+                    second = math.sin(turn) < -0.34
+                if second != (part == 1):
+                    continue
+                screen.four(corner_at(i, j), corner_at(i, j + 1), corner_at(i + 1, j + 1), corner_at(i + 1, j))
+    if s.b > 0 and not is_cabin:
+        for end in [s.b, 0 - s.b]:
+            for side in [-1, 1]:
+                arch_corners(s, rows, end, side)
+    screen.paint(s.color, s.glow, s.look)
+    for end in [0, n - 1]:
+        let r = rows[end]
+        let way = if end == 0: -1 else: 1
+        let middle = screen.corner(0, if is_cabin: r[2] else: (r[2] + r[3]) / 2, r[0], 0, 0, way)
+        let rim = map(0...ways, fn(j) = screen.corner(at[end * wide + j][0], at[end * wide + j][1], r[0], 0, 0, way))
+        for j in 0...ways - 1:
+            screen.three(middle, rim[j], rim[j + 1])
+
+# How far out a hull's side is at a place.
+fn side_of(s, rows, z, y):
+    var i = 0
+    while i < rows.length - 2 and rows[i + 1][0] < z:
+        i += 1
+    let a = rows[i]
+    let b = rows[i + 1]
+    let t = clamp((z - a[0]) / max([b[0] - a[0], 0.001]), 0, 1)
+    let low = between(a[2], b[2], t)
+    let high = between(a[3], b[3], t)
+    let up = clamp((y - (low + high) / 2) / ((high - low) / 2), -0.97, 0.97)
+    let sn = math.pow(math.abs(up), 1 / s.a)
+    return between(a[1], b[1], t) * math.pow(math.sqrt(1 - sn * sn), s.a) * (1 - 0.05 * max([up, 0]))
+
+# The dark hollow round a wheel, and the lip over it, lying on the hull's side.
+fn arch_corners(s, rows, end, side):
+    let r = s.c
+    for ring in [[[0, 0.006], [0.5, 0.006], [0.8, 0.006], [1, 0.008]], [[1, 0.008], [1.01, 0.03], [1.1, 0.03], [1.14, -0.004]]]:
+        if ring[0][0] == 0:
+            screen.paint(color("#0a0b0c"), 0, 18)
+        else:
+            screen.paint(s.color, s.glow, s.look)
+        var at = []
+        for k in ring:
+            for j in 0...16:
+                let t = (j / 16 * 1.16 - 0.08) * math.pi
+                let z = end - math.cos(t) * r * k[0]
+                let y = 0.34 + math.sin(t) * r * k[0]
+                let out = (side_of(s, rows, z, y) + k[1]) * side
+                let slope = if ring[0][0] == 0: 0 else: (k[0] - 1.06) * 9
+                at.add(screen.corner(out, y, z, side, math.sin(t) * slope, 0 - math.cos(t) * slope))
+        for i in 0...2:
+            for j in 0...15:
+                let a = i * 17 + j
+                screen.four(at[a], at[a + 1], at[a + 18], at[a + 17])
+
+# The same number from 0 to 1 every time, for things that should look random.
+fn chance(n):
+    let v = math.sin(n * 12.9898 + 4.1) * 43758.5453
+    return v - math.floor(v)
+
+# One leaf: two triangles, folded along the middle.
+fn leaf(x, y, z, ax, ay, az, sx, sy, sz, nx, ny, nz):
+    let a = screen.corner(x, y, z, nx, ny, nz)
+    let b = screen.corner(x + ax * 0.45 + sx, y + ay * 0.45 + sy, z + az * 0.45 + sz, nx, ny, nz)
+    let c = screen.corner(x + ax, y + ay, z + az, nx, ny, nz)
+    let d = screen.corner(x + ax * 0.45 - sx, y + ay * 0.45 - sy, z + az * 0.45 - sz, nx, ny, nz)
+    screen.four(a, b, c, d)
+
+# The leaves of a tree: points are the round parts they grow on, [x, y, z, r].
+fn crown_corners(s, rough):
+    let share = if rough: 0.16 else: 1
+    let big = if rough: 2.3 else: 1
+    var n = s.x * 7 + s.points.length * 3.7 + s.points[0][1]
+    var middle = [0, 0, 0]
+    for p in s.points:
+        middle = [middle[0] + p[0] / s.points.length, middle[1] + p[1] / s.points.length, middle[2] + p[2] / s.points.length]
+    let high = max(map(s.points, fn(p) = p[1] + p[3]))
+    let low = min(map(s.points, fn(p) = p[1] - p[3]))
+    for p in s.points:
+        let count = math.ceil(p[3] * p[3] * s.b * share)
+        for i in 1...count:
+            n += 1
+            # Evenly over the ball, a bit in and out.
+            let up = 1 - 2 * (i - 0.5) / count
+            let flat = math.sqrt(1 - up * up)
+            let turn = i * 2.39996 + n * 0.01
+            let ox = flat * math.cos(turn)
+            let oz = flat * math.sin(turn)
+            let r = p[3] * (0.72 + 0.4 * chance(n))
+            let x = p[0] + ox * r
+            let y = p[1] + up * r * 0.86
+            let z = p[2] + oz * r
+            # Hidden inside the next one?
+            if filter(s.points, fn(q) = q != p and math.hypot(math.hypot(x - q[0], y - q[1]), z - q[2]) < q[3] * 0.66).length > 0:
+                continue
+            let size = s.a * (0.7 + 0.6 * chance(n + 0.3)) * big
+            let a1 = chance(n + 0.1) * math.tau
+            let droop = chance(n + 0.7) * 1.1 - 0.75
+            let ax = (math.cos(a1) + ox * 0.9) * size * 0.7
+            let az = (math.sin(a1) + oz * 0.9) * size * 0.7
+            let ay = droop * size
+            let long = max([math.hypot(ax, az), 0.01])
+            let w = size * 0.30
+            let nx = x - middle[0] + ox * 0.8
+            let ny = (y - middle[1]) * 1.1 + up * 0.8 + 0.25
+            let nz = z - middle[2] + oz * 0.8
+            # Darker inside and underneath, lighter at the top.
+            let light = (0.5 + 0.55 * clamp((y - low) / (high - low), 0, 1)) * (0.72 + 0.5 * clamp((r / p[3] - 0.72) / 0.4, 0, 1)) * (0.86 + 0.28 * chance(n + 0.5))
+            let warm = chance(n + 0.9)
+            screen.paint([s.color[0] * light * (1 + 0.28 * warm), s.color[1] * light * (1 + 0.06 * warm), s.color[2] * light], 0, 19)
+            let twist = (chance(n + 0.2) - 0.5) * 1.3
+            leaf(x, y, z, ax, ay, az, 0 - az / long * w, w * twist, ax / long * w, nx, ny, nz)
+
+# The branches of a pine: rings of them, each a spray of needles hanging down a bit.
+fn needle_corners(s, rough):
+    let h = s.a
+    let rings = if rough: 9 else: 20
+    var n = s.b
+    for i in 0...rings - 1:
+        let t = i / (rings - 1)
+        let y = h * (0.14 + 0.84 * t)
+        let out = h * 0.235 * math.pow(1 - t, 0.85) + 0.12
+        let count = if rough: 7 else: max([round(15 - 8 * t), 6])
+        for j in 0...count - 1:
+            n += 1
+            let turn = (j + 0.5 * (i % 2) + 0.5 * chance(n)) / count * math.tau
+            let cs = math.cos(turn)
+            let sn = math.sin(turn)
+            let r = out * (0.78 + 0.36 * chance(n + 0.4))
+            let fall = r * (0.34 - 0.5 * t) + 0.05
+            let parts = if rough: 1 else: 4
+            for k in 0...parts - 1:
+                # Each branch is a few sprays, wider near the trunk.
+                let a = k / parts * r * 0.82
+                let b = if rough: r else: a + r * 0.42
+                let w = if rough: r * 0.5 else: r * (0.27 - 0.045 * k) + 0.05
+                let light = (0.55 + 0.6 * (b / r)) * (0.8 + 0.3 * chance(n + k)) * (0.85 + 0.2 * t)
+                screen.paint([s.color[0] * light, s.color[1] * light, s.color[2] * light], 0, 19)
+                let y0 = y - fall * a / r * a / r
+                let y1 = y - fall * b / r * b / r
+                leaf(cs * a, y0, sn * a, cs * (b - a), y1 - y0, sn * (b - a), 0 - sn * w, -0.25 * w, cs * w, cs * 0.8, 0.75, sn * 0.8)
+                if not rough:
+                    leaf(cs * a, y0, sn * a, cs * (b - a), y1 - y0 - w * 0.5, sn * (b - a), 0 - sn * w * 0.6, w * 0.5, cs * w * 0.6, cs * 0.9, 0.3, sn * 0.9)
+
+fn outline_corners(points, w, narrow):
+    # `narrow` pulls the upper half in, like a car's windows.
+    let top = max(map(points, fn(p) = p[1]))
+    let n = points.length
+    fn wide_at(y) = w - narrow * clamp(y / max([top, 0.01]) * 2 - 1, 0, 1)
+    var middle_z = 0
+    var middle_y = 0
+    for p in points:
+        middle_z += p[0] / n
+        middle_y += p[1] / n
+    for i in 0...n - 1:
+        let p = points[i]
+        let q = points[(i + 1) % n]
+        var ny = p[0] - q[0]
+        var nz = q[1] - p[1]
+        if ny * ((p[1] + q[1]) / 2 - middle_y) + nz * ((p[0] + q[0]) / 2 - middle_z) < 0:
+            ny = 0 - ny
+            nz = 0 - nz
+        let pw = wide_at(p[1])
+        let qw = wide_at(q[1])
+        screen.four(screen.corner(0 - pw, p[1], p[0], 0, ny, nz), screen.corner(pw, p[1], p[0], 0, ny, nz), screen.corner(qw, q[1], q[0], 0, ny, nz), screen.corner(0 - qw, q[1], q[0], 0, ny, nz))
+    let cuts = cut_up(points)
+    for side in [-1, 1]:
+        let at = map(points, fn(p) = screen.corner(wide_at(p[1]) * side, p[1], p[0], side, narrow / w * 0.8, 0))
+        for t in cuts:
+            screen.three(at[t[0]], at[t[1]], at[t[2]])
+
+# An outline as triangles: cuts off one ear after another.
+fn cut_up(points):
+    var left = map(0...points.length - 1, fn(i) = i)
+    var area = 0
+    for i in left:
+        let p = points[i]
+        let q = points[(i + 1) % points.length]
+        area += p[0] * q[1] - q[0] * p[1]
+    let way = if area < 0: -1 else: 1
+    fn side(a, b, c) = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * way
+    var out = []
+    var tries = 0
+    while left.length > 3 and tries < 2000:
+        tries += 1
+        for i in 0...left.length - 1:
+            let ia = left[(i + left.length - 1) % left.length]
+            let ib = left[i]
+            let ic = left[(i + 1) % left.length]
+            let a = points[ia]
+            let b = points[ib]
+            let c = points[ic]
+            if side(a, b, c) <= 0:
+                continue
+            var clean = true
+            for k in left:
+                if k != ia and k != ib and k != ic and side(a, b, points[k]) > 0 and side(b, c, points[k]) > 0 and side(c, a, points[k]) > 0:
+                    clean = false
+            if clean:
+                out.add([ia, ib, ic])
+                left = filter(left, fn(k) = k != ib)
+                break
+    if left.length == 3:
+        out.add([left[0], left[1], left[2]])
+    return out
+
+# ---- The land ----
+
+type Land:
+    size: number = 0
+    cells: number = 0
+    gap: number = 1
+    heights: list = []
+    near_road: list = []
+    look: number = 14
+    color: list = [1, 1, 1]
+    height
+    grassy: bool = false
+
+type Road:
+    spots: list
+    width: number
+    look: number
+    color: list
+    lines: bool
+    sides: number
+    loop: bool
+
+var land_now = Land(height: fn(x, z) = 0)
+let NONE = []
+var roads = []
+var flats = []
+
+# A road through these places, [[x, z], ...]. Lay roads before game.land:
+# the land then rises and falls to meet them. `sides` metres of pavement run along both edges.
+fn road(points, width = 7) <loop: yes | no = no, look: road | sand | stone | wood | lawn | concrete = road, color: text = "asphalt", lines: yes | no = yes, sides: number = 0>:
+    if points.length < 2:
+        stop("game.road needs at least two places, like [[0, 0], [50, 0]]")
+    let n = points.length
+    let looped = settings.loop == "yes"
+    var spots = []
+    for i in 0...(if looped: n - 1 else: n - 2):
+        fn spot(k) = if looped: points[(k + n) % n] else: points[clamp(k, 0, n - 1)]
+        let a = spot(i - 1)
+        let b = spot(i)
+        let c = spot(i + 1)
+        let d = spot(i + 2)
+        let steps = max([1, math.ceil(math.hypot(c[0] - b[0], c[1] - b[1]) / 2)])
+        for k in 0...steps - 1:
+            let t = k / steps
+            spots.add([curve(a[0], b[0], c[0], d[0], t), curve(a[1], b[1], c[1], d[1], t)])
+    spots.add(if looped: [spots[0][0], spots[0][1]] else: points[n - 1])
+    net = nothing
+    var made = Road(spots, width, look_number(settings.look), color(settings.color), settings.lines == "yes", settings.sides, looped)
+    roads.add(made)
+    return made
+
+var net = nothing
+
+# Every road's spots, and which ones you can go to from each.
+fn make_net():
+    var spots = []
+    var next = []
+    var cells = {}
+    for r in roads:
+        let first = spots.length
+        for i in 0...r.spots.length - 1:
+            let p = r.spots[i]
+            let me = spots.length
+            spots.add(p)
+            next.add(if i > 0: [me - 1] else: [])
+            if i > 0:
+                next[me - 1].add(me)
+        if r.loop:
+            next[first].add(spots.length - 1)
+            next[spots.length - 1].add(first)
+        for me in first...spots.length - 1:
+            let cx = math.floor(spots[me][0] / 6)
+            let cz = math.floor(spots[me][1] / 6)
+            for iz in cz - 1...cz + 1:
+                for ix in cx - 1...cx + 1:
+                    for o in cells.get(ix * 100000 + iz, NONE):
+                        if math.hypot(spots[o][0] - spots[me][0], spots[o][1] - spots[me][1]) < 5:
+                            next[me].add(o)
+                            next[o].add(me)
+        for me in first...spots.length - 1:
+            let name = math.floor(spots[me][0] / 6) * 100000 + math.floor(spots[me][1] / 6)
+            if not cells.contains(name):
+                cells[name] = []
+            cells[name].add(me)
+    net = {"spots": spots, "next": next}
+
+# The way along the roads between two places, as [[x, z], ...], round what's
+# under water. Empty when there's no dry way.
+fn route(x, z, to_x, to_z) <deep: number = 0.3>:
+    if net == nothing:
+        make_net()
+    let spots = net["spots"]
+    if spots.length == 0:
+        return []
+    var start = 0
+    var goal = 0
+    for i in 0...spots.length - 1:
+        if math.hypot(spots[i][0] - x, spots[i][1] - z) < math.hypot(spots[start][0] - x, spots[start][1] - z):
+            start = i
+        if math.hypot(spots[i][0] - to_x, spots[i][1] - to_z) < math.hypot(spots[goal][0] - to_x, spots[goal][1] - to_z):
+            goal = i
+    # Outwards from the goal, so the way reads from start to goal.
+    var from = {}
+    from[goal] = goal
+    var row = [goal]
+    while row.length > 0 and not from.contains(start):
+        var further = []
+        for i in row:
+            for o in net["next"][i]:
+                if not from.contains(o) and depth(spots[o][0], spots[o][1]) <= settings.deep:
+                    from[o] = i
+                    further.add(o)
+        row = further
+    if not from.contains(start):
+        return []
+    var out = [spots[start]]
+    var at = start
+    while at != goal:
+        at = from[at]
+        out.add(spots[at])
+    return out
+
+fn curve(a, b, c, d, t) = 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t * t * t)
+
+# Level ground, round, for a town or a yard. Before game.land, like roads.
+fn level(x, z, r, height):
+    flats.add([x, z, r, height])
+
+var bare_spots = []
+
+# No grass or scattered things grow here: for yards and squares, w by d metres.
+fn bare(x, z, w, d):
+    bare_spots.add([x, z, w / 2, d / 2])
+
+fn is_bare(x, z):
+    for b in bare_spots:
+        if math.abs(x - b[0]) < b[2] and math.abs(z - b[1]) < b[3]:
+            return true
+    return false
+
+# The ground: `size` metres across, its height from a function of x and z.
+fn land(size, height) <look: land | lawn | sand | snow | rock | road | concrete = land, color: text = "grass", detail: number = 2, grass: yes | no = yes>:
+    let cells = math.ceil(size / settings.detail / 32) * 32
+    let gap = size / cells
+    let side = cells + 1
+    var heights = []
+    var share = []
+    var wanted = []
+    for iz in 0...cells:
+        for ix in 0...cells:
+            let x = ix * gap - size / 2
+            let z = iz * gap - size / 2
+            var h = height(x, z) * 1.0
+            for f in flats:
+                let far = math.hypot(x - f[0], z - f[1]) / f[2]
+                if far < 1.6:
+                    h = between(f[3], h, ease(clamp((far - 1) / 0.6, 0, 1)))
+            heights.add(h)
+            share.add(0.0)
+            wanted.add(0.0)
+    # A road's own height is the land's, smoothed along it.
+    for r in roads:
+        var ups = map(r.spots, fn(p) = height_in(heights, side, gap, size, p[0], p[1]))
+        for round in 1...10:
+            ups = map(0...ups.length - 1, fn(i) = (ups[max([i - 2, 0])] + ups[i] + ups[min([i + 2, ups.length - 1])]) / 3)
+        let core = r.width / 2 + gap
+        let rim = core + max([6, r.width])
+        let around = math.ceil(rim / gap)
+        for k in 0...r.spots.length - 1:
+            let p = r.spots[k]
+            let cx = math.floor((p[0] + size / 2) / gap)
+            let cz = math.floor((p[1] + size / 2) / gap)
+            for iz in max([cz - around, 0])...min([cz + around, cells]):
+                for ix in max([cx - around, 0])...min([cx + around, cells]):
+                    let far = math.hypot(ix * gap - size / 2 - p[0], iz * gap - size / 2 - p[1])
+                    if far < rim:
+                        let s = 1 - ease(clamp((far - core) / (rim - core), 0, 1))
+                        let at = iz * side + ix
+                        let pull = s * s * s + 0.000001
+                        wanted[at] = wanted[at] + ups[k] * pull / (1 + far * far)
+                        share[at] = share[at] + pull / (1 + far * far)
+                        if s > land_near(at):
+                            nearest[at] = s
+    var near_road = []
+    for i in 0...heights.length - 1:
+        let s = nearest.get(i, 0)
+        near_road.add(s)
+        if s > 0:
+            heights[i] = between(heights[i], wanted[i] / share[i], s)
+    nearest = {}
+    rp_land(side, size, gap, size / 2 - 2)
+    for i in 0...heights.length - 1:
+        rp_height(i, heights[i])
+    land_now = Land(size, cells, gap, heights, near_road, look_number(settings.look), color(settings.color), height, settings.grass == "yes" and (settings.look == "land" or settings.look == "lawn"))
+    if screen.is_ready():
+        build_land()
+
+var nearest = {}
+fn land_near(at) = nearest.get(at, 0)
+
+fn ease(t) = t * t * (3 - 2 * t)
+
+fn height_in(heights, side, gap, size, x, z):
+    let gx = clamp((x + size / 2) / gap, 0, side - 1.001)
+    let gz = clamp((z + size / 2) / gap, 0, side - 1.001)
+    let ix = math.floor(gx)
+    let iz = math.floor(gz)
+    let fx = gx - ix
+    let fz = gz - iz
+    let at = iz * side + ix
+    let a = heights[at]
+    let d = heights[at + side + 1]
+    # The same two triangles the ground is drawn with.
+    if fx > fz:
+        let b = heights[at + 1]
+        return a + (b - a) * fx + (d - b) * fz
+    let c = heights[at + side]
+    return a + (c - a) * fz + (d - c) * fx
+
+# How high the ground is there.
+fn ground(x, z):
+    if land_now.cells == 0:
+        return 0
+    return height_in(land_now.heights, land_now.cells + 1, land_now.gap, land_now.size, x, z)
+
+# How steep: 0 is level, 1 goes up as fast as along.
+fn slope(x, z):
+    let dx = ground(x + 1, z) - ground(x - 1, z)
+    let dz = ground(x, z + 1) - ground(x, z - 1)
+    return math.hypot(dx, dz) / 2
+
+# True on a road, or right beside it.
+fn on_road(x, z) = road_share(x, z) > 0.75
+
+fn road_share(x, z):
+    if land_now.cells == 0:
+        return 0
+    return height_in(land_now.near_road, land_now.cells + 1, land_now.gap, land_now.size, x, z)
+
+var ground_pieces = []
+
+fn build_land():
+    if land_now.cells == 0:
+        return nothing
+    let cells = land_now.cells
+    let gap = land_now.gap
+    let side = cells + 1
+    let half = land_now.size / 2
+    let h = land_now.heights
+    let chunks = math.floor(cells / 32)
+    for cz in 0...chunks - 1:
+        for cx in 0...chunks - 1:
+            screen.shape_start()
+            screen.place(0, 0, 0, 0, 0, 0, 1, 1, 1)
+            screen.paint(land_now.color, 0, land_now.look)
+            let mx = (cx * 32 + 16) * gap - half
+            let mz = (cz * 32 + 16) * gap - half
+            for iz in cz * 32...cz * 32 + 32:
+                for ix in cx * 32...cx * 32 + 32:
+                    let at = iz * side + ix
+                    let left = h[if ix > 0: at - 1 else: at]
+                    let right = h[if ix < cells: at + 1 else: at]
+                    let back = h[if iz > 0: at - side else: at]
+                    let ahead = h[if iz < cells: at + side else: at]
+                    screen.corner(ix * gap - half - mx, h[at], iz * gap - half - mz, (left - right) / (2 * gap), 1, (back - ahead) / (2 * gap))
+            for iz in 0...31:
+                for ix in 0...31:
+                    let a = iz * 33 + ix
+                    screen.three(a, a + 1, a + 34)
+                    screen.three(a, a + 34, a + 33)
+            let mesh = screen.mesh()
+            let batch = screen.batch()
+            screen.put(batch, mx, 0, mz, 0, 0, 0, 1, 1, 1, [1, 1, 1], 0)
+            ground_pieces.add([mesh, batch, 1500, true, 0, 0])
+    for r in roads:
+        build_road(r)
+
+fn near_way(r, p, room):
+    for q in r.spots:
+        if math.abs(q[0] - p[0]) < r.width + room and math.abs(q[1] - p[1]) < r.width + room:
+            return true
+    return false
+
+fn build_road(r):
+    let n = r.spots.length
+    var others = []
+    for o in roads:
+        if o.spots[0] != r.spots[0] or o.spots.length != r.spots.length:
+            let near = filter(o.spots, fn(p) = near_way(r, p, o.width))
+            if near.length > 0:
+                others.add([o.width / 2 + 0.6, near])
+    var start = 0
+    while start < n - 1:
+        let stop_at = min([start + 20, n - 1])
+        let middle = r.spots[math.floor((start + stop_at) / 2)]
+        screen.shape_start()
+        screen.place(0, 0, 0, 0, 0, 0, 1, 1, 1)
+        # Lines and pavements stop where another road crosses.
+        fn crossed(k, off):
+            for o in others:
+                for p in o[1]:
+                    let x = where_x[k] + side_x[k] * off
+                    let z = where_z[k] + side_z[k] * off
+                    if math.abs(p[0] - x) < o[0] and math.abs(p[1] - z) < o[0] and math.hypot(p[0] - x, p[1] - z) < o[0]:
+                        return true
+            return false
+        var where_x = {}
+        var where_z = {}
+        var side_x = {}
+        var side_z = {}
+        fn strip(from, to, lift, skip):
+            var before = []
+            for i in start...stop_at:
+                let p = r.spots[i]
+                let a = r.spots[max([i - 1, 0])]
+                let b = r.spots[min([i + 1, n - 1])]
+                let long = max([math.hypot(b[0] - a[0], b[1] - a[1]), 0.001])
+                let sx = (b[1] - a[1]) / long
+                let sz = (a[0] - b[0]) / long
+                where_x[i] = p[0]
+                where_z[i] = p[1]
+                side_x[i] = sx
+                side_z[i] = sz
+                var now = []
+                let parts = if to - from > 1: 4 else: 1
+                for k in 0...parts:
+                    let off = between(from, to, k / parts)
+                    let x = p[0] + sx * off
+                    let z = p[1] + sz * off
+                    now.add(screen.corner(x - middle[0], ground(x, z) + lift, z - middle[1], 0, 1, 0))
+                if before.length > 0 and not (skip and i % 6 > 2) and not (lift > 0.07 and (crossed(i, (from + to) / 2) or crossed(i - 1, (from + to) / 2))):
+                    for k in 0...parts - 1:
+                        screen.four(before[k], before[k + 1], now[k + 1], now[k])
+                before = now
+        let half = r.width / 2
+        screen.paint(r.color, 0, r.look)
+        strip(0 - half, half, 0.06, false)
+        if r.lines:
+            screen.paint(color("ivory"), 0, 0)
+            strip(-0.07, 0.07, 0.085, true)
+            strip(0.3 - half, 0.42 - half, 0.085, false)
+            strip(half - 0.42, half - 0.3, 0.085, false)
+        if r.sides > 0:
+            for side in [-1, 1]:
+                screen.paint(color("#a9a49a"), 0, 5)
+                strip(side * half, side * (half + r.sides), 0.13, false)
+                screen.paint(color("#c8c3b8"), 0, 0)
+                strip(side * half - 0.1, side * half + 0.1, 0.15, false)
+        let mesh = screen.mesh()
+        let batch = screen.batch()
+        screen.put(batch, middle[0], 0, middle[1], 0, 0, 0, 1, 1, 1, [1, 1, 1], 0)
+        ground_pieces.add([mesh, batch, 1000, false, 0, 0])
+        start = stop_at
+
+# ---- Grass, grown round the camera as it moves ----
+
+var tufts = {}
+var tuft_mesh = 0
+
+fn build_tuft():
+    screen.shape_start()
+    screen.paint(color("grass"), 0, 10)
+    screen.place(0, 0, 0, 0, 0, 0, 1, 1, 1)
+    for i in 1...7:
+        let turn = random.number(0, math.tau)
+        let x = random.number(-0.3, 0.3)
+        let z = random.number(-0.3, 0.3)
+        let h = random.number(0.14, 0.36)
+        let lean = random.number(0.05, 0.22)
+        let wx = math.cos(turn) * 0.022
+        let wz = math.sin(turn) * 0.022
+        let lx = math.sin(turn) * lean
+        let lz = math.cos(turn) * lean
+        let a = screen.corner(x - wx, 0, z - wz, 0, 1, 0)
+        let b = screen.corner(x + wx, 0, z + wz, 0, 1, 0)
+        let c = screen.corner(x + wx * 0.7 + lx * 0.4, h * 0.6, z + wz * 0.7 + lz * 0.4, 0, 1, 0)
+        let d = screen.corner(x - wx * 0.7 + lx * 0.4, h * 0.6, z - wz * 0.7 + lz * 0.4, 0, 1, 0)
+        screen.four(a, b, c, d)
+        screen.three(d, c, screen.corner(x + lx, h, z + lz, 0, 1, 0))
+    tuft_mesh = screen.mesh()
+
+fn grow_grass(most):
+    var out = []
+    if not land_now.grassy:
+        return out
+    if tuft_mesh == 0:
+        build_tuft()
+    let cx = math.floor(eye.x / 12)
+    let cz = math.floor(eye.z / 12)
+    var grown = 0
+    for iz in cz - 4...cz + 4:
+        for ix in cx - 4...cx + 4:
+            let mx = ix * 12 + 6
+            let mz = iz * 12 + 6
+            if math.hypot(mx - eye.x, mz - eye.z) > 54:
+                continue
+            let name = ix * 100000 + iz
+            var tile = tufts.get(name, nothing)
+            if tile == nothing:
+                if grown >= most:
+                    continue
+                grown += 1
+                tile = grass_tile(ix * 12, iz * 12)
+                tufts[name] = tile
+            if tile > 0:
+                out.add([tuft_mesh, tile, 46, false, 0, 0])
+    return out
+
+fn grass_tile(x0, z0):
+    let half = land_now.size / 2 - 1
+    let batch = screen.batch()
+    var any = false
+    for i in 1...420:
+        let x = x0 + random.number(0, 12)
+        let z = z0 + random.number(0, 12)
+        if math.abs(x) > half or math.abs(z) > half:
+            continue
+        let y = ground(x, z)
+        if sea_now["on"] and y < sea_now["shore"] + 2.2:
+            continue
+        if road_share(x, z) > 0.8 or slope(x, z) > 0.55 or inside_solid(x, y + 0.3, z) or is_bare(x, z):
+            continue
+        let size = random.number(0.7, 1.5)
+        screen.put(batch, x, y - 0.03, z, random.number(0, 6), 0, 0, size, size * random.number(0.8, 1.3), size, random.pick([[1, 1, 1], [1.25, 1.1, 0.8], [0.8, 0.95, 0.8]]), 0)
+        any = true
+    return if any: batch else: 0
+
+# ---- What you can't walk through ----
+
+# An invisible wall: w by d metres, from y up `h` metres.
+fn wall(x, z, w, d) <turn: number = 0, y: number = -1000, h: number = 4>:
+    let low = if settings.y < -999: ground(x, z) - 1 else: settings.y
+    rp_wall(x, z, w / 2, d / 2, settings.turn, low, low + settings.h, 0)
+
+fn inside_solid(x, y, z) = rp_inside(x, y, z) == 1
+
+# The height you'd stand at: the ground, or what's on it, if it's no
+# higher than a step above y.
+fn floor_at(x, y, z, step = 0.45) = rp_floor(x, y + step, z)
+
+# Moves a round thing out of walls, crates and cars. Gives [x, z, way out x, way out z, whether it hit].
+fn pushed(x, y, z, r, tall, me = 0):
+    rp_out(me, x, y, z, r, tall, 0.45)
+    return [rp_way_out(0), rp_way_out(1), rp_way_out(2), rp_way_out(3), rp_way_out(4) > 0, rp_way_out(4) == 1]
+
+# ---- Things in the world ----
+
+# Something you add with game.add. Change its fields and it moves.
+type Thing:
+    model
+    x: number
+    y: number
+    z: number
+    name: text = ""
+    turn: number = 0
+    tilt: number = 0
+    roll: number = 0
+    size: number = 1
+    vx: number = 0
+    vy: number = 0
+    vz: number = 0
+    speed: number = 0
+    on_ground: bool = true
+    bump: number = 0
+    skid: number = 0
+    steer: number = 0
+    stride: number = 0
+    r: number = 0.5
+    solid: bool = true
+    hidden: bool = false
+    lights: bool = false
+    tint: list = [1, 1, 1]
+    glow: number = 0
+    data: dict = {}
+    weight: number = 0       # above 0 it falls, tumbles and can be knocked about
+    bounce: number = 0
+    grip: number = 0.6
+    id: number = 0
+    body: number = 0         # its numbers in physics.h: the body, and the car
+    wheels: number = -1
+    last: list = []          # where the physics left it
+    dips: list = []          # how far each wheel is pushed up
+
+var things = []
+var last_id = 0
+
+# Something that can move. It stands on the ground unless y is given. With a
+# weight in kilos it falls, tumbles, floats and gets knocked about by itself.
+fn add(model, x, z) <name: text = "", y: number = -1000, turn: number = 0, tilt: number = 0, size: number = 1, solid: yes | no = yes, weight: number = 0, bounce: number = 0, grip: number = 0.6>:
+    check_model(model, "game.add")
+    let y = if settings.y < -999: floor_at(x, 100, z, 0) else: settings.y
+    var made = Thing(model, x * 1.0, y * 1.0, z * 1.0, name: settings.name, turn: settings.turn, tilt: settings.tilt, size: settings.size, solid: settings.solid == "yes", r: clamp(model.reach * settings.size, 0.2, 6))
+    made.data = {}
+    last_id += 1
+    made.id = last_id
+    made.weight = if settings.weight > 0: settings.weight else: if made.solid: model.weight * settings.size else: 0
+    made.bounce = settings.bounce
+    made.grip = settings.grip
+    things.add(made)
+    give_body(made)
+    return made
+
+fn remove(thing):
+    for t in things:
+        if t.id == thing.id:
+            take_body(t)
+    things = filter(things, fn(t) = t.id != thing.id)
+
+# Something that stays where it is. Much cheaper than game.add: use it for
+# houses, trees and everything else that never moves.
+fn put(model, x, z) <y: number = -1000, turn: number = 0, size: number = 1, wide: number = 1, tall: number = 1, solid: yes | no = yes, tint: text = "">:
+    check_model(model, "game.put")
+    let y = if settings.y < -999: ground(x, z) else: settings.y
+    let c = if settings.tint == "": [1, 1, 1] else: color(settings.tint)
+    let sx = settings.size * settings.wide
+    stills[model.id].add([x, y, z, settings.turn, sx, settings.size * settings.tall, settings.size, c])
+    for part in model.parts:
+        let s = math.sin(settings.turn)
+        let k = math.cos(settings.turn)
+        stills[part.model.id].add([x + (part.x * k + part.z * s) * settings.size, y + part.y * settings.size, z + (part.z * k - part.x * s) * settings.size, settings.turn + part.turn, settings.size, settings.size, settings.size, c])
+    if settings.solid == "yes":
+        let s = math.sin(settings.turn)
+        let k = math.cos(settings.turn)
+        for b in model.solid_boxes:
+            rp_wall(x + (b[0] * k + b[1] * s) * sx, z + (b[1] * k - b[0] * s) * settings.size, b[2] * sx, b[3] * settings.size, settings.turn + b[4], y + b[5] * settings.size * settings.tall, y + b[6] * settings.size * settings.tall, b[7])
+
+fn check_model(m, who):
+    if kind(m) != "Model":
+        stop("{who} needs a model first, like {who}(game.tree(), 0, 0) or {who}(game.model([game.box(1, 1, 1)]), 0, 0)")
+
+# Many of one model, or a mix of several, where `where(x, z)` is true.
+fn scatter(model, count, where) <area: number = 0, x: number = 0, z: number = 0, size: number = 1, vary: number = 0.3, apart: number = 0, sink: number = 0.05, solid: yes | no = yes>:
+    let kinds = if kind(model) == "list": model else: [model]
+    let area = if settings.area > 0: settings.area else: land_now.size
+    var placed = []
+    var spots = {}
+    var tries = 0
+    while placed.length < count and tries < count * 25:
+        tries += 1
+        let x = settings.x + random.number(-0.5, 0.5) * area
+        let z = settings.z + random.number(-0.5, 0.5) * area
+        if not where(x, z) or road_share(x, z) > 0.55 or is_bare(x, z):
+            continue
+        if settings.apart > 0:
+            let gx = math.floor(x / settings.apart)
+            let gz = math.floor(z / settings.apart)
+            var free = true
+            for iz in gz - 1...gz + 1:
+                for ix in gx - 1...gx + 1:
+                    let other = spots.get(ix * 100000 + iz, nothing)
+                    if other != nothing and math.hypot(other[0] - x, other[1] - z) < settings.apart:
+                        free = false
+            if not free:
+                continue
+            spots[gx * 100000 + gz] = [x, z]
+        let one = random.pick(kinds)
+        let size = settings.size * random.number(1 - settings.vary, 1 + settings.vary)
+        if settings.solid == "yes":
+            put(one, x, z) <y: ground(x, z) - settings.sink, turn: random.number(0, 6.28), size: size>
+        else:
+            put(one, x, z) <y: ground(x, z) - settings.sink, turn: random.number(0, 6.28), size: size, solid: no>
+        placed.add([x, z])
+    return placed
+
+# How far apart two things are, or a thing and a place {"x", "z"}.
+fn far(a, b) = math.hypot(a.x - b.x, a.z - b.z)
+
+# True when two things touch, or come within `room` metres of it.
+fn touching(a, b, room = 0) = far(a, b) < a.r + b.r + room and math.abs(a.y - b.y) < (a.model.tall * a.size + b.model.tall * b.size) / 2 + room
+
+# ---- Keys, mouse, touch and gamepad, or a test that pretends ----
+
+var held_keys = {}
+var fresh_keys = {}
+var pretend = false
+
+fn held(key) = if pretend: held_keys.contains(key) else: screen.down(key)
+fn pressed(key) = if pretend: fresh_keys.contains(key) else: screen.pressed(key)
+
+# The stick: {x: -1 left to 1 right, y: -1 back to 1 ahead}, from the arrow
+# keys, WASD, a gamepad or a thumb on the screen.
+fn stick():
+    var x = 0.0
+    var y = 0.0
+    if held("left") or held("a"):
+        x -= 1
+    if held("right") or held("d"):
+        x += 1
+    if held("down") or held("s"):
+        y -= 1
+    if held("up") or held("w"):
+        y += 1
+    if not pretend and x == 0 and y == 0:
+        x = screen.axis(5)
+        y = screen.axis(6)
+    let long = math.hypot(x, y)
+    if long > 1:
+        x = x / long
+        y = y / long
+    return {"x": x, "y": y}
+
+# The pointer: {x, y, dx, dy, wheel}.
+fn pointer() = {"x": screen.axis(0), "y": screen.axis(1), "dx": screen.axis(2), "dy": screen.axis(3), "wheel": screen.axis(4)}
+
+# A round button for thumbs, which presses `key`. Only shown on a touch screen. "" takes it away.
+fn button(key, label) = screen.button(key, label)
+
+fn on_touch() = screen.axis(11) > 0
+
+# ---- Moving ----
+
+var view_turn = 0.0
+var view_tilt = 0.24
+
+# Walks a thing with the stick, the way the camera looks. Shift runs, space jumps.
+fn walk(thing, dt) <speed: number = 3.4, run: number = 7, jump: number = 5.2>:
+    let s = stick()
+    let fast = if held("shift"): settings.run else: settings.speed
+    let sn = math.sin(view_turn)
+    let cs = math.cos(view_turn)
+    let wx = (s["y"] * sn - s["x"] * cs) * fast
+    let wz = (s["y"] * cs + s["x"] * sn) * fast
+    if settings.jump > 0 and pressed("space") and thing.on_ground:
+        thing.vy = settings.jump
+        thing.on_ground = false
+    move(thing, wx, wz, dt)
+
+# Out of the way of others on foot, and of things without a weight.
+fn clear_of(thing, x, z, r):
+    var px = x
+    var pz = z
+    for t in things:
+        if t.weight > 0 or not t.solid or t.hidden or math.abs(t.x - px) > 3 or math.abs(t.z - pz) > 3 or math.abs(t.y - thing.y) > 2.5:
+            continue
+        if t.body == thing.body:
+            continue
+        let dx = px - t.x
+        let dz = pz - t.z
+        let room = r + clamp(t.r, 0.2, 0.6)
+        let far = math.hypot(dx, dz)
+        if far < room and far > 0.001:
+            px = t.x + dx / far * room
+            pz = t.z + dz / far * room
+    return [px, pz]
+
+# Moves a thing at this speed, along the ground and round what's solid.
+fn move(thing, wx, wz, dt):
+    let quick = clamp(dt * (if thing.on_ground: 12 else: 2.5), 0, 1)
+    let wading = 1 - clamp((sea_height() - thing.y) * 0.6, 0, 0.6)
+    thing.vx = between(thing.vx, wx * wading, quick)
+    thing.vz = between(thing.vz, wz * wading, quick)
+    let r = clamp(thing.r, 0.25, 0.6)
+    let free = if thing.solid: clear_of(thing, thing.x + thing.vx * dt, thing.z + thing.vz * dt, r) else: [thing.x + thing.vx * dt, thing.z + thing.vz * dt]
+    let out = pushed(free[0], thing.y, free[1], r, 1.6, if thing.solid: thing.body else: -1)
+    thing.x = keep_in(out[0])
+    thing.z = keep_in(out[1])
+    if out[5]:
+        # A wall stops that part of the movement.
+        let into = min([thing.vx * out[2] + thing.vz * out[3], 0])
+        thing.vx -= out[2] * into
+        thing.vz -= out[3] * into
+    fall(thing, dt)
+    thing.speed = math.hypot(thing.vx, thing.vz)
+    if math.hypot(wx, wz) > 0.1:
+        thing.turn = turn_to(thing.turn, math.atan2(wx, wz), dt * 11)
+    thing.stride += thing.speed * dt
+
+fn fall(thing, dt):
+    # In deep water you float, up to your chest.
+    let floor = max([floor_at(thing.x, thing.y, thing.z), sea_height() - thing.model.tall * thing.size * 0.7])
+    if thing.on_ground and thing.y - floor < 0.6 and thing.vy <= 0:
+        thing.y = if floor > thing.y: between(thing.y, floor, clamp(dt * 18, 0, 1)) else: floor
+        thing.vy = 0
+        return nothing
+    thing.on_ground = false
+    thing.vy -= 14 * dt
+    thing.y += thing.vy * dt
+    if thing.y <= floor and thing.vy <= 0:
+        thing.y = floor
+        thing.vy = 0
+        thing.on_ground = true
+
+fn keep_in(v):
+    if land_now.cells == 0:
+        return v
+    return clamp(v, 2 - land_now.size / 2, land_now.size / 2 - 2)
+
+# From one angle towards another, the short way round.
+fn turn_to(from, to, share):
+    var gap = (to - from + math.pi) % math.tau - math.pi
+    return from + gap * clamp(share, 0, 1)
+
+# Walks a thing towards a place by itself. True once it's there.
+fn go(thing, x, z, dt) <speed: number = 1.6, near: number = 0.6>:
+    let dx = x - thing.x
+    let dz = z - thing.z
+    let gap = math.hypot(dx, dz)
+    if gap < settings.near:
+        move(thing, 0, 0, dt)
+        return true
+    move(thing, dx / gap * settings.speed, dz / gap * settings.speed, dt)
+    return false
+
+# Drives a car with the stick: up is gas, down brakes and reverses, space is the handbrake.
+fn drive(car, dt) <speed: number = 26, power: number = 11, grip: number = 7>:
+    let s = stick()
+    push_car(car, s["y"], s["x"], held("space"), dt, settings.speed, settings.power, settings.grip)
+
+# The same for a car the game drives: gas -1 to 1, wheel -1 left to 1 right.
+fn drive_by(car, gas, wheel, dt) <speed: number = 26, power: number = 11, grip: number = 7>:
+    push_car(car, clamp(gas, -1, 1), clamp(wheel, -1, 1), false, dt, settings.speed, settings.power, settings.grip)
+
+# Drives a car towards a place by itself, at up to `speed`. True once it's there.
+fn drive_to(car, x, z, dt) <speed: number = 10, near: number = 5>:
+    let gap = (math.atan2(x - car.x, z - car.z) - car.turn + math.pi) % math.tau - math.pi
+    let want = settings.speed * clamp(1.25 - math.abs(gap) * 0.9, 0.3, 1)
+    push_car(car, clamp((want - car.speed) * 0.6, -1, 1), clamp(0 - gap * 2.2, -1, 1), false, dt, 30, 9, 9)
+    return math.hypot(x - car.x, z - car.z) < settings.near
+
+# The body does the driving in the next step: this says what the pedals do.
+fn push_car(car, gas, wheel, sliding, dt, top, power, grip):
+    if car.wheels < 0:
+        stop("game.drive needs a car: game.add(game.car(), x, z), or your own model with a `weight` and `wheels`")
+    car.steer = between(car.steer, wheel, clamp(dt * 7, 0, 1))
+    rp_drive(car.wheels, gas, car.steer, if sliding: 1 else: 0, top, power, grip * 0.215)
+
+# ---- Falling, tumbling and crashing ----
+
+fn middle(model, i) = (model.low[i] + model.high[i]) / 2
+
+# The body that stands for a thing in physics.h. Things without a weight
+# have one too, so that others bump into them.
+fn give_body(t):
+    if t.hidden or not (t.solid or t.weight > 0):
+        return nothing
+    let m = t.model
+    let k = t.size
+    if t.weight <= 0:
+        t.body = rp_add(0, 0, max([m.tall * k, 0.8]), 0, clamp(t.r, 0.2, 0.6), 0, 0.5)
+        return nothing
+    let hw = max([(m.high[0] - m.low[0]) / 2 * k, 0.03])
+    let hh = max([(m.high[1] - m.low[1]) / 2 * k, 0.03])
+    let hd = max([(m.high[2] - m.low[2]) / 2 * k, 0.03])
+    t.body = rp_add(t.weight, hw, hh, hd, if m.round: (hw + hh + hd) / 3 else: 0, t.bounce, t.grip)
+    if m.wheels.length > 0:
+        let w = m.wheels
+        t.wheels = rp_car(t.body, w[0] * k, 0 - middle(m, 1) * k, (w[2] - middle(m, 2)) * k, (w[3] - middle(m, 2)) * k)
+    place_body(t)
+
+fn take_body(t):
+    if t.body > 0:
+        rp_drop(t.body)
+        t.body = 0
+        t.wheels = -1
+
+# The middle of a thing from its own x, y and z, which are of its underside.
+fn arm_of(t):
+    let m = t.model
+    let a = middle(m, 0) * t.size
+    let b = middle(m, 1) * t.size
+    let c = middle(m, 2) * t.size
+    let sy = math.sin(t.turn)
+    let cy = math.cos(t.turn)
+    let sx = math.sin(t.tilt)
+    let cx = math.cos(t.tilt)
+    let sz = math.sin(t.roll)
+    let cz = math.cos(t.roll)
+    let x = a * cz - b * sz
+    let y = a * sz + b * cz
+    let z = y * sx + c * cx
+    return [x * cy + z * sy, y * cx - c * sx, z * cy - x * sy]
+
+fn place_body(t):
+    let arm = arm_of(t)
+    rp_place(t.body, t.x + arm[0], t.y + arm[1], t.z + arm[2], t.turn, t.tilt, t.roll)
+    rp_set(t.body, 7, t.vx)
+    rp_set(t.body, 8, t.vy)
+    rp_set(t.body, 9, t.vz)
+    t.last = [t.x, t.y, t.z, t.turn, t.tilt, t.roll, t.vx, t.vy, t.vz]
+
+# Before each picture: what the game changed goes to the bodies, they move,
+# and the things follow them.
+fn move_bodies(dt):
+    for t in things:
+        if t.body == 0:
+            give_body(t)
+        else if t.hidden or not (t.solid or t.weight > 0):
+            take_body(t)
+        else if t.weight <= 0:
+            rp_set(t.body, 0, t.x)
+            rp_set(t.body, 1, t.y)
+            rp_set(t.body, 2, t.z)
+            rp_set(t.body, 7, t.vx)
+            rp_set(t.body, 9, t.vz)
+        else:
+            let l = t.last
+            if t.x != l[0] or t.y != l[1] or t.z != l[2] or t.turn != l[3] or t.tilt != l[4] or t.roll != l[5]:
+                place_body(t)
+            else if t.vx != l[6] or t.vy != l[7] or t.vz != l[8]:
+                rp_wake(t.body)
+                rp_set(t.body, 7, t.vx)
+                rp_set(t.body, 8, t.vy)
+                rp_set(t.body, 9, t.vz)
+    rp_step(dt)
+    for t in things:
+        if t.body == 0:
+            continue
+        if t.weight <= 0:
+            # Whoever is hit by something fast is knocked out of its way.
+            let hit = rp_about(t.body, 5)
+            if hit > 2:
+                t.bump = hit
+                t.vx += rp_about(t.body, 6) * hit * 1.1
+                t.vz += rp_about(t.body, 7) * hit * 1.1
+                if hit > 4:
+                    t.vy = min([hit * 0.35, 5])
+                    t.on_ground = false
+            continue
+        t.bump = rp_about(t.body, 3)
+        if rp_about(t.body, 4) == 1:
+            if t.vx != 0 or t.vy != 0 or t.vz != 0 or t.speed != 0:
+                still_now(t)
+            continue
+        follow_body(t, dt)
+        if t.bump > 2.5 and t.wheels < 0 and clock - thud_at > 0.07:
+            thud(t)
+
+fn still_now(t):
+    t.vx = 0.0
+    t.vy = 0.0
+    t.vz = 0.0
+    t.speed = 0
+    t.skid = 0
+    t.last[6] = 0.0
+    t.last[7] = 0.0
+    t.last[8] = 0.0
+
+fn follow_body(t, dt):
+    let b = t.body
+    t.turn = rp_about(b, 0)
+    t.tilt = rp_about(b, 1)
+    t.roll = rp_about(b, 2)
+    let arm = arm_of(t)
+    t.x = rp_get(b, 0) - arm[0]
+    t.y = rp_get(b, 1) - arm[1]
+    t.z = rp_get(b, 2) - arm[2]
+    t.vx = rp_get(b, 7)
+    t.vy = rp_get(b, 8)
+    t.vz = rp_get(b, 9)
+    if t.wheels >= 0:
+        let c = t.wheels
+        t.on_ground = rp_car_at(c, 11) > 0
+        t.speed = rp_car_at(c, 9)
+        t.skid = if t.on_ground: math.abs(rp_car_at(c, 10)) else: 0
+        t.stride += t.speed * dt
+        t.dips = [rp_car_at(c, 26), rp_car_at(c, 27), rp_car_at(c, 28), rp_car_at(c, 29)]
+    else:
+        t.speed = math.hypot(t.vx, t.vz)
+        t.on_ground = math.abs(t.vy) < 0.5
+    t.last = [t.x, t.y, t.z, t.turn, t.tilt, t.roll, t.vx, t.vy, t.vz]
+
+var thud_at = 0.0
+fn thud(t):
+    thud_at = clock
+    let gap = math.hypot(t.x - eye.x, t.z - eye.z)
+    let loud = clamp(t.bump * 0.05, 0, 0.5) * clamp(1 - gap / 70, 0, 1)
+    if loud > 0.02:
+        let heavy = clamp(t.weight / 200, 0, 1)
+        tone(random.number(150, 190) - 90 * heavy) <seconds: 0.09 + heavy * 0.1, loud: loud, slide: -60, shape: noise>
+        tone(random.number(120, 150) - 60 * heavy) <seconds: 0.08, loud: loud * 0.7, slide: -40, shape: soft>
+
+# Gives a thing a push: this much faster, in metres a second.
+fn push(thing, x, y, z):
+    thing.vx += x
+    thing.vy += y
+    thing.vz += z
+    if thing.weight <= 0 and thing.vy > 0.5:
+        thing.on_ground = false
+
+# A bang that throws everything within `reach` metres, with its fire, smoke and sound.
+fn blast(x, y, z) <power: number = 14, reach: number = 9, seen: yes | no = yes>:
+    move_ahead()
+    rp_blast(x, y, z, settings.power, settings.reach)
+    for t in things:
+        if t.weight > 0 and t.body > 0:
+            t.vx = rp_get(t.body, 7)
+            t.vy = rp_get(t.body, 8)
+            t.vz = rp_get(t.body, 9)
+            t.last[6] = t.vx
+            t.last[7] = t.vy
+            t.last[8] = t.vz
+        else if t.body > 0:
+            let gap = math.hypot(t.x - x, t.z - z) + 0.01
+            if gap < settings.reach:
+                let p = settings.power * (1 - gap / settings.reach) * 0.8
+                push(t, (t.x - x) / gap * p, p * 0.45, (t.z - z) / gap * p)
+    if settings.seen == "yes":
+        let big = settings.reach / 9
+        puff(x, y + 0.5, z) <what: fire, count: 30, size: 2.1 * big, speed: 4.5 * big, life: 0.9>
+        puff(x, y + 1, z) <what: sparks, count: 34, speed: 13 * big, life: 1.3>
+        puff(x, y + 1.2, z) <what: smoke, count: 12, size: 1.5 * big, speed: 2.6 * big, color: "#2e2b2a", life: 2.8>
+        puff(x, y, z) <what: dust, count: 8, size: 0.9 * big, speed: 7 * big>
+        bangs.add([x, y + 1, z, 0.35, settings.reach])
+        tone(70) <seconds: 0.9, loud: 0.8, slide: -45, shape: noise>
+        tone(95) <seconds: 0.5, loud: 0.7, slide: -70, shape: soft>
+        shake(clamp(1.6 - math.hypot(x - eye.x, z - eye.z) / 40, 0.05, 1))
+
+# What the game changed since the last step is known to the bodies too.
+fn move_ahead():
+    for t in things:
+        if t.weight > 0 and t.body > 0 and (t.vx != t.last[6] or t.vy != t.last[7] or t.vz != t.last[8]):
+            rp_wake(t.body)
+            rp_set(t.body, 7, t.vx)
+            rp_set(t.body, 8, t.vy)
+            rp_set(t.body, 9, t.vz)
+
+var bangs = []
+
+type Rope:
+    number: number
+    long: number
+    a
+    b
+
+var ropes = []
+
+# A rope between two things, or from a thing to a place [x, y, z]. It's as
+# long as they are apart now, unless `long` says so. Give it to game.untie to let go.
+fn tie(a, b) <long: number = 0>:
+    let p = end_of(a, b)
+    let q = end_of(b, a)
+    let gap = math.hypot(math.hypot(p[0] - q[0], p[1] - q[1]), p[2] - q[2])
+    let long = if settings.long > 0: settings.long else: gap
+    let made = Rope(rp_rope(body_of(a), body_of(b), p[0], p[1], p[2], q[0], q[1], q[2], long), long, a, b)
+    ropes.add(made)
+    return made
+
+fn body_of(t) = if kind(t) == "Thing": t.body else: 0
+
+# Where a rope is tied: the side of a thing that's nearest the other end.
+fn end_of(t, other):
+    if kind(t) == "list":
+        return [t[0] * 1.0, t[1] * 1.0, t[2] * 1.0]
+    let to = if kind(other) == "list": other else: [other.x, other.y + middle(other.model, 1) * other.size, other.z]
+    let m = t.model
+    let k = t.size
+    let sn = math.sin(t.turn)
+    let cs = math.cos(t.turn)
+    let dx = to[0] - t.x
+    let dz = to[2] - t.z
+    let x = clamp(dx * cs - dz * sn, m.low[0] * k, m.high[0] * k)
+    let y = clamp(to[1] - t.y, m.low[1] * k, m.high[1] * k)
+    let z = clamp(dx * sn + dz * cs, m.low[2] * k, m.high[2] * k)
+    return [t.x + x * cs + z * sn, t.y + y, t.z + z * cs - x * sn]
+
+fn untie(rope):
+    rp_untie(rope.number)
+    ropes = filter(ropes, fn(r) = r.number != rope.number)
+
+fn draw_ropes():
+    if ropes.length == 0:
+        return nothing
+    let m = rope_model()
+    for r in ropes:
+        let n = r.number
+        if rp_rope_at(n, 6) < 0:
+            continue
+        let ax = rp_rope_at(n, 0)
+        let ay = rp_rope_at(n, 1)
+        let az = rp_rope_at(n, 2)
+        let bx = rp_rope_at(n, 3)
+        let by = rp_rope_at(n, 4)
+        let bz = rp_rope_at(n, 5)
+        let gap = math.hypot(math.hypot(ax - bx, ay - by), az - bz)
+        # What's left over hangs down.
+        let sag = math.sqrt(max([r.long * r.long - gap * gap, 0])) * 0.42
+        let parts = if sag < 0.05: 1 else: 10
+        var px = ax
+        var py = ay
+        var pz = az
+        for i in 1...parts:
+            let s = i / parts
+            let x = between(ax, bx, s)
+            let z = between(az, bz, s)
+            let y = max([between(ay, by, s) - sag * 4 * s * (1 - s), min([ground(x, z) + 0.04, between(ay, by, s)])])
+            let long = math.hypot(math.hypot(x - px, y - py), z - pz)
+            screen.put(m.live, px, py, pz, math.atan2(x - px, z - pz), 0 - math.atan2(y - py, math.hypot(x - px, z - pz)), 0, 1, 1, long, [1, 1, 1], 0)
+            px = x
+            py = y
+            pz = z
+
+fn rope_model() = once("rope", fn() = model([tube(0.035, 1, 0, 0, 0) <look: cloth, color: "#b08d57", tilt: 1.5708>]) <far: 160>)
+
+# ---- The camera ----
+
+var eye = screen.Eye()
+var shake_left = 0.0
+var eye_set = false
+
+# Keeps the camera on a thing, from behind. Drag or move the mouse to look
+# round. Call it once in every frame.
+fn follow(thing) <far: number = 0, high: number = 0, style: behind | above | side | first = behind, fov: number = 62, free: yes | no = yes>:
+    let dt = step_now
+    let quick = math.abs(thing.speed)
+    let tall = thing.model.tall * thing.size
+    let from = if settings.far > 0: settings.far else: 3.2 + tall * 0.9 + thing.r * 1.3
+    let up = if settings.high > 0: settings.high else: tall * 0.72 + 0.35
+    eye.fov = between(eye.fov, settings.fov + clamp(quick * 0.45, 0, 14), clamp(dt * 3, 0, 1))
+    if settings.style == "above":
+        aim_eye(thing.x, thing.y + from * 3, thing.z - from * 1.6, thing.x, thing.y, thing.z, 8 * dt)
+        view_turn = 0
+        return nothing
+    if settings.style == "side":
+        aim_eye(thing.x, thing.y + up + 1, thing.z - from * 2.4, thing.x, thing.y + up, thing.z, 8 * dt)
+        view_turn = 0
+        return nothing
+    if not pretend and settings.free == "yes":
+        let mouse = if held("mouse") or not on_touch(): 1 else: 0
+        let turned = (screen.axis(2) * 0.0032 * mouse + screen.axis(7) * 0.0075 + screen.axis(9) * dt * 2.6)
+        let tilted = (screen.axis(3) * 0.0026 * mouse + screen.axis(8) * 0.006 + screen.axis(10) * dt * 1.8)
+        view_turn -= turned
+        view_tilt = clamp(view_tilt + tilted, -0.35, 1.2)
+        if math.abs(turned) + math.abs(tilted) > 0.0005:
+            looked = 1.6
+    looked = max([looked - dt, 0])
+    # Behind a car, or anyone walking on, the camera swings back by itself.
+    if looked == 0 and quick > 1.5:
+        let behind = if thing.speed < -1: thing.turn else: thing.turn
+        view_turn = turn_to(view_turn, behind, dt * clamp(quick * 0.22, 0.4, 2.8))
+        view_tilt = between(view_tilt, 0.2, clamp(dt * 1.2, 0, 1))
+    if not eye_set:
+        view_turn = thing.turn
+    let flat = math.cos(view_tilt)
+    let hx = thing.x
+    let hy = thing.y + up
+    let hz = thing.z
+    if settings.style == "first":
+        let fx = math.sin(view_turn) * flat
+        let fz = math.cos(view_turn) * flat
+        aim_eye(hx, thing.y + tall * 0.93, hz, hx + fx * 10, thing.y + tall * 0.93 - math.sin(view_tilt) * 10, hz + fz * 10, 1)
+        return nothing
+    # Comes closer rather than go through a hill or a wall.
+    var room = from
+    for i in 2...8:
+        let far = from * i / 8
+        let x = hx - math.sin(view_turn) * flat * far
+        let y = hy + math.sin(view_tilt) * far
+        let z = hz - math.cos(view_turn) * flat * far
+        if ground(x, z) + 0.35 > y or inside_solid(x, y, z):
+            room = max([from * (i - 1) / 8, 1])
+            break
+    room_now = if room < room_now: between(room_now, room, clamp(dt * 14, 0, 1)) else: between(room_now, room, clamp(dt * 3, 0, 1))
+    if not eye_set:
+        room_now = room
+    let x = hx - math.sin(view_turn) * flat * room_now
+    let z = hz - math.cos(view_turn) * flat * room_now
+    let y = max([hy + math.sin(view_tilt) * room_now, ground(x, z) + 0.3])
+    let ahead = clamp(quick * 0.08, 0, 2)
+    aim_eye(x, y, z, hx + math.sin(view_turn) * ahead, hy, hz + math.cos(view_turn) * ahead, dt * 16)
+
+var looked = 0.0
+var room_now = 6.0
+
+# Turns the view that game.follow and game.walk keep.
+fn face(turn):
+    view_turn = turn
+
+# Puts the camera at one place, looking at another.
+fn look(x, y, z, at_x, at_y, at_z):
+    aim_eye(x, y, z, at_x, at_y, at_z, 1)
+    view_turn = math.atan2(at_x - x, at_z - z)
+
+fn aim_eye(x, y, z, tx, ty, tz, share):
+    let s = if eye_set: clamp(share, 0, 1) else: 1
+    eye.x = between(eye.x, x, s)
+    eye.y = between(eye.y, y, s)
+    eye.z = between(eye.z, z, s)
+    var fx = tx - eye.x
+    var fy = ty - eye.y
+    var fz = tz - eye.z
+    if shake_left > 0:
+        fx += random.number(-1, 1) * shake_left * 0.3
+        fy += random.number(-1, 1) * shake_left * 0.3
+    let long = max([math.sqrt(fx * fx + fy * fy + fz * fz), 0.001])
+    eye.fx = fx / long
+    eye.fy = fy / long
+    eye.fz = fz / long
+    eye_set = true
+
+# Shakes the camera, for a crash or a bang: 0.2 is a knock, 1 a lot.
+fn shake(much = 0.4):
+    shake_left = max([shake_left, much])
+
+# ---- The sky, the light and the sea ----
+
+# The sun's height, then sky above, sky at the edge, light, and glare.
+let HOURS = [
+    [-1.0, [0.005, 0.009, 0.026], [0.020, 0.034, 0.070], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+    [-0.24, [0.008, 0.014, 0.042], [0.035, 0.050, 0.100], [0.0, 0.0, 0.0], [0.03, 0.02, 0.03]],
+    [-0.10, [0.035, 0.060, 0.170], [0.300, 0.190, 0.220], [0.0, 0.0, 0.0], [0.45, 0.20, 0.10]],
+    [0.02, [0.085, 0.140, 0.330], [0.800, 0.440, 0.260], [1.7, 0.62, 0.22], [1.10, 0.45, 0.16]],
+    [0.16, [0.100, 0.260, 0.620], [0.900, 0.700, 0.520], [3.7, 2.15, 1.05], [0.95, 0.52, 0.22]],
+    [0.42, [0.075, 0.310, 0.900], [0.720, 0.920, 1.150], [4.0, 3.30, 2.50], [0.45, 0.36, 0.24]],
+    [1.0, [0.060, 0.300, 0.950], [0.640, 0.900, 1.200], [4.2, 3.80, 3.20], [0.32, 0.30, 0.26]],
+]
+
+var sky_now = {}
+var sea_now = {"on": false, "high": 0, "waves": 0, "color": [0, 0, 0], "shore": 0}
+var hour_now = 15.0
+
+# The time of day (0 to 24) and the weather. Call it in every frame for a
+# day that passes. All settings are 0 to 1.
+fn sky(hour) <cloud: number = 0.35, mist: number = 0.3, wind: number = 0.35, warm: number = 0.4>:
+    hour_now = hour % 24
+    let turn = (hour_now - 6) / 12 * math.pi
+    let up = math.sin(turn) * 0.88
+    var i = 0
+    while i < HOURS.length - 2 and up > HOURS[i + 1][0]:
+        i += 1
+    let a = HOURS[i]
+    let b = HOURS[i + 1]
+    let share = clamp((up - a[0]) / (b[0] - a[0]), 0, 1)
+    let cloud = clamp(settings.cloud, 0, 1)
+    let grey = cloud * cloud * 0.8
+    var zenith = mixed(a[1], b[1], share)
+    var edge = mixed(a[2], b[2], share)
+    var light = mixed(a[3], b[3], share)
+    let dull = (edge[0] + edge[1] + edge[2]) / 3
+    zenith = mixed(zenith, [dull * 0.72, dull * 0.76, dull * 0.82], grey)
+    edge = mixed(edge, [dull * 0.92, dull * 0.95, dull], grey)
+    light = times(light, 1 - grey * 0.85)
+    let day = up > -0.02
+    let night = 1 - ease(clamp((up + 0.12) / 0.26, 0, 1))
+    var way = [math.cos(turn), up, 0.42]
+    if not day:
+        way = [0 - math.cos(turn) * 0.8, 0.35 - up * 0.6, 0.5]
+        light = times([0.17, 0.23, 0.38], (1 - grey) * clamp((0 - up - 0.02) * 6, 0, 1))
+    let long = math.sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2])
+    sky_now = {
+        "sun": [way[0] / long, max([way[1] / long, 0.035]), way[2] / long], "day": day, "night": night, "cloud": cloud,
+        "sunlight": light, "zenith": zenith, "horizon": edge, "glare": mixed(a[4], b[4], share), "stars": night * night * night * (1 - grey),
+        "ground": times(mixed([0.20, 0.17, 0.11], edge, 0.35), 0.25 + 0.75 * clamp(up + 0.25, 0, 1)),
+        "mist": 0.00035 + settings.mist * settings.mist * 0.012, "low": 28, "wind": settings.wind, "warm": settings.warm,
+        "film": between(between(0.60, 0.40, ease(clamp((up - 0.15) / 0.5, 0, 1))), 1.35, night), "rays": clamp(1 - math.abs(up - 0.12) * 2.2, 0, 1) * 0.5 * (1 - grey),
+    }
+
+# Water everywhere at this height. Call it in every frame to let it rise.
+fn sea(height) <waves: number = 0.3, color: text = "sea">:
+    if not sea_now["on"]:
+        sea_now["shore"] = height
+    sea_now["on"] = true
+    sea_now["high"] = height
+    rp_sea(height)
+    sea_now["waves"] = settings.waves
+    sea_now["color"] = color(settings.color)
+
+# How deep the water is at a place: 0 on dry land.
+fn depth(x, z) = max([sea_height() - ground(x, z), 0])
+
+fn sea_height() = if sea_now["on"]: sea_now["high"] else: -1000
+
+fn is_night() = sky_now["night"] > 0.5
+
+var lamps = []
+
+# A light that stays. It's lit at night, or always.
+fn lamp(x, y, z) <color: text = "lamp", reach: number = 17, bright: number = 26, when: night | always = night>:
+    lamps.add([x, y, z, settings.reach, times(color(settings.color), settings.bright), nothing, 0, settings.when == "night"])
+
+var flashes = []
+
+# A light for this frame only: call it again in each frame it should shine.
+fn light(x, y, z) <color: text = "lamp", reach: number = 12, bright: number = 14>:
+    flashes.add([x, y, z, settings.reach, times(color(settings.color), settings.bright), nothing, 0])
+
+# A beam for this frame only, like a torch or a lighthouse: it shines the way `turn` points.
+fn beam(x, y, z, turn) <color: text = "lamp", reach: number = 60, bright: number = 30, tip: number = 0.1, thin: number = 0.93>:
+    flashes.add([x, y, z, settings.reach, times(color(settings.color), settings.bright), [math.sin(turn), 0 - settings.tip, math.cos(turn)], settings.thin])
+
+fn lights_now():
+    var all = flashes
+    let night = sky_now["night"]
+    for t in things:
+        if t.lights and not t.hidden and all.length < 8:
+            let sn = math.sin(t.turn)
+            let cs = math.cos(t.turn)
+            for b in t.model.beams:
+                all.add([t.x + b[0] * cs + b[2] * sn, t.y + b[1], t.z + b[2] * cs - b[0] * sn, 42, times([1, 0.86, 0.66], 11 * max([night, 0.12])), [sn * 0.985, -0.13, cs * 0.985], 0.86])
+    var near = []
+    for l in lamps:
+        if l[7] and night < 0.2:
+            continue
+        let gap = math.hypot(l[0] - eye.x - eye.fx * 14, l[2] - eye.z - eye.fz * 14)
+        if gap < 95:
+            near.add([gap, l])
+    near = sort(near) <by: fn(n) = n[0]>
+    for n in near:
+        if all.length < 16:
+            let l = n[1]
+            let dim = clamp((95 - n[0]) / 25, 0, 1) * (if l[7]: night else: 1)
+            all.add([l[0], l[1], l[2], l[3], times(l[4], dim), nothing, 0])
+    return take(all, 16)
+
+# ---- Smoke, dust, sparks and glow ----
+
+type Puff:
+    x: number
+    y: number
+    z: number
+    vx: number
+    vy: number
+    vz: number
+    size: number
+    grow: number
+    life: number
+    age: number
+    look: number
+    turn: number
+    color: list
+    solid: number
+    fall: number
+
+var puffs = []
+
+# Throws up something soft: smoke, dust or spray rises and fades, sparks
+# fly and fall, glow hangs in the air.
+fn puff(x, y, z) <what: smoke | dust | spray | sparks | glow | fire = smoke, count: number = 1, size: number = 0, speed: number = -1, color: text = "", life: number = 0>:
+    if puffs.length > 1400:
+        return nothing
+    let what = settings.what
+    let bright = what == "sparks" or what == "glow" or what == "fire"
+    let plan = PUFFS[what]
+    let quick = if settings.speed < 0: plan[2] else: settings.speed
+    let c = color(if settings.color == "": plan[0] else: settings.color)
+    for i in 1...settings.count:
+        let size = (if settings.size > 0: settings.size else: plan[1]) * random.number(0.7, 1.4)
+        puffs.add(Puff(x + random.number(-0.2, 0.2), y + random.number(0, 0.2), z + random.number(-0.2, 0.2), random.number(-1, 1) * quick, random.number(0.2, 1) * quick + plan[3], random.number(-1, 1) * quick, size, plan[4], (if settings.life > 0: settings.life else: plan[5]) * random.number(0.7, 1.3), 0.0, if bright: (if what == "sparks": 1 else: 2) else: 0, random.number(0, 6.28), if bright: times(c, plan[7]) else: c, plan[6], plan[8]))
+
+# colour, size, speed, lift, growth, life, how solid, brightness, fall
+let PUFFS = {
+    "smoke": ["grey", 0.45, 0.35, 0.9, 0.9, 1.8, 0.34, 1, 0],
+    "dust": ["tan", 0.4, 0.9, 0.2, 1.3, 0.9, 0.3, 1, 0],
+    "spray": ["white", 0.22, 2.2, 1.6, 0.8, 0.7, 0.55, 1, 7],
+    "sparks": ["fire", 0.07, 4.5, 1.5, 0, 0.7, 1, 9, 11],
+    "glow": ["gold", 0.3, 0.3, 0.6, 0, 1.4, 1, 2.2, 0],
+    "fire": ["fire", 0.42, 0.4, 1.8, -0.3, 0.65, 1, 2.4, 0],
+}
+
+fn move_puffs(dt):
+    if puffs.length == 0:
+        return nothing
+    var left = []
+    let wind = sky_now["wind"] * 1.4
+    for p in puffs:
+        p.age += dt
+        if p.age < p.life:
+            p.vy -= p.fall * dt
+            let drag = if p.look == 1: 0.4 else: 1.7
+            p.vx -= (p.vx - (if p.look == 0: wind * 0.7 else: 0)) * drag * dt
+            p.vz -= (p.vz - (if p.look == 0: wind * 0.4 else: 0)) * drag * dt
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            p.z += p.vz * dt
+            p.size = max([p.size + p.grow * dt, 0.02])
+            left.add(p)
+    puffs = left
+
+# ---- Words and shapes on top of the picture ----
+#
+# x counts from the left, from the right with <align: right>, and from the
+# middle with <align: center>. A y below 0 counts from the bottom.
+
+fn place_x(x, align) = if align == "right": screen.wide() - x else: if align == "center": screen.wide() / 2 + x else: x
+fn place_y(y) = if y < 0: screen.high() + y else: y
+
+fn wide() = screen.wide()
+fn high() = screen.high()
+
+# With <start: yes> centred or right-hand words begin at x, not end or centre on it.
+fn words(what, x, y) <size: number = 18, color: text = "white", align: left | center | right = left, bold: yes | no = yes, seen: number = 1, start: yes | no = no>:
+    let said = text(what)
+    shown.add(said)
+    let side = if settings.align == "left" or settings.start == "yes": 0 else: if settings.align == "center": 1 else: 2
+    screen.words(said, place_x(x, settings.align), place_y(y), settings.size, side, settings.bold == "yes", plain_color(settings.color), settings.seen)
+
+# Flat colours aren't lit, so they stay as written.
+fn plain_color(name) = map(color(name), fn(v) = math.pow(v, 0.4545))
+
+fn words_wide(what) <size: number = 18> = screen.words_width(text(what), settings.size, true)
+
+fn panel(x, y, w, h) <color: text = "#10151f", seen: number = 0.55, round: number = 12, align: left | center | right = left>:
+    let left = if settings.align == "right": screen.wide() - x - w else: if settings.align == "center": screen.wide() / 2 + x - w / 2 else: x
+    screen.rect(left, place_y(y), w, h, settings.round, plain_color(settings.color), settings.seen)
+
+# A bar that's `share` full, from 0 to 1.
+fn bar(x, y, w, share) <color: text = "gold", h: number = 8, align: left | center | right = left>:
+    let left = if settings.align == "right": screen.wide() - x - w else: if settings.align == "center": screen.wide() / 2 + x - w / 2 else: x
+    screen.rect(left, place_y(y), w, settings.h, settings.h / 2, [0.05, 0.07, 0.1], 0.6)
+    screen.rect(left, place_y(y), max([w * clamp(share, 0, 1), settings.h]), settings.h, settings.h / 2, plain_color(settings.color), 1)
+
+# A ring that's `share` full, for a dial or a timer.
+fn ring(x, y, r, share) <color: text = "gold", thick: number = 6, align: left | center | right = left>:
+    let mx = place_x(x, settings.align)
+    screen.disc(mx, place_y(y), r, 0, 6.2832, settings.thick, [0.05, 0.07, 0.1], 0.55)
+    if share > 0.004:
+        screen.disc(mx, place_y(y), r, -1.5708, -1.5708 + 6.2832 * clamp(share, 0, 1), settings.thick, plain_color(settings.color), 1)
+
+fn dot(x, y, r) <color: text = "white", seen: number = 1, align: left | center | right = left>:
+    screen.disc(place_x(x, settings.align), place_y(y), r, 0, 6.2832, 0, plain_color(settings.color), settings.seen)
+
+# Words over a place in the world. Off the screen, they stay at its edge, with an arrow.
+fn marker(what, x, y, z) <color: text = "gold", size: number = 14, edge: yes | no = yes>:
+    let said = text(what)
+    shown.add(said)
+    let at = screen.on_screen(x, y, z)
+    let w = screen.wide()
+    let h = screen.high()
+    let c = plain_color(settings.color)
+    if at != nothing and at[0] > 30 and at[0] < w - 30 and at[1] > 40 and at[1] < h - 40:
+        screen.wedge(at[0] - 7, at[1] - 9, at[0] + 7, at[1] - 9, at[0], at[1], c, 1)
+        screen.words(said, at[0], at[1] - 16, settings.size, 1, true, c, 1)
+        return nothing
+    if settings.edge == "no" or not screen.is_ready():
+        return nothing
+    let way = math.atan2(x - eye.x, z - eye.z) - math.atan2(eye.fx, eye.fz)
+    let dx = 0 - math.sin(way)
+    let dy = 0 - math.cos(way)
+    let reach = min([(w / 2 - 44) / max([math.abs(dx), 0.01]), (h / 2 - 90) / max([math.abs(dy), 0.01])])
+    let mx = w / 2 + dx * reach
+    let my = h / 2 + dy * reach
+    screen.wedge(mx + dx * 15, my + dy * 15, mx - dy * 9, my + dx * 9, mx + dy * 9, my - dx * 9, c, 1)
+    screen.words(said, mx - dx * 16, my - dy * 18 + 5, settings.size, if dx > 0.5: 2 else: if dx < -0.5: 0 else: 1, true, c, 1)
+
+# A round map of what's near `thing`, turned the way the camera looks.
+# `marks` is a list of [x, z, colour]. Roads under water are blue.
+# `way` draws a route in gold.
+fn map_of(thing, x, y, r, marks, way = []) <reach: number = 140, align: left | center | right = left>:
+    if not screen.is_ready():
+        return nothing
+    let mx = place_x(x, settings.align)
+    let my = place_y(y)
+    let each = r / settings.reach
+    let sn = math.sin(view_turn)
+    let cs = math.cos(view_turn)
+    screen.disc(mx, my, r + 3, 0, 6.2832, 0, [0.06, 0.09, 0.13], 0.62)
+    fn there(px, pz):
+        let dx = px - thing.x
+        let dz = pz - thing.z
+        return [mx + (dz * sn - dx * cs) * each, my - (dz * cs + dx * sn) * each]
+    for way in roads:
+        var i = 0
+        while i < way.spots.length - 4:
+            let a = way.spots[i]
+            if math.hypot(a[0] - thing.x, a[1] - thing.z) < settings.reach - 5:
+                let b = way.spots[i + 4]
+                let p = there(a[0], a[1])
+                let q = there(b[0], b[1])
+                let wet = depth(a[0], a[1]) > 0.1
+                screen.line(p[0], p[1], q[0], q[1], max([way.width * each, 2]), if wet: [0.16, 0.45, 0.70] else: [0.78, 0.80, 0.82], if wet: 0.95 else: 0.75)
+            i += 4
+    var before = nothing
+    for i in 0...way.length - 1:
+        if i % 4 == 0 or i == way.length - 1:
+            let p = if math.hypot(way[i][0] - thing.x, way[i][1] - thing.z) < settings.reach - 3: there(way[i][0], way[i][1]) else: nothing
+            if p != nothing and before != nothing:
+                screen.line(before[0], before[1], p[0], p[1], 3, [1, 0.74, 0.25], 1)
+            before = p
+    for m in marks:
+        let gap = math.hypot(m[0] - thing.x, m[1] - thing.z)
+        let pull = min([1, (settings.reach - 4) / max([gap, 1])])
+        let p = there(thing.x + (m[0] - thing.x) * pull, thing.z + (m[1] - thing.z) * pull)
+        screen.disc(p[0], p[1], 5, 0, 6.2832, 0, plain_color(m[2]), 1)
+    let a = view_turn - thing.turn
+    let ax = math.sin(a)
+    let ay = 0 - math.cos(a)
+    screen.wedge(mx + ax * 9, my + ay * 9, mx - ax * 6 - ay * 6, my - ay * 6 + ax * 6, mx - ax * 6 + ay * 6, my - ay * 6 - ax * 6, [1, 1, 1], 1)
+
+# True when someone clicks or taps inside this part of the screen.
+fn tapped(x, y, w, h) <align: left | center | right = left>:
+    let left = if settings.align == "right": screen.wide() - x - w else: if settings.align == "center": screen.wide() / 2 + x - w / 2 else: x
+    let top = place_y(y)
+    return pressed("mouse") and screen.axis(0) >= left and screen.axis(0) <= left + w and screen.axis(1) >= top and screen.axis(1) <= top + h
+
+# A list of choices in the middle of the screen. Gives the number of the one
+# that's clicked, tapped or chosen with keys 1 to 9 (the first is 0), or
+# nothing. A choice is text, or [text, smaller text].
+fn menu(choices, y = 0) <w: number = 380>:
+    let w = min([settings.w, screen.wide() - 32])
+    var picked = nothing
+    for i in 0...choices.length - 1:
+        let c = choices[i]
+        let more = if kind(c) == "list": c[1] else: ""
+        let top = y + i * 62
+        let over = not on_touch() and math.abs(screen.axis(0) - screen.wide() / 2) < w / 2 and screen.axis(1) > top and screen.axis(1) < top + 54
+        panel(0, top, w, 54) <align: center, color: if over: "#2c4a5a" else: "#16202b", seen: 0.88>
+        words(if kind(c) == "list": c[0] else: c, 16 - w / 2, top + (if more == "": 33 else: 24)) <align: center, size: 17, start: yes>
+        if more != "":
+            words(more, 16 - w / 2, top + 43) <align: center, size: 13, bold: no, color: "#b9c4cc", start: yes>
+        if not on_touch():
+            words("{i + 1}", w / 2 - 18, top + 33) <align: center, size: 15, color: "gold">
+        if tapped(0, top, w, 54) <align: center> or pressed("{i + 1}"):
+            picked = i
+    return picked
+
+var said_now = ""
+var said_more = ""
+var said_left = 0.0
+
+# Big words in the middle that fade by themselves.
+fn say(what, more = "") <seconds: number = 2.6>:
+    said_now = text(what)
+    said_more = text(more)
+    said_left = settings.seconds
+    told.add(said_now)
+
+fn draw_said(dt):
+    if said_left <= 0:
+        return nothing
+    said_left -= dt
+    let seen = clamp(said_left * 2, 0, 1)
+    let size = min([46, screen.wide() / max([said_now.length * 0.62, 8])])
+    let y = screen.high() * (if screen.high() > screen.wide(): 0.36 else: 0.27)
+    screen.words(said_now, screen.wide() / 2, y, size, 1, true, [1, 1, 1], seen)
+    if said_more != "":
+        screen.words(said_more, screen.wide() / 2, y + size * 0.75, min([19, screen.wide() / max([said_more.length * 0.55, 8])]), 1, false, [0.95, 0.93, 0.86], seen)
+
+# ---- Sound ----
+
+let WAVES = {"soft": 0, "warm": 1, "sharp": 2, "hard": 3, "noise": 4}
+
+fn tone(pitch) <seconds: number = 0.2, loud: number = 0.2, slide: number = 0, shape: soft | warm | sharp | hard | noise = warm, wait: number = 0>:
+    screen.tone(pitch, settings.slide, settings.seconds, settings.loud, WAVES[settings.shape], settings.wait)
+
+# A sound that goes on, like an engine. Call it in every frame; loud 0 stops it.
+fn hum(name, pitch, loud) <shape: soft | warm | sharp | hard | noise = sharp>:
+    if not hums.contains(name):
+        hums[name] = hums.keys().length + 1
+    screen.hum(hums[name], pitch, loud, WAVES[settings.shape])
+
+var hums = {}
+
+# A ready-made sound.
+fn sound(name: coin | hit | jump | win | lose | click | splash | horn | step | power):
+    heard.add(name)
+    match name:
+        "coin" =>
+            tone(988) <seconds: 0.08, loud: 0.16>
+            tone(1319) <seconds: 0.32, loud: 0.16, wait: 0.07>
+        "hit" =>
+            tone(900) <seconds: 0.18, loud: 0.5, slide: 90, shape: noise>
+            tone(120) <seconds: 0.2, loud: 0.4, slide: 45>
+        "jump" => tone(280) <seconds: 0.18, loud: 0.14, slide: 560>
+        "win" =>
+            for i in 0...3:
+                tone([523, 659, 784, 1047][i]) <seconds: 0.35, loud: 0.16, wait: i * 0.11>
+        "lose" =>
+            for i in 0...2:
+                tone([392, 330, 247][i]) <seconds: 0.45, loud: 0.16, wait: i * 0.17>
+        "click" => tone(1400) <seconds: 0.04, loud: 0.1>
+        "splash" => tone(2400) <seconds: 0.6, loud: 0.35, slide: 300, shape: noise>
+        "horn" =>
+            tone(370) <seconds: 0.35, loud: 0.12, shape: hard>
+            tone(466) <seconds: 0.35, loud: 0.12, shape: hard>
+        "step" => tone(500) <seconds: 0.05, loud: 0.12, slide: 180, shape: noise>
+        "power" => tone(220) <seconds: 0.5, loud: 0.18, slide: 880>
+
+fn loudness(v) = screen.loud(v)
+
+let MOODS = {
+    "calm": [76, [[0, 4, 7, 11], [-3, 0, 4, 7], [-7, -3, 0, 4], [-5, -1, 2, 7]], 0.055],
+    "bright": [112, [[0, 4, 7, 12], [-5, -1, 2, 7], [-3, 0, 4, 9], [-7, -3, 0, 5]], 0.06],
+    "tense": [96, [[-3, 0, 4, 9], [-4, 0, 3, 8], [-5, -1, 2, 7], [-4, -1, 5, 8]], 0.06],
+}
+var mood_now = ""
+var beat_at = 0.0
+var beat = 0
+
+# Soft music that goes on by itself: "" stops it.
+fn music(mood):
+    if mood != "" and not MOODS.contains(mood):
+        stop("game.music knows calm, bright and tense, not \"{mood}\"")
+    if mood != mood_now:
+        mood_now = mood
+        beat = 0
+        beat_at = clock
+
+fn play_music():
+    if mood_now == "" or clock < beat_at:
+        return nothing
+    let mood = MOODS[mood_now]
+    let each = 30 / mood[0]
+    let chord = mood[1][math.floor(beat / 8) % 4]
+    fn note(n) = 261.63 * math.pow(2.0, n / 12)
+    if beat % 8 == 0:
+        screen.tone(note(chord[0]) / 4, 0, each * 8, mood[2] * 1.7, 1, 0)
+        for n in chord:
+            screen.tone(note(n) / 2, 0, each * 9, mood[2] * 0.55, 0, 0.02)
+    if random.number(0, 1) < (if beat % 2 == 0: 0.72 else: 0.34):
+        screen.tone(note(random.pick(chord)) * (if random.number(0, 1) < 0.3: 2 else: 1), 0, each * 3.2, mood[2] * random.number(0.5, 1), 1, 0)
+    beat += 1
+    beat_at = max([beat_at + each, clock - 0.2])
+
+# ---- Playing ----
+
+var clock = 0.0
+var step_now = 0.016
+var shown = []
+var told = []
+var heard = []
+var running = true
+
+# Seconds since the game began.
+fn time() = clock
+
+# Runs the game: `frame(dt)` is called for every picture, with the seconds
+# since the last one.
+fn play(frame) <title: text = "Rove game">:
+    if sky_now.keys().length == 0:
+        sky(15)
+    let opened = screen.open(settings.title, 1280, 720)
+    match opened:
+        err(why) => stop("the game can't open its window: {why}")
+        ok(_) => nothing
+    build_land()
+    for m in models:
+        build(m)
+    pretend = false
+    if js.in_browser():
+        # Phones start lighter. keep_smooth goes on from there.
+        if screen.axis(12) > 0:
+            screen.set_quality(0.85, 1)
+        let ask = screen.setting("level")
+        if ask != nothing:
+            screen.set_quality(1.0, number(ask))
+        js.call("rove.page.every_frame", [fn() = one_picture(frame)])
+        return nothing
+    let film = screen.setting("FILM")
+    if film != nothing:
+        make_film(frame, film)
+        return nothing
+    let shot = screen.setting("SHOT")
+    if shot != nothing:
+        take_shot(frame, shot)
+        return nothing
+    while screen.next() and running:
+        one_frame(frame)
+        screen.swap()
+    screen.close()
+
+# SHOT=picture.png@3 plays three seconds, saves what's on the screen and stops.
+fn take_shot(frame, ask):
+    let parts = ask.split("@")
+    let seconds = if parts.length > 1: number(parts[1]) else: 2
+    let hold_keys = screen.setting("HOLD")
+    pretend = true
+    if hold_keys != nothing:
+        hold(hold_keys)
+    for i in 1...max([math.ceil(seconds * 30), 1]):
+        clock += 1 / 30
+        step(frame, 1 / 30)
+    if screen.next():
+        step(frame, 1 / 30)
+        draw_world(1000)
+        if screen.picture(parts[0]):
+            print("Saved {parts[0]}: {screen.count_triangles()} triangles. In view:")
+            for line in seen():
+                print("  {line}")
+    screen.close()
+
+# FILM=folder@2@6 saves every picture from second 2 to second 6, 60 a second,
+# as 00120.png and on: ffmpeg makes a film of them.
+fn make_film(frame, ask):
+    let parts = ask.split("@")
+    let from = if parts.length > 2: number(parts[1]) else: 0
+    let to = number(parts[parts.length - 1])
+    let hold_keys = screen.setting("HOLD")
+    pretend = true
+    if hold_keys != nothing:
+        hold(hold_keys)
+    for i in 1...math.ceil(to * 60):
+        clock += 1 / 60
+        if i > from * 60 and not screen.next():
+            break
+        step(frame, 1 / 60)
+        if i > from * 60:
+            draw_world(1000)
+            draw_said(1 / 60)
+            let name = text(100000 + i).slice(1)
+            let _ = screen.picture("{parts[0]}/{name}.png")
+    screen.close()
+
+var last_time = 0.0
+
+fn one_picture(frame):
+    if not running:
+        return nothing
+    let _ = screen.next()
+    one_frame(frame)
+    screen.swap()
+
+fn one_frame(frame):
+    let now = screen.time()
+    let gap = if last_time == 0: 0.016 else: now - last_time
+    last_time = now
+    if clock > 1 and gap < 0.2:
+        screen.keep_smooth(gap)
+    let dt = clamp(gap, 0.001, 0.05)
+    clock += dt
+    step(frame, dt)
+    play_music()
+    draw_world(if clock < 0.2: 1000 else: 3)
+    draw_said(dt)
+
+fn step(frame, dt):
+    step_now = dt
+    shown = []
+    flashes = []
+    move_bodies(dt)
+    for b in bangs:
+        b[3] -= dt
+        light(b[0], b[1], b[2]) <color: "#ffb765", reach: b[4] * 3, bright: max([b[3], 0]) * 400>
+    bangs = filter(bangs, fn(b) = b[3] > 0)
+    shake_left = max([shake_left - dt * 1.4, 0])
+    frame(dt)
+    move_puffs(dt)
+    fresh_keys = {}
+
+# Stops the game.
+fn finish():
+    running = false
+
+fn draw_world(grass_most):
+    var draws = map(ground_pieces, fn(g) = g)
+    for m in models:
+        build(m)
+        if m.built:
+            screen.batch_clear(m.live)
+            while sent[m.id] < stills[m.id].length:
+                let s = stills[m.id][sent[m.id]]
+                screen.put(m.still, s[0], s[1], s[2], s[3], 0, 0, s[4], s[5], s[6], s[7], 0)
+                sent[m.id] += 1
+    for t in things:
+        if not t.hidden:
+            draw_thing(t)
+    draw_ropes()
+    for m in models:
+        if m.built:
+            if stills[m.id].length > 0:
+                draws.add([m.mesh, m.still, m.far, m.shade, m.rough, m.split])
+            draws.add([m.mesh, m.live, m.far, m.shade, m.rough, m.split])
+    for g in grow_grass(grass_most):
+        draws.add(g)
+    screen.puffs_clear()
+    for p in puffs:
+        let left = 1 - p.age / p.life
+        screen.puff(p.x, p.y, p.z, p.size, p.look, p.turn + p.age * 0.4, p.color, p.solid * left * clamp(p.age * 12, 0, 1))
+    screen.draw(eye, sky_now, sea_now, lights_now(), draws, clock, puffs.length)
+
+fn draw_thing(t):
+    screen.base(t.x, t.y, t.z, t.turn, t.tilt, t.roll, t.size)
+    if t.model.shapes.length > 0:
+        screen.put_on(models[t.model.id].live, 0, 0, 0, 0, 0, 0, t.tint, t.glow)
+    var wheel_at = 0
+    for p in t.model.parts:
+        var turn = p.turn
+        var tilt = 0
+        var roll = 0
+        var y = p.y
+        match p.moves:
+            "wheel" => tilt = t.stride / 0.34
+            "steered" =>
+                tilt = t.stride / 0.34
+                turn = p.turn - t.steer * 0.5
+            "leg" => tilt = math.sin(t.stride * 2.3) * 0.75 * p.side * clamp(t.speed / 2.4, 0, 1.15)
+            "arm" =>
+                tilt = 0 - math.sin(t.stride * 2.3) * 0.65 * p.side * clamp(t.speed / 2.4, 0, 1.3)
+                roll = 0.07 * p.side
+            "head" => y = p.y + math.sin(clock * 1.7) * 0.004
+            "spin" => turn = p.turn + clock * p.side
+            "sail" => roll = clock * p.side
+            "flap" => roll = math.sin(clock * 9 + t.data.get("beat", 0)) * 0.55 * p.side
+            _ => nothing
+        if (p.moves == "wheel" or p.moves == "steered") and t.dips.length > 0:
+            y += clamp(t.dips[wheel_at % 4] / t.size, -0.09, 0.12)
+            wheel_at += 1
+        if not t.on_ground and (p.moves == "leg" or p.moves == "arm"):
+            tilt = -0.5 * p.side
+        screen.put_on(models[p.model.id].live, p.x, y, p.z, turn, tilt, roll, if p.moves == "leg" or p.moves == "arm" or p.moves == "head": [1, 1, 1] else: t.tint, t.glow)
+
+# ---- Trying a game without a screen ----
+
+# Presses keys and keeps them down: game.hold("up shift"). "" lets go of all.
+fn hold(keys):
+    pretend = true
+    held_keys = {}
+    for k in keys.words():
+        held_keys[k] = true
+
+# Presses a key once, for the next frame.
+fn press(key):
+    pretend = true
+    fresh_keys[key] = true
+
+# Plays `seconds` of the game as quickly as it can, with no screen: for
+# tests. `until()` can end it early. Gives back the seconds it took.
+fn try_out(frame, seconds, until = fn() = false) <hold: text = "">:
+    pretend = true
+    if settings.hold != "":
+        hold(settings.hold)
+    if sky_now.keys().length == 0:
+        sky(15)
+    let steps = math.ceil(seconds * 60)
+    for i in 1...steps:
+        clock += 1 / 60
+        step(frame, 1 / 60)
+        if until():
+            return i / 60
+    return seconds
+
+# What a player would see now, in words: the things in view, and the words
+# on the screen. Cheaper to read than a picture.
+fn seen() <far: number = 120>:
+    var out = []
+    for t in things:
+        if t.hidden:
+            continue
+        let dx = t.x - eye.x
+        let dz = t.z - eye.z
+        let gap = math.hypot(dx, dz)
+        if gap > settings.far:
+            continue
+        let way = (math.atan2(dx, dz) - math.atan2(eye.fx, eye.fz) + math.pi) % math.tau - math.pi
+        if math.abs(way) > 0.75:
+            continue
+        let name = if t.name == "": "a thing" else: t.name
+        let side = if math.abs(way) < 0.08: "ahead" else: if way > 0: "to the left" else: "to the right"
+        out.add([gap, "{name}: {round(gap)} m {side}, at {round(t.x)}, {round(t.y) }, {round(t.z)}, {round(math.abs(t.speed))} m/s"])
+    var lines = map(sort(out) <by: fn(o) = o[0]>, fn(o) = o[1])
+    for w in shown:
+        lines.add("words: {w}")
+    return lines
+
+fn words_shown() = shown
+fn things_said() = told
+fn sounds_heard() = heard
+
+# ---- Kept for the next visit ----
+
+fn save(name, value) = screen.keep(name, text(value))
+fn load(name, default = ""):
+    let kept = screen.kept(name)
+    return if kept == nothing: default else: kept
+
+# ---- Ready-made models ----
+
+var made_before = {}
+fn once(name, make):
+    if not made_before.contains(name):
+        made_before[name] = make()
+    return made_before[name]
+
+fn tree(sort_of: round | pine | birch | bush | palm = "round", which = 1):
+    return once("tree {sort_of} {which}", fn() = grown(sort_of))
+
+# What a crown of leaves grows on: [[x, y, z, r], ...]. `size` is a leaf's, `many` how thick they grow.
+fn crown(spots, size, many, c) = Shape("crown", size, many, 0, 0, 0, 0, 0, 0, 0, 19, color(c), 0, 0, false, spots)
+
+fn grown(sort_of):
+    var parts = []
+    if sort_of == "pine":
+        let h = random.number(7.5, 11)
+        parts.add(tube(h * 0.022, h * 0.96) <top: 0.03, look: rock, color: "bark">)
+        parts.add(tube(h * 0.12, h * 0.78, 0, h * 0.14, 0) <top: 0.02, look: leaves, color: "#2c421f", solid: no>)
+        parts.add(Shape("needles", h, random.number(0, 50), 0, 0, 0, 0, 0, 0, 0, 19, color(random.pick(["#4a6b34", "#557539", "#446130"])), 0, 0, false))
+        return model(parts)
+    if sort_of == "bush":
+        let spots = map(1...4, fn(i) = [random.number(-0.5, 0.5), random.number(0.3, 0.55), random.number(-0.5, 0.5), random.number(0.42, 0.66)])
+        parts.add(blob(0.55, 0, 0, 0) <color: "#24381a", tall: 0.8>)
+        parts.add(crown(spots, 0.2, 700, random.pick(["#6b9a45", "#7da24a", "#5f8d42"])))
+        return model(parts)
+    if sort_of == "palm":
+        for i in 0...6:
+            parts.add(tube(0.2 - i * 0.012, 1.05, i * i * 0.045, i, 0) <top: 0.17, look: rock, color: "tan", roll: -0.08>)
+        for i in 0...8:
+            let turn = i / 9 * math.tau
+            for k in 0...3:
+                let out = 0.5 + k * 0.72
+                parts.add(box(0.5 - k * 0.09, 0.05, 0.95, 1.65 + math.sin(turn) * out, 6.95 - k * k * 0.2, math.cos(turn) * out) <look: leaves, color: "#5d8a35", turn: turn, tilt: 0.12 + k * 0.28, solid: no>)
+        return model(parts)
+    let birch = sort_of == "birch"
+    let h = if birch: random.number(7, 9) else: random.number(6, 8)
+    let bark = if birch: "ivory" else: "bark"
+    parts.add(tube(if birch: 0.13 else: 0.24, h * 0.34) <top: if birch: 0.1 else: 0.17, look: rock, color: bark>)
+    parts.add(tube(if birch: 0.1 else: 0.17, h * 0.34, 0, h * 0.33, 0) <top: 0.05, look: rock, color: bark, solid: no>)
+    let greens = if birch: ["#a3b856", "#b0bd58", "#94ad50"] else: ["#6f9c48", "#7da850", "#648f42", "#8aa54c"]
+    let count = if birch: 6 else: 8
+    var spots = []
+    for i in 1...count:
+        let turn = i * 2.4 + random.number(-0.3, 0.3)
+        let out = (if i == count: 0 else: h * random.number(0.1, 0.2)) * (if birch: 0.62 else: 1)
+        let y = h * (if i == count: 0.84 else: random.number(0.5, 0.76))
+        let x = math.cos(turn) * out
+        let z = math.sin(turn) * out
+        spots.add([x, y, z, h * random.number(0.11, 0.16)])
+        # A branch up to each.
+        let from = h * 0.34
+        let long = math.hypot(out, y - from)
+        parts.add(tube(0.06, long, 0, from, 0) <top: 0.02, look: rock, color: bark, turn: math.pi / 2 - turn, tilt: math.atan2(out, y - from), solid: no>)
+        parts.add(Shape("blob", h * 0.085, 0.85, 0.3, x, y - h * 0.07, z, 0, 0, 0, 9, color(if birch: "#66762f" else: "#35501f"), 0, 0, false))
+    parts.add(crown(spots, if birch: 0.24 else: 0.3, if birch: 420 else: 330, random.pick(greens)))
+    return model(parts)
+
+fn rock(which = 1):
+    return once("rock {which}", fn() = model([blob(0.8, 0, -0.35, 0) <look: rock, color: "stone", tall: 0.7, rough: 0.34, solid: yes>, blob(0.45, 0.6, -0.2, 0.3) <look: rock, color: "stone", tall: 0.8, rough: 0.34>]))
+
+# A house: `w` and `d` metres, some floors, a door on its +z side.
+fn windows_of(w, d, floors, shutter):
+    # Real windows on all four sides: a frame, glass, bars and a sill.
+    var parts = []
+    for side in 0...3:
+        let long = if side % 2 == 0: w else: d
+        let out = if side % 2 == 0: d / 2 else: w / 2
+        let turn = side * math.pi / 2
+        let sn = math.sin(turn)
+        let cs = math.cos(turn)
+        let count = max([math.floor(long / 2.5), 1])
+        for floor in 0...floors - 1:
+            for i in 0...count - 1:
+                let at = (i - (count - 1) / 2) * long / count
+                if side == 0 and floor == 0 and math.abs(at) < 1.3:
+                    continue
+                let y = floor * 2.8 + 0.95
+                fn there(a, o) = [a * cs + (out + o) * sn, (out + o) * cs - a * sn]
+                fn piece(pw, ph, pd, a, py, o, c, look):
+                    let p = there(a, o)
+                    parts.add(Shape("box", pw, ph, pd, p[0], py, p[1], turn, 0, 0, look, c, 0, 0.01, false))
+                let white = color("cream")
+                piece(1.16, 1.5, 0.08, at, y, 0.02, white, 0)
+                piece(1.0, 1.34, 0.09, at, y + 0.08, 0.025, color("#2b3a46"), 20)
+                piece(0.05, 1.34, 0.1, at, y + 0.08, 0.03, white, 0)
+                piece(1.0, 0.05, 0.1, at, y + 0.86, 0.03, white, 0)
+                piece(1.36, 0.08, 0.24, at, y - 0.07, 0.08, color("stone"), 5)
+                if shutter != "":
+                    for k in [-1, 1]:
+                        piece(0.48, 1.5, 0.06, at + 0.84 * k, y, 0.03, color(shutter), 4)
+    return parts
+
+fn house(w = 7.6, d = 7.6, floors = 2) <color: text = "cream", roof: text = "terracotta", shutters: text = "", wall: windows | brick | wood | stone = windows, top: gable | flat = gable>:
+    let up = floors * 2.8
+    var parts = [
+        box(w + 0.3, 0.5, d + 0.3, 0, -0.25, 0) <look: stone, color: "stone">,
+        Shape("box", w, up, d, 0, 0.0, 0, 0, 0, 0, look_number(settings.wall), color(settings.color), 0, 0.02, true),
+        box(1.15, 2.2, 0.16, 0, 0.15, d / 2 + 0.03) <look: wood, color: "#5b2f22">,
+        box(1.45, 0.14, 0.7, 0, 2.42, d / 2 + 0.3) <look: tiles, color: settings.roof>,
+        box(1.7, 0.18, 1.0, 0, 0, d / 2 + 0.5) <look: stone, color: "stone">,
+    ]
+    if settings.wall != "windows" or settings.shutters != "":
+        parts = parts + windows_of(w, d, floors, settings.shutters)
+    if settings.top == "flat":
+        parts.add(box(w + 0.35, 0.3, d + 0.35, 0, up, 0) <look: concrete, color: "ivory">)
+        parts.add(box(1.6, 1.1, 1.4, w * 0.2, up + 0.3, 0 - d * 0.15) <look: metal, color: "silver">)
+    else:
+        parts.add(Shape("roof", w + 1, d * 0.42, d + 1.1, 0, up - 0.05, 0, 0, 0, 0, 13, color(settings.roof), 0, 0, true, trim: color(settings.color) + [if settings.wall == "windows": 0 else: look_number(settings.wall)]))
+        for side in [-1, 1]:
+            parts.add(tube(0.07, w + 1, (w + 1) / 2, up - 0.1, (d / 2 + 0.56) * side) <look: metal, color: "slate", roll: 1.5708, solid: no>)
+            parts.add(tube(0.045, up, (w / 2 - 0.15) * side, 0, d / 2 + 0.07) <look: metal, color: "slate", solid: no>)
+        parts.add(box(0.7, 1.7, 0.7, w * 0.28, up + d * 0.18, 0 - d * 0.14) <look: brick, color: "brick">)
+    return model(parts)
+
+fn lamp_post():
+    return once("lamp", fn() = model([
+        tube(0.16, 0.5) <look: metal, color: "charcoal">,
+        tube(0.06, 4.2) <look: metal, color: "charcoal">,
+        box(0.07, 0.07, 0.9, 0, 4.15, 0.4) <look: metal, color: "charcoal", solid: no>,
+        tube(0.2, 0.16, 0, 4.0, 0.8) <top: 0.09, look: metal, color: "charcoal", solid: no>,
+        ball(0.12, 0, 3.86, 0.8) <color: "lamp", glow: 3, solid: no>,
+    ]))
+
+# Puts lamp posts along a road, with their light.
+fn light_road(way, apart = 32):
+    var i = 6
+    var side = 1
+    while i < way.spots.length - 6:
+        let p = way.spots[i]
+        let q = way.spots[i + 1]
+        let long = max([math.hypot(q[0] - p[0], q[1] - p[1]), 0.01])
+        let nx = (q[1] - p[1]) / long * side
+        let nz = (p[0] - q[0]) / long * side
+        let off = way.width / 2 + 0.9
+        let x = p[0] + nx * off
+        let z = p[1] + nz * off
+        if not on_other_road(way, x, z):
+            put(lamp_post(), x, z) <turn: math.atan2(0 - nx, 0 - nz)>
+            lamp(x - nx * 0.8, ground(x, z) + 3.7, z - nz * 0.8)
+        side = 0 - side
+        i += math.ceil(apart / 2)
+
+fn on_other_road(way, x, z):
+    for r in roads:
+        if r.spots[0] == way.spots[0] and r.spots.length == way.spots.length:
+            continue
+        for p in r.spots:
+            if math.hypot(p[0] - x, p[1] - z) < r.width / 2 + 0.8:
+                return true
+    return false
+
+fn wheel() = once("wheel", fn() = model(wheel_shapes()) <far: 180>)
+
+fn wheel_shapes():
+    # Lying on its side, the same from left and right.
+    var parts = [
+        lathe([[0.21, 0], [0.3, 0.0], [0.335, 0.03], [0.34, 0.06], [0.34, 0.16], [0.335, 0.19], [0.3, 0.22], [0.21, 0.22]], 0.11, 0, 0) <look: cloth, color: "#1b1c1f", roll: 1.5708>,
+        tube(0.225, 0.19, 0.095, 0, 0) <look: metal, color: "#2c2e33", roll: 1.5708>,
+        tube(0.05, 0.232, 0.116, 0, 0) <look: metal, color: "silver", roll: 1.5708>,
+    ]
+    for i in 0...4:
+        parts.add(box(0.224, 0.215, 0.06, 0, 0, 0) <look: metal, color: "silver", tilt: i / 5 * math.tau, round: 0.012>)
+    return parts
+
+# A car to drive. Its colour can be anything; body picks its shape.
+fn car() <color: text = "red", body: small | van | truck | sport = small>:
+    let c = settings.color
+    let kind_of = settings.body
+    var parts = []
+    var long = 1.95
+    if kind_of == "small":
+        parts.add(hull([[-2.0, 0.60, 0.42, 0.74], [-1.95, 0.80, 0.31, 0.90], [-1.65, 0.875, 0.26, 0.96], [-1.0, 0.885, 0.25, 0.97], [0, 0.88, 0.25, 0.97], [0.8, 0.885, 0.25, 0.96], [1.4, 0.885, 0.26, 0.90], [1.75, 0.85, 0.28, 0.82], [1.97, 0.70, 0.34, 0.67], [2.03, 0.5, 0.40, 0.58]]) <axle: 1.2285, color: c, trim: "charcoal">)
+        parts.add(cabin([[-1.88, 0.76, 0.89, 0.93], [-1.6, 0.79, 0.92, 1.30], [-1.25, 0.80, 0.93, 1.46], [-0.5, 0.80, 0.93, 1.51], [0.05, 0.80, 0.93, 1.48], [0.4, 0.79, 0.92, 1.36], [1.12, 0.77, 0.88, 0.91]], -0.42, c))
+    else if kind_of == "sport":
+        parts.add(hull([[-2.12, 0.66, 0.44, 0.80], [-2.03, 0.87, 0.32, 0.90], [-1.65, 0.95, 0.22, 0.92], [-0.8, 0.91, 0.20, 0.84], [0.3, 0.90, 0.20, 0.79], [0.95, 0.94, 0.20, 0.84], [1.35, 0.95, 0.20, 0.86], [1.7, 0.92, 0.22, 0.75], [1.97, 0.82, 0.25, 0.62], [2.08, 0.68, 0.27, 0.55], [2.15, 0.5, 0.33, 0.47]]) <axle: 1.2915, color: c, trim: "charcoal">)
+        parts.add(cabin([[-1.85, 0.66, 0.86, 0.90], [-1.0, 0.75, 0.84, 1.11], [-0.35, 0.76, 0.81, 1.20], [0.05, 0.76, 0.79, 1.18], [0.4, 0.75, 0.78, 1.05], [1.1, 0.72, 0.75, 0.78]], -0.55, c))
+        parts.add(box(1.72, 0.05, 0.34, 0, 1.06, -1.92) <look: paint, color: c, solid: no>)
+        for side in [-1, 1]:
+            parts.add(box(0.05, 0.2, 0.2, 0.6 * side, 0.87, -1.9) <look: paint, color: "charcoal", solid: no>)
+        long = 2.05
+    else if kind_of == "van":
+        parts.add(outline([[-2.2, 0.34], [-2.24, 2.0], [-2.1, 2.16], [0.75, 2.16], [1.0, 2.08], [1.62, 1.18], [2.16, 1.02], [2.24, 0.7], [2.2, 0.34]], 1.82) <look: paint, color: c, narrow: 0.09>)
+        parts.add(outline([[1.02, 1.98], [1.6, 1.2], [1.655, 1.22], [1.09, 2.02]], 1.52) <look: glass, color: "#26323c", narrow: 0.05, solid: no>)
+        parts.add(outline([[0.3, 1.28], [0.3, 1.9], [0.86, 1.9], [1.34, 1.28]], 1.80) <look: glass, color: "#26323c", narrow: 0.045, solid: no>)
+        parts.add(box(1.86, 0.1, 4.3, 0, 0.98, -0.05) <look: plain, color: "ivory", solid: no>)
+        # Back doors with windows, handles, a step and a roof rack.
+        parts.add(box(1.56, 1.34, 0.05, 0, 0.62, -2.23) <look: paint, color: c, solid: no>)
+        parts.add(box(0.025, 1.36, 0.07, 0, 0.61, -2.235) <color: "charcoal", round: 0, solid: no>)
+        for side in [-1, 1]:
+            parts.add(box(0.56, 0.42, 0.07, 0.37 * side, 1.36, -2.235) <look: glass, color: "#26323c", solid: no>)
+            parts.add(box(0.05, 0.2, 0.08, 0.1 * side, 1.0, -2.25) <look: metal, color: "silver", solid: no>)
+            parts.add(box(0.05, 0.05, 2.6, 0.72 * side, 2.19, -0.7) <look: metal, color: "charcoal", solid: no>)
+        for z in [-1.8, -0.7, 0.4]:
+            parts.add(box(1.5, 0.05, 0.05, 0, 2.19, z) <look: metal, color: "charcoal", solid: no>)
+        parts.add(box(0.5, 0.13, 0.04, 0, 0.45, -2.28) <color: "ivory", solid: no>)
+        long = 2.15
+    else:
+        parts.add(outline([[0.7, 0.4], [0.7, 1.95], [0.9, 2.05], [1.6, 2.02], [1.85, 1.25], [2.6, 1.15], [2.72, 0.8], [2.7, 0.4]], 1.9) <look: paint, color: c, narrow: 0.07>)
+        parts.add(outline([[1.55, 1.93], [1.80, 1.28], [1.86, 1.3], [1.62, 1.95]], 1.6) <look: glass, color: "#26323c", narrow: 0.05, solid: no>)
+        parts.add(box(2.0, 0.24, 3.3, 0, 0.62, -1.05) <look: wood, color: "brown">)
+        parts.add(box(2.0, 0.55, 0.1, 0, 0.84, 0.56) <look: wood, color: "brown">)
+        parts.add(box(0.1, 0.5, 3.3, 0.95, 0.84, -1.05) <look: wood, color: "brown">)
+        parts.add(box(0.1, 0.5, 3.3, -0.95, 0.84, -1.05) <look: wood, color: "brown">)
+        long = 2.6
+    let smooth = kind_of == "small" or kind_of == "sport"
+    let front = if kind_of == "truck": 2.71 else: if kind_of == "van": 2.2 else: long + 0.02
+    let high_up = if kind_of == "sport": 0.5 else: if kind_of == "small": 0.66 else: 0.78
+    let axle = long * 0.63
+    let side_at = if kind_of == "small": 0.872 else: if kind_of == "sport": 0.925 else: if kind_of == "van": 0.912 else: 0.952
+    for end in [axle, 0 - axle]:
+        if smooth:
+            break
+        # The dark gap round each pair of wheels.
+        var arch = [[end - 0.41, 0.24], [end - 0.41, 0.34]]
+        for i in 1...7:
+            let t = i / 8 * math.pi
+            arch.add([end - 0.41 * math.cos(t), 0.34 + 0.41 * math.sin(t)])
+        arch.add([end + 0.41, 0.34])
+        arch.add([end + 0.41, 0.24])
+        parts.add(outline(arch, side_at * 2) <color: "#0b0c0e", solid: no>)
+    for side in [-1, 1]:
+        if smooth:
+            let z = if kind_of == "small": 1.86 else: 1.9
+            let eye_up = if kind_of == "small": high_up else: 0.615
+            parts.add(box(0.36, 0.15, 0.2, 0.56 * side, eye_up - 0.04, z - 0.03) <color: "#15181c", turn: 0.42 * side, round: 0.05, solid: no>)
+            parts.add(box(0.28, 0.09, 0.2, 0.56 * side, eye_up - 0.01, z - 0.015) <color: "#fff4dd", glow: 2.2, turn: 0.42 * side, round: 0.04, solid: no>)
+            parts.add(box(0.44, 0.12, 0.16, 0.5 * side, high_up + 0.06 + (if kind_of == "sport": 0.15 else: 0), 0 - long - 0.005) <color: "red", glow: 1.1, turn: 0 - 0.2 * side, round: 0.04, solid: no>)
+        else:
+            parts.add(box(0.3, 0.17, 0.07, 0.62 * side, high_up - 0.07, front - 0.02) <color: "#fff4dd", glow: 2.2, round: 0.03, solid: no>)
+            parts.add(box(0.3, 0.13, 0.07, 0.62 * side, high_up, 0 - long - 0.04) <color: "red", glow: 1.1, solid: no>)
+        # Mirrors, and handles for the doors.
+        let mirror = if kind_of == "sport": 0.55 else: if kind_of == "small": 0.66 else: front - 1.25
+        parts.add(box(0.15, 0.11, 0.07, (side_at - 0.01) * side, high_up + (if smooth: 0.27 else: 0.42), mirror) <look: paint, color: c, round: 0.03, solid: no>)
+        if smooth:
+            parts.add(box(0.03, 0.025, 0.16, (side_at - 0.015) * side, high_up + 0.13, -0.3) <look: metal, color: "silver", solid: no>)
+    if smooth:
+        # A grille, number plates and dark bumpers.
+        parts.add(box(0.62, 0.1, 0.06, 0, high_up - 0.18, front + 0.02) <color: "#101214", round: 0.03, solid: no>)
+        parts.add(box(0.44, 0.1, 0.03, 0, 0.36, front + 0.04) <color: "ivory", round: 0.01, solid: no>)
+        parts.add(box(0.44, 0.1, 0.03, 0, 0.52, 0 - long - 0.07) <color: "gold", round: 0.01, solid: no>)
+        for side in [-1, 1]:
+            parts.add(tube(0.045, 0.16, 0.45 * side, 0.3, 0 - long - 0.1) <look: metal, color: "silver", tilt: 1.5708, solid: no>)
+    else:
+        parts.add(box(1.7, 0.16, 0.16, 0, 0.32, front - 0.02) <look: metal, color: "silver", solid: no>)
+        parts.add(box(1.7, 0.16, 0.16, 0, 0.32, 0 - long - 0.08) <look: metal, color: "silver", solid: no>)
+    var made = model(parts)
+    let across = side_at - 0.105
+    for end in [axle, 0 - axle]:
+        for side in [-1, 1]:
+            made.parts.add(Part(wheel(), across * side, 0.34, end, 0, if end > 0: "steered" else: "wheel", side))
+    made.reach = long
+    made.weight = if kind_of == "truck": 2600 else: if kind_of == "van": 1900 else: 1200
+    made.wheels = [across, 0.34, axle, 0 - axle]
+    # Its body starts higher for bumping into things, so it can climb a kerb or a ramp.
+    made.low[1] = 0.46
+    made.beams = [[0.6, high_up, front], [-0.6, high_up, front]]
+    return made
+
+# Things to knock about.
+fn crate(size = 1) <color: text = "tan">:
+    let c = settings.color
+    return once("crate {size} {c}", fn() = crate_of(size, c))
+
+fn crate_of(size, c):
+    let h = size / 2
+    var parts = [box(size * 0.94, size * 0.94, size * 0.94, 0, size * 0.03, 0) <look: wood, color: c, round: 0.01>]
+    let t = size * 0.11
+    for a in [-1, 1]:
+        for b in [-1, 1]:
+            parts.add(box(t, size, t, (h - t / 2) * a, 0, (h - t / 2) * b) <look: wood, color: "brown", round: 0.012, solid: no>)
+            parts.add(box(size, t, t, 0, (h - t / 2) * (1 + a), (h - t / 2) * b) <look: wood, color: "brown", round: 0.012, solid: no>)
+            parts.add(box(t, t, size, (h - t / 2) * a, (h - t / 2) * (1 + b), 0) <look: wood, color: "brown", round: 0.012, solid: no>)
+    var made = model(parts)
+    made.low = [0 - h, 0, 0 - h]
+    made.high = [h, size, h]
+    made.weight = 30 * size * size * size
+    return made
+
+fn barrel() <color: text = "red">:
+    let c = settings.color
+    return once("barrel {c}", fn() = barrel_of(c))
+
+fn barrel_of(c):
+    var made = model([
+        tube(0.3, 0.92) <look: metal, color: c>,
+        tube(0.325, 0.05, 0, 0, 0) <look: metal, color: "charcoal", solid: no>,
+        tube(0.32, 0.045, 0, 0.3, 0) <look: metal, color: c, solid: no>,
+        tube(0.32, 0.045, 0, 0.58, 0) <look: metal, color: c, solid: no>,
+        tube(0.325, 0.05, 0, 0.88, 0) <look: metal, color: "charcoal", solid: no>,
+    ])
+    made.weight = 35
+    return made
+
+fn cone() = once("cone", cone_of)
+
+fn cone_of():
+    var made = model([
+        box(0.42, 0.05, 0.42) <color: "#d8501e">,
+        tube(0.15, 0.62, 0, 0.05, 0) <top: 0.03, color: "#e2571f">,
+        tube(0.118, 0.13, 0, 0.24, 0) <top: 0.093, color: "ivory", solid: no>,
+    ])
+    made.weight = 4
+    return made
+
+# A ramp to drive up and jump from: it rises `h` metres over `d`, towards +z.
+fn ramp(w = 4, h = 1.5, d = 7):
+    let lean = math.atan2(h, d)
+    let long = math.hypot(h, d)
+    var parts = [
+        box(w, 0.16, long, 0, h / 2 - 0.16, 0) <look: wood, color: "tan", tilt: 0 - lean, round: 0.01>,
+        box(w - 0.3, h - 0.3, 0.2, 0, 0, d / 2 - 0.2) <look: wood, color: "brown">,
+    ]
+    for side in [-1, 1]:
+        for k in [0.1, 0.3]:
+            parts.add(box(0.14, h * (k + 0.5) - 0.12, 0.14, (w / 2 - 0.2) * side, 0, d * k) <look: wood, color: "brown", solid: no>)
+        parts.add(box(0.1, 0.2, long, (w / 2 - 0.06) * side, h / 2 - 0.3, 0) <look: paint, color: "red", tilt: 0 - lean, solid: no>)
+    return model(parts)
+
+# A person. They walk by themselves when game.walk or game.go moves them.
+fn person() <shirt: text = "teal", trousers: text = "navy", hair: text = "brown", skin: text = "skin", hat: text = "">:
+    let shirt = settings.shirt
+    var body = model([
+        lathe([[0.135, 0.9], [0.15, 0.98], [0.145, 1.08], [0.172, 1.22], [0.19, 1.32], [0.18, 1.40], [0.09, 1.462], [0.06, 1.47]]) <flat: 0.64, look: cloth, color: shirt>,
+        lathe([[0.1, 0.74], [0.155, 0.8], [0.158, 0.88], [0.142, 0.965]]) <flat: 0.7, look: cloth, color: settings.trousers>,
+        lathe([[0.146, 0.935], [0.149, 0.95], [0.146, 0.968]]) <flat: 0.7, look: plain, color: "#2a1e16">,
+        lathe([[0.062, 1.42], [0.052, 1.48], [0.056, 1.55]]) <look: cloth, color: settings.skin>,
+    ])
+    var top = [
+        lathe([[0.0, 0.0], [0.055, 0.012], [0.083, 0.06], [0.1, 0.13], [0.104, 0.18], [0.092, 0.24], [0.055, 0.285], [0.0, 0.295]], 0, -0.005, 0.005) <flat: 1.12, look: cloth, color: settings.skin>,
+        # Hair: a cap, and more of it at the back.
+        lathe([[0.108, 0.175], [0.113, 0.21], [0.1, 0.265], [0.06, 0.305], [0.0, 0.315]], 0, -0.005, -0.008) <flat: 1.12, look: cloth, color: settings.hair>,
+        lathe([[0.06, 0.06], [0.1, 0.1], [0.108, 0.2], [0.09, 0.26]], 0, -0.005, -0.028) <flat: 0.98, look: cloth, color: settings.hair>,
+        ball(0.017, 0, 0.115, 0.118) <look: cloth, color: settings.skin, tall: 1.3>,
+        box(0.05, 0.009, 0.012, 0, 0.073, 0.103) <color: "#8c4a3c">,
+    ]
+    for side in [-1, 1]:
+        top.add(ball(0.0145, 0.036 * side, 0.143, 0.103) <color: "white">)
+        top.add(ball(0.0085, 0.036 * side, 0.149, 0.1115) <color: "#1c1512">)
+        top.add(box(0.036, 0.008, 0.012, 0.037 * side, 0.182, 0.109) <look: cloth, color: settings.hair>)
+        top.add(ball(0.022, 0.104 * side, 0.115, -0.002) <look: cloth, color: settings.skin, tall: 1.5>)
+    if settings.hat != "":
+        top.add(lathe([[0.118, 0.2], [0.121, 0.22], [0.116, 0.27], [0.07, 0.315], [0.0, 0.325]], 0, 0, -0.004) <flat: 1.1, look: cloth, color: settings.hat>)
+        top.add(box(0.17, 0.014, 0.13, 0, 0.205, 0.15) <look: cloth, color: settings.hat, tilt: 0.14, round: 0.006>)
+    let arm = model([
+        lathe([[0.034, -0.47], [0.044, -0.44], [0.05, -0.3], [0.056, -0.15], [0.06, -0.06], [0.052, 0.0], [0.03, 0.03], [0.0, 0.038]]) <look: cloth, color: shirt>,
+        lathe([[0.0, -0.66], [0.03, -0.64], [0.038, -0.57], [0.028, -0.5], [0.03, -0.45]]) <flat: 1.25, look: cloth, color: settings.skin>,
+    ])
+    let leg = model([
+        lathe([[0.062, -0.78], [0.066, -0.7], [0.074, -0.52], [0.07, -0.42], [0.09, -0.18], [0.096, -0.02], [0.05, 0.05]]) <look: cloth, color: settings.trousers>,
+        box(0.105, 0.085, 0.27, 0, -0.84, 0.05) <look: plain, color: "#241d1a", round: 0.035>,
+        box(0.11, 0.022, 0.28, 0, -0.842, 0.05) <look: plain, color: "ivory", round: 0.008>,
+    ])
+    body.parts = [
+        Part(model(top), 0, 1.5, 0, 0, "head"),
+        Part(arm, 0.212, 1.37, 0, 0, "arm", 1), Part(arm, -0.212, 1.37, 0, 0, "arm", -1),
+        Part(leg, 0.1, 0.84, 0, 0, "leg", 1), Part(leg, -0.1, 0.84, 0, 0, "leg", -1),
+    ]
+    body.reach = 0.35
+    body.tall = 1.8
+    return body

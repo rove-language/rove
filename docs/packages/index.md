@@ -24,6 +24,7 @@ read it and even change it.
 | [`talk`](talk.md) | ask AI models: answers word by word, pictures, and functions of yours a model may call |
 | [`tensor`](tensor.md) | fast number arrays that can learn: what neural networks are made of |
 | [`llm`](llm.md) | language models: train one on your own text, or open a Llama or Qwen model from Hugging Face, and let it write |
+| [`game`](game.md) | 3D games from one file, for the browser and as an app: physics, cars, people, roads, weather and sound |
 | [`grade`](grade.md) | scoring an AI's work, with graders that prove themselves first, and trying cheats on graders in any language |
 | [`evals`](evals.md) | asking a model many questions, losing no answers, and a score only when none are missing |
 | [`login`](login.md) | accounts for harbor apps: sign up, sign in, roles and members-only pages |

@@ -1,0 +1,92 @@
+# Plays small games with no screen.
+use game
+use math
+
+game.sky(12)
+game.sea(0)
+let way = game.road([[-60, 0], [0, 0], [60, 0]])
+game.land(200, fn(x, z) = 3 - 0.08 * math.abs(z)) <detail: 4>
+game.put(game.model([game.box(10, 4, 1)]), 0, 14)
+
+fn still(dt):
+    let _ = dt
+
+test "ground, roads and water":
+    expect math.abs(game.ground(0, 0) - 3) < 0.4
+    expect game.on_road(10, 0) and not game.on_road(10, 30)
+    expect game.depth(0, 0) == 0
+    expect game.depth(0, 80) > 3
+
+test "a route follows the roads":
+    let there = game.route(-50, 3, 50, -3)
+    expect there.length > 20
+    expect there[0][0] < -45 and there[there.length - 1][0] > 45
+
+test "someone walks up to a wall and no further":
+    var who = game.add(game.person(), 0, 5)
+    fn frame(dt):
+        game.walk(who, dt)
+        game.follow(who)
+    let _ = game.try_out(frame, 6) <hold: "up">
+    expect who.z > 12.5 and who.z < 13.5
+    game.remove(who)
+
+test "someone jumps and lands":
+    var who = game.add(game.person(), 20, 0)
+    fn frame(dt) = game.walk(who, dt)
+    game.hold("")
+    game.press("space")
+    let _ = game.try_out(frame, 0.2)
+    expect not who.on_ground
+    let _ = game.try_out(frame, 2)
+    expect who.on_ground
+    game.remove(who)
+
+test "in deep water you float":
+    var who = game.add(game.person(), 0, 75)
+    game.hold("")
+    fn frame(dt) = game.walk(who, dt)
+    let _ = game.try_out(frame, 2)
+    expect who.y > -1.5
+    game.remove(who)
+
+test "a car drives, turns to the right, and stops at another":
+    var car = game.add(game.car(), -40, 0) <name: "car", turn: math.pi / 2>
+    fn frame(dt) = game.drive(car, dt)
+    let _ = game.try_out(frame, 2) <hold: "up">
+    expect car.x > -30 and car.speed > 8
+    let _ = game.try_out(frame, 0.7) <hold: "up right">
+    expect car.turn < math.pi / 2 - 0.2
+    expect car.z > 0.5
+    game.remove(car)
+    var one = game.add(game.car(), -40, 0) <name: "one", turn: math.pi / 2>
+    var other = game.add(game.car(), -15, 0) <name: "other", turn: math.pi / 2>
+    var worst = 0
+    fn crash(dt):
+        game.drive(one, dt)
+        worst = max([worst, one.bump])
+    let _ = game.try_out(crash, 4) <hold: "up">
+    expect worst > 5
+    expect one.x < other.x - 3 and other.x > -14
+    game.remove(one)
+    game.remove(other)
+
+test "words, sounds and what's seen can be asked for":
+    let who = game.add(game.person(), 0, -5) <name: "Ana">
+    fn frame(dt):
+        still(dt)
+        game.look(0, 5, -15, 0, 4, 0)
+        game.words("Hello", 10, 10)
+    let _ = game.try_out(frame, 0.1)
+    game.sound("coin")
+    game.say("Well done")
+    expect game.words_shown() == ["Hello"]
+    expect game.seen()[0].starts_with("Ana: ")
+    expect game.things_said().contains("Well done")
+    expect game.sounds_heard().contains("coin")
+    game.remove(who)
+
+test "a wrong colour says what to write":
+    match attempt(fn() = game.color("bleu")):
+        err(why) => expect why.contains("game knows no colour")
+        ok(_) => expect false

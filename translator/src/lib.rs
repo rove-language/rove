@@ -29,6 +29,7 @@ mod expressions;
 mod functions;
 mod js;
 pub mod js_small;
+mod js_straight;
 mod js_trim;
 mod likely;
 mod looks;

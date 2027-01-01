@@ -25,6 +25,8 @@ use rove_settings::{Chosen, Value};
 
 use crate::c::{ident, Code};
 use crate::captures::{self, settings_decl, Captures, DeclId};
+use crate::likely::{self, Place};
+use crate::numbers::{self, Holds};
 use crate::{lock_for, stand_ins, Tests, Unit};
 
 /// Something in the program that can't be built as JavaScript.
@@ -81,6 +83,12 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests, small: 
                 _ => None,
             })
             .collect();
+        // What a library's functions are handed depends on other files.
+        let holds = if file_id + 1 == units.len() {
+            numbers::find(unit.program, unit.resolved).1
+        } else {
+            HashMap::new()
+        };
         let mut gen = Gen {
             unit,
             captures: &captures,
@@ -103,6 +111,9 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests, small: 
             contexts: vec![Context { section: None, passes_up: false, tasks: false }],
             counter: 0,
             problem: None,
+            likely: likely::find(units, &tags, file_id),
+            holds,
+            ready: HashMap::new(),
         };
         gen.own_js();
         let top = gen.top_block(&unit.program.statements);
@@ -184,9 +195,9 @@ fn leave(context: &Context) -> String {
     }
 }
 
-struct Gen<'a> {
+pub(crate) struct Gen<'a> {
     unit: &'a Unit<'a>,
-    captures: &'a Captures,
+    pub(crate) captures: &'a Captures,
     tag: String,
     tags: Vec<String>,
     file_id: usize,
@@ -206,12 +217,18 @@ struct Gen<'a> {
     types: Vec<String>,
     type_kinds: Vec<String>,
     /// The kinds of the names that say what they hold, as code.
-    keeps: HashMap<DeclId, String>,
-    scopes: Vec<HashMap<String, DeclId>>,
+    pub(crate) keeps: HashMap<DeclId, String>,
+    pub(crate) scopes: Vec<HashMap<String, DeclId>>,
     bindings: HashMap<DeclId, Binding>,
     contexts: Vec<Context>,
     counter: usize,
     problem: Option<Problem>,
+    /// Where each field most likely is (see likely.rs).
+    pub(crate) likely: HashMap<String, Place>,
+    /// What each name holds, when that's certain. Nothing for a library.
+    pub(crate) holds: HashMap<DeclId, Holds>,
+    /// Locals that js_straight.rs has made, for their `let` lines.
+    pub(crate) ready: HashMap<DeclId, String>,
 }
 
 impl<'a> Gen<'a> {
@@ -220,15 +237,15 @@ impl<'a> Gen<'a> {
         self.tests == Tests::Keep && !self.is_library
     }
 
-    fn checked(&self) -> &'a Checked {
+    pub(crate) fn checked(&self) -> &'a Checked {
         self.unit.checked
     }
 
-    fn rw(&mut self, span: Span) -> String {
+    pub(crate) fn rw(&mut self, span: Span) -> String {
         self.rw_len(span, span.len)
     }
 
-    fn rw_len(&mut self, span: Span, len: usize) -> String {
+    pub(crate) fn rw_len(&mut self, span: Span, len: usize) -> String {
         let place = (span.line, span.col, len);
         let index = match self.where_index.get(&place) {
             Some(&i) => i,
@@ -241,11 +258,11 @@ impl<'a> Gen<'a> {
         format!("W_{}[{index}]", self.tag)
     }
 
-    fn depth(&self) -> usize {
+    pub(crate) fn depth(&self) -> usize {
         self.contexts.len() - 1
     }
 
-    fn fresh(&mut self, stem: &str) -> String {
+    pub(crate) fn fresh(&mut self, stem: &str) -> String {
         self.counter += 1;
         format!("{stem}{}{}", self.tag, self.counter)
     }
@@ -298,8 +315,15 @@ impl<'a> Gen<'a> {
         self.scopes.last_mut().unwrap().insert(name.to_string(), decl);
     }
 
-    fn lookup(&self, name: &str) -> Option<DeclId> {
+    pub(crate) fn lookup(&self, name: &str) -> Option<DeclId> {
         self.scopes.iter().rev().find_map(|scope| scope.get(name)).copied()
+    }
+
+    /// Where a name's value is, when it's a plain JavaScript variable. One
+    /// that hasn't been made yet holds undefined.
+    pub(crate) fn place_of_value(&self, name: &str) -> Option<String> {
+        let decl = self.lookup(name)?;
+        matches!(self.bindings[&decl].storage, Storage::Local(_) | Storage::Global(_)).then(|| self.place(decl))
     }
 
     fn place(&self, decl: DeclId) -> String {
@@ -537,8 +561,14 @@ impl<'a> Gen<'a> {
             let place = self.place(key(function.name.span));
             out.line(format!("{place} = {make};"));
         }
-        for stmt in statements {
-            self.statement_with(stmt, out, &early);
+        let mut rest = statements;
+        while !rest.is_empty() {
+            let (count, written) = self.straight_lines(rest, out, &early);
+            let (now, later) = rest.split_at(count.max(1));
+            if !written {
+                now.iter().for_each(|stmt| self.statement_with(stmt, out, &early));
+            }
+            rest = later;
         }
         for (function, code) in functions {
             self.function(function, code, out);
@@ -549,7 +579,7 @@ impl<'a> Gen<'a> {
         self.statement_with(stmt, out, &HashMap::new());
     }
 
-    fn statement_with(&mut self, stmt: &Stmt, out: &mut Code, early: &HashMap<DeclId, String>) {
+    pub(crate) fn statement_with(&mut self, stmt: &Stmt, out: &mut Code, early: &HashMap<DeclId, String>) {
         self.mark(stmt.span, out);
         match &stmt.kind {
             StmtKind::Let { name, value, can_change, kind, maybe } => {
@@ -583,6 +613,9 @@ impl<'a> Gen<'a> {
                 } else if let Some(local) = early.get(&decl) {
                     out.line(format!("{local} = {code};"));
                     self.bind(&name.text, decl, Storage::Local(local.clone()));
+                } else if let Some(local) = self.ready.remove(&decl) {
+                    out.line(format!("{local} = {code};"));
+                    self.bind(&name.text, decl, Storage::Local(local));
                 } else {
                     let local = self.fresh(&format!("v_{}_", ident(&name.text)));
                     out.line(format!("let {local} = {code};"));
@@ -743,7 +776,7 @@ impl<'a> Gen<'a> {
                 out.line(format!("const _rec = {record};"));
                 let field = js_string(&name.text);
                 let w = self.rw(name.span);
-                let current = format!("rv_get_field(_rec, {field}, {w})");
+                let current = self.read_field("_rec", name, &w);
                 let combined = match op {
                     AssignOp::Set => "_v".to_string(),
                     AssignOp::Add => format!("rv_add({current}, _v, {w})"),
@@ -751,7 +784,12 @@ impl<'a> Gen<'a> {
                     AssignOp::Multiply => format!("rv_mul({current}, _v, {w})"),
                     AssignOp::Divide => format!("rv_div({current}, _v, {w})"),
                 };
-                out.line(format!("rv_set_field(_rec, {field}, {combined}, {w});"));
+                out.line(match self.likely.get(&name.text).filter(|place| place.takes_numbers) {
+                    Some(place) => {
+                        format!("rv_set_field_at(_rec, {}, {}, {field}, {combined}, {w});", place.c_type, place.index)
+                    }
+                    None => format!("rv_set_field(_rec, {field}, {combined}, {w});"),
+                });
                 out.close("}");
             }
             _ => unreachable!("the checker only allows names, positions and fields on the left of ="),
@@ -918,8 +956,14 @@ impl<'a> Gen<'a> {
         for param in function.params.iter().filter(|p| p.checks()) {
             let place = self.place(key(param.name.span));
             let kind = self.kind(param.kind.as_ref(), param.or_nothing());
+            // The two most common kinds are asked for right here.
+            let quick = match kind.as_str() {
+                "\"number\"" => format!("typeof {place} !== \"number\" && "),
+                t if t.starts_with("T_") => format!("!({place} instanceof RvRecord && {place}.type === {t}) && "),
+                _ => String::new(),
+            };
             body.line(format!(
-                "if (!rv_fits_kind({place}, {kind})) rv_wrong_kind({}, {}, {kind}, {place}, _from, {});",
+                "if ({quick}!rv_fits_kind({place}, {kind})) rv_wrong_kind({}, {}, {kind}, {place}, _from, {});",
                 js_string(&function.name.text),
                 js_string(&param.name.text),
                 self.rw(param.name.span)
@@ -1341,7 +1385,16 @@ impl<'a> Gen<'a> {
         if name.text == "length" {
             return format!("rv_length({target}, {w})");
         }
-        format!("rv_get_field({target}, {}, {w})", js_string(&name.text))
+        self.read_field(&target, name, &w)
+    }
+
+    /// A field, looked for first where it most likely is (see likely.rs).
+    fn read_field(&self, record: &str, name: &Name, w: &str) -> String {
+        let field = js_string(&name.text);
+        match self.likely.get(&name.text) {
+            Some(place) => format!("rv_field_at({record}, {}, {}, {field}, {w})", place.c_type, place.index),
+            None => format!("rv_get_field({record}, {field}, {w})"),
+        }
     }
 
     fn text_with_slots(&mut self, parts: &[TextPart]) -> String {
@@ -1967,6 +2020,11 @@ fn js_decimal(n: f64) -> String {
     } else {
         js_number(n)
     }
+}
+
+/// The same number without the box.
+pub(crate) fn js_decimal_plain(n: f64) -> String {
+    js_number(n)
 }
 
 fn js_number(n: f64) -> String {

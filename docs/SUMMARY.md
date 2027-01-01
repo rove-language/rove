@@ -62,6 +62,7 @@
     - [talk](packages/talk.md)
     - [tensor](packages/tensor.md)
     - [llm](packages/llm.md)
+    - [game](packages/game.md)
     - [grade](packages/grade.md)
     - [evals](packages/evals.md)
 - [Status](status.md)

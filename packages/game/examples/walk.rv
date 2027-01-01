@@ -1,0 +1,24 @@
+use game
+use math
+
+game.sky(17) <cloud: 0.4, mist: 0.25>
+game.sea(0)
+let way = game.road([[-60, -40], [-20, -10], [10, 10], [40, -20], [90, -10]])
+game.land(300, fn(x, z) = 3 + 5 * math.sin(x / 40) * math.cos(z / 35))
+game.put(game.house(), 12, 24) <turn: 3.14>
+game.put(game.house(9.5, 7.6, 3) <color: "terracotta", roof: "slate">, 26, 4) <turn: -0.7>
+game.put(game.house(7.6, 7, 2) <wall: brick>, -6, 20) <turn: 2.4>
+let trees = [game.tree("round", 1), game.tree("round", 2), game.tree("pine", 1), game.tree("birch")]
+let _ = game.scatter(trees, 220, fn(x, z) = game.ground(x, z) > 2 and math.hypot(x, z) > 28) <apart: 5>
+let _ = game.scatter(game.rock(), 60, fn(x, z) = game.ground(x, z) > 0.2)
+game.light_road(way)
+var hero = game.add(game.person() <hat: "red">, 4, 0) <name: "hero", turn: 2.3>
+var car = game.add(game.car() <color: "teal">, 9, 6) <name: "car", turn: 0.9>
+car.lights = true
+
+fn frame(dt):
+    game.walk(hero, dt)
+    game.follow(hero)
+    game.words("Take a walk", 20, 34)
+
+game.play(frame) <title: "A walk">

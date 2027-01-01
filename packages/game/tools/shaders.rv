@@ -1,0 +1,24 @@
+# Puts the shaders in shaders/ into shaders.rv, as text the package carries.
+# Run it from the package's folder after a change: rove run tools/shaders.rv
+use files
+
+fn packed(name):
+    var kept = []
+    for line in files.read("shaders/{name}").lines():
+        var words = line
+        let note = words.find("//")
+        if note != nothing and note >= 0:
+            words = words.slice(0, note)
+        words = words.trim()
+        if words != "":
+            kept.add(words)
+    let whole = join(kept) <with: "\n">
+    return whole.replace("\\", "\\\\").replace("\"", "\\\"").replace("\{", "\\\{").replace("\}", "\\\}").replace("\n", "\\n")
+
+let common = packed("common.glsl")
+let shadow = packed("shadow_part.glsl")
+var out = "# Made by tools/shaders.rv from the files in shaders/. Change those, not this.\n\n"
+for name in ["thing.vert", "shade.frag", "thing.frag", "screen.vert", "sky.frag", "water.vert", "water.frag", "puff.vert", "puff.frag", "corners.frag", "settle.frag", "down.frag", "up.frag", "final.frag"]:
+    let part = if name == "thing.frag": shadow + "\\n" else: ""
+    out += "let {name.replace(".", "_")} = \"{common}\\n{part}{packed(name)}\\n\"\n"
+files.write("shaders.rv", out)

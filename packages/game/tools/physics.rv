@@ -1,0 +1,62 @@
+# Writes physics.js from physics.h, so how things move is written once and is
+# the same on a computer and in a browser. After a change to physics.h, run
+# this in the package's folder: rove run tools/physics.rv
+#
+# physics.h keeps to what C and JavaScript share. What's left to do is small:
+# the kinds in front of names go, lists of names get their numbers, and what's
+# between /*js and */ is for the browser only.
+use files
+
+let SWAPS = [
+    ["static num *", "let "], ["static int ", "let "], ["static num ", "let "], ["(void)", "()"], ["(int)", ""],
+    ["for (int ", "for (let "], ["(num ", "("], ["(int ", "("], ["num *", "let "], [", *", ", "], ["static void ", "function "],
+]
+
+fn swapped(line):
+    var t = line
+    # A function, or something that's kept?
+    if t.starts_with("static ") and t.contains(") \{"):
+        t = t.replace("static int ", "static void ").replace("static num ", "static void ")
+        t = t.replace(", num ", ", ").replace(", int ", ", ")
+    for pair in SWAPS:
+        t = t.replace(pair[0], pair[1])
+    for start in [" ", "\{"]:
+        t = t.replace("{start}num ", "{start}let ").replace("{start}int ", "{start}let ")
+    return t
+
+var out = ["// Made from physics.h by tools/physics.rv: change that one, not this."]
+var skip = true
+var inside = false
+var names = nothing
+for line in files.read("physics.h").lines():
+    let at = line.find("/*js ")
+    if at != nothing:
+        inside = not line.ends_with("*/")
+        out.add(line.slice(at + 5).replace("*/", ""))
+        skip = false
+        continue
+    if inside:
+        inside = not line.ends_with("*/")
+        out.add(line.replace("*/", ""))
+        continue
+    if line.starts_with("#") or line.starts_with("typedef") or line.contains("sizeof") or line.starts_with("/*c*/"):
+        continue
+    if line.starts_with("enum \{"):
+        names = 0
+    if names != nothing:
+        let clean = line.replace("enum \{", "").split("/*")[0].replace("\};", "")
+        for part in clean.split(","):
+            let word = part.trim()
+            if word == "" or word == "\}":
+                continue
+            let two = word.split(" = ")
+            if two.length > 1:
+                names = number(two[1])
+            out.add("const {two[0]} = {names};")
+            names += 1
+        if line.contains("\};"):
+            names = nothing
+        continue
+    if not skip:
+        out.add(swapped(line))
+files.write("physics.js", join(out) <with: "\n"> + "\n")

@@ -235,6 +235,19 @@ const rv_is_whole = (v) => (typeof v === "number" ? Number.isInteger(v) : typeof
 const rv_is_decimal = (v) => (typeof v === "number" ? !Number.isInteger(v) : v instanceof RvDec);
 const rv_is_number = (v) => typeof v === "number" || typeof v === "bigint" || v instanceof RvDec;
 const rv_is_text = (v) => typeof v === "string";
+// For lines of sums written with plain numbers (js_straight.rs): a number
+// that's small enough to be one, a decimal, and the plain number in either.
+const rv_quick = (v) => typeof v === "number" || v instanceof RvDec;
+const rv_is_dec = (v) => (typeof v === "number" ? !Number.isInteger(v) : v instanceof RvDec);
+const rv_raw = (v) => (typeof v === "number" ? v : v.v);
+function rv_div_raw(a, b, w) {
+    if (b === 0) rv_stop(w, null, "I can't divide by zero.");
+    return a / b;
+}
+const rv_sqrt_raw = (x, w) => (x < 0 ? rv_raw(rv_math_sqrt(rv_dec(x), w)) : Math.sqrt(x));
+const rv_sin_raw = (x, w) => rv_raw(rv_math_sin(x, w));
+const rv_cos_raw = (x, w) => rv_raw(rv_math_cos(x, w));
+const rv_tan_raw = (x, w) => rv_raw(rv_math_tan(x, w));
 const rv_as_double = (v) => (typeof v === "number" ? v : typeof v === "bigint" ? Number(v) : v.v);
 
 // A decimal from a JavaScript number: boxed if it's whole, so it stays
@@ -333,7 +346,7 @@ function rv_test_print(text) {
 let rv_files = [];
 let rv_depth = 0;
 const RV_MAX_DEPTH = 100000;
-let rv_calls = []; // [where, name] of each function running now, innermost last
+let rv_calls = []; // where, name, where, name, ... of each function running now, innermost last
 
 // ------------------------------------------------------------ sections
 
@@ -969,7 +982,7 @@ function rv_out_of_memory_error(e) {
 }
 
 function rv_too_deep_stop() {
-    const [w, name] = rv_calls.length ? rv_calls[rv_calls.length - 1] : [RV_NOWHERE, "fn"];
+    const [w, name] = rv_calls.length ? rv_calls.slice(-2) : [RV_NOWHERE, "fn"];
     rv_depth = 0;
     const message =
         name === "fn" ? "a function kept calling itself and never stopped." : `${name} kept calling itself and never stopped.`;
@@ -1015,12 +1028,13 @@ function rv_read(v, name, w) {
 
 // Every function starts with this. `w` is where its name is written.
 function rv_enter(w, name) {
-    rv_calls.push([w, name]);
+    rv_calls.push(w, name);
     if (++rv_depth > RV_MAX_DEPTH) throw rv_too_deep_stop();
     if (rv_try_until) rv_still_trying();
 }
 function rv_leave() {
     rv_depth--;
+    rv_calls.pop();
     rv_calls.pop();
 }
 
@@ -1530,6 +1544,7 @@ function rv_add(a, b, w) {
         if (Number.isInteger(a) && Number.isInteger(b)) return Number.isSafeInteger(r) ? r : rv_whole(BigInt(a) + BigInt(b), w);
         return rv_dec(r);
     }
+    if (rv_quick(a) && rv_quick(b)) return rv_dec(rv_raw(a) + rv_raw(b));
     if (rv_is_whole(a) && rv_is_whole(b)) return rv_whole(rv_big(a) + rv_big(b), w);
     if (rv_is_number(a) && rv_is_number(b)) return rv_dec(rv_as_double(a) + rv_as_double(b));
     const ta = typeof a,
@@ -1559,6 +1574,7 @@ function rv_sub(a, b, w) {
         if (Number.isInteger(a) && Number.isInteger(b)) return Number.isSafeInteger(r) ? r + 0 : rv_whole(BigInt(a) - BigInt(b), w);
         return rv_dec(r);
     }
+    if (rv_quick(a) && rv_quick(b)) return rv_dec(rv_raw(a) - rv_raw(b));
     if (!rv_is_number(a) || !rv_is_number(b)) {
         const own = rv_by_type("-", a, b);
         if (own) return rv_in_library(w, own, [a, b], null);
@@ -1574,6 +1590,7 @@ function rv_mul(a, b, w) {
         if (Number.isInteger(a) && Number.isInteger(b)) return Number.isSafeInteger(r) ? r + 0 : rv_whole(BigInt(a) * BigInt(b), w);
         return rv_dec(r);
     }
+    if (rv_quick(a) && rv_quick(b)) return rv_dec(rv_raw(a) * rv_raw(b));
     if (!rv_is_number(a) || !rv_is_number(b)) {
         const own = rv_by_type("*", a, b);
         if (own) return rv_in_library(w, own, [a, b], null);
@@ -1740,19 +1757,35 @@ function rv_compare(a, b, op, w) {
 }
 
 function rv_less(a, b, w) {
-    if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a < b;
+    if (rv_quick(a) && rv_quick(b)) {
+        const x = rv_raw(a),
+            y = rv_raw(b);
+        if (x === x && y === y) return x < y;
+    }
     return rv_compare(a, b, "<", w) < 0 && !rv_is_nan(b);
 }
 function rv_less_eq(a, b, w) {
-    if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a <= b;
+    if (rv_quick(a) && rv_quick(b)) {
+        const x = rv_raw(a),
+            y = rv_raw(b);
+        if (x === x && y === y) return x <= y;
+    }
     return rv_compare(a, b, "<=", w) <= 0 && !rv_is_nan(b);
 }
 function rv_greater(a, b, w) {
-    if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a > b;
+    if (rv_quick(a) && rv_quick(b)) {
+        const x = rv_raw(a),
+            y = rv_raw(b);
+        if (x === x && y === y) return x > y;
+    }
     return rv_compare(a, b, ">", w) > 0 && !rv_is_nan(a);
 }
 function rv_greater_eq(a, b, w) {
-    if (typeof a === "number" && typeof b === "number" && a === a && b === b) return a >= b;
+    if (rv_quick(a) && rv_quick(b)) {
+        const x = rv_raw(a),
+            y = rv_raw(b);
+        if (x === x && y === y) return x >= y;
+    }
     return rv_compare(a, b, ">=", w) >= 0 && !rv_is_nan(a);
 }
 const rv_eq = (a, b) => rv_equal(a, b);
@@ -2151,6 +2184,16 @@ function rv_dict_field(v, name, w) {
     if (name === "keys" || name === "values" || name === "items")
         rv_stop(w, `to get all of them, add (), like d.${name}()`, `there's no key "${name}" in this dictionary.`);
     rv_no_key(v, name, w);
+}
+
+// The same for a field that most likely is in place `i` of a `t`.
+function rv_field_at(v, t, i, name, w) {
+    return v instanceof RvRecord && v.type === t ? v.fields[i] : rv_get_field(v, name, w);
+}
+
+function rv_set_field_at(v, t, i, name, value, w) {
+    if (v instanceof RvRecord && v.type === t && typeof value === "number" && rv_may_change(v)) v.fields[i] = value;
+    else rv_set_field(v, name, value, w);
 }
 
 function rv_get_field(v, name, w) {

@@ -242,12 +242,41 @@ $ rove add harbor
 | [chart](packages/chart) | bar, line, pie and spark charts, as SVG |
 | [photo](packages/photo) | smaller copies of pictures, the right way up and without where they were taken |
 | [data](packages/data) | numbers and tables: statistics, CSV files, grouping, lines of best fit |
+| [game](packages/game) | 3D games from one file, for the browser and as an app: physics, cars, people, roads, weather and sound |
 | [robot](packages/robot) | building blocks for robot programs |
 | [robot_sim](packages/robot_sim) | a simulated 2D robot to try them on |
 | [web](packages/web) | websites from folders of Markdown, with a sidebar and search |
 
 A package of your own is a folder with a `.rv` file of the same name:
 `rove add path/to/folder`.
+
+## Games
+
+![A red car bursting through a stack of crates and an exploding barrel](packages/game/smash.jpg)
+
+That's [Smash](packages/game/examples/smash.rv): 50 lines of Rove, with
+everything in the picture drawn from numbers, no image files. The same file is
+an app and a web page. Cars ride on springs, crates tumble and stack, things
+float, hang on ropes and blow up, without setting anything up:
+
+```rove ignore
+use game
+
+game.land(200, fn(x, z) = 2)
+let _ = game.add(game.crate(), 0, 12)
+var car = game.add(game.car() <color: "red">, 0, 0)
+
+fn frame(dt):
+    game.drive(car, dt)
+    game.follow(car)
+    if car.bump > 5:
+        game.blast(car.x, car.y, car.z + 3)
+
+game.play(frame)
+```
+
+Play a bigger one in the browser: [Tidepost](https://rove.conorg.live/tidepost), a
+day's post round between islands that the tide cuts off.
 
 ## Learn Rove
 

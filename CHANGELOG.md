@@ -7,6 +7,12 @@ change the language.
 ## [Unreleased]
 
 ### Added
+- **Games: the [`game`](packages/game) package.** 3D games from one file, for
+  the browser and as an app. Roads, land, houses, trees, people, cars, sky, sea,
+  weather, sound and touch controls are one line each, and so is physics: crates
+  tumble and stack, cars ride on springs and jump ramps, things float, hang on
+  ropes and blow up. Tests play the game with no screen. `rove add game`, and
+  [examples/smash.rv](packages/game/examples/smash.rv) is a whole game in 50 lines.
 - **[`benchmarks/loop`](benchmarks/loop)** times changing a line, checking and
   testing in Rove, Rust, Go, Python and TypeScript.
 
@@ -21,6 +27,9 @@ change the language.
 - **`rove check` takes about a third of the time it did on a whole project.**
 - **secrets** (and so login): inside a `test` block, new passwords get a light
   hash. Everywhere else they get the full one, as before.
+- **Number work in the browser is about 5 times faster.** Lines that only do
+  sums become plain JavaScript numbers, with a quick check in front that keeps
+  Rove's answers and messages the same.
 
 ## [0.7.0] - 2026-12-31
 
