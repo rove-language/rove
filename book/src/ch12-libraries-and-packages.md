@@ -156,33 +156,52 @@ Rove itself is only the language and its standard library. Everything for
 one kind of program, like web apps, databases or robots, is a package, and
 each of Rove's packages is a folder of its own, in `packages/` at
 `github.com/rove-language/rove`, so it can grow at its own pace. With no
-name, `rove add` lists them:
+name, `rove add` lists them, in groups by what you're making:
 
 ```console
 $ rove add
 Rove's packages (add one with: rove add NAME)
 
-  calendar   days and dates: due dates, bookings, rotas and ages
-  cellar     keep data in a database file, with SQLite
-  chart      bar, line, pie and spark charts, drawn as SVG
-  clockwork  jobs that run by themselves: on a schedule, when files arrive, or when a service calls
-  data       numbers and tables: statistics, CSV files, grouping, lines of best fit and grids
-  grade      score an AI's work, with graders that prove themselves first
+Web: sites, servers and apps in the browser
   harbor     web apps and sites: routes, pages, forms, sessions and live pages
-  kit        tabs, dialogs, toasts and more, for page apps
-  login      accounts for harbor apps: sign up, sign in, roles and members-only pages
-  mail       send email: plain or styled, with files, and a practice box for tests
-  markdown   turn Markdown into HTML, safely
-  money      exact amounts of money: prices, tax, discounts and splitting a bill
-  motion     animation for page apps: tweens, springs, reveals and turning in 3D
   page       web apps that run in the browser, built from plain values
+  wire       ask servers for data from the browser, and WebSockets
+  kit        tabs, dialogs, toasts and more, for page apps
+  motion     animation for page apps: tweens, springs, reveals and turning in 3D
+  markdown   turn Markdown into HTML, safely
+  web        websites from folders of Markdown, with a sidebar and search
+  photo      smaller copies of pictures, the right way up and without where they were taken
+
+Data: keeping it, reading it, checking it and drawing it
+  cellar     keep data in a database file, with SQLite
+  data       numbers and tables: statistics, CSV files, grouping, lines of best fit and grids
+  shape      check that data has the shape you expect, with clear messages
+  chart      bar, line, pie and spark charts, drawn as SVG
+
+Business: accounts, money, dates and email
+  login      accounts for harbor apps: sign up, sign in, roles and members-only pages
+  secrets    keep passwords safely, and sign messages
   pay        take payments in a harbor app, with Stripe or Razorpay
+  money      exact amounts of money: prices, tax, discounts and splitting a bill
+  calendar   days and dates: due dates, bookings, rotas and ages
+  mail       send email: plain or styled, with files, and a practice box for tests
+
+AI: asking models, testing them and training them
+  talk       ask AI models: answers word by word, pictures, and functions of yours a model may call
+  evals      ask a model many questions, and get a score only when no answer is missing
+  grade      score an AI's work, with graders that prove themselves first
+  tensor     fast number arrays that can learn: what neural networks are made of
+  llm        small language models: train one on your own text, and let it write
+
+Games: 3D games, in the browser and as apps
+  game       3D games from one file, for the browser and as an app: physics, cars, people, roads, weather and sound
+
+Automation: jobs that run by themselves
+  clockwork  jobs that run by themselves: on a schedule, when files arrive, or when a service calls
+
+Robots: robot programs, and a place to try them
   robot      building blocks for robot programs
   robot_sim  a simulated 2D robot to try robot programs on
-  secrets    keep passwords safely, and sign messages
-  shape      check that data has the shape you expect, with clear messages
-  web        websites from folders of Markdown, with a sidebar and search (more of the web joins it next)
-  wire       ask servers for data from the browser, and WebSockets
 
 Each is a folder in https://github.com/rove-language/rove/tree/main/packages.
 ```

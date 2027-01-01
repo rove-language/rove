@@ -550,13 +550,13 @@ each function is the one with the same name in `lib.js`.
 - `rove web app.rv`: try a browser app, reloading on save
 - `rove build app.rv --web`: a folder for any web host
 - `rove add NAME`: add a package, and its part of this guide to the project's
-  `AGENTS.md`. Web: page, wire, kit, motion, harbor,
-  photo (smaller copies of pictures). Data:
-  cellar, data, shape, markdown, chart. Business: login (accounts), pay
-  (Stripe, Razorpay), mail, money, calendar, secrets. AI: tensor, llm, grade
-  (graders), evals (test a model on many questions), talk (ask Claude, GPT
-  and others, with answers word by word).
-  Games: game (3D, browser and app; read its AI-GUIDE.md first).
-  Jobs that run by themselves: clockwork. `rove add` lists all
+  `AGENTS.md`. `rove add` lists all. Web: harbor, page, wire, kit, motion,
+  markdown, web (sites from Markdown), photo (smaller copies of pictures).
+  Data: cellar, data, shape, chart. Business: login (accounts), secrets, pay
+  (Stripe, Razorpay), money, calendar, mail. AI: talk (ask Claude, GPT and
+  others, with answers word by word), evals (test a model on many questions),
+  grade (graders), tensor, llm. Games: game (3D, browser and app; read its
+  AI-GUIDE.md first). Automation: clockwork (jobs that run by themselves).
+  Robots: robot, robot_sim
 - `rove settings [NAME]`: the built-ins and their settings
 - `rove lsp`: editor help (mistakes as you type, hover, completion)

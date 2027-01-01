@@ -122,7 +122,7 @@ fn locate(what: &str) -> Result<(String, PathBuf, bool), Failure> {
         return Ok((what.to_string(), folder, false));
     }
     if !is_known(what) {
-        let names: Vec<&str> = PACKAGES.iter().map(|(n, _)| *n).collect();
+        let names: Vec<&str> = packages().iter().map(|(n, _)| *n).collect();
         let hint = did_you_mean(what, names.iter().copied())
             .map(|g| format!(" Did you mean \"{g}\"?"))
             .unwrap_or_default();
@@ -135,39 +135,95 @@ fn locate(what: &str) -> Result<(String, PathBuf, bool), Failure> {
     Ok((what.to_string(), download(what)?, true))
 }
 
-/// Rove's packages, with what each is for.
-const PACKAGES: &[(&str, &str)] = &[
-    ("calendar", "days and dates: due dates, bookings, rotas and ages"),
-    ("cellar", "keep data in a database file, with SQLite"),
-    ("chart", "bar, line, pie and spark charts, drawn as SVG"),
-    ("clockwork", "jobs that run by themselves: on a schedule, when files arrive, or when a service calls"),
-    ("data", "numbers and tables: statistics, CSV files, grouping, lines of best fit and grids"),
-    ("evals", "ask a model many questions, and get a score only when no answer is missing"),
-    ("game", "3D games from one file, for the browser and as an app: physics, cars, people, roads, weather and sound"),
-    ("grade", "score an AI's work, with graders that prove themselves first"),
-    ("harbor", "web apps and sites: routes, pages, forms, sessions and live pages"),
-    ("kit", "tabs, dialogs, toasts and more, for page apps"),
-    ("llm", "small language models: train one on your own text, and let it write"),
-    ("login", "accounts for harbor apps: sign up, sign in, roles and members-only pages"),
-    ("mail", "send email: plain or styled, with files, and a practice box for tests"),
-    ("markdown", "turn Markdown into HTML, safely"),
-    ("money", "exact amounts of money: prices, tax, discounts and splitting a bill"),
-    ("motion", "animation for page apps: tweens, springs, reveals and turning in 3D"),
-    ("page", "web apps that run in the browser, built from plain values"),
-    ("pay", "take payments in a harbor app, with Stripe or Razorpay"),
-    ("photo", "smaller copies of pictures, the right way up and without where they were taken"),
-    ("robot", "building blocks for robot programs"),
-    ("robot_sim", "a simulated 2D robot to try robot programs on"),
-    ("secrets", "keep passwords safely, and sign messages"),
-    ("shape", "check that data has the shape you expect, with clear messages"),
-    ("talk", "ask AI models: answers word by word, pictures, and functions of yours a model may call"),
-    ("tensor", "fast number arrays that can learn: what neural networks are made of"),
-    ("web", "websites from folders of Markdown, with a sidebar and search (more of the web joins it next)"),
-    ("wire", "ask servers for data from the browser, and WebSockets"),
+/// A group of packages: its name, what it's for, and its packages, each
+/// with what it's for.
+type Group = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+
+/// Rove's packages, grouped by what someone is making. packages/README.md
+/// says how a new one gets its place. A group is only a heading: the
+/// folders and the names stay side by side, so moving a package to another
+/// group breaks no program.
+const GROUPS: &[Group] = &[
+    (
+        "Web",
+        "sites, servers and apps in the browser",
+        &[
+            ("harbor", "web apps and sites: routes, pages, forms, sessions and live pages"),
+            ("page", "web apps that run in the browser, built from plain values"),
+            ("wire", "ask servers for data from the browser, and WebSockets"),
+            ("kit", "tabs, dialogs, toasts and more, for page apps"),
+            ("motion", "animation for page apps: tweens, springs, reveals and turning in 3D"),
+            ("markdown", "turn Markdown into HTML, safely"),
+            ("web", "websites from folders of Markdown, with a sidebar and search"),
+            ("photo", "smaller copies of pictures, the right way up and without where they were taken"),
+        ],
+    ),
+    (
+        "Data",
+        "keeping it, reading it, checking it and drawing it",
+        &[
+            ("cellar", "keep data in a database file, with SQLite"),
+            ("data", "numbers and tables: statistics, CSV files, grouping, lines of best fit and grids"),
+            ("shape", "check that data has the shape you expect, with clear messages"),
+            ("chart", "bar, line, pie and spark charts, drawn as SVG"),
+        ],
+    ),
+    (
+        "Business",
+        "accounts, money, dates and email",
+        &[
+            ("login", "accounts for harbor apps: sign up, sign in, roles and members-only pages"),
+            ("secrets", "keep passwords safely, and sign messages"),
+            ("pay", "take payments in a harbor app, with Stripe or Razorpay"),
+            ("money", "exact amounts of money: prices, tax, discounts and splitting a bill"),
+            ("calendar", "days and dates: due dates, bookings, rotas and ages"),
+            ("mail", "send email: plain or styled, with files, and a practice box for tests"),
+        ],
+    ),
+    (
+        "AI",
+        "asking models, testing them and training them",
+        &[
+            ("talk", "ask AI models: answers word by word, pictures, and functions of yours a model may call"),
+            ("evals", "ask a model many questions, and get a score only when no answer is missing"),
+            ("grade", "score an AI's work, with graders that prove themselves first"),
+            ("tensor", "fast number arrays that can learn: what neural networks are made of"),
+            ("llm", "small language models: train one on your own text, and let it write"),
+        ],
+    ),
+    (
+        "Games",
+        "3D games, in the browser and as apps",
+        &[
+            ("game", "3D games from one file, for the browser and as an app: physics, cars, people, roads, weather and sound"),
+        ],
+    ),
+    (
+        "Automation",
+        "jobs that run by themselves",
+        &[
+            ("clockwork", "jobs that run by themselves: on a schedule, when files arrive, or when a service calls"),
+        ],
+    ),
+    (
+        "Robots",
+        "robot programs, and a place to try them",
+        &[
+            ("robot", "building blocks for robot programs"),
+            ("robot_sim", "a simulated 2D robot to try robot programs on"),
+        ],
+    ),
 ];
 
+/// Every package, with what it's for, by name.
+fn packages() -> Vec<(&'static str, &'static str)> {
+    let mut all: Vec<_> = GROUPS.iter().flat_map(|(_, _, packages)| packages.iter().copied()).collect();
+    all.sort();
+    all
+}
+
 pub fn is_known(name: &str) -> bool {
-    PACKAGES.iter().any(|(n, _)| *n == name) || available().iter().any(|(n, _)| n == name)
+    packages().iter().any(|(n, _)| *n == name) || available().iter().any(|(n, _)| n == name)
 }
 
 /// Rove's own repository, which has every package in `packages/`.
@@ -258,13 +314,23 @@ fn available() -> Vec<(String, PathBuf)> {
     out
 }
 
-fn list() {
-    println!("Rove's packages (add one with: rove add NAME)\n");
-    for (name, about) in PACKAGES {
-        println!("  {name:<10} {about}");
+/// Rove's packages in their groups, as `rove add` shows them.
+fn listing() -> String {
+    let mut out = String::from("Rove's packages (add one with: rove add NAME)\n");
+    for (group, about, packages) in GROUPS {
+        out.push_str(&format!("\n{group}: {about}\n"));
+        for (name, about) in *packages {
+            out.push_str(&format!("  {name:<10} {about}\n"));
+        }
     }
+    out
+}
+
+fn list() {
+    print!("{}", listing());
+    let known = packages();
     let mine: Vec<(String, PathBuf)> =
-        available().into_iter().filter(|(n, _)| !PACKAGES.iter().any(|(p, _)| p == n)).collect();
+        available().into_iter().filter(|(n, _)| !known.iter().any(|(p, _)| p == n)).collect();
     if !mine.is_empty() {
         println!("\nOn this computer:\n");
         for (name, folder) in mine {
@@ -323,15 +389,91 @@ fn io_failure(path: &Path, e: io::Error) -> Failure {
 
 #[cfg(test)]
 mod tests {
-    use super::PACKAGES;
+    use super::{listing, packages, GROUPS};
 
     /// The compiler written in Rove keeps its own list of the names, for
     /// its Fix: lines. A package added to one list must be in the other.
     #[test]
     fn both_compilers_know_the_same_packages() {
-        let names: Vec<String> = PACKAGES.iter().map(|(name, _)| format!("\"{name}\"")).collect();
+        let names: Vec<String> = packages().iter().map(|(name, _)| format!("\"{name}\"")).collect();
         let line = format!("let PACKAGES = [{}]", names.join(", "));
         let load = include_str!("../../selfhost/load.rv");
         assert!(load.lines().any(|l| l == line), "selfhost/load.rv should have the line:\n{line}");
+    }
+
+    /// Every folder in packages/ is in one group, and every name in a
+    /// group is a folder.
+    #[test]
+    fn every_package_has_one_group() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../packages");
+        let mut folders: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .filter(|e| e.path().join(format!("{}.rv", e.file_name().to_string_lossy())).is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        folders.sort();
+        let names: Vec<&str> = packages().iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, folders, "the groups in tools/src/add.rs, and the folders in packages/");
+    }
+
+    /// The pages that list the packages have the same groups, with the same
+    /// packages in the same order.
+    #[test]
+    fn every_page_has_the_same_groups() {
+        let readme = include_str!("../../README.md");
+        let all = include_str!("../../packages/README.md");
+        let docs = include_str!("../../docs/packages/index.md");
+        let sidebar = include_str!("../../docs/SUMMARY.md");
+        let skill = include_str!("../../skills/rove/references/web.md");
+        let mut in_sidebar: Vec<&str> = Vec::new();
+        for (group, about, packages) in GROUPS {
+            let names: Vec<&str> = packages.iter().map(|(name, _)| *name).collect();
+            let row = names.iter().map(|n| format!("[{n}](packages/{n})")).collect::<Vec<_>>().join(", ");
+            let row = format!("| **{group}**: {about} | {row} |");
+            assert!(readme.lines().any(|l| l == row), "README.md should have the line:\n{row}");
+
+            for (page, text) in [("packages/README.md", all), ("docs/packages/index.md", docs)] {
+                let heading = format!("\n## {group}\n");
+                let part = text.split_once(&heading).map(|(_, after)| after);
+                let part = part.unwrap_or_else(|| panic!("{page} should have the heading ## {group}"));
+                let part = part.split("\n## ").next().unwrap_or_default();
+                assert_eq!(first_names(part), names, "the packages under ## {group} in {page}");
+            }
+
+            let start = format!("| {group} | ");
+            let line = skill.lines().find(|l| l.starts_with(&start));
+            let line =
+                line.unwrap_or_else(|| panic!("skills/rove/references/web.md should have a row for {group}"));
+            for name in &names {
+                assert!(
+                    line.contains(&format!("`{name}`")),
+                    "{name} is missing from the {group} row of the skill"
+                );
+            }
+            in_sidebar
+                .extend(names.iter().copied().filter(|n| sidebar.contains(&format!("(packages/{n}.md)"))));
+        }
+        let shown: Vec<&str> = sidebar
+            .lines()
+            .filter_map(|l| l.split_once("](packages/")?.1.strip_suffix(".md)"))
+            .filter(|n| *n != "index")
+            .collect();
+        assert_eq!(shown, in_sidebar, "docs/SUMMARY.md should have the packages in the order of the groups");
+    }
+
+    /// The book shows what `rove add` prints.
+    #[test]
+    fn the_book_shows_the_list() {
+        let book = include_str!("../../book/src/ch12-libraries-and-packages.md");
+        assert!(book.contains(&listing()), "chapter 12 of the book should have:\n{}", listing());
+    }
+
+    /// The package each row of a table starts with, like ``| [`page`](page.md) |``.
+    fn first_names(text: &str) -> Vec<&str> {
+        text.lines()
+            .filter_map(|l| l.strip_prefix("| [")?.split_once(']'))
+            .map(|(name, _)| name.trim_matches('`'))
+            .collect()
     }
 }

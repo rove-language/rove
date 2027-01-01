@@ -18,7 +18,7 @@ place that says which parts of the design are built today.
 | Testing | `test` blocks with `expect`, `pretend` to stand in for files, the clock or the network, tests `for any` values, proved for whole numbers when they can be, `needs` and `promises` lines tried with made-up values, `.out` output tests, `rove test` |
 | C | `use c` and `c fn` |
 | Libraries | math, files, time, random, json, system, net, process, cli, compare, http, js |
-| Packages | each in its own folder, added with `rove add`: harbor (web), cellar (SQLite), clockwork (jobs that run by themselves), page, wire, kit, motion, shape, markdown, chart (browser apps), tensor and llm (AI), robot, robot_sim |
+| Packages | each in its own folder, added with `rove add`, in groups: web, data, business, AI, games, automation and robots ([all of them](packages/index.md)) |
 | Browser | programs built as WebAssembly (`rove build --web`, `rove web`), and any JavaScript and npm package through `js` |
 | Tools | `rove new`, `run`, `build` (`--static`, `--target`, `--web`), `web`, `check`, `test`, `time`, `settings`, `c`, `add` |
 

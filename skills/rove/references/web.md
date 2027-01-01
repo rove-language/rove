@@ -164,17 +164,17 @@ page.show(view) <title: "Notes">
 `wire.show` shows "Loading..." while it waits, then the data, or what went
 wrong. `wire.again(notes)` asks again.
 
-## The other packages
+## All the packages
 
 | For | Packages |
 | --- | --- |
-| pages | `kit` (tabs, dialogs, toasts), `motion` (animation), `photo` (smaller pictures), `markdown`, `web` (sites from Markdown) |
-| data | `data` (tables, CSV, statistics), `shape` (checking data), `chart` (SVG charts) |
-| business | `login` (accounts), `pay` (Stripe, Razorpay), `mail`, `money` (exact amounts), `calendar` (days and dates), `secrets` (passwords, signing) |
-| jobs that run by themselves | `clockwork` (schedules, new files, web hooks) |
-| models | `tensor` (number grids that learn), `llm` (small language models), `talk` (ask a model), `evals` and `grade` (test and score models) |
-| games | `game`: 3D, in the browser and as an app. Read `rove_packages/game/AI-GUIDE.md`, one page, before writing any |
-| robots | `robot`, `robot_sim` |
+| Web | `harbor`, `page`, `wire` (all above), `kit` (tabs, dialogs, toasts), `motion` (animation), `markdown`, `web` (sites from Markdown), `photo` (smaller pictures) |
+| Data | `cellar` (above), `data` (tables, CSV, statistics), `shape` (checking data), `chart` (SVG charts) |
+| Business | `login` (accounts), `secrets` (passwords, signing), `pay` (Stripe, Razorpay), `money` (exact amounts), `calendar` (days and dates), `mail` |
+| AI | `talk` (ask a model), `evals` and `grade` (test and score models), `tensor` (number grids that learn), `llm` (small language models) |
+| Games | `game`: 3D, in the browser and as an app. Read `rove_packages/game/AI-GUIDE.md`, one page, before writing any |
+| Automation | `clockwork`: jobs that run by themselves (schedules, new files, web hooks) |
+| Robots | `robot`, `robot_sim` |
 
 `rove add` on its own lists them all. Use one of these before writing your own
 version: money with decimals, dates by hand and home-made password storage are

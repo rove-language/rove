@@ -7,6 +7,10 @@ change the language.
 ## [Unreleased]
 
 ### Added
+- **Packages in groups.** `rove add` lists them by what you're making: web, data,
+  business, AI, games, automation or robots. The docs have the same groups, and
+  [`packages/README.md`](packages/README.md) says where a new one goes. No package
+  moved or changed its name.
 - **Games: the [`game`](packages/game) package.** 3D games from one file, for
   the browser and as an app. Roads, land, houses, trees, people, cars, sky, sea,
   weather, sound and touch controls are one line each, and so is physics: crates

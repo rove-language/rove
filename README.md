@@ -232,35 +232,18 @@ come with the installer, so adding one works without a network:
 $ rove add harbor
 ```
 
-| Package | For |
+| For | Packages |
 | --- | --- |
-| [harbor](packages/harbor) | web apps and sites: routes, pages, forms, sessions and live pages |
-| [clockwork](packages/clockwork) | jobs that run by themselves: on a schedule, when files arrive, or when a service calls |
-| [cellar](packages/cellar) | keeping data in a database file, with SQLite |
-| [calendar](packages/calendar) | days and dates: due dates, bookings, rotas and ages |
-| [grade](packages/grade) | score an AI's work with graders that prove themselves first, and try known cheats on the graders you have |
-| [evals](packages/evals) | ask a model many questions, and get a score only when no answer is missing |
-| [llm](packages/llm) | small language models: train one on your own text, and let it write |
-| [login](packages/login) | accounts for harbor apps: sign up, sign in, roles and members-only pages |
-| [mail](packages/mail) | send email: plain or styled, with files, and a practice box for tests |
-| [money](packages/money) | exact amounts of money: prices, tax, discounts and splitting a bill |
-| [pay](packages/pay) | take payments in a harbor app, with Stripe or Razorpay |
-| [secrets](packages/secrets) | keep passwords safely, and sign messages |
-| [talk](packages/talk) | ask AI models: answers word by word, pictures, and functions of yours a model may call |
-| [tensor](packages/tensor) | fast number arrays that can learn: what neural networks are made of |
-| [page](packages/page) | web apps that run in the browser, built from plain values |
-| [wire](packages/wire) | asking servers for data from the browser, and WebSockets |
-| [kit](packages/kit) | tabs, dialogs, toasts and more, for page apps |
-| [motion](packages/motion) | animation for page apps: tweens, springs, reveals and turning in 3D |
-| [shape](packages/shape) | checking that data has the shape you expect |
-| [markdown](packages/markdown) | turning Markdown into HTML, safely |
-| [chart](packages/chart) | bar, line, pie and spark charts, as SVG |
-| [photo](packages/photo) | smaller copies of pictures, the right way up and without where they were taken |
-| [data](packages/data) | numbers and tables: statistics, CSV files, grouping, lines of best fit |
-| [game](packages/game) | 3D games from one file, for the browser and as an app: physics, cars, people, roads, weather and sound |
-| [robot](packages/robot) | building blocks for robot programs |
-| [robot_sim](packages/robot_sim) | a simulated 2D robot to try them on |
-| [web](packages/web) | websites from folders of Markdown, with a sidebar and search |
+| **Web**: sites, servers and apps in the browser | [harbor](packages/harbor), [page](packages/page), [wire](packages/wire), [kit](packages/kit), [motion](packages/motion), [markdown](packages/markdown), [web](packages/web), [photo](packages/photo) |
+| **Data**: keeping it, reading it, checking it and drawing it | [cellar](packages/cellar), [data](packages/data), [shape](packages/shape), [chart](packages/chart) |
+| **Business**: accounts, money, dates and email | [login](packages/login), [secrets](packages/secrets), [pay](packages/pay), [money](packages/money), [calendar](packages/calendar), [mail](packages/mail) |
+| **AI**: asking models, testing them and training them | [talk](packages/talk), [evals](packages/evals), [grade](packages/grade), [tensor](packages/tensor), [llm](packages/llm) |
+| **Games**: 3D games, in the browser and as apps | [game](packages/game) |
+| **Automation**: jobs that run by themselves | [clockwork](packages/clockwork) |
+| **Robots**: robot programs, and a place to try them | [robot](packages/robot), [robot_sim](packages/robot_sim) |
+
+What each one does is in [packages/README.md](packages/README.md), and `rove add`
+on its own lists them too.
 
 A package of your own is a folder with a `.rv` file of the same name:
 `rove add path/to/folder`.
