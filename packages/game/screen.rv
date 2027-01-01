@@ -265,6 +265,7 @@ type Eye:
     fz: number = -1
     fov: number = 60
     shift: number = 0
+    rush: list = [0, 0, 0]   # how fast it moves
 
 fn share(name, c, last):
     rg_share(name, c[0], c[1], c[2], last)
@@ -355,7 +356,7 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
             rg_use(programs["shade"])
             for d in draws:
                 if d[3]:
-                    rg_draw(if d[4] > 0 and box[1] == 8: d[4] else: d[0], d[1], box[1], eye.x, eye.z, 0, min([d[2], box[2]]))
+                    rg_draw(if d[4] > 0 and (box[1] == 8 or level < 2): d[4] else: d[0], d[1], box[1], eye.x, eye.z, 0, min([d[2], box[2]]))
             rg_push_back(false)
     rg_share_texture("u_shade_near", rg_depth_of(targets["near"]))
     rg_share_texture("u_shade_far", rg_depth_of(targets["far"]))
@@ -443,6 +444,13 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
     if there != nothing and sky["day"]:
         strong = sky["rays"]
     rg_share("u_rays", if there == nothing: 0 else: there[0] / rg_wide(), if there == nothing: 0 else: 1 - there[1] / rg_high(), strong, w / h)
+    # Going fast smears what rushes past, as a film camera does.
+    let quick = math.hypot(math.hypot(eye.rush[0], eye.rush[1]), eye.rush[2])
+    let goal = if quick > 8 and quick < 90 and level > 1: on_screen(eye.x + eye.rush[0] * 9, eye.y + eye.rush[1] * 9, eye.z + eye.rush[2] * 9) else: nothing
+    if goal == nothing:
+        rg_share("u_rush", 0, 0, 0, 0)
+    else:
+        rg_share("u_rush", goal[0] / rg_wide(), 1 - goal[1] / rg_high(), (quick - 8) / 100, 0)
     rg_share("u_film", sky["film"], 0.10, 0.55, sky["warm"])
     rg_rules(false, false, 0, 0)
     rg_into(0)

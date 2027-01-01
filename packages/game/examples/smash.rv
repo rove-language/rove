@@ -4,13 +4,18 @@ use game
 use math
 use random
 
-game.sky(18) <cloud: 0.4>
+game.sky(17) <cloud: 0.4>
 random.seed(4)
 let street = game.road([[0, -150], [0, 150]], 10) <sides: 2>
 game.land(340, fn(x, z) = 3 + math.abs(x) * 0.03)
 for i in 0...6:
-    game.put(game.house() <color: random.pick(["cream", "rose", "sky"])>, -16, i * 30 - 90) <turn: 1.57>
+    game.put(game.house() <color: random.pick(["cream", "mint", "sky", "gold"])>, -16, i * 30 - 90) <turn: 1.57>
     game.put(game.house(8, 7, 2) <wall: brick, color: "brick">, 16, i * 30 - 78) <turn: -1.57>
+    for k in [-1, 1]:
+        game.put(game.fence(5.5), -8.6, i * 30 - 90 + k * 4) <turn: 1.57>
+        game.put(game.hedge(6), 8.9, i * 30 - 78 + k * 4.3) <turn: 1.57>
+    game.put(game.tree(random.pick(["round", "birch"])), -9.6, i * 30 - 75)
+    game.put(game.tree("round"), 9.6, i * 30 - 63)
 let _ = game.scatter([game.tree("round"), game.tree("pine"), game.tree("birch")], 250, fn(x, z) = math.abs(x) > 24) <apart: 5>
 game.light_road(street)
 game.put(game.ramp(5, 1.6, 8), 0, -25)
@@ -38,8 +43,9 @@ fn frame(dt):
         if b.bump > 3:
             b.hidden = true
             game.blast(b.x, b.y, b.z)
+            game.slow(0.2)
     barrels = filter(barrels, fn(b) = not b.hidden)
-    let hit = filter(0...targets.length - 1, fn(i) = math.hypot(targets[i].x - starts[i][0], targets[i].z - starts[i][1]) > 1.5).length
+    let hit = filter(0...targets.length - 1, fn(i) = math.hypot(targets[i].x - starts[i][0], targets[i].z - starts[i][1]) > 1.5 or targets[i].broken).length
     game.words("{hit} of {targets.length} smashed", 24, 40) <size: 26>
     if hit == targets.length:
         game.say("All of it!", "You smashed the whole street.")

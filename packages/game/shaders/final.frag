@@ -2,6 +2,7 @@ in vec2 v_uv;
 uniform sampler2D u_scene, u_bloom;
 uniform highp sampler2D u_deep;
 uniform vec4 u_film; // exposure, bloom, vignette, warmth
+uniform vec4 u_rush; // where the camera is going, how far in one picture
 uniform vec4 u_rays; // sun on screen, strength, share of width to height
 layout(location = 0) out vec4 o_color;
 vec3 film(vec3 x) { // bright colours roll off softly, keeping their hue
@@ -13,6 +14,16 @@ vec3 film(vec3 x) { // bright colours roll off softly, keeping their hue
 }
 void main() {
     vec3 c = texture(u_scene, v_uv).rgb;
+    if (u_rush.z > .001) { // near things rush past in a smear, but not what the camera follows
+        float d = texture(u_deep, v_uv).r * 2. - 1.;
+        float z = 480. / (1600.15 - d * 1599.85);
+        vec2 mid = (v_uv - vec2(.5, .42)) * vec2(min(u_rays.w, 1.6), 1.);
+        vec2 smear = (v_uv - u_rush.xy) * min(u_rush.z / z, .09) * smoothstep(.16, .42, length(mid));
+        float shift = hash1(gl_FragCoord.xy + 7.) - .5;
+        vec3 sum = c;
+        for (int i = 0; i < 8; i++) sum += texture(u_scene, v_uv + smear * ((float(i) + shift) / 7. - .5)).rgb;
+        c = sum / 9.;
+    }
     c += texture(u_bloom, v_uv).rgb * u_film.y;
     if (u_rays.z > .001) { // light through gaps, streaming from the sun
         vec2 step_ = (u_rays.xy - v_uv) / 22.;

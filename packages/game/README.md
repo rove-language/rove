@@ -4,7 +4,7 @@
 
 ![Smash: a car bursting through crates and an exploding barrel](smash.jpg)
 
-[examples/smash.rv](examples/smash.rv) is the whole game in that picture, in 50 lines.
+[examples/smash.rv](examples/smash.rv) is the whole game in that picture, in about 50 lines.
 
 This is a whole game world, with roads, houses, trees, a sea and someone to walk around as:
 
@@ -37,7 +37,7 @@ $ rove build walk.rv --web   # a folder for any web host
 ## What you get
 
 - **Good pictures without trying.** Trees with thousands of leaves, sun and shadows that move with the hour, clouds, stars, water that mirrors the shore, grass, mist, lit windows at night, glow. Everything is drawn from numbers: no image files.
-- **Things behave.** Give a thing a weight and it falls, tumbles, stacks, floats and gets knocked about. Cars ride on springs and jump ramps. Ropes, pushes and explosions are one call each. The same numbers come out on a computer and in a browser.
+- **Things behave.** Give a thing a weight and it falls, tumbles, stacks, floats and gets knocked about. Hit it hard enough and it breaks to pieces. Cars ride on springs and jump ramps. Ropes, pushes and explosions are one call each. The same numbers come out on a computer and in a browser.
 - **Little to write.** Walking, driving, cameras, collisions, touch controls, gamepads, sound and a map are one line each.
 - **Tests that play.** `game.try_out` holds the keys and plays your game much faster than real time, with no screen.
 - **Small.** The page above is about 1 MB, 250 KB compressed, with nothing else to download.

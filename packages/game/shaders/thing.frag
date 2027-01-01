@@ -140,6 +140,14 @@ void surface(int look, vec3 p, vec3 n, float far, inout vec3 c, inout float roug
             clear = pane * (1. - bars) * .8;
             g_high = (frame - pane * 2.) * .025 * fine;
         }
+    } else if (look == 21) { // painted plaster: uneven, and stained by rain near the ground and the eaves
+        float soft = cloudy(uv * .9 + v_own * 13., 4), tiny = noise(uv * 34.);
+        float drips = noise(vec2(uv.x * 5., uv.y * .35)) * noise(vec2(uv.x * 17., uv.y * .6));
+        c *= .84 + .26 * soft + .05 * tiny * fine;
+        c *= 1. - .34 * smoothstep(1.5, .1, p.y + soft) - .16 * drips;
+        c = mix(c, c * vec3(.93, .97, .88), smoothstep(.45, .7, soft));
+        g_high = (tiny * .0035 + soft * .01) * fine;
+        rough = .9;
     } else if (look == 12) { // shiny paint
         rough = .3;
         clear = .55;

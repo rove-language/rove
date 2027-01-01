@@ -10,9 +10,9 @@ change the language.
 - **Games: the [`game`](packages/game) package.** 3D games from one file, for
   the browser and as an app. Roads, land, houses, trees, people, cars, sky, sea,
   weather, sound and touch controls are one line each, and so is physics: crates
-  tumble and stack, cars ride on springs and jump ramps, things float, hang on
+  tumble, stack and break into planks, cars ride on springs and jump ramps, things float, hang on
   ropes and blow up. Tests play the game with no screen. `rove add game`, and
-  [examples/smash.rv](packages/game/examples/smash.rv) is a whole game in 50 lines.
+  [examples/smash.rv](packages/game/examples/smash.rv) is a whole game in about 50 lines.
 - **`rove check --fix` writes what was meant.** Code written from memory of
   Python or JavaScript has the same mistakes again and again: `None`, `elif`,
   `len(x)`, `x in xs`, `[f(x) for x in xs]`, `'text'`, `a && b`, `x => x + 1`.

@@ -45,7 +45,7 @@ c fn rp_inside(x: double, y: double, z: double) -> int
 
 # ---- What things look like ----
 
-let LOOKS = ["plain", "metal", "glass", "brick", "wood", "stone", "lawn", "sand", "road", "leaves", "blades", "windows", "paint", "tiles", "land", "rock", "concrete", "snow", "cloth", "leaf", "pane"]
+let LOOKS = ["plain", "metal", "glass", "brick", "wood", "stone", "lawn", "sand", "road", "leaves", "blades", "windows", "paint", "tiles", "land", "rock", "concrete", "snow", "cloth", "leaf", "pane", "plaster"]
 
 let COLORS = {
     "white": "#f4f2ec", "cream": "#efe2c4", "black": "#16171a", "grey": "#8b8d8f", "silver": "#c3c7cc", "charcoal": "#3a3d42",
@@ -179,6 +179,7 @@ type Model:
     high: list = [0, 0, 0]
     round: bool = false      # it rolls
     weight: number = 0
+    breaks: number = 0       # hit harder than this, it goes to pieces
     wheels: list = []        # for a car: how far out, how big, and where front and back
 
 var models = []
@@ -265,11 +266,16 @@ fn build(m):
     m.live = screen.batch()
 
 fn shape_corners(s, rough):
+    # From far off, nobody misses what's smaller than a hand.
+    if rough and s.glow == 0 and ((s.form == "ball" and s.a < 0.12) or (s.form == "box" and max([s.a, s.b, s.c]) < 0.3)):
+        return nothing
     screen.place(s.x, s.y, s.z, s.turn, s.tilt, s.roll, 1, 1, 1)
     screen.paint(s.color, s.glow, s.look)
     match s.form:
         "box" => box_corners(s.a / 2, s.b, s.c / 2, if rough: 0 else: min([s.round, s.a / 3, s.b / 3, s.c / 3]))
-        "ball" => round_corners(s, 0, if rough: 6 else: 14, if rough: 9 else: 22)
+        "ball" =>
+            let small = rough or s.a < 0.15
+            round_corners(s, 0, if small: 6 else: 14, if small: 9 else: 22)
         "blob" => round_corners(s, s.c, if rough: 5 else: 10, if rough: 8 else: 15)
         "tube" => tube_corners(s.a, s.b, s.c, if s.a > 1.2: (if rough: 14 else: 28) else: if rough: 6 else: if s.a < 0.12: 10 else: 18)
         "roof" => roof_corners(s.a / 2, s.b, s.c / 2, s.trim)
@@ -537,8 +543,8 @@ fn leaf(x, y, z, ax, ay, az, sx, sy, sz, nx, ny, nz):
 
 # The leaves of a tree: points are the round parts they grow on, [x, y, z, r].
 fn crown_corners(s, rough):
-    let share = if rough: 0.16 else: 1
-    let big = if rough: 2.3 else: 1
+    let share = if rough: 0.11 else: 1
+    let big = if rough: 2.7 else: 1
     var n = s.x * 7 + s.points.length * 3.7 + s.points[0][1]
     var middle = [0, 0, 0]
     for p in s.points:
@@ -1150,6 +1156,8 @@ type Thing:
     weight: number = 0       # above 0 it falls, tumbles and can be knocked about
     bounce: number = 0
     grip: number = 0.6
+    breaks: number = 0       # hit harder than this (m/s), it goes to pieces
+    broken: bool = false
     id: number = 0
     body: number = 0         # its numbers in physics.h: the body, and the car
     wheels: number = -1
@@ -1161,7 +1169,7 @@ var last_id = 0
 
 # Something that can move. It stands on the ground unless y is given. With a
 # weight in kilos it falls, tumbles, floats and gets knocked about by itself.
-fn add(model, x, z) <name: text = "", y: number = -1000, turn: number = 0, tilt: number = 0, size: number = 1, solid: yes | no = yes, weight: number = 0, bounce: number = 0, grip: number = 0.6>:
+fn add(model, x, z) <name: text = "", y: number = -1000, turn: number = 0, tilt: number = 0, size: number = 1, solid: yes | no = yes, weight: number = 0, bounce: number = 0, grip: number = 0.6, breaks: number = -1>:
     check_model(model, "game.add")
     let y = if settings.y < -999: floor_at(x, 100, z, 0) else: settings.y
     var made = Thing(model, x * 1.0, y * 1.0, z * 1.0, name: settings.name, turn: settings.turn, tilt: settings.tilt, size: settings.size, solid: settings.solid == "yes", r: clamp(model.reach * settings.size, 0.2, 6))
@@ -1171,6 +1179,7 @@ fn add(model, x, z) <name: text = "", y: number = -1000, turn: number = 0, tilt:
     made.weight = if settings.weight > 0: settings.weight else: if made.solid: model.weight * settings.size else: 0
     made.bounce = settings.bounce
     made.grip = settings.grip
+    made.breaks = if settings.breaks >= 0: settings.breaks else: model.breaks
     things.add(made)
     give_body(made)
     return made
@@ -1497,8 +1506,18 @@ fn move_bodies(dt):
                 still_now(t)
             continue
         follow_body(t, dt)
-        if t.bump > 2.5 and t.wheels < 0 and clock - thud_at > 0.07:
+        if t.breaks > 0 and t.bump > t.breaks:
+            to_break.add(t)
+        else if t.wheels >= 0:
+            if t.bump > 4 and clock - crash_at > 0.12:
+                crash(t)
+            skid_marks(t)
+        else if t.bump > 2.5 and clock - thud_at > 0.07:
             thud(t)
+    for t in to_break:
+        shatter(t)
+    to_break = []
+    clear_bits()
 
 fn still_now(t):
     t.vx = 0.0
@@ -1544,6 +1563,130 @@ fn thud(t):
         tone(random.number(150, 190) - 90 * heavy) <seconds: 0.09 + heavy * 0.1, loud: loud, slide: -60, shape: noise>
         tone(random.number(120, 150) - 60 * heavy) <seconds: 0.08, loud: loud * 0.7, slide: -40, shape: soft>
 
+# A car hits something: sparks where its nose or tail is, and a crunch.
+var crash_at = 0.0
+fn crash(t):
+    crash_at = clock
+    let gap = math.hypot(t.x - eye.x, t.z - eye.z)
+    let way = if t.speed < 0: -1 else: 1
+    let x = t.x + math.sin(t.turn) * t.r * 0.95 * way
+    let z = t.z + math.cos(t.turn) * t.r * 0.95 * way
+    puff(x, t.y + 0.5, z) <what: sparks, count: math.ceil(clamp(t.bump * 1.2, 4, 22)), speed: 3 + t.bump * 0.25, life: 0.45>
+    let loud = clamp(t.bump * 0.03, 0, 0.5) * clamp(1 - gap / 80, 0, 1)
+    if loud > 0.02:
+        tone(random.number(90, 130)) <seconds: 0.22, loud: loud, slide: -50, shape: noise>
+        tone(random.number(300, 420)) <seconds: 0.12, loud: loud * 0.4, slide: -200, shape: hard>
+
+# Sliding tyres leave smoke, and black on the road.
+var marks = []
+fn skid_marks(t):
+    if t.skid < 2.6 or not t.on_ground:
+        return nothing
+    let way = math.atan2(t.vx, t.vz)
+    let quick = math.hypot(t.vx, t.vz)
+    let long = quick * step_now
+    if long < 0.03:
+        return nothing
+    let sn = math.sin(t.turn)
+    let cs = math.cos(t.turn)
+    for side in [-1, 1]:
+        let a = t.model.wheels[0] * side * t.size
+        let b = t.model.wheels[3] * t.size
+        let x = t.x + a * cs + b * sn
+        let z = t.z + b * cs - a * sn
+        if on_road(x, z):
+            marks.add([x, ground(x, z) + 0.078, z, way, clamp(t.skid * 0.03, 0.09, 0.2), long * 1.15])
+        if random.number(0, 1) < clamp(t.skid * step_now * 5, 0, 0.7):
+            puff(x, t.y + 0.15, z) <what: smoke, size: 0.4, speed: 0.5, life: 1.1, color: if on_road(x, z): "#b9b6b2" else: "tan">
+    if marks.length > 900:
+        marks = marks.slice(200)
+
+fn mark_model() = once("skid mark", fn() = model([box(1, 0.004, 1) <color: "#17171a", round: 0>]) <far: 120, shadow: no>)
+
+# Breaks a thing to pieces: planks from wood, lumps from anything else. The
+# pieces fall, bounce and go away by themselves after some seconds.
+var to_break = []
+var bits = []
+fn shatter(thing):
+    if thing.hidden:
+        return nothing
+    thing.hidden = true
+    thing.broken = true
+    take_body(thing)
+    let m = thing.model
+    let k = thing.size
+    let w = (m.high[0] - m.low[0]) * k
+    let h = (m.high[1] - m.low[1]) * k
+    let d = (m.high[2] - m.low[2]) * k
+    let skin = if m.shapes.length > 0: m.shapes[0] else: box(1, 1, 1)
+    let wooden = skin.look == 4
+    let arm = arm_of(thing)
+    let sn = math.sin(thing.turn)
+    let cs = math.cos(thing.turn)
+    for i in 0...7:
+        # Where this piece was: planks stand in its sides, lumps in its corners.
+        let a = if i % 2 == 0: -1 else: 1
+        let b = if i % 4 < 2: -1 else: 1
+        let c = if i < 4: -1 else: 1
+        let out = [a * w * 0.25, b * h * 0.25, c * d * 0.25]
+        let piece = if wooden: plank(w, d, i % 3, skin.color) else: lump_of(w, h, d, skin)
+        let x = thing.x + arm[0] + out[0] * cs + out[2] * sn
+        let z = thing.z + arm[2] + out[2] * cs - out[0] * sn
+        var bit = add(piece, x, z) <name: "a piece", y: max([thing.y + arm[1] + out[1], floor_at(x, thing.y + 2, z, 0) + 0.05]), turn: thing.turn + i * 0.8, tilt: random.number(-1.4, 1.4), weight: max([thing.weight / 10, 0.5])>
+        bit.vx = thing.vx * 0.85 + (out[0] * cs + out[2] * sn) * random.number(4, 11)
+        bit.vy = thing.vy * 0.7 + random.number(0.5, 4.5)
+        bit.vz = thing.vz * 0.85 + (out[2] * cs - out[0] * sn) * random.number(4, 11)
+        bits.add([bit, clock + random.number(7, 11)])
+    puff(thing.x, thing.y + h / 2, thing.z) <what: dust, count: 5, size: 0.35 * max([w, h]), speed: 2.2>
+    if clock - thud_at > 0.03:
+        thud_at = clock
+        let loud = 0.4 * clamp(1 - math.hypot(thing.x - eye.x, thing.z - eye.z) / 80, 0, 1)
+        if loud > 0.02:
+            tone(random.number(420, 620)) <seconds: 0.07, loud: loud, slide: -260, shape: noise>
+            tone(random.number(150, 220)) <seconds: 0.14, loud: loud * 0.8, slide: -80, shape: noise>
+
+fn plank(w, d, which, c) = once("plank {w} {d} {which} {c}", fn() = model([box([0.16, 0.22, 0.12][which] * w, 0.045 * w + 0.01, d * [0.96, 0.62, 0.8][which]) <look: wood, color: c, turn: 0, round: 0.006>]) <far: 130>)
+
+fn lump_of(w, h, d, s) = once("lump {w} {h} {d} {s.look} {s.color}", fn() = model([Shape("box", w * 0.45, h * 0.45, d * 0.45, 0, 0, 0, 0, 0, 0, s.look, s.color, s.glow, 0.02, true)]) <far: 130>)
+
+# The pieces of broken things that still lie about.
+fn pieces() = map(bits, fn(b) = b[0])
+
+fn clear_bits():
+    if bits.length == 0:
+        return nothing
+    let too_many = bits.length - 220
+    var old = 0
+    var left = []
+    var gone = {}
+    for b in bits:
+        old += 1
+        if b[1] - clock < 0.5:
+            b[0].size = clamp((b[1] - clock) * 2, 0.05, 1)
+        if b[1] < clock or old <= too_many:
+            take_body(b[0])
+            gone[b[0].id] = true
+        else:
+            left.add(b)
+    if left.length < bits.length:
+        bits = left
+        things = filter(things, fn(t) = not gone.contains(t.id))
+
+# Slows time down, for a jump or a crash: 0.25 is a quarter of the speed. It
+# comes back by itself after that many real seconds.
+var slow_share = 1.0
+var slow_left = 0.0
+fn slow(share = 0.25) <seconds: number = 1.2>:
+    slow_share = clamp(share, 0.02, 1)
+    slow_left = settings.seconds
+
+var pace = 1.0
+
+fn paced(dt):
+    pace = if slow_left <= 0: 1 else: between(1, slow_share, clamp(slow_left / 0.35, 0, 1))
+    slow_left = max([slow_left - dt, 0])
+    return dt * pace
+
 # Gives a thing a push: this much faster, in metres a second.
 fn push(thing, x, y, z):
     thing.vx += x
@@ -1564,11 +1707,16 @@ fn blast(x, y, z) <power: number = 14, reach: number = 9, seen: yes | no = yes>:
             t.last[6] = t.vx
             t.last[7] = t.vy
             t.last[8] = t.vz
+            if t.breaks > 0 and math.hypot(math.hypot(t.x - x, t.z - z), t.y + t.model.tall * t.size / 2 - y) < settings.reach * 0.3 * settings.power / 14:
+                to_break.add(t)
         else if t.body > 0:
             let gap = math.hypot(t.x - x, t.z - z) + 0.01
             if gap < settings.reach:
                 let p = settings.power * (1 - gap / settings.reach) * 0.8
                 push(t, (t.x - x) / gap * p, p * 0.45, (t.z - z) / gap * p)
+    for t in to_break:
+        shatter(t)
+    to_break = []
     if settings.seen == "yes":
         let big = settings.reach / 9
         puff(x, y + 0.5, z) <what: fire, count: 30, size: 2.1 * big, speed: 4.5 * big, life: 0.9>
@@ -2231,8 +2379,9 @@ fn take_shot(frame, ask):
     if hold_keys != nothing:
         hold(hold_keys)
     for i in 1...max([math.ceil(seconds * 30), 1]):
-        clock += 1 / 30
-        step(frame, 1 / 30)
+        let dt = paced(1 / 30)
+        clock += dt
+        step(frame, dt)
     if screen.next():
         step(frame, 1 / 30)
         draw_world(1000)
@@ -2253,10 +2402,11 @@ fn make_film(frame, ask):
     if hold_keys != nothing:
         hold(hold_keys)
     for i in 1...math.ceil(to * 60):
-        clock += 1 / 60
+        let dt = paced(1 / 60)
+        clock += dt
         if i > from * 60 and not screen.next():
             break
-        step(frame, 1 / 60)
+        step(frame, dt)
         if i > from * 60:
             draw_world(1000)
             draw_said(1 / 60)
@@ -2279,7 +2429,7 @@ fn one_frame(frame):
     last_time = now
     if clock > 1 and gap < 0.2:
         screen.keep_smooth(gap)
-    let dt = clamp(gap, 0.001, 0.05)
+    let dt = paced(clamp(gap, 0.001, 0.05))
     clock += dt
     step(frame, dt)
     play_music()
@@ -2296,7 +2446,9 @@ fn step(frame, dt):
         light(b[0], b[1], b[2]) <color: "#ffb765", reach: b[4] * 3, bright: max([b[3], 0]) * 400>
     bangs = filter(bangs, fn(b) = b[3] > 0)
     shake_left = max([shake_left - dt * 1.4, 0])
+    let was = [eye.x, eye.y, eye.z]
     frame(dt)
+    eye.rush = if dt > 0.0001: [(eye.x - was[0]) / dt * pace, (eye.y - was[1]) / dt * pace, (eye.z - was[2]) / dt * pace] else: [0, 0, 0]
     move_puffs(dt)
     fresh_keys = {}
 
@@ -2318,6 +2470,11 @@ fn draw_world(grass_most):
         if not t.hidden:
             draw_thing(t)
     draw_ropes()
+    if marks.length > 0:
+        let m = mark_model()
+        build(models[m.id])
+        for k in marks:
+            screen.put(models[m.id].live, k[0], k[1], k[2], k[3], 0, 0, k[4], 1, k[5], [1, 1, 1], 0)
     for m in models:
         if m.built:
             if stills[m.id].length > 0:
@@ -2386,8 +2543,9 @@ fn try_out(frame, seconds, until = fn() = false) <hold: text = "">:
         sky(15)
     let steps = math.ceil(seconds * 60)
     for i in 1...steps:
-        clock += 1 / 60
-        step(frame, 1 / 60)
+        let dt = paced(1 / 60)
+        clock += dt
+        step(frame, dt)
         if until():
             return i / 60
     return seconds
@@ -2508,7 +2666,7 @@ fn windows_of(w, d, floors, shutter):
                 fn there(a, o) = [a * cs + (out + o) * sn, (out + o) * cs - a * sn]
                 fn piece(pw, ph, pd, a, py, o, c, look):
                     let p = there(a, o)
-                    parts.add(Shape("box", pw, ph, pd, p[0], py, p[1], turn, 0, 0, look, c, 0, 0.01, false))
+                    parts.add(Shape("box", pw, ph, pd, p[0], py, p[1], turn, 0, 0, look, c, 0, 0, false))
                 let white = color("cream")
                 piece(1.16, 1.5, 0.08, at, y, 0.02, white, 0)
                 piece(1.0, 1.34, 0.09, at, y + 0.08, 0.025, color("#2b3a46"), 20)
@@ -2520,27 +2678,93 @@ fn windows_of(w, d, floors, shutter):
                         piece(0.48, 1.5, 0.06, at + 0.84 * k, y, 0.03, color(shutter), 4)
     return parts
 
-fn house(w = 7.6, d = 7.6, floors = 2) <color: text = "cream", roof: text = "terracotta", shutters: text = "", wall: windows | brick | wood | stone = windows, top: gable | flat = gable>:
+fn house(w = 7.6, d = 7.6, floors = 2) <color: text = "cream", roof: text = "terracotta", shutters: text = "", door: text = "#5b2f22", wall: windows | brick | wood | stone = windows, top: gable | flat = gable>:
     let up = floors * 2.8
+    # Tall blocks have their windows painted on: far cheaper.
+    let real = settings.wall != "windows" or floors <= 4
+    let wall_look = if settings.wall == "windows" and real: 21 else: look_number(settings.wall)
+    let front = d / 2
     var parts = [
         box(w + 0.3, 0.5, d + 0.3, 0, -0.25, 0) <look: stone, color: "stone">,
-        Shape("box", w, up, d, 0, 0.0, 0, 0, 0, 0, look_number(settings.wall), color(settings.color), 0, 0.02, true),
-        box(1.15, 2.2, 0.16, 0, 0.15, d / 2 + 0.03) <look: wood, color: "#5b2f22">,
-        box(1.45, 0.14, 0.7, 0, 2.42, d / 2 + 0.3) <look: tiles, color: settings.roof>,
-        box(1.7, 0.18, 1.0, 0, 0, d / 2 + 0.5) <look: stone, color: "stone">,
+        Shape("box", w, up, d, 0, 0.0, 0, 0, 0, 0, wall_look, color(settings.color), 0, 0.02, true),
+        # The door: frame, leaf, a pane over it, a knob, a little roof and two steps.
+        box(1.36, 2.5, 0.12, 0, 0.1, front + 0.03) <color: "cream", solid: no>,
+        box(1.08, 2.0, 0.14, 0, 0.15, front + 0.05) <look: wood, color: settings.door, solid: no>,
+        Shape("box", 1.08, 0.3, 0.14, 0, 2.2, front + 0.05, 0, 0, 0, 20, color("#2b3a46"), 0, 0.01, false),
+        ball(0.045, 0.4, 1.1, front + 0.15) <look: metal, color: "gold", solid: no>,
+        box(1.8, 0.1, 0.85, 0, 2.66, front + 0.4) <look: tiles, color: settings.roof, tilt: 0.16, solid: no>,
+        box(1.7, 0.18, 1.0, 0, 0, front + 0.5) <look: stone, color: "stone">,
+        box(2.1, 0.09, 1.5, 0, 0, front + 0.7) <look: stone, color: "stone">,
     ]
-    if settings.wall != "windows" or settings.shutters != "":
+    for side in [-1, 1]:
+        parts.add(box(0.07, 0.07, 0.75, 0.75 * side, 2.44, front + 0.36) <look: wood, color: "brown", tilt: 0.5, solid: no>)
+    if real:
         parts = parts + windows_of(w, d, floors, settings.shutters)
+        # Cut stones up the corners, and a band at every floor.
+        let trim = if settings.wall == "windows" or settings.wall == "brick": "ivory" else: "brown"
+        for a in [-1, 1]:
+            for b in [-1, 1]:
+                for i in 0...math.floor(up / 0.56) - 1:
+                    let wide = if i % 2 == 0: 0.5 else: 0.34
+                    if trim == "ivory":
+                        parts.add(box(wide, 0.52, 0.84 - wide, (w / 2 + 0.035 - wide / 2) * a, i * 0.56 + 0.26, (d / 2 + 0.035 - (0.84 - wide) / 2) * b) <color: trim, round: 0, solid: no>)
+                if trim == "brown":
+                    parts.add(box(0.24, up, 0.24, (w / 2 - 0.07) * a, 0, (d / 2 - 0.07) * b) <look: wood, color: trim, solid: no>)
+        if floors > 1:
+            for i in 1...floors - 1:
+                parts.add(box(w + 0.12, 0.13, d + 0.12, 0, i * 2.8 - 0.16, 0) <color: trim, round: 0.02, solid: no>)
+        # Flowers under the windows by the door.
+        for i in [-1, 1]:
+            let count = max([math.floor(w / 2.5), 1])
+            let at = (count - 1) / 2 * w / count * i
+            if math.abs(at) > 1.3:
+                parts.add(box(1.2, 0.2, 0.24, at, 0.66, front + 0.2) <look: wood, color: "brown", solid: no>)
+                for k in 0...6:
+                    parts.add(ball(0.09 + k % 3 * 0.02, at - 0.48 + k * 0.16, 0.82 + k % 2 * 0.05, front + 0.18 + k % 2 * 0.07) <look: leaves, color: if k % 2 == 0: "#ff5a5f" else: "#5f8d42", solid: no>)
     if settings.top == "flat":
         parts.add(box(w + 0.35, 0.3, d + 0.35, 0, up, 0) <look: concrete, color: "ivory">)
         parts.add(box(1.6, 1.1, 1.4, w * 0.2, up + 0.3, 0 - d * 0.15) <look: metal, color: "silver">)
     else:
-        parts.add(Shape("roof", w + 1, d * 0.42, d + 1.1, 0, up - 0.05, 0, 0, 0, 0, 13, color(settings.roof), 0, 0, true, trim: color(settings.color) + [if settings.wall == "windows": 0 else: look_number(settings.wall)]))
+        parts.add(Shape("roof", w + 1, d * 0.42, d + 1.1, 0, up - 0.05, 0, 0, 0, 0, 13, color(settings.roof), 0, 0, true, trim: color(settings.color) + [if settings.wall == "windows": 21 else: look_number(settings.wall)]))
         for side in [-1, 1]:
             parts.add(tube(0.07, w + 1, (w + 1) / 2, up - 0.1, (d / 2 + 0.56) * side) <look: metal, color: "slate", roll: 1.5708, solid: no>)
             parts.add(tube(0.045, up, (w / 2 - 0.15) * side, 0, d / 2 + 0.07) <look: metal, color: "slate", solid: no>)
-        parts.add(box(0.7, 1.7, 0.7, w * 0.28, up + d * 0.18, 0 - d * 0.14) <look: brick, color: "brick">)
+        let chimney = up + d * 0.18
+        parts.add(box(0.7, 1.7, 0.7, w * 0.28, chimney, 0 - d * 0.14) <look: brick, color: "brick">)
+        parts.add(box(0.86, 0.12, 0.86, w * 0.28, chimney + 1.64, 0 - d * 0.14) <look: stone, color: "stone", solid: no>)
+        for side in [-1, 1]:
+            parts.add(tube(0.11, 0.34, w * 0.28 + 0.16 * side, chimney + 1.74, 0 - d * 0.14) <top: 0.085, color: "terracotta", solid: no>)
     return model(parts)
+
+# A garden fence `long` metres, from side to side, and a hedge.
+fn fence(long = 6) <color: text = "ivory">:
+    let c = settings.color
+    return once("fence {long} {c}", fn() = fence_of(long, c))
+
+fn fence_of(long, c):
+    var parts = []
+    let count = math.floor(long / 0.19)
+    for i in 0...count - 1:
+        let tall = 0.86 + 0.09 * math.sin(i * 0.55)
+        parts.add(box(0.1, tall, 0.03, (i - (count - 1) / 2) * long / count, 0.06, 0.03) <color: c, round: 0, solid: no>)
+    for y in [0.28, 0.7]:
+        parts.add(box(long, 0.08, 0.05, 0, y, -0.01) <color: c, round: 0.01, solid: no>)
+    for i in 0...math.ceil(long / 2):
+        parts.add(box(0.12, 1.06, 0.12, (i / math.ceil(long / 2) - 0.5) * long, -0.1, -0.03) <color: c, round: 0.015, solid: no>)
+    var made = model(parts) <far: 260>
+    made.solid_boxes = [[0, 0, long / 2, 0.08, 0, 0, 0.95, 0]]
+    return made
+
+fn hedge(long = 5, h = 1.3) = once("hedge {long} {h}", fn() = hedge_of(long, h))
+
+fn hedge_of(long, h):
+    var spots = []
+    let count = math.ceil(long / 0.55)
+    for i in 0...count - 1:
+        let x = (i - (count - 1) / 2) * long / count
+        spots.add([x, h * 0.3, 0, h * 0.36])
+        spots.add([x, h * 0.68, 0, h * 0.35])
+    return model([box(long - 0.2, h * 0.86, h * 0.5) <look: leaves, color: "#24381a">, crown(spots, 0.17, 520, "#5f8d42")])
 
 fn lamp_post():
     return once("lamp", fn() = model([
@@ -2669,7 +2893,7 @@ fn car() <color: text = "red", body: small | van | truck | sport = small>:
         parts.add(box(0.44, 0.1, 0.03, 0, 0.36, front + 0.04) <color: "ivory", round: 0.01, solid: no>)
         parts.add(box(0.44, 0.1, 0.03, 0, 0.52, 0 - long - 0.07) <color: "gold", round: 0.01, solid: no>)
         for side in [-1, 1]:
-            parts.add(tube(0.045, 0.16, 0.45 * side, 0.3, 0 - long - 0.1) <look: metal, color: "silver", tilt: 1.5708, solid: no>)
+            parts.add(tube(0.045, 0.16, 0.45 * side, 0.43, 0 - long + 0.02) <look: metal, color: "silver", tilt: 1.5708, solid: no>)
     else:
         parts.add(box(1.7, 0.16, 0.16, 0, 0.32, front - 0.02) <look: metal, color: "silver", solid: no>)
         parts.add(box(1.7, 0.16, 0.16, 0, 0.32, 0 - long - 0.08) <look: metal, color: "silver", solid: no>)
@@ -2704,6 +2928,7 @@ fn crate_of(size, c):
     made.low = [0 - h, 0, 0 - h]
     made.high = [h, size, h]
     made.weight = 30 * size * size * size
+    made.breaks = 12
     return made
 
 fn barrel() <color: text = "red">:

@@ -269,10 +269,11 @@ A package of your own is a folder with a `.rv` file of the same name:
 
 ![A red car bursting through a stack of crates and an exploding barrel](packages/game/smash.jpg)
 
-That's [Smash](packages/game/examples/smash.rv): 50 lines of Rove, with
+That's [Smash](packages/game/examples/smash.rv): about 50 lines of Rove, with
 everything in the picture drawn from numbers, no image files. The same file is
-an app and a web page. Cars ride on springs, crates tumble and stack, things
-float, hang on ropes and blow up, without setting anything up:
+an app and a web page: [play it](https://rove.conorg.live/smash). Cars ride on
+springs, crates tumble, stack and break, things float, hang on ropes and blow
+up, without setting anything up:
 
 ```rove ignore
 use game

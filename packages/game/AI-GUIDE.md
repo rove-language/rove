@@ -46,7 +46,7 @@ Order: sky, sea, roads, `level`, `bare`, land, then things, then `play` last.
 - `wall(x, z, w, d) <turn, y, h>` invisible wall
 
 ## Things
-- Ready-made: `tree("round" | "pine" | "birch" | "bush" | "palm", which)`, `rock(which)`, `house(w, d, floors) <color, roof, shutters, wall: windows | brick | wood | stone, top: flat>` (door on +z), `car() <body: small | van | truck | sport, color>`, `person() <shirt, trousers, hair, skin, hat>`, `lamp_post()`, `light_road(way, apart)`. To knock about: `crate(size) <color>`, `barrel() <color>`, `cone()`, `ramp(w, h, d)` (rises towards +z)
+- Ready-made: `tree("round" | "pine" | "birch" | "bush" | "palm", which)`, `rock(which)`, `house(w, d, floors) <color, roof, shutters, wall: windows | brick | wood | stone, door, top: flat>` (door on +z), `car() <body: small | van | truck | sport, color>`, `person() <shirt, trousers, hair, skin, hat>`, `lamp_post()`, `light_road(way, apart)`, `fence(long) <color>`, `hedge(long, h)`. To knock about: `crate(size) <color>`, `barrel() <color>`, `cone()`, `ramp(w, h, d)` (rises towards +z)
 - Your own: `model([shapes])`. Shapes: `box(w, h, d, x, y, z)`, `ball(r, x, y, z) <tall>`, `tube(r, h, x, y, z) <top: r2>`, `roof(w, h, d, x, y, z)`, `blob(r, x, y, z) <rough>`, `outline([[z, y], …], w, x, y, z)`, `lathe([[r, y], …], x, y, z) <flat>` (smooth turned things: vases, limbs), `hull([[z, half width, bottom, top], …], x, y, z) <boxy, axle, trim>` (smooth bodies: cars, boats, planes). A shape's y is its underside. All take `<look, color, glow, turn, tilt, roll, solid: no>`
 - Looks: plain metal glass brick wood stone concrete paint tiles cloth leaves rock snow sand road lawn windows
 - Colours: `"#c9a676"` or a name: red orange yellow gold green lime forest teal sky blue navy purple pink rose tan brown sand stone slate grey silver charcoal black white cream ivory terracotta…
@@ -56,10 +56,12 @@ Order: sky, sea, roads, `level`, `bare`, land, then things, then `play` last.
 - `add(model, x, z) <name, turn, y, solid: no>`: can move. Fields to read and set: `x y z turn tilt roll size vx vy vz speed on_ground bump skid hidden lights tint glow r data` (`data` is a dict of your own). `remove(thing)`. Keep it in a `var`: a `let` is a locked copy
 
 ## Physics
-Nothing to set up. `add(model, x, z) <weight: 20>` (kilos; also `bounce: 0 to 1, grip, tilt`)
+Nothing to set up. `add(model, x, z) <weight: 20>` (kilos; also `bounce: 0 to 1, grip, tilt, breaks`)
 makes a thing fall, tumble, stack, float and get knocked about. Crates, barrels,
 cones and cars have a weight already. Everything `put` is solid, sloped boxes too.
 - `thing.bump` is how hard it was hit this frame, in m/s: over 3 is a good knock
+- Crates break into planks when hit harder than 12 m/s. `<breaks: 8>` does that to anything, `<breaks: 0>` never; `shatter(thing)` at once. Then `thing.broken` and `thing.hidden` are true, and the pieces go by themselves
+- `slow(0.25) <seconds: 1.2>` slows time for a jump or a crash. Crashing cars spark, sliding ones smoke and leave marks, by themselves
 - `push(thing, x, y, z)` adds speed. `blast(x, y, z) <power: 14, reach: 9>` throws everything near, with fire, smoke and sound
 - `let rope = tie(a, b)` or `tie(a, [x, y, z]) <long>`; `untie(rope)`. Ropes are drawn by themselves
 - People push light things, stand on them, and are thrown aside by cars. Setting `x y z turn` moves a thing at once

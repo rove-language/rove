@@ -40,7 +40,7 @@ test "a car at speed scatters a pile of crates, and a parked car is shoved":
         worst = max([worst, car.bump])
     let _ = game.try_out(frame, 5.5) <hold: "up">
     expect worst > 8
-    expect filter(pile, fn(c) = math.hypot(c.x, c.z) > 4).length >= 3
+    expect filter(pile, fn(c) = c.broken or math.hypot(c.x, c.z) > 4).length >= 3
     expect math.hypot(parked.x, parked.z - 14) > 1
     clear_all(pile + [car, parked])
 
@@ -87,7 +87,7 @@ test "a ball bounces, a rope holds, and a blast throws":
             back = max([back, ball.y])
     let _ = game.try_out(watch, 2.4)
     expect back > 4 and back < 7
-    var hung = game.add(game.crate(), 33, 30) <y: 6>
+    var hung = game.add(game.crate(), 33, 30) <y: 6, breaks: 0>
     let rope = game.tie(hung, [30, 11, 30])
     let _ = game.try_out(nothing_more, 6)
     expect hung.y > 4
@@ -99,3 +99,27 @@ test "a ball bounces, a rope holds, and a blast throws":
     let _ = game.try_out(nothing_more, 2)
     expect hung.x > before + 2
     clear_all([ball, hung])
+
+test "a crate hit hard breaks into planks, which are gone again later":
+    var dropped = game.add(game.crate(), -30, 30) <y: 14>
+    var strong = game.add(game.crate(), -36, 30) <y: 14, breaks: 0>
+    let _ = game.try_out(nothing_more, 2.5)
+    expect dropped.broken and dropped.hidden
+    expect not strong.broken and strong.y < 3
+    let pieces = filter(game.pieces(), fn(t) = math.hypot(t.x + 30, t.z - 30) < 12)
+    expect pieces.length == 8
+    expect filter(pieces, fn(t) = t.y < 1.5 or t.y > 5).length == 0
+    let _ = game.try_out(nothing_more, 10)
+    expect game.pieces().length == 0
+    clear_all([dropped, strong])
+
+test "slowed time comes back by itself":
+    var passed = 0
+    fn frame(dt):
+        passed += dt
+    game.slow(0.25) <seconds: 1>
+    let _ = game.try_out(frame, 1)
+    expect passed > 0.25 and passed < 0.6
+    let before = passed
+    let _ = game.try_out(frame, 1)
+    expect math.abs(passed - before - 1) < 0.01
