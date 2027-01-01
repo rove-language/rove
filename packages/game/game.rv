@@ -2467,7 +2467,7 @@ fn draw_world(grass_most):
                 screen.put(m.still, s[0], s[1], s[2], s[3], 0, 0, s[4], s[5], s[6], s[7], 0)
                 sent[m.id] += 1
     for t in things:
-        if not t.hidden:
+        if not t.hidden and not in_the_eye(t):
             draw_thing(t)
     draw_ropes()
     if marks.length > 0:
@@ -2487,6 +2487,13 @@ fn draw_world(grass_most):
         let left = 1 - p.age / p.life
         screen.puff(p.x, p.y, p.z, p.size, p.look, p.turn + p.age * 0.4, p.color, p.solid * left * clamp(p.age * 12, 0, 1))
     screen.draw(eye, sky_now, sea_now, lights_now(), draws, clock, puffs.length)
+
+# A loose thing that flies right through the camera isn't drawn meanwhile.
+fn in_the_eye(t):
+    if t.weight <= 0 or t.wheels >= 0:
+        return false
+    let half = t.model.tall * t.size / 2
+    return math.hypot(math.hypot(t.x - eye.x, t.z - eye.z), t.y + half - eye.y) < max([t.model.reach * t.size, half]) * 1.25 + 0.35
 
 fn draw_thing(t):
     screen.base(t.x, t.y, t.z, t.turn, t.tilt, t.roll, t.size)
