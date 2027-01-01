@@ -24,3 +24,11 @@ jobs:
         run: cargo test --locked
       - name: Run every example
         run: ./target/release/rove test examples
+      - name: Test every package
+        run: |
+          export PATH="$PWD/target/release:$PATH" ROVE_PATH="$PWD/packages"
+          failed=""
+          for package in packages/*/; do
+            (cd "$package" && rove check && rove test) || failed="$failed $package"
+          done
+          if [ -n "$failed" ]; then echo "Failed:$failed"; exit 1; fi

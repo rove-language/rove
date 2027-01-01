@@ -24,6 +24,8 @@ change the language.
   shows every test. Each file is read and built once instead of three times.
 - **A long file is built in parts, at the same time**, by `rove run` and
   `rove test`.
+- **A mistake made in several places is told once**, with the lines of the
+  others, instead of with the same words each time. `--json` has them in `also`.
 - **`rove check` takes about a third of the time it did on a whole project.**
 - **secrets** (and so login): inside a `test` block, new passwords get a light
   hash. Everywhere else they get the full one, as before.

@@ -175,7 +175,7 @@ impl Found {
         for note in &self.notes {
             println!("{}\n", note.shown());
         }
-        let mut problems: Vec<String> = self.mistakes.iter().map(Mistake::shown).collect();
+        let mut problems: Vec<String> = compile::together(&self.mistakes).iter().map(compile::Repeated::shown).collect();
         problems.extend(self.others.iter().cloned());
         let checked = match files {
             [file] if one => file.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned()),
@@ -202,9 +202,10 @@ impl Found {
     /// {"ok": ..., "mistakes": [...], "notes": [...], "proved": [...]}, on
     /// one line of its own, whatever was found.
     fn print_json(&self) {
-        let mut mistakes: Vec<Json> = self.mistakes.iter().map(mistake_json).collect();
+        let mut mistakes: Vec<Json> =
+            compile::together(&self.mistakes).iter().map(|m| mistake_json(m.first, &m.also)).collect();
         mistakes.extend(self.others.iter().map(|message| obj([("message", message.as_str().into())])));
-        let notes = self.notes.iter().map(mistake_json).collect();
+        let notes = self.notes.iter().map(|note| mistake_json(note, &[])).collect();
         let proved = self.proved.iter().map(|proof| proof.name.as_str().into()).collect();
         println!(
             "{}",
@@ -233,16 +234,19 @@ fn add(all: &mut Vec<Mistake>, new: Mistake) {
     }
 }
 
-fn mistake_json(mistake: &Mistake) -> Json {
+/// `also` has the other lines with the same mistake.
+fn mistake_json(mistake: &Mistake, also: &[usize]) -> Json {
     let error = &mistake.error;
     let or_null = |text: &Option<String>| text.as_deref().map_or(Json::Null, Json::from);
     let place = |of: fn(&rove_reader::Span) -> usize| {
         error.span.as_ref().map_or(Json::Null, |span| Json::Number(of(span) as f64))
     };
     let code = error.span.and_then(|span| mistake.text.split('\n').nth(span.line - 1));
+    let also = also.iter().map(|&line| Json::Number(line as f64)).collect();
     obj([
         ("file", mistake.filename.as_str().into()),
         ("line", place(|s| s.line)),
+        ("also", Json::List(also)),
         ("column", place(|s| s.col)),
         ("length", place(|s| s.len)),
         ("message", error.message.as_str().into()),

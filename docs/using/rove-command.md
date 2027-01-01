@@ -121,7 +121,8 @@ doesn't mean nothing can go wrong.
 
 `rove check main.rv --json` prints the same as JSON: `ok`, then `mistakes`
 and `notes`, each a list of `file`, `line`, `column`, `length`, `message`,
-`hint`, `fix` and `code` (the line of the program). It exits with 1 when
+`hint`, `fix` and `code` (the line of the program). A mistake that's made in
+several places is there once, with the other lines in `also`. It exits with 1 when
 there are mistakes.
 
 ### Proved promises

@@ -54,6 +54,42 @@ type Mistake:
 
 fn shown(mistake) = problems.report(mistake.problem, mistake.source.filename, mistake.source.text)
 
+# The reports for these mistakes. One that's made in more than one place of a
+# file, with the same words, is said once, with the lines of the others.
+type Repeated:
+    first
+    also: list
+
+fn same_words(a, b):
+    let p = a.problem
+    let q = b.problem
+    return p.message == q.message and p.pointer == q.pointer and p.fix == q.fix and a.source.filename == b.source.filename and a.source.text == b.source.text
+
+fn line_of(mistake) = if mistake.problem.span == nothing: nothing else: mistake.problem.span.line
+
+fn reports(found):
+    var all = []
+    for mistake in found:
+        let line = line_of(mistake)
+        var is_new = true
+        for i in 0...all.length - 1:
+            if is_new and same_words(all[i].first, mistake):
+                is_new = false
+                if line != nothing and line != line_of(all[i].first) and not all[i].also.contains(line):
+                    all[i].also.add(line)
+        if is_new:
+            all.add(Repeated(mistake, []))
+    return map(all, repeated_shown)
+
+fn repeated_shown(repeated):
+    let report = shown(repeated.first)
+    let also = repeated.also
+    if also.length == 0:
+        return report
+    if also.length == 1:
+        return report + "\n\n  The same on line {also[0]}."
+    return report + "\n\n  The same on lines {join(map(also.slice(0, also.length - 1), text)) <with: ", ">} and {also[-1]}."
+
 # When loading stops, the report to show: set before stopping. When it's
 # about the program, `mistakes` holds each part of it.
 var failure = nothing
@@ -66,8 +102,9 @@ fn stop_with(report):
 # The report for these mistakes in `source`, then stop.
 fn fail_with(source, found):
     mistakes = map(found, fn(p) = Mistake(p, source))
-    let reports = join(map(mistakes, shown)) <with: "\n\n">
-    stop_with(if found.length > 1: reports + "\n\nThat's {found.length} mistakes." else: reports)
+    let each = reports(mistakes)
+    let whole = join(each) <with: "\n\n">
+    stop_with(if each.length > 1: whole + "\n\nThat's {each.length} mistakes." else: whole)
 
 fn fail_in(source, p):
     fail_with(source, [p])
