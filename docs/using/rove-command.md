@@ -15,7 +15,7 @@ rove test [FOLDER or FILE]   run test blocks, and every .rv with a .out next to 
 rove test FILE.rv NAME       only tests with NAME in their name, or in a section like '<setup>'
     --all                    show every test, also those that pass in a folder's files
 rove time FILE.rv            run, then show the time spent in each named section
-rove settings [NAME]         list the built-ins, or one built-in's settings, or a library's functions
+rove settings [NAME...]      list the built-ins, or explain some: a built-in, an action or a library
 rove c FILE.rv               show the C code Rove makes
 rove add [NAME or FOLDER]    list packages, or add one to this project (--update replaces it)
 ```
@@ -266,15 +266,22 @@ them.
 ## `rove settings`
 
 ```console tested
-$ rove settings take
-Settings for take()
+$ rove settings take split
+take(list, n) <from>
+  The first n items (or all of them, if there are fewer). <from: end>
+  takes the last n. Given text, it takes letters: take("Rove", 2) is
+  "Ro".
   from   start | end   default: start
          take from the start or from the end
+
+t.split(sep): a list of the parts between each sep: "a,,b".split(",") is ["a", "", "b"]
 ```
 
+It explains built-ins, actions and libraries, as many as you name.
 `rove settings` alone lists all built-in functions and libraries;
-`rove settings files` lists a library's functions; `rove settings process`
-lists a standard library's functions with their descriptions.
+`rove settings files` lists a library's functions, `rove settings math.floor`
+shows one, and `rove settings process` lists a standard library's functions
+with their descriptions.
 
 ## `rove add`
 

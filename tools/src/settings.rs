@@ -2,11 +2,84 @@
 
 use std::process::ExitCode;
 
+/// The pages of the docs that say what each built-in and each action does.
+const BUILT_INS: &str = include_str!("../../docs/library/builtins.md");
+const ACTIONS: &str = include_str!("../../docs/library/types.md");
+
 use rove_library::catalog::MODULES;
 use rove_library::{SettingSpec, BUILTINS, FORMAT_SETTINGS};
 use rove_reader::error::did_you_mean;
 
-pub fn show(name: Option<&str>) -> ExitCode {
+/// `rove settings`, or about each of these names.
+pub fn show(names: &[String]) -> ExitCode {
+    let mut code = ExitCode::SUCCESS;
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            println!();
+        }
+        // text(...), .split and "sort()" are all fine ways to ask.
+        let name = name.trim_start_matches('.').split('(').next().unwrap_or_default();
+        if show_one(Some(name)) != ExitCode::SUCCESS {
+            code = ExitCode::FAILURE;
+        }
+    }
+    if names.is_empty() { show_one(None) } else { code }
+}
+
+/// What the docs say about a built-in, from under its ### `name(...)` title:
+/// how to call it, and the words up to the table or the example.
+fn about(name: &str) -> Option<(String, String)> {
+    let call = format!("`{name}(");
+    let at = BUILT_INS.match_indices("\n### ").map(|(at, _)| at + 1).find(|at| {
+        BUILT_INS[*at..].lines().next().is_some_and(|title| title.contains(&call))
+    })?;
+    let mut lines = BUILT_INS[at..].lines();
+    let title = lines.next()?.split('`').find(|part| part.starts_with(&call[1..]))?.to_string();
+    let words: Vec<String> = lines
+        .skip_while(|l| l.is_empty())
+        .take_while(|l| !(l.starts_with('#') || l.starts_with('|') || l.starts_with("```")))
+        .map(plain)
+        .collect();
+    Some((title, words.join("\n  ").trim_end().to_string()))
+}
+
+/// Words from the docs without their marks.
+fn plain(text: &str) -> String {
+    // [text](page.md) is only its text.
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("](") {
+        let (Some(open), Some(close)) = (rest[..at].rfind('['), rest[at..].find(')')) else { break };
+        out += &rest[..open];
+        out += &rest[open + 1..at];
+        rest = &rest[at + close + 1..];
+    }
+    out += rest;
+    let mut in_code = false;
+    out.chars()
+        .filter(|c| {
+            in_code ^= *c == '`';
+            *c != '`' && (in_code || *c != '*')
+        })
+        .collect()
+}
+
+/// The actions with this name, as text, lists and dictionaries have them.
+fn actions(name: &str) -> Vec<String> {
+    let call = format!(".{name}(");
+    let length = name == "length";
+    ACTIONS
+        .lines()
+        .filter(|l| l.starts_with("| `") && (l.contains(&call) || length && l.contains(".length` |")))
+        .filter_map(|l| {
+            let (_, row) = l.split_once("| ")?;
+            let (calls, about) = row.trim_end_matches([' ', '|']).split_once(" | ")?;
+            Some(format!("{}: {}", plain(calls), plain(about)))
+        })
+        .collect()
+}
+
+fn show_one(name: Option<&str>) -> ExitCode {
     let Some(name) = name else {
         println!("Built-in functions (try: rove settings sort)\n");
         for b in BUILTINS.iter().filter(|b| b.name != "await first") {
@@ -80,14 +153,34 @@ pub fn show(name: Option<&str>) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let (title, settings, tip): (String, &[SettingSpec], Option<&str>) = if name == "text" {
+    // One function of a library, like math.floor.
+    if let Some((library, function)) = name.split_once('.') {
+        if let Some(f) = rove_library::builtin_module(library).and_then(|m| m.functions.iter().find(|f| f.name == function)) {
+            println!("{library}.{}({}): {}  (after: use {library})", f.name, f.param_names(), f.about);
+            return show_settings(f.settings, f.tip);
+        }
+    }
+
+    let found = actions(name);
+    for line in &found {
+        println!("{line}");
+    }
+    if let Some((call, words)) = about(name) {
+        println!("{call}\n  {words}");
+    } else if !found.is_empty() {
+        return ExitCode::SUCCESS;
+    } else if let Some(b) = rove_library::builtin(name) {
+        println!("{name}\n  {}", b.about);
+    }
+
+    let (settings, tip): (&[SettingSpec], Option<&str>) = if name == "text" {
+        println!("Values inside {{ }} in text");
         (
-            "Settings for values inside { } in text".into(),
             FORMAT_SETTINGS,
             Some("print(\"Average: {avg <digits: 1>}\") shows one digit after the point."),
         )
     } else if let Some(b) = rove_library::builtin(name) {
-        (format!("Settings for {name}()"), b.settings, b.tip)
+        (b.settings, b.tip)
     } else {
         let options = BUILTINS
             .iter()
@@ -100,10 +193,10 @@ pub fn show(name: Option<&str>) -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    println!("{title}");
-    if settings.is_empty() {
-        println!("  (none: it always works the same way)");
-    }
+    show_settings(settings, tip)
+}
+
+fn show_settings(settings: &[SettingSpec], tip: Option<&str>) -> ExitCode {
     let w1 = settings.iter().map(|s| s.name.len()).max().unwrap_or(0);
     let w2 = settings.iter().map(|s| s.options_shown().len()).max().unwrap_or(0);
     for s in settings {

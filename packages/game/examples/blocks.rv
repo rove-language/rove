@@ -5,7 +5,7 @@ use math
 use random
 
 game.blocks(10)
-game.build_again(game.load("built"))
+game.build_again(game.load("deepwood"))
 var me = game.add(game.person(), 0.5, 0.5) <name: "you">
 me.y = game.ground(0.5, 0.5)
 game.give("torch", 16)
@@ -34,7 +34,7 @@ fn frame(dt):
             game.say("All eight!", "The caves are yours. Keep building.")
     if did != nothing and game.time() - saved_at > 5:
         saved_at = game.time()
-        game.save("built", game.built())
+        game.save("deepwood", game.built())
 
     # Slimes hop after you at night, and melt in the morning.
     if game.is_night() and slimes.length < 5 and random.number(0, 1) < dt * 0.4:

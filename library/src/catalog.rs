@@ -387,7 +387,7 @@ pub static BUILTINS: &[Builtin] = &[
         about: "turn text like \"42\" into a number",
         settings: &[],
         returns: Returns::Number,
-        tip: None,
+        tip: Some("attempt(fn() = number(t)) or else 0 goes on with 0 when t isn't a number."),
     },
     Builtin {
         name: "ok",

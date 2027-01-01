@@ -3426,7 +3426,7 @@ fn binary_types(op, left, right, at, right_expr):
         return "bool"
     if op == "or else":
         if known(left) and left != "nothing":
-            fail_with_fix("or else is for a value that can be an err(...) or nothing, but this is always {shown(left)}.", op_span, "take the or else part out; the value is always there.")
+            fail_with_fix("or else is for a value that can be an err(...) or nothing, but this is always {shown(left)}.", op_span, if left == "number": "the value is always there, so take the or else part out. number(...) stops when the text isn't a number: for that case, write attempt(fn() = number(t)) or else 0" else: "take the or else part out; the value is always there.")
         return "unknown"
     return join_ty(left, right)
 

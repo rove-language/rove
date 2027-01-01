@@ -670,6 +670,18 @@ impl File {
         if starts(line, start, "\"\"\"") {
             return self.about(row, start);
         }
+        // number(x) or else 0, which stops before it gets to the 0.
+        if message.starts_with("or else is for") {
+            let to = string(&line[..col]).trim_end().chars().count();
+            let from = value_start(line, to)?;
+            return starts(line, from, "number(").then(|| {
+                self.put(row, to, to, ")")?;
+                self.put(row, from, from, "attempt(fn() = ")
+            })?;
+        }
+        if message.starts_with("attempt needs a function to run") && line.get(end) == Some(&'(') {
+            return self.put(row, col, col, "fn() = ");
+        }
         // The first word of the line says the most.
         let first = word_at(line, start);
         let after = skip_spaces(line, start + first.chars().count());

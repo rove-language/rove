@@ -26,7 +26,8 @@ change the language.
   Python or JavaScript has the same mistakes again and again: `None`, `elif`,
   `len(x)`, `x in xs`, `[f(x) for x in xs]`, `'text'`, `a && b`, `x => x + 1`.
   Rove now puts about 60 of them right by itself, and shows the lines it changed.
-  What could mean two things is told, and left to you.
+  What could mean two things is told, and left to you. `number(t) or else 0`
+  becomes `attempt(fn() = number(t)) or else 0`.
 - **`system.run` and `process.run` take `"most_output"`**, in megabytes: a program
   that prints more is stopped, and `output_cut` says so.
 - **Messages that say what was meant** for `&`, `"x".join(list)`, `return a, b`, a
@@ -35,12 +36,17 @@ change the language.
 - **`rove check` finds more**: `attempt(number(x))`, which hands over a number
   instead of a function to run, and a `match` case like `circle =>` where the
   word `"circle"` was meant.
+- **`rove settings` explains more, and several things at once.** `rove settings
+  number split math.floor` says how to call each, what it gives back and when it
+  stops. It had nothing to say about `number`, and didn't know actions.
 - **[`benchmarks/loop`](benchmarks/loop)** times changing a line, checking and
   testing in Rove, Rust, Go, Python and TypeScript.
 
 ### Changed
 - **The guide for AI tools is shorter.** `AGENTS.md`, which `rove new` writes,
   starts with the language alone, and `rove add page` puts page's part in it.
+  It asks for promises and tests for any values first, and has the settings that
+  were looked up most. For a package without a part, it says which page to read.
 - **`rove test` is much quicker in a real project, and says less.** Packages in
   `rove_packages` are tested by the people who make them, so they're left out
   unless you name one. In a folder, a file whose tests all pass takes one line,

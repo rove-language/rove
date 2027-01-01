@@ -27,13 +27,32 @@ fn a_package_brings_its_part_of_the_guide() {
     assert!(with_page.starts_with(start.trim_end()));
     assert!(with_page.contains("the `page` package") && with_page.contains("the `js` library"));
     assert!(!with_page.contains("`harbor` package"));
-    // Once is enough, and a package without a part changes nothing.
+    // Once is enough, and a package without a part says which page to read.
     rove(&["add", page.to_str().unwrap(), "--update"], &app);
-    rove(&["add", packages.join("shape").to_str().unwrap()], &app);
     assert_eq!(guide(), with_page);
+    let shape = packages.join("shape");
+    assert!(rove(&["add", shape.to_str().unwrap()], &app).contains("AGENTS.md now has its guide"));
+    rove(&["add", shape.to_str().unwrap(), "--update"], &app);
+    assert_eq!(guide().matches("Read `rove_packages/shape/README.md` before using it.").count(), 1);
     // Somebody's own AGENTS.md is theirs.
     fs::write(app.join("AGENTS.md"), "Be kind.\n").unwrap();
     rove(&["add", packages.join("harbor").to_str().unwrap()], &app);
     assert_eq!(guide(), "Be kind.\n");
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn settings_explains_several_things_at_once() {
+    let said = |names: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rove")).arg("settings").args(names).output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (fine, text) = said(&["number", "find", "math.floor", "take", "await"]);
+    assert!(fine, "{text}");
+    for part in ["number(t)\n  The number written", "t.find(s): ", "xs.find(v): ", "math.floor(x): ", "default: start", "wait for a task"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // A name that isn't there doesn't hide the others.
+    let (fine, text) = said(&["nope", "round"]);
+    assert!(!fine && text.contains("round(x) <digits>"), "{text}");
 }

@@ -37,6 +37,8 @@ fn habits_from_other_languages() {
         ("rows = [1]\nfor row in rows:\n    print(row)", "var rows = [1]\nfor row in rows:\n    print(row)"),
         ("row = 1\nrows = [row]\nprint(rows)", "var row = 1\nvar rows = [row]\nprint(rows)"),
         ("x++", "x += 1"),
+        ("print(number(s) or else 0)", "print(attempt(fn() = number(s)) or else 0)"),
+        ("print(attempt(number(s)) or else 0)", "print(attempt(fn() = number(s)) or else 0)"),
         (
             "def f(a: int) -> str:\n    return \"{a}\"\nprint(f(1))",
             "fn f(a: number):\n    return \"{a}\"\nprint(f(1))",

@@ -2478,6 +2478,7 @@ fn follow(thing) <far: number = 0, high: number = 0, style: behind | above | sid
     if settings.style == "first":
         let fx = math.sin(view_turn) * flat
         let fz = math.cos(view_turn) * flat
+        eyes_of = thing.id
         aim_eye(hx, thing.y + tall * 0.93, hz, hx + fx * 10, thing.y + tall * 0.93 - math.sin(view_tilt) * 10, hz + fz * 10, 1)
         return nothing
     # Comes closer rather than go through a hill or a wall.
@@ -2500,6 +2501,7 @@ fn follow(thing) <far: number = 0, high: number = 0, style: behind | above | sid
     aim_eye(x, y, z, hx + math.sin(view_turn) * ahead, hy, hz + math.cos(view_turn) * ahead, dt * 16)
 
 var looked = 0.0
+var eyes_of = -1 # who the camera looks out of: they aren't drawn
 var room_now = 6.0
 
 # Turns the view that game.follow and game.walk keep.
@@ -3064,6 +3066,7 @@ fn step(frame, dt):
     step_now = dt
     shown = []
     flashes = []
+    eyes_of = -1
     if world["on"]:
         grow_world()
     move_bodies(dt)
@@ -3105,7 +3108,7 @@ fn draw_world(grass_most):
             if t[5] > 0:
                 ponds.add([t[5], t[3], 1000])
     for t in things:
-        if not t.hidden and not in_the_eye(t):
+        if not t.hidden and t.id != eyes_of and not in_the_eye(t):
             draw_thing(t)
     draw_ropes()
     if marks.length > 0:

@@ -61,7 +61,7 @@ const USAGE: &str = "Rove
   rove check [FILE or FOLDER]  look for mistakes without running anything: in one file, or in the whole project
       --json                   the same as JSON, for programs and AI tools to read
       --fix                    write what was meant where that's clear, like nothing for None, and show those lines
-  rove settings [NAME]         list the built-ins, or the settings of one, like: rove settings sort
+  rove settings [NAME...]      list the built-ins, or explain some, like: rove settings sort split math
   rove c FILE.rv               show the C code Rove turns a program into
   rove js FILE.rv              show the JavaScript Rove turns a program into
   rove run --js FILE.rv        run a program as JavaScript, with node
@@ -200,7 +200,7 @@ fn rove() -> ExitCode {
         "new" => new::new(rest),
         "add" => add::add(rest),
         "lsp" => lsp::serve(rest),
-        "settings" => Ok(settings::show(rest.first().map(String::as_str))),
+        "settings" => Ok(settings::show(rest)),
         file if file.ends_with(".rv") => run(Path::new(file), rest),
         other => Err(Failure::Other(format!("Error: I don't know the command \"{other}\".\n\n{USAGE}"))),
     };

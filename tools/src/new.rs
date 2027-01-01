@@ -36,18 +36,24 @@ test "a missing name is a failure":
 
 const HOW_TO_WORK: &str = "# Working on this project
 
-This project is written in Rove. The program is `main.rv`.
+This project is written in Rove: it reads like Python, is checked before it
+runs, and differs in the ways below. The program is `main.rv`.
 
-- After every change, run `rove check`. It lists every mistake in the project
-  at once, and each says how to fix it. Fix them all before running.
-  `rove check --fix` does the plain ones itself and shows the lines it changed.
-- Then run `rove test`. Give each new function a test with `expect` lines.
+1. Write a function with what it `needs` and what it `promises` about `result`
+   in its first lines, wherever there is something to say: a price that's never
+   below 0, as many lines as it was given, shares that add up to the bill.
+2. Give it a test with a real example, and a `test \"...\" for any` about what is
+   true for every value. Rove then looks for values that break them.
+3. Run `rove check --fix`. It puts right what has only one meaning, and lists
+   every other mistake in the project at once, each with how to fix it.
+4. Run `rove test`, then `rove run main.rv`, and read what they print.
+
+- Everything you need for a plain program is in this file. For more, ask for
+  several things at once: `rove settings round find_all files`.
 - Don't silence a failure to get past the checker. `let _ = ...` is only
   for a failure that really doesn't matter; say why in a comment.
-- `rove run main.rv` runs it. `rove add` lists the packages there are,
-  and `rove add NAME` also puts that package's guide at the end of this file.
-
-The rest of this file is Rove in one page: read it before writing Rove.
+- `rove add` lists the packages there are, and `rove add NAME` also puts that
+  package's guide, or where it is, at the end of this file.
 
 ";
 
@@ -91,14 +97,24 @@ pub fn add_to_guide(package: &str) -> bool {
     if !text.starts_with(HOW_TO_WORK.lines().next().unwrap_or_default()) {
         return false;
     }
-    let new: Vec<&str> = parts()
+    let parts: Vec<String> = parts()
         .filter(|part| !is_language(part) && is_about(part, package))
-        .filter(|part| !text.contains(part.lines().next().unwrap_or_default()))
+        .map(String::from)
         .collect();
+    let parts = if parts.is_empty() { where_to_read(package).into_iter().collect() } else { parts };
+    let new: Vec<&String> =
+        parts.iter().filter(|part| !text.contains(part.lines().next().unwrap_or_default())).collect();
     for part in &new {
         text = format!("{}\n\n{}", text.trim_end(), part.trim_end()) + "\n";
     }
     !new.is_empty() && fs::write(path, text).is_ok()
+}
+
+/// For a package without a part: which of its pages to read.
+fn where_to_read(package: &str) -> Option<String> {
+    let folder = format!("rove_packages/{package}");
+    let page = ["AI-GUIDE.md", "README.md"].into_iter().find(|page| Path::new(&folder).join(page).is_file())?;
+    Some(format!("## The `{package}` package\n\nRead `{folder}/{page}` before using it.\n"))
 }
 
 const CLAUDE: &str = "@AGENTS.md\n";
@@ -132,7 +148,7 @@ pub fn new(args: &[String]) -> Result<ExitCode, Failure> {
         }
     }
     fs::create_dir_all(folder).map_err(|e| couldnt(folder, e))?;
-    let guide: String = parts().filter(|part| is_language(part)).collect();
+    let guide: String = parts().filter(|part| part.starts_with("## ") && is_language(part)).collect();
     let agents = format!("{HOW_TO_WORK}{guide}");
     for (file, content) in [("main.rv", MAIN), ("AGENTS.md", &agents), ("CLAUDE.md", CLAUDE)] {
         let path = folder.join(file);

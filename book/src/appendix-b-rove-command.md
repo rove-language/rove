@@ -24,7 +24,7 @@ lists its commands.
 | `rove test FILE.rv NAME` | only the tests with `NAME` in their name, or in a section like `'<setup>'` |
 | `rove time FILE.rv` | run, then show how long each named section took |
 | `rove settings` | list the built-in functions and libraries |
-| `rove settings NAME` | list the settings of a built-in (`rove settings sort`), or what's in a library (`rove settings files`) |
+| `rove settings NAME...` | explain built-ins and their settings (`rove settings sort`), actions (`rove settings split`) or a library (`rove settings files`), as many as you name |
 | `rove c FILE.rv` | show the C code Rove makes from a program |
 | `rove add` | list Rove's packages |
 | `rove add NAME` | download one of Rove's packages into this project, in `rove_packages/NAME` |

@@ -19,17 +19,20 @@ other languages**: it looks like Python and differs in the ways below.
 2. New project: `rove new NAME`. It writes an `AGENTS.md` that matches the
    installed version, and `rove add NAME` puts the package's guide in it. If that
    file and this skill disagree, trust the file.
-3. Write a small piece, then run `rove check --fix`. It puts right what has only
-   one meaning, shows those lines, and lists **every** other mistake in the
-   project at once, nearly always with a `Fix:` line. Do what the `Fix:`
-   says, also on the lines named in `The same on lines ...`.
-   `rove check --json` gives the same as data.
-4. `rove test` runs the project's tests. A file that passes takes one line,
+3. Write a small piece. Say in a function's first lines what it `needs` and
+   what it `promises` about `result`, wherever there is something to say, and
+   give it a test with a real example and one `for any` about what's always true.
+   Rove looks for values that break them.
+4. Run `rove check --fix`. It puts right what has only one meaning, shows those
+   lines, and lists **every** other mistake in the project at once, nearly
+   always with a `Fix:` line. Do what the `Fix:` says, also on the lines named
+   in `The same on lines ...`. `rove check --json` gives the same as data.
+5. `rove test` runs the project's tests. A file that passes takes one line,
    and failures are shown whole, so read all of it. `rove run app.rv words
    here` runs the program.
-5. Not sure something exists? Ask, don't guess: `rove settings` lists the
-   built-ins and libraries, `rove settings sort` one built-in's settings,
-   `rove settings files` one library's functions. For a package, read
+6. Not sure something exists? Ask, don't guess, and ask for several things at
+   once: `rove settings number split files` explains built-ins, actions and
+   libraries, and `rove settings` lists them. For a package, read
    `rove_packages/NAME/README.md`.
 
 You're done when `rove check` finds no mistakes, `rove test` passes, and

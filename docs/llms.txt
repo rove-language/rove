@@ -6,15 +6,12 @@
 > one choice right where it's used. Mistakes are found by a checker before
 > the program runs, and nearly every report ends with a `Fix:` line.
 
-This file is for AI tools and people writing Rove. It lists the rules
-that differ from Python and JavaScript, because that is where generated
-Rove goes wrong. After every change, run `rove check`: it lists every mistake
-in the project at once, each with what to change (`rove check FILE.rv` looks at
-one file, `--json` is the same for tools). `rove check --fix` rewrites habits
-from Python and JavaScript by itself (`None`, `elif`, `len(x)`, `x in xs`,
-`[f(x) for x in xs]`, `'text'`, `a && b`) and shows the lines it changed, so
-run that first after writing something new. `rove settings` lists every built-in; `rove settings NAME`
-shows one, with its settings.
+This file is for AI tools and people writing Rove. It has what differs from
+Python and JavaScript, because that is where generated Rove goes wrong.
+`rove check` lists every mistake in a project at once, each with what to
+change, and `rove check --fix` rewrites habits from Python and JavaScript by
+itself (`None`, `elif`, `len(x)`, `x in xs`, `[f(x) for x in xs]`, `'text'`,
+`a && b`). `rove settings NAME NAME` explains built-ins, actions and libraries.
 
 ## The rules that trip people up
 
@@ -61,11 +58,21 @@ shows one, with its settings.
   and other data that comes as dictionaries.
 - Values can be given by name: `add("tea", 3, note: nothing, count: 2)`. Do
   that when two values next to each other are the same kind.
-- `filter`, `map`, `sort`, `sum`, `min`, `max`, `average`, `join`, `take`,
-  `round`, `text`, `number`, `kind` are built-ins you give the value to:
-  `filter(scores, fn(s) = s > 50)`, `sum(scores)`, `join(words)`.
-  They are NOT actions: `scores.filter(...)` and `scores.sum()` are
-  mistakes.
+- Built-ins are given the value, they are NOT actions: `sum(scores)`, never
+  `scores.sum()`. The ones with something to know:
+  - `number(t)` stops the program when `t` isn't a number. For text that may be
+    wrong: `attempt(fn() = number(t)) or else 0`, or `attempt(...)?`.
+  - `"{x <digits: 2, commas: yes>}"` always shows 2 digits, `1,234.50`;
+    `<width: 8, align: right>` lines up. `round(x) <digits: 2>` gives a number,
+    halves away from zero. `7 / 2` is 3.5, and `-7 % 2` is 1.
+  - `sort(xs) <by: fn(r) = [r.day, r.name], order: high_first>`: a `var` list is
+    sorted in place, ties keep their order, and a list sorts by its first item,
+    then the next.
+  - `join(xs) <with: "\n">` (a comma and a space without it), `filter(xs, f)`,
+    `map(xs, f)`, `take(xs, 3)`, `take(xs, 3) <from: end>` (letters, for text).
+  - `min`, `max` and `average` of an empty list stop the program; `sum([])` is 0.
+  - `print(a, b)` puts a space between. `<to: errors>`, `<end: nothing>`.
+  - `text(x)` is any value as text, `kind(x)` is `"number"`, `"text"`, `"list"`...
 - There is no `**`, `^`, `//`, `in` or `is`. After `use math`: `math.pow(2, 3)`,
   `math.floor(7 / 2)`, `math.log(x) <base: 10>`, `math.exp(x)`. Ask
   `items.contains(x)`, and compare with `==`. `1e-4` is a number.
@@ -89,8 +96,6 @@ shows one, with its settings.
 - Ranges include both ends and only count up: `1...5` is 1, 2, 3, 4, 5.
   `for i in 0...list.length - 1` walks the positions. `5...1` is a
   mistake; count down with `sort(1...5) <order: high_first>`.
-- `take(xs, 3)` is the first three items, or letters of text;
-  `take(xs, 3) <from: end>` the last three.
 - Positions start at 0. Reading past the end stops the program with a
   report; it never gives `undefined`.
 - A program is the file's lines, top to bottom: there is no `main`.
@@ -109,13 +114,8 @@ after the call:
 let scores = [88, 42, 97, 65]
 print(sort(scores) <order: high_first>)
 print(join(["a", "b", "c"]) <with: ", ">)
-let avg = average(scores)
-print("Average: {avg <digits: 1>}")
+print("Average: {average(scores) <digits: 1>}")
 ```
-
-In a `{slot}`, a tag on a call sends the call the settings it takes and
-uses the rest to format the result: `"{round(avg) <digits: 2, width: 8>}"`
-rounds to 2 places, then pads to 8 characters.
 
 `using` sets a setting for every call below it (or in its block); the
 closest setting wins: a tag on the call, then the nearest `using`, then
@@ -551,8 +551,8 @@ each function is the one with the same name in `lib.js`.
   passes is one line, a failure is shown whole (`--all` shows every test)
 - `rove web app.rv`: try a browser app, reloading on save
 - `rove build app.rv --web`: a folder for any web host
-- `rove add NAME`: add a package, and its part of this guide to the project's
-  `AGENTS.md`. `rove add` lists all. Web: harbor, page, wire, kit, motion,
+- `rove add NAME`: add a package, and its part of this guide (or where its README
+  is) to the project's `AGENTS.md`. `rove add` lists all. Web: harbor, page, wire, kit, motion,
   markdown, web (sites from Markdown), photo (smaller copies of pictures).
   Data: cellar, data, shape, chart. Business: login (accounts), secrets, pay
   (Stripe, Razorpay), money, calendar, mail. AI: talk (ask Claude, GPT and
@@ -560,5 +560,6 @@ each function is the one with the same name in `lib.js`.
   grade (graders), tensor, llm. Games: game (3D, browser and app; read its
   AI-GUIDE.md first). Automation: clockwork (jobs that run by themselves).
   Robots: robot, robot_sim
-- `rove settings [NAME]`: the built-ins and their settings
+- `rove settings`: every built-in and library. `rove settings number split math`
+  explains built-ins, actions and libraries, as many as you like at once
 - `rove lsp`: editor help (mistakes as you type, hover, completion)

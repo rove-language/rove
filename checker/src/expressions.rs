@@ -426,7 +426,13 @@ impl Checker {
             BinaryOp::OrElse if left.is_known() && left != Ty::Nothing => fail(format!(
                 "or else is for a value that can be an err(...) or nothing, but this is always {left}."
             ))
-            .map_err(|e| e.with_fix("take the or else part out; the value is always there.")),
+            .map_err(|e| {
+                e.with_fix(if left == Ty::Number {
+                    "the value is always there, so take the or else part out. number(...) stops when the text isn't a number: for that case, write attempt(fn() = number(t)) or else 0"
+                } else {
+                    "take the or else part out; the value is always there."
+                })
+            }),
             BinaryOp::OrElse => Ok(Ty::Unknown),
         }
     }
