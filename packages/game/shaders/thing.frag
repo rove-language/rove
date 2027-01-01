@@ -2,6 +2,9 @@ in vec3 v_at, v_local, v_normal, v_local_normal;
 in vec4 v_color;
 in float v_sky;
 flat in float v_look, v_own;
+in vec4 v_worn;
+flat in vec4 v_wears;
+uniform sampler2DArray u_pile;
 uniform vec4 u_lights[16];       // place, reach
 uniform vec4 u_light_colors[16]; // colour, share of light that's a beam (0 or 1)
 uniform vec4 u_light_ways[16];   // where a beam points, how wide (cosine)
@@ -416,7 +419,31 @@ void main() {
     float rough = .8, metal = 0., glow = v_color.a, clear = 0.;
     int look = int(v_look + .5);
     bool block = look >= 32;
-    if (block) blocky(look, v_local, v_local_normal, c, rough, glow, clear);
+    vec3 shines = vec3(0.);
+    if (look == 30) { // from a file: its pictures say what it's like
+        vec2 uv = v_worn.xy, dx = dFdx(uv), dy = dFdy(uv);
+        vec4 wears = floor(v_wears);
+        rough = v_worn.z; metal = v_worn.w; g_high = 0.;
+        if (wears.x >= 0.) {
+            vec4 dot_ = textureGrad(u_pile, vec3(uv, wears.x), dx, dy);
+            if (v_wears.x - wears.x > .05 && dot_.a < (v_wears.x - wears.x - .1) / .8) discard;
+            c *= pow(dot_.rgb, vec3(2.2));
+        }
+        if (wears.z >= 0.) {
+            vec3 how = textureGrad(u_pile, vec3(uv, wears.z), dx, dy).rgb;
+            rough *= how.g; metal *= how.b;
+            if (v_wears.z - wears.z > .1) c *= how.r;
+        }
+        if (wears.w >= 0.) { shines = pow(textureGrad(u_pile, vec3(uv, wears.w), dx, dy).rgb, vec3(2.2)) * v_color.a; glow = 0.; }
+        if (wears.y >= 0.) {
+            vec3 bump = textureGrad(u_pile, vec3(uv, wears.y), dx, dy).xyz * 2. - 1.;
+            vec3 px = dFdx(v_at), py = dFdy(v_at), qx = cross(py, n), qy = cross(n, px);
+            vec3 t = qx * dx.x + qy * dy.x, b = qx * dx.y + qy * dy.y;
+            float big = max(dot(t, t), dot(b, b));
+            if (big > 0.) { float k = inversesqrt(big); n = normalize(t * bump.x * k - b * bump.y * k + n * max(bump.z, .1)); }
+        }
+        rough = clamp(rough, .05, 1.);
+    } else if (block) blocky(look, v_local, v_local_normal, c, rough, glow, clear);
     else surface(look, v_local, normalize(v_local_normal), far, c, rough, metal, glow, clear);
     if (look == 49 || look == 50) n = vec3(0., 1., 0.);
     vec3 flat_n = n, coat = n;
@@ -527,7 +554,7 @@ void main() {
         if (clear > 0.) sum += u_light_colors[i].rgb * power * max(dot(coat, l), 0.) * min(shine(coat, v, l, max(coat_rough, .14)), 60.) * .04 * clear;
     }
     if (block) sum += c * vec3(1.25, .74, .36) * glow * glow * (look == 47 ? 2.2 : 1.9); // light of torches nearby
-    else sum += c * glow;
+    else sum += c * glow + shines;
     if (look == 47) sum += c * glow * 1.6;
     o_color = vec4(edge_of_view(misty(sum, v_at), v_at), 1.);
 }

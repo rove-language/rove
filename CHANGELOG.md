@@ -25,6 +25,10 @@ change the language.
   breaking force (`joint`), springs, platforms that carry people and things
   (`held: yes`), people who go limp when hit and get up again, and `ray`.
   [examples/night.rv](packages/game/examples/night.rv) uses them all but the last.
+- **Models and sounds from files in `game`.** `game.model("fox.glb") <tall: 0.9>`
+  reads a 3D model as Blender saves it, with its pictures, bones and movements.
+  Standing, walking and running play by themselves as it moves, `game.act` plays
+  the others, and `game.sound_file` and `game.music` play sound files.
 - **Block worlds in `game`.** `game.blocks(10)` is a world of blocks with hills,
   woods, lakes and caves that goes on as far as you walk, and `game.mine` gives
   the player hands to dig and build with. Torches light caves, water runs into

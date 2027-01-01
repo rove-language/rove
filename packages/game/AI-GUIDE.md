@@ -55,6 +55,23 @@ Order: sky, sea, roads, `level`, `bare`, land, then things, then `play` last.
 - `scatter(model or [models], count, fn(x, z) = where) <apart, size, vary, area, x, z, solid: no>`
 - `add(model, x, z) <name, turn, y, solid: no>`: can move. Fields to read and set: `x y z turn tilt roll size vx vy vz speed on_ground bump skid hidden lights tint glow r data` (`data` is a dict of your own). `remove(thing)`. Keep it in a `var`: a `let` is a locked copy
 
+## Models and sounds from files
+`model("fox.glb") <tall: 0.9>` is a model like any other, for `add`, `put` and `scatter`. Its pictures, colours, bones and movements come with it.
+- Give `tall` in metres: files come in all sizes. `turn: 3.14` if it walks backwards, `solid: whole | parts | no` (`parts`: a box round each part, so a gate or a ruin can be walked through)
+- Standing, walking, running and jumping play by themselves as it moves, when the file has movements named so. Others: `act(thing, "wave") <how: once | loop | stay, speed>`; part of the name will do; `act(thing, "")` ends it. `thing.model.moves` has the names, `thing.plays` the one it's in
+- `.glb` only, not packed with Draco. Blender: File, Export, glTF 2.0. Free ones to use in any game (CC0): quaternius.com, kenney.nl, poly.pizza (look at each one's licence)
+- `sound_file("door.wav", x, z) <loud: 0.6, pitch, far: 50>`, softer from afar; without a place, the same everywhere. `music("theme.wav")` goes round and round. An app plays `.wav`; a page also what its browser knows (mp3)
+- Paths start from the folder the game runs in. For a page, copy the files into the folder that `rove build --web` made, at the same paths
+
+```rove ignore
+var hero = game.add(game.model("models/robot.glb") <tall: 1.8>, 0, 0) <name: "hero">
+fn frame(dt):
+    game.walk(hero, dt)            # walks, runs and jumps with its own legs
+    game.follow(hero)
+    if game.pressed("e"):
+        game.act(hero, "wave")
+```
+
 ## Physics
 Nothing to set up. `add(model, x, z) <weight: 20>` (kilos; also `bounce: 0 to 1, grip, tilt, breaks`)
 makes a thing fall, tumble, stack, float and get knocked about. Crates, barrels,

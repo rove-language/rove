@@ -126,7 +126,7 @@ function draw_touch() {
 
 // ---- Shaders ----
 function rg_program(vs, fs) {
-  const gl = G.gl, head = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler2DShadow;\n";
+  const gl = G.gl, head = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler2DShadow;\nprecision highp sampler2DArray;\n";
   const p = gl.createProgram(), made = [];
   for (const [kind, text] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
     const s = gl.createShader(kind); gl.shaderSource(s, head + text); gl.compileShader(s); gl.attachShader(p, s); made.push(s);
@@ -145,7 +145,7 @@ function rg_built(i) {
   const n = gl.getProgramParameter(q.p, gl.ACTIVE_UNIFORMS);
   for (let k = 0; k < n; k++) {
     const u = gl.getActiveUniform(q.p, k), name = u.name.replace("[0]", "");
-    if (u.type === gl.SAMPLER_2D || u.type === gl.SAMPLER_2D_SHADOW) { gl.uniform1i(gl.getUniformLocation(q.p, u.name), unit); q.places.push({ kind: 2, name, unit: unit++ }); }
+    if (u.type === gl.SAMPLER_2D || u.type === gl.SAMPLER_2D_SHADOW || u.type === gl.SAMPLER_2D_ARRAY) { gl.uniform1i(gl.getUniformLocation(q.p, u.name), unit); q.places.push({ kind: u.type === gl.SAMPLER_2D_ARRAY ? 3 : 2, name, unit: unit++ }); }
     else if (u.type === gl.FLOAT_MAT4) q.places.push({ kind: 1, name, at: gl.getUniformLocation(q.p, u.name) });
     else for (let j = 0; j < u.size; j++) q.places.push({ kind: 0, name: u.size > 1 ? `${name}[${j}]` : name, at: gl.getUniformLocation(q.p, u.size > 1 ? `${name}[${j}]` : name) });
   }
@@ -157,7 +157,7 @@ function rg_use(i) {
   for (const u of q.places) {
     if (u.kind === 0) { const v = G.shared.get(u.name); if (v) gl.uniform4f(u.at, v[0], v[1], v[2], v[3]); }
     else if (u.kind === 1) { const m = G.sharedMats.get(u.name); if (m !== undefined) gl.uniformMatrix4fv(u.at, false, G.mats[m]); }
-    else { const t = G.sharedTex.get(u.name); if (t) { gl.activeTexture(gl.TEXTURE0 + u.unit); gl.bindTexture(gl.TEXTURE_2D, G.textures[t]); } }
+    else { const t = G.sharedTex.get(u.name); if (t) { gl.activeTexture(gl.TEXTURE0 + u.unit); gl.bindTexture(u.kind === 3 ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D, G.textures[t]); } }
   }
 }
 function rg_share(name, a, b, c, d) { const v = G.shared.get(name); if (v) { v[0] = a; v[1] = b; v[2] = c; v[3] = d; } else G.shared.set(name, [a, b, c, d]); }
@@ -267,6 +267,50 @@ function rg_mesh_blocks(from, reach) {
   const [v, n, i, k] = globalThis.rove_blocks;
   return rg_mesh(from, v ? v.subarray(0, n) : [], i ? i.subarray(0, k) : [], reach);
 }
+// ---- Models from files: see game.h ----
+function rg_mesh_model(model, reach) {
+  const { MV, MI, ends } = globalThis.rove_models(), gl = G.gl, [first, end, from, last] = ends(model), n = end - first, m = last - from;
+  const plain = new Float32Array(n * 11), worn = new Float32Array(n * 16);
+  for (let i = 0; i < n; i++) { const o = (first + i) * 27; for (let k = 0; k < 11; k++) plain[i * 11 + k] = MV[o + k]; for (let k = 0; k < 16; k++) worn[i * 16 + k] = MV[o + 11 + k]; }
+  const mesh = rg_mesh(0, plain, MI.subarray(from, from + m), reach);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, worn, gl.STATIC_DRAW);
+  for (let i = 0; i < 4; i++) { gl.enableVertexAttribArray(8 + i); gl.vertexAttribPointer(8 + i, 4, gl.FLOAT, false, 64, i * 16); }
+  return mesh;
+}
+function rg_pile(size, many) {
+  const gl = G.gl, x = gl.createTexture(), T = gl.TEXTURE_2D_ARRAY; gl.activeTexture(gl.TEXTURE0); gl.bindTexture(T, x);
+  gl.texStorage3D(T, Math.log2(size) + 1, gl.RGBA8, size, size, many);
+  gl.texParameteri(T, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  const more = gl.getExtension("EXT_texture_filter_anisotropic"); if (more) gl.texParameteri(T, more.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(more.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, G.gray = G.gray || gl.createFramebuffer()); // grey until the pictures are unpacked
+  for (let i = 0; i < many; i++) { gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, x, 0, i); gl.disable(gl.SCISSOR_TEST); gl.clearColor(.5, .5, i ? 1 : .5, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.generateMipmap(T);
+  G.textures.push(x); return G.textures.length - 1;
+}
+// A browser unpacks pictures on the side: each is there a moment later.
+function rg_pile_picture(pile, size, spot, file, at, n) {
+  const all = globalThis.rove_models().file(file).slice(at, at + n), gl = G.gl, x = G.textures[pile], T = gl.TEXTURE_2D_ARRAY;
+  createImageBitmap(new Blob([all], { type: all[0] === 137 ? "image/png" : "image/jpeg" }), { resizeWidth: size, resizeHeight: size, resizeQuality: "high", premultiplyAlpha: "none", colorSpaceConversion: "none" }).then((dots) => {
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(T, x); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texSubImage3D(T, 0, 0, 0, spot, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, dots); gl.generateMipmap(T); dots.close();
+  }, () => console.error("a picture in a model couldn't be read"));
+  return true;
+}
+function rg_pile_done(pile) {}
+function rg_wear(i, pile) { const gl = G.gl; for (const u of G.programs[i].places) if (u.kind === 3) { gl.activeTexture(gl.TEXTURE0 + u.unit); gl.bindTexture(gl.TEXTURE_2D_ARRAY, G.textures[pile]); } }
+function rg_poses(t, bones) {
+  const gl = G.gl, T = gl.TEXTURE_2D, need = Math.floor(bones / 341) + 1;
+  gl.activeTexture(gl.TEXTURE0);
+  const room = (rows) => { gl.texImage2D(T, 0, gl.RGBA32F, 1023, rows, 0, gl.RGBA, gl.FLOAT, null); G.rows = rows; };
+  if (!t) { const x = gl.createTexture(); gl.bindTexture(T, x); room(1); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(T, k, gl.NEAREST); G.textures.push(x); t = G.textures.length - 1; }
+  if (!bones) return t;
+  const { MP } = globalThis.rove_models();
+  gl.bindTexture(T, G.textures[t]);
+  if (need > G.rows) room(need * 2);
+  if (need > 1) gl.texSubImage2D(T, 0, 0, 0, 1023, need - 1, gl.RGBA, gl.FLOAT, MP, 0);
+  if (bones % 341) gl.texSubImage2D(T, 0, 0, need - 1, bones % 341 * 3, 1, gl.RGBA, gl.FLOAT, MP, (need - 1) * 341 * 12);
+  return t;
+}
 function rg_batch() { const gl = G.gl; G.batches.push({ data: new Float32Array(16 * 16), n: 0, dirty: true, buffer: gl ? gl.createBuffer() : null, shown: new Float32Array(16 * 16), size: 0 }); return G.batches.length - 1; }
 function rg_batch_clear(i) { G.batches[i].n = 0; G.batches[i].dirty = true; }
 function rg_put(i, x, y, z, turn, tilt, roll, sx, sy, sz, r, g, b, glow) {
@@ -343,11 +387,12 @@ function rg_line(x, y, X, Y, wide, r, g, b, a) { const p = G.pen; p.beginPath();
 function rg_wedge(x, y, X, Y, q, w, r, g, b, a) { const p = G.pen; p.beginPath(); p.moveTo(x, y); p.lineTo(X, Y); p.lineTo(q, w); p.closePath(); p.fillStyle = paint(r, g, b, a); p.fill(); }
 
 // ---- Sound, made from nothing ----
-const A = { on: null, hums: new Map(), loud: 1 };
+const A = { on: null, hums: new Map(), loud: 1, clips: [], voices: [] };
 function wake_sound() {
   if (!A.on) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; A.on = new C(); A.out = A.on.createGain(); const c = A.on.createDynamicsCompressor(); A.out.connect(c); c.connect(A.on.destination); A.out.gain.value = A.loud;
     const n = A.on.sampleRate * 2, b = A.on.createBuffer(1, n, A.on.sampleRate), d = b.getChannelData(0); for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1; A.noise = b; }
   if (A.on.state === "suspended") A.on.resume();
+  for (const v of A.voices) if (v && v.loop && !v.s) start_voice(v);
 }
 const WAVES = ["sine", "triangle", "sawtooth", "square"];
 function source(shape, pitch) { if (shape < 4) { const o = A.on.createOscillator(); o.type = WAVES[shape]; o.frequency.value = pitch; return [o, o]; } const s = A.on.createBufferSource(); s.buffer = A.noise; s.loop = true; const f = A.on.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = pitch; s.connect(f); return [s, f]; }
@@ -364,6 +409,34 @@ function rg_hum(id, pitch, loud, shape) {
   if (!h) { const [s, out] = source(shape, pitch), g = A.on.createGain(); g.gain.value = 0; let last = out; if (shape < 4) { last = A.on.createBiquadFilter(); last.type = "lowpass"; last.frequency.value = 900; out.connect(last); } last.connect(g); g.connect(A.out); s.start(); h = { f: out.frequency, g: g.gain }; A.hums.set(id, h); }
   const t = A.on.currentTime; h.f.setTargetAtTime(pitch, t, .05); h.g.setTargetAtTime(loud, t, .08);
 }
+// Sound files: the browser unpacks them, any kind it knows.
+function rg_clip(path) {
+  const clip = { all: null, made: null };
+  clip.there = fetch(path).then((r) => { if (!r.ok) throw new Error(`the sound ${path} isn't there`); return r.arrayBuffer(); }).then((all) => { clip.all = all; });
+  clip.there.catch((e) => console.error(e.message));
+  A.clips.push(clip); return A.clips.length - 1;
+}
+function start_voice(v) {
+  const clip = A.clips[v.clip];
+  if (!A.on || v.over || v.s) return;
+  if (!clip.made) {
+    if (!clip.opening) clip.opening = clip.there.then(() => A.on.decodeAudioData(clip.all)).then((made) => { clip.made = made; clip.all = null; });
+    clip.opening.then(() => { if (v.loop || performance.now() - v.asked < 1000) start_voice(v); }, () => console.error("a sound couldn't be read"));
+    return;
+  }
+  const s = v.s = A.on.createBufferSource(), g = A.on.createGain(), t = A.on.currentTime;
+  s.buffer = clip.made; s.loop = v.loop; s.playbackRate.value = v.pitch; s.connect(g); g.connect(A.out);
+  g.gain.setValueAtTime(v.loop ? 0 : v.loud, t); if (v.loop) g.gain.linearRampToValueAtTime(v.loud, t + .6);
+  s.start();
+}
+function rg_play(clip, loud, pitch, loop) {
+  const v = { clip, loud, pitch: Math.max(pitch, .01), loop, asked: performance.now() };
+  let at = 0;
+  if (loop) { at = A.voices.length; A.voices.push(v); }
+  if (A.on && (loop || A.on.state === "running")) start_voice(v);
+  return at;
+}
+function rg_stop(at) { const v = A.voices[at]; if (v) { v.over = true; if (v.s) v.s.stop(); A.voices[at] = null; } }
 function rg_loud(v) { A.loud = v; if (A.out) A.out.gain.value = v; }
 
 // ---- Kept between plays ----

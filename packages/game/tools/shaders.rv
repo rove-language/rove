@@ -19,7 +19,7 @@ let common = packed("common.glsl")
 let shadow = packed("shadow_part.glsl")
 let seen = packed("seen_part.glsl")
 var out = "# Made by tools/shaders.rv from the files in shaders/. Change those, not this.\n\n"
-for name in ["thing.vert", "shade.frag", "thing.frag", "screen.vert", "clouds.frag", "sky.frag", "water.vert", "water.frag", "puff.vert", "puff.frag", "corners.frag", "soft.frag", "calm.frag", "haze.frag", "add.frag", "settle.frag", "down.frag", "up.frag", "final.frag"]:
+for name in ["thing.vert", "shade.frag", "shade_cut.frag", "thing.frag", "screen.vert", "clouds.frag", "sky.frag", "water.vert", "water.frag", "puff.vert", "puff.frag", "corners.frag", "soft.frag", "calm.frag", "haze.frag", "add.frag", "settle.frag", "down.frag", "up.frag", "final.frag"]:
     let part = if name == "thing.frag": "{shadow}\\n{seen}\\n" else: if name == "haze.frag": shadow + "\\n" else: ""
     out += "let {name.replace(".", "_")} = \"{common}\\n{part}{packed(name)}\\n\"\n"
 files.write("shaders.rv", out)

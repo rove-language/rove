@@ -55,6 +55,12 @@ c fn rg_corner(x: double, y: double, z: double, nx: double, ny: double, nz: doub
 c fn rg_three(a: int, b: int, c: int)
 c fn rg_mesh() -> int
 c fn rg_mesh_blocks(old: int, reach: double) -> int
+c fn rg_mesh_model(model: int, reach: double) -> int
+c fn rg_pile(size: int, many: int) -> int
+c fn rg_pile_picture(pile: int, size: int, spot: int, file: int, at: int, n: int) -> bool
+c fn rg_pile_done(pile: int)
+c fn rg_wear(i: int, pile: int)
+c fn rg_poses(t: int, bones: int) -> int
 c fn rg_batch() -> int
 c fn rg_batch_clear(i: int)
 c fn rg_put(i: int, x: double, y: double, z: double, turn: double, tilt: double, roll: double, sx: double, sy: double, sz: double, r: double, g: double, b: double, glow: double)
@@ -73,6 +79,9 @@ c fn rg_wedge(x: double, y: double, x2: double, y2: double, x3: double, y3: doub
 c fn rg_tone(pitch: double, slide: double, seconds: double, loud: double, shape: int, wait: double)
 c fn rg_hum(id: int, pitch: double, loud: double, shape: int)
 c fn rg_loud(v: double)
+c fn rg_clip(path: text) -> int
+c fn rg_play(clip: int, loud: double, pitch: double, again: bool) -> int
+c fn rg_stop(voice: int)
 c fn rg_keep(name: text, words: text)
 c fn rg_kept(name: text) -> text
 c fn rg_picture(path: text) -> bool
@@ -140,6 +149,22 @@ fn tone(pitch, slide, seconds, loud, shape, wait):
 fn hum(id, pitch, loud, shape):
     if ready:
         rg_hum(id, pitch, loud, shape)
+# A sound from a file, loaded the first time it's asked for. Gives back what stops it.
+var clips = {}
+fn sound_file(path, loud, pitch, again):
+    if not ready:
+        return 0
+    if not clips.contains(path):
+        let made = rg_clip(path)
+        if made == -1:
+            stop("the sound {path} isn't there. Its path starts from the folder the game runs in")
+        if made == -2:
+            stop("the sound {path} isn't a plain .wav, the only kind a game on a computer plays. ffmpeg makes one: ffmpeg -i {path} sound.wav")
+        clips[path] = made
+    return rg_play(clips[path], loud, pitch, again)
+fn stop_sound(voice):
+    if ready:
+        rg_stop(voice)
 fn loud(v):
     if ready:
         rg_loud(v)
@@ -166,6 +191,29 @@ fn four(a, b, c, d):
 fn mesh() = if ready: rg_mesh() else: 0
 # The mesh of the blocks that rb_mesh in game.rv just worked out: `old` is filled again, 0 makes one.
 fn block_mesh(old, reach) = if ready: rg_mesh_blocks(old, reach) else: 0
+# A model from a file, as rm_ in game.rv read it.
+fn model_mesh(model, reach) = if ready: rg_mesh_model(model, reach) else: 0
+# Its pictures, [[file, at, length], ...], in one pile.
+fn pile(pictures, size):
+    if pictures.length == 0:
+        return empty_pile
+    # Each picture becomes a square of 2, 4, 8... dots: 1024 at most, less on a phone or when there are many.
+    let most = if level < 2: 512 else: if pictures.length > 24: 512 else: 1024
+    var wide = 1
+    while wide < size and wide < most:
+        wide *= 2
+    let made = rg_pile(wide, pictures.length)
+    for i in 0...pictures.length - 1:
+        let p = pictures[i]
+        if not rg_pile_picture(made, wide, i, p[0], p[1], p[2]):
+            stop("picture {i + 1} in {p[3]} can't be read. Save it as a plain PNG or JPEG, and the model again")
+    rg_pile_done(made)
+    return made
+fn show_poses(bones):
+    if ready:
+        poses = rg_poses(poses, bones)
+var empty_pile = 0
+var poses = 0
 fn batch() = if ready: rg_batch() else: 0
 fn batch_clear(b):
     if ready:
@@ -192,7 +240,7 @@ fn open(title, w, h):
     if not rg_open(title, w, h):
         return err(rg_problem())
     let pairs = {
-        "shade": [shaders.thing_vert, shaders.shade_frag],
+        "shade": [shaders.thing_vert, shaders.shade_frag], "shade cut": [shaders.thing_vert, shaders.shade_cut_frag],
         "clouds": [shaders.screen_vert, shaders.clouds_frag], "sky": [shaders.screen_vert, shaders.sky_frag], "water": [shaders.water_vert, shaders.water_frag],
         "soft": [shaders.screen_vert, shaders.soft_frag], "calm": [shaders.screen_vert, shaders.calm_frag],
         "haze": [shaders.screen_vert, shaders.haze_frag], "add": [shaders.screen_vert, shaders.add_frag],
@@ -211,6 +259,10 @@ fn open(title, w, h):
     targets["far"] = rg_target(SHADE, SHADE, 2, 1)
     targets["dome"] = rg_target(DOME, DOME, 0, 1)
     puff_batch = rg_batch()
+    empty_pile = rg_pile(1, 1)
+    poses = rg_poses(0, 0)
+    rg_share_texture("u_pile", empty_pile)
+    rg_share_texture("u_poses", poses)
     rg_shape()
     rg_place(0, 0, 0, 0, 0, 0, 1, 1, 1)
     let a = rg_corner(-1, -1, 0, 0, 0, 1)
@@ -389,9 +441,20 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
             rg_push_back(true)
             rg_share_matrix("u_view", box[1])
             rg_use(programs["shade"])
+            var cut = false
             for d in draws:
                 if d[3]:
+                    # What has holes in its picture goes last, with a shader that looks for them.
+                    if d.length > 6 and d[7]:
+                        cut = true
+                        continue
                     rg_draw(if d[4] > 0 and (box[1] == 8 or level < 2): d[4] else: d[0], d[1], box[1], eye.x, eye.z, 0, min([d[2], box[2]]))
+            if cut:
+                rg_use(programs["shade cut"])
+                for d in draws:
+                    if d[3] and d.length > 6 and d[7]:
+                        rg_wear(programs["shade cut"], d[6])
+                        rg_draw(d[0], d[1], box[1], eye.x, eye.z, 0, min([d[2], box[2]]))
             rg_push_back(false)
     rg_share_texture("u_shade_near", rg_depth_of(targets["near"]))
     rg_share_texture("u_shade_far", rg_depth_of(targets["far"]))
@@ -404,8 +467,11 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
     rg_into(targets["many"])
     rg_rules(true, true, 0, 0)
     rg_clear(0, 0, 0)
-    rg_use(things_program(full))
+    let drawn_by = things_program(full)
+    rg_use(drawn_by)
     for d in draws:
+        if d.length > 6:
+            rg_wear(drawn_by, d[6])
         if d[4] > 0:
             let split = d[5] * (if level > 1: 1 else: 0.6)
             rg_draw(d[0], d[1], 2, eye.x, eye.z, 0, split)

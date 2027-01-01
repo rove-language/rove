@@ -13,6 +13,7 @@
 # AI-GUIDE.md has everything on one page.
 use js
 use math
+use glb
 use random
 use screen
 use c "physics.h" <link: m, web: "physics.js">
@@ -207,6 +208,11 @@ type Model:
     breaks: number = 0       # hit harder than this, it goes to pieces
     person: bool = false
     wheels: list = []        # for a car: how far out, how big, and where front and back
+    file: dict = {}          # for one from a file: what glb.rv read
+    moves: list = []         # the names of its movements
+    path: text = ""
+    pile: number = 0
+    slot: number = 0         # where its bones are when it's put down for good
 
 var models = []
 # Where each model stands for good, by its id, and how many of those the
@@ -214,8 +220,11 @@ var models = []
 var stills = []
 var sent = []
 
-# One thing from several shapes: game.model([game.box(1, 1, 1), ...]).
-fn model(shapes) <far: number = 0, shadow: yes | no = yes>:
+# One thing from several shapes: game.model([game.box(1, 1, 1), ...]), or
+# from a file: game.model("fox.glb") <tall: 0.8>.
+fn model(shapes) <far: number = 0, shadow: yes | no = yes, tall: number = 0, turn: number = 0, solid: whole | parts | no = whole>:
+    if kind(shapes) == "text":
+        return from_file(shapes, settings.far, settings.shadow == "yes", settings.tall, settings.turn, settings.solid)
     var made = Model(models.length, if kind(shapes) == "list": shapes else: [shapes])
     var most = 0.1
     var up = 0.1
@@ -255,6 +264,30 @@ fn model(shapes) <far: number = 0, shadow: yes | no = yes>:
     sent.add(0)
     return made
 
+# A model from a .glb file. It's read once, however often it's asked for.
+fn from_file(path, far, shadow, tall, turn, solid) = once("file {path} {far} {shadow} {tall} {turn} {solid}", fn() = new_from_file(path, far, shadow, tall, turn, solid))
+
+fn new_from_file(path, far, shadow, tall, turn, solid):
+    let f = glb.read(path, tall, turn, solid == "parts")
+    var made = Model(models.length, [])
+    made.file = f
+    made.path = path
+    made.moves = f["clips"].keys()
+    let s = f["sides"]
+    made.low = [s[0], s[1], s[2]]
+    made.high = [s[3], s[4], s[5]]
+    made.tall = s[4]
+    made.reach = max([0 - s[0], s[3], 0 - s[2], s[5], 0.1])
+    made.far = if far > 0: far else: clamp(max([made.reach, made.tall]) * 260, 60, 1200)
+    made.shade = shadow
+    if solid != "no":
+        for b in f["boxes"]:
+            made.solid_boxes.add([(b[0] + b[3]) / 2, (b[2] + b[5]) / 2, max([(b[3] - b[0]) / 2, 0.01]), max([(b[5] - b[2]) / 2, 0.01]), 0, b[1], b[4], 0])
+    models.add(made)
+    stills.add([])
+    sent.add(0)
+    return made
+
 fn half_size(s):
     if s.form == "block":
         return [0.5, 0.5, 0.5]
@@ -282,6 +315,15 @@ fn build(m):
     if m.built or not screen.is_ready():
         return nothing
     m.built = true
+    if m.path != "":
+        let f = m.file
+        # A movement can reach further than the model does at rest.
+        m.mesh = screen.model_mesh(f["model"], math.hypot(m.reach * 1.42, m.tall) * (if f["bones"] > 0: 1.5 else: 1))
+        m.pile = screen.pile(f["pictures"], f["size"])
+        glb.let_go(f["file"])
+        m.still = screen.batch()
+        m.live = screen.batch()
+        return nothing
     for rough in [false, true]:
         screen.shape_start()
         for s in m.shapes:
@@ -1785,6 +1827,14 @@ type Thing:
     limp: bool = false       # a person whose body hangs loose
     limbs: list = []         # then: the bodies of their parts
     up_in: number = 0        # seconds until they get up, below 0 never
+    act: text = ""           # the movement that was asked for with game.act
+    act_how: text = ""
+    act_speed: number = 1
+    plays: text = ""         # the movement it's in, and how far
+    plays_at: number = 0
+    played: text = ""        # the one before, which it still comes out of
+    played_at: number = 0
+    eased: number = 1
 
 var things = []
 var last_id = 0
@@ -1806,6 +1856,89 @@ fn add(model, x, z) <name: text = "", y: number = -1000, turn: number = 0, tilt:
     things.add(made)
     give_body(made)
     return made
+
+# A movement of a model from a file: game.act(hero, "wave"). Part of its name
+# will do. once: then it goes on by itself; loop: until game.act(hero, "");
+# stay: it stops at the end, like someone who falls. Standing, walking and
+# running need none of this: they come by themselves.
+fn act(thing, name) <how: once | loop | stay = once, speed: number = 1>:
+    if name == "":
+        thing.act = ""
+        return nothing
+    thing.act = move_named(thing.model, name)
+    thing.act_how = settings.how
+    thing.act_speed = settings.speed
+    if thing.plays == thing.act:
+        thing.plays_at = 0
+
+fn move_named(m, name):
+    if m.moves.contains(name):
+        return name
+    var best = ""
+    for n in m.moves:
+        if n.lower().contains(name.lower()) and (best == "" or n.length < best.length):
+            best = n
+    if best == "":
+        stop(if m.moves.length == 0: "this model has no movements. Only models from a .glb file with movements in it do" else: "{m.path} has no movement called \"{name}\". It has {join(m.moves) <with: ", ">}")
+    return best
+
+# The movement goes on, and eases into the next.
+fn animate(t, dt):
+    let clips = t.model.file["clips"]
+    let gaits = t.model.file["gaits"]
+    let k = math.sqrt(max([t.model.tall * t.size, 0.05]) / 1.75)
+    let pace_now = t.speed / k
+    var want = t.act
+    var rate = t.act_speed
+    if want == "":
+        rate = 1
+        want = gaits["idle"]
+        if not t.on_ground and gaits["jump"] != "" and t.weight <= 0 and t.vy > -9:
+            want = gaits["jump"]
+        else if pace_now > (if t.plays == gaits["run"]: 4 else: 4.6) and gaits["run"] != "":
+            want = gaits["run"]
+            rate = clamp(pace_now / 6.2, 0.6, 1.7)
+        else if pace_now > 0.25 and gaits["walk"] != "":
+            want = gaits["walk"]
+            rate = clamp(pace_now / (if gaits["walk"] == gaits["run"]: 6.2 else: 1.9), 0.5, 1.9)
+    if want != t.plays:
+        t.played = t.plays
+        t.played_at = t.plays_at
+        t.eased = if t.plays == "": 1 else: 0
+        t.plays = want
+        t.plays_at = 0
+    if want == "":
+        return nothing
+    t.eased = min([t.eased + dt * 5, 1])
+    let long = clips[want][1]
+    t.plays_at += dt * rate
+    if t.act != "" and t.act_how != "loop":
+        if t.plays_at >= long:
+            t.plays_at = long
+            if t.act_how == "once":
+                t.act = ""
+    else if want == gaits["jump"] and t.act == "":
+        t.plays_at = min([t.plays_at, long])
+    else:
+        t.plays_at = t.plays_at % long
+    if t.eased < 1 and t.played != "":
+        t.played_at = (t.played_at + dt) % clips[t.played][1]
+
+# Works out where its bones are, and gives back what to add to its glow: the screen finds them by that.
+fn bones_of(t):
+    let f = t.model.file
+    let clips = f["clips"]
+    let slot = slots
+    slots += math.ceil(f["bones"] / 16)
+    let now = clips.get(t.plays, [-1, 0])
+    let was = clips.get(t.played, [-1, 0])
+    if t.eased < 1:
+        glb.pose(f["model"], was[0], t.played_at, now[0], t.plays_at, t.eased, slot * 16)
+    else:
+        glb.pose(f["model"], now[0], t.plays_at, -1, 0, 0, slot * 16)
+    return slot * 64
+
+var slots = 0
 
 fn remove(thing):
     for t in things:
@@ -3275,6 +3408,26 @@ fn sound(name: coin | hit | jump | win | lose | click | splash | horn | step | p
         "step" => tone(500) <seconds: 0.05, loud: 0.12, slide: 180, shape: noise>
         "power" => tone(220) <seconds: 0.5, loud: 0.18, slide: 880>
 
+# A sound from a file: game.sound_file("door.wav"). With a place, it gets
+# softer the further off it is, and can't be heard from `far` metres on.
+fn sound_file(path, x = nothing, z = nothing) <loud: number = 0.6, pitch: number = 1, far: number = 50>:
+    there(path)
+    heard.add(path)
+    var share = 1
+    if x != nothing and z != nothing:
+        share = clamp(1 - math.hypot(x - eye.x, z - eye.z) / settings.far, 0, 1)
+    if share > 0.01:
+        let _ = screen.sound_file(path, settings.loud * share * share, settings.pitch, false)
+
+# A file that isn't there stops a test too, not only the game.
+var seen_files = {}
+fn there(path):
+    if screen.is_ready() or seen_files.contains(path):
+        return nothing
+    if not glb.is_there(path):
+        stop("the sound {path} isn't there. Its path starts from the folder the game runs in")
+    seen_files[path] = true
+
 fn loudness(v) = screen.loud(v)
 
 let MOODS = {
@@ -3283,20 +3436,33 @@ let MOODS = {
     "tense": [96, [[-3, 0, 4, 9], [-4, 0, 3, 8], [-5, -1, 2, 7], [-4, -1, 5, 8]], 0.06],
 }
 var mood_now = ""
+var tune = -1          # the file that plays, once it does
+var tune_loud = 0.35
 var beat_at = 0.0
 var beat = 0
 
-# Soft music that goes on by itself: "" stops it.
-fn music(mood):
-    if mood != "" and not MOODS.contains(mood):
-        stop("game.music knows calm, bright and tense, not \"{mood}\"")
+# Soft music that goes on by itself: "" stops it. Or a file, again and again: game.music("theme.wav").
+fn music(mood) <loud: number = 0.35>:
+    let from_file = mood.contains(".")
+    if mood != "" and not from_file and not MOODS.contains(mood):
+        stop("game.music knows calm, bright and tense, or a file like \"theme.wav\", not \"{mood}\"")
     if mood != mood_now:
+        if mood_now.contains(".") and tune >= 0:
+            screen.stop_sound(tune)
+        tune = -1
+        if from_file:
+            there(mood)
         mood_now = mood
+        tune_loud = settings.loud
         beat = 0
         beat_at = clock
 
 fn play_music():
     if mood_now == "" or clock < beat_at:
+        return nothing
+    if mood_now.contains("."):
+        if tune < 0:
+            tune = screen.sound_file(mood_now, tune_loud, 1, true)
         return nothing
     let mood = MOODS[mood_now]
     let each = 30 / mood[0]
@@ -3444,6 +3610,9 @@ fn step(frame, dt):
     shake_left = max([shake_left - dt * 1.4, 0])
     let was = [eye.x, eye.y, eye.z]
     frame(dt)
+    for t in things:
+        if t.model.moves.length > 0 and not t.hidden:
+            animate(t, dt)
     eye.rush = if dt > 0.0001: [(eye.x - was[0]) / dt * pace, (eye.y - was[1]) / dt * pace, (eye.z - was[2]) / dt * pace] else: [0, 0, 0]
     move_puffs(dt)
     fresh_keys = {}
@@ -3454,13 +3623,21 @@ fn finish():
 
 fn draw_world(grass_most):
     var draws = map(ground_pieces, fn(g) = g)
+    slots = 0
     for m in models:
         build(m)
+        if m.path != "" and m.file["bones"] > 0:
+            # Those put down for good all stand alike.
+            m.slot = slots
+            slots += math.ceil(m.file["bones"] / 16)
+            if m.built and stills[m.id].length > 0:
+                let stands = m.file["clips"].get(m.file["gaits"]["idle"], [-1, 1])
+                glb.pose(m.file["model"], stands[0], clock % stands[1], -1, 0, 0, m.slot * 16)
         if m.built:
             screen.batch_clear(m.live)
             while sent[m.id] < stills[m.id].length:
                 let s = stills[m.id][sent[m.id]]
-                screen.put(m.still, s[0], s[1], s[2], s[3], 0, 0, s[4], s[5], s[6], s[7], 0)
+                screen.put(m.still, s[0], s[1], s[2], s[3], 0, 0, s[4], s[5], s[6], s[7], m.slot * 64)
                 sent[m.id] += 1
     var ponds = []
     if world["on"]:
@@ -3486,8 +3663,13 @@ fn draw_world(grass_most):
             screen.put(models[m.id].live, k[0], k[1], k[2], k[3], 0, 0, k[4], 1, k[5], [1, 1, 1], 0)
     if in_hand != "" or aim_now != nothing:
         draw_hand()
+    screen.show_poses(slots * 16)
     for m in models:
-        if m.built:
+        if m.built and m.path != "":
+            if stills[m.id].length > 0:
+                draws.add([m.mesh, m.still, m.far, m.shade, 0, 0, m.pile, m.file["holes"]])
+            draws.add([m.mesh, m.live, m.far, m.shade, 0, 0, m.pile, m.file["holes"]])
+        else if m.built:
             if stills[m.id].length > 0:
                 draws.add([m.mesh, m.still, m.far, m.shade, m.rough, m.split])
             draws.add([m.mesh, m.live, m.far, m.shade, m.rough, m.split])
@@ -3513,7 +3695,10 @@ fn draw_thing(t):
         return nothing
     let tint = if world["on"]: times(t.tint, light_at(t.x, t.y + 0.6, t.z)) else: t.tint
     screen.base(t.x, t.y, t.z, t.turn, t.tilt, t.roll, t.size)
-    if t.model.shapes.length > 0:
+    if t.model.path != "":
+        if far_eye(t) < t.model.far:
+            screen.put_on(models[t.model.id].live, 0, 0, 0, 0, 0, 0, tint, min([t.glow, 60]) + (if t.model.file["bones"] > 0: bones_of(t) else: 0))
+    else if t.model.shapes.length > 0:
         screen.put_on(models[t.model.id].live, 0, 0, 0, 0, 0, 0, tint, t.glow)
     var wheel_at = 0
     for p in t.model.parts:
@@ -3541,6 +3726,8 @@ fn draw_thing(t):
         if not t.on_ground and (p.moves == "leg" or p.moves == "arm"):
             tilt = -0.5 * p.side
         screen.put_on(models[p.model.id].live, p.x, y, p.z, turn, tilt, roll, if p.moves == "leg" or p.moves == "arm" or p.moves == "head": times([1, 1, 1], tint[0] / max([t.tint[0], 0.001])) else: tint, t.glow)
+
+fn far_eye(t) = math.hypot(t.x - eye.x, t.z - eye.z)
 
 # Each part where its own body is.
 fn draw_limbs(t):
