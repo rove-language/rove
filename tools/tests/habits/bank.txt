@@ -1,0 +1,56 @@
+class Account:
+    owner: str
+    balance: float = 0.0
+    history: list = []
+
+def deposit(acc: Account, amount: float) -> None:
+    if amount <= 0:
+        raise ValueError(f"bad amount: {amount}")
+    acc.balance += amount
+    acc.history.append(("deposit", amount))
+
+def transfer(a, b, amount):
+    if a.balance < amount:
+        return False
+    a.balance -= amount
+    b.balance += amount
+    return True
+
+def primes(n):
+    found = []
+    i = 2
+    while i <= n:
+        is_prime = True
+        for p in found:
+            if p * p > i: break
+            if i % p == 0:
+                is_prime = False
+                break
+        if is_prime: found.append(i)
+        i += 1
+    return found
+
+def mean(xs): return sum(xs) / len(xs)
+
+def title(s: str) -> str:
+    return s[0].upper() + s[1:]
+
+def evens(n): return [x for x in range(1, n + 1) if x % 2 == 0]
+
+test "accounts":
+    a = Account(owner="Mia")
+    b = Account(owner="Leo")
+    deposit(a, 50)
+    assert transfer(a, b, 20) is True
+    assert a.balance == 30 and b.balance == 20
+    assert not transfer(a, b, 100)
+
+test "numbers":
+    assert primes(20) == [2, 3, 5, 7, 11, 13, 17, 19]
+    assert mean([1, 2, 3]) == 2
+    assert title("rove") == "Rove"
+    assert evens(6) == [2, 4, 6]
+    assert 7 // 2 == 3
+    assert max(1, 2) == 2
+    assert abs(-3) == 3
+    assert round(2.567, 2) == 2.57

@@ -44,7 +44,6 @@ pub fn fix(text: &str, mistakes_in: impl Fn(&str) -> Vec<RoveError>) -> Option<S
                 tried.push(key);
             } else {
                 file = was;
-                left_alone.insert(key);
             }
         }
         if tried.is_empty() {
@@ -100,6 +99,12 @@ const CALLS: [(&str, &str); 6] = [
     ("Number", "number"),
     ("parseFloat", "number"),
 ];
+
+/// Python's libraries that a program in Rove does without.
+const ONLY_PYTHON: [&str; 6] = ["typing", "collections", "dataclasses", "__future__", "enum", "abc"];
+
+/// What JavaScript's Math and Rove's math call the same.
+const MATH: [&str; 6] = ["abs", "floor", "ceil", "sqrt", "pow", "exp"];
 
 const KINDS: [(&str, &str); 7] = [
     ("str", "text"),
@@ -528,6 +533,45 @@ impl File {
         None
     }
 
+    /// The line with no indent that this one belongs to, like its `fn`.
+    fn top(&self, row: usize) -> usize {
+        (0..=row).rev().find(|&r| self.indent(r) == 0 && !self.is_blank(r)).unwrap_or(0)
+    }
+
+    /// Is this line `name = ...`?
+    fn sets(&self, row: usize, name: &str) -> bool {
+        let line = &self.lines[row];
+        let start = self.indent(row);
+        word_at(line, start) == name && starts(line, skip_spaces(line, start + name.chars().count()), "= ")
+    }
+
+    /// `total = 0` as `var total = 0`. In Python a function's names are its
+    /// own, so when this makes a name for the whole file, each function that
+    /// sets the same one gets its own too. Without that, it would change the
+    /// file's, and nobody would be told.
+    fn make_new(&mut self, row: usize, name: &str) -> Option<()> {
+        let start = self.indent(row);
+        self.put(row, start, start, "var ")?;
+        if start > 0 {
+            return Some(());
+        }
+        let mut done = BTreeSet::new();
+        for other in 0..self.lines.len() {
+            let top = self.top(other);
+            let own = self.indent(other) > 0 && starts(&self.lines[top], 0, "fn ");
+            let text = string(&self.lines[other]);
+            if own && text.trim() == format!("global {name}") {
+                return None;
+            }
+            let given = string(&self.lines[top]).split(|c: char| !is_word(c)).any(|word| word == name);
+            if own && !given && self.sets(other, name) && done.insert(top) {
+                let start = self.indent(other);
+                self.put(other, start, start, "var ")?;
+            }
+        }
+        Some(())
+    }
+
     /// The names that lines like `total = 5` and `var total = 5` make.
     fn made_names(&self) -> BTreeSet<String> {
         let name_of = |line: &Vec<char>| {
@@ -540,8 +584,8 @@ impl File {
     }
 
     /// Where a `let` holds something new, like [], it can as well be a `var`.
-    /// A `let` copy of another value can't: a `var` would share it. And a
-    /// name like MOST is a promise.
+    /// A `let` copy of another value can't where that value could then change
+    /// through it, because a `var` shares it. And a name like MOST is a promise.
     fn make_var(&mut self, row: usize, name: &str) -> Option<()> {
         if !name.contains(char::is_lowercase) {
             return None;
@@ -559,10 +603,33 @@ impl File {
                 let new = value.starts_with(['[', '{', '"', '-'])
                     || value.starts_with(|c: char| c.is_ascii_digit())
                     || ["true", "false", "nothing"].contains(&value.trim());
-                return if new { self.put(above, start, start + 3, "var") } else { None };
+                // best = items[0], and later best = item.
+                let only_set = self.sets(row, name) && !self.may_change(above, name);
+                return if new || only_set { self.put(above, start, start + 3, "var") } else { None };
             }
         }
         None
+    }
+
+    /// Could what `name` holds be changed after this line? By `name.add(x)`,
+    /// `name[0] = x`, or a function that's given it.
+    fn may_change(&self, row: usize, name: &str) -> bool {
+        let after = row + 1..self.lines.len();
+        after.take_while(|&r| self.is_blank(r) || self.top(r) == self.top(row) || self.indent(row) == 0).any(
+            |r| {
+                let line = &self.lines[r];
+                let start = self.indent(r);
+                let given = |at: usize| {
+                    let end = at + name.chars().count();
+                    word_at(line, at) == name
+                        && !line.get(end).is_some_and(|c| is_word(*c) || *c == '.')
+                        && line[..at].iter().rev().find(|c| **c != ' ').is_some_and(|c| "(,[:=".contains(*c))
+                };
+                starts(line, start, &format!("{name}."))
+                    || starts(line, start, &format!("{name}["))
+                    || (start + 1..line.len()).any(|at| !is_word(line[at - 1]) && given(at))
+            },
+        )
     }
 
     fn use_library(&mut self, name: &str) {
@@ -649,15 +716,32 @@ impl File {
                 let [why] = &why[..] else { return None };
                 return self.put(row, start, line.len(), &format!("stop({why})"));
             }
+            // These only name kinds and helpers that Rove has no need of.
+            "from" if ONLY_PYTHON.contains(&word_at(line, after).as_str()) => {
+                self.lines.remove(row);
+                return Some(());
+            }
+            "for" if line.get(after) == Some(&'(') => {
+                let to = closed(line, after)?;
+                let inside = string(&line[after + 1..to - 1]);
+                let inside =
+                    ["const ", "let ", "var "].iter().find_map(|w| inside.strip_prefix(w)).unwrap_or(&inside);
+                // JavaScript's `in` walks the positions of a list.
+                let (name, all) = inside.split_once(" of ")?;
+                return if is_name(name) {
+                    self.put(row, after, to, &format!("{name} in {all}"))
+                } else {
+                    None
+                };
+            }
             "pass" if col == start => {
-                let inside_of = self.outside(row);
-                let word = inside_of.iter().find_map(|l| {
-                    match word_at(&l.chars().collect::<Vec<_>>(), 0).as_str() {
-                        "for" | "while" => Some("continue"),
-                        "fn" | "def" => Some("return"),
-                        _ => None,
-                    }
-                })?;
+                // Only straight inside it: in an `if`, more may come after.
+                let header = self.outside(row).into_iter().next()?;
+                let word = match header.split(|c: char| !is_word(c)).next()? {
+                    "for" | "while" => "continue",
+                    "fn" => "return",
+                    _ => return None,
+                };
                 return self.put(row, start, start + 4, word);
             }
             "assert" if col >= start => {
@@ -741,12 +825,22 @@ impl File {
             let slip =
                 (near || mistake.pointer.is_some()) && self.lines.iter().filter(|l| reads(l)).count() < 2;
             let new = !slip && col == start && starts(line, skip_spaces(line, end), "= ");
-            return if new { self.put(row, start, start, "var ") } else { None };
+            // The same name further up in this block of the file comes first:
+            // this line may be about that one.
+            let top = self.top(row);
+            if (top..row).any(|r| self.sets(r, &here)) {
+                return None;
+            }
+            return if new { self.make_new(row, &here) } else { None };
         }
         if message.contains("should start on the next line, indented") {
             let indent = " ".repeat(start + 4);
             let rest = string(&line[col..]);
             let keep = string(&line[..col]).trim_end().chars().count();
+            // fn f(a): number:
+            if first == "fn" && rest.trim_end().strip_suffix(':').is_some_and(is_name) {
+                return self.put(row, keep, line.len(), "");
+            }
             self.put(row, keep, line.len(), "")?;
             self.add_line(row + 1, format!("{indent}{rest}"));
             return Some(());
@@ -783,6 +877,22 @@ impl File {
         if message.starts_with("I don't know anything called") {
             return self.name(row, col, &here);
         }
+        if message.starts_with("I expected \":\" at the end of the fn line, but found \"=>\"") {
+            return self.put(row, col, col + 2, "=");
+        }
+        if let Some(name @ ("max" | "min" | "round")) =
+            message.split(" needs 1 value (").next().filter(|n| *n == here)
+        {
+            let to = closed(line, end)?;
+            let given = parts(line, end + 1, to - 1);
+            return match &given[..] {
+                [x, digits] if name == "round" => {
+                    self.put(row, end, to, &format!("({x}) <digits: {digits}>"))
+                }
+                [_, _, ..] if name != "round" => self.put(row, end, to, &format!("([{}])", given.join(", "))),
+                _ => None,
+            };
+        }
         self.symbol(row, col, message)
     }
 
@@ -792,6 +902,16 @@ impl File {
         let end = col + here.chars().count();
         if let Some(name) = look_up(&NAMES, here) {
             return self.put(row, col, end, name);
+        }
+        if here == "abs" && line.get(end) == Some(&'(') {
+            self.put(row, col, col, "math.")?;
+            self.use_library("math");
+            return Some(());
+        }
+        if here == "Math" && MATH.contains(&word_at(&line, end + 1).as_str()) {
+            self.put(row, col, end, "math")?;
+            self.use_library("math");
+            return Some(());
         }
         if here == "console" && starts(&line, end, ".log(") {
             return self.put(row, col, end + 4, "print");
@@ -818,6 +938,8 @@ impl File {
             }
             ("range", [count]) => self.put(row, col, to, &format!("0...{}", one_less(count))),
             ("range", [from, count]) => self.put(row, col, to, &format!("{from}...{}", one_less(count))),
+            // int(3.7) is 3, and number(3.7) isn't.
+            ("int", [what]) if !what.starts_with(['"', '\'']) && !what.starts_with("input(") => None,
             (_, [_]) => self.put(row, col, end, look_up(&CALLS, here)?),
             _ => None,
         }
@@ -1097,6 +1219,10 @@ impl File {
                 }
                 let inside: Vec<char> = inside.replace("${", "{").chars().collect();
                 self.put(row, col, to, &in_double_quotes(&inside, true))
+            }
+            // === and !==
+            '=' if before == col && col > 1 && line[col - 1] == '=' && "=!".contains(line[col - 2]) => {
+                self.put(row, col, col + 1, "")
             }
             ':' if last == Some('[') => self.slice(row, col),
             ';' if string(&line[col + 1..]).trim().is_empty() => self.put(row, col, line.len(), ""),

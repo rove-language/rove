@@ -1,0 +1,35 @@
+const TAX = 0.2;
+
+type Item:
+    name: string
+    price: number
+    qty: number = 1
+
+function lineTotal(item: Item): number:
+    return item.price * item.qty;
+
+fn cartTotal(items):
+    let total = 0
+    for (const item of items):
+        total += lineTotal(item)
+    return total * (1 + TAX)
+
+fn cheapest(items):
+    if (items.length === 0):
+        return null
+    let best = items[0]
+    for item in items:
+        if item.price < best.price && item.qty !== 0:
+            best = item
+    return best
+
+fn names(items) => items.map(i => i.name).join(", ")
+
+fn label(item) = item.qty > 1 ? `${item.name} x${item.qty}` : item.name
+
+test "cart":
+    let items = [Item("pen", 10), Item("cup", 5, qty: 2)]
+    expect cartTotal(items) == 24
+    expect cheapest(items).name === "cup"
+    expect names(items) == "pen, cup"
+    expect label(items[1]) == "cup x2"

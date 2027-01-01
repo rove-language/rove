@@ -1,0 +1,35 @@
+count = 0
+seen = ["a"]
+
+def longest(words):
+    count = 0
+    best = None
+    for word in words:
+        if best is None or len(word) > len(best):
+            best = word
+        count += 1
+    return [best, count]
+
+def split(words):
+    seen = []
+    again = False
+    for word in words:
+        if word in seen:
+            again = True
+        seen.append(word)
+    return [seen, again]
+
+def sign(n):
+    if n < 0:
+        word = "minus"
+        return word
+    word = "plus"
+    return word
+
+test "a function's names are its own":
+    assert longest(["to", "three", "two"]) == ["three", 3]
+    assert split(["x", "y", "x"]) == [["x", "y", "x"], True]
+    assert split(["x"]) == [["x"], False]
+    assert sign(-1) == "minus" and sign(1) == "plus"
+    assert count == 0
+    assert seen == ["a"]

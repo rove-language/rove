@@ -140,9 +140,16 @@ fn what_is_not_clear_is_left_alone() {
         "let MOST = 3\nMOST = 4\nprint(MOST)",
         // A let copy, which a var would share.
         "let copy = xs\ncopy.add(1)",
+        "let copy = xs\ncopy = [1]\nprint(sort(copy))",
         // Python counts these from the end.
         "print(xs[-2:])",
         "print(!x == 5)",
+        // Python's drops what's after the point.
+        "print(int(x))",
+        // `continue` would skip the print.
+        "for v in xs:\n    if v > 1:\n        pass\n    print(v)",
+        // In JavaScript these are positions.
+        "for (const i in xs):\n    print(i)",
         "print(x * 3 // 2)",
         "class Dog:\n    name: text\n    fn bark(self):\n        return 1",
     ];
@@ -177,12 +184,21 @@ fn a_whole_program_and_what_is_said() {
     assert!(said.contains(r#""fixed":[{"file":"app.rv","line":1,"code":"print(nothing)"}]"#), "{said}");
 }
 
-/// A program as somebody new to Rove would write it, from top to bottom.
+/// What a changed program does is what was meant, not only that it's let
+/// through. `bank` and `names` are Python but for the `test` lines, and what
+/// they expect is what Python gives.
 #[test]
-fn a_program_from_memory_of_python_works() {
-    let path = file("python", include_str!("habits.txt"));
-    let out = rove(&["check", "--fix"], &path);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let out = rove(&["test"], &path);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+fn programs_from_memory_work() {
+    for (name, text) in [
+        ("shop", include_str!("habits/shop.txt")),
+        ("bank", include_str!("habits/bank.txt")),
+        ("cart", include_str!("habits/cart.txt")),
+        ("names", include_str!("habits/names.txt")),
+    ] {
+        let path = file(name, text);
+        let out = rove(&["check", "--fix"], &path);
+        assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = rove(&["test"], &path);
+        assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stdout));
+    }
 }
