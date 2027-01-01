@@ -116,26 +116,35 @@ void surface(int look, vec3 p, vec3 n, float far, inout vec3 c, inout float roug
         rough = .05;
         vec2 id = floor(p.xz / 2.1 + .5) + floor(p.y / 2.8) * 7. + floor(v_own * 97.);
         float lit = step(.45, hash1(id + 5.)) * u_counts.w;
+        bool shop = glow > .05; // a shop: always lit, wide, and with full shelves
+        if (shop) { id = vec2(floor(v_own * 97.), 3.); lit = 1.; glow = 0.; }
         vec3 warm = mix(vec3(1., .46, .13), vec3(1., .68, .32), hash1(id + 9.));
-        warm = mix(warm, vec3(.45, .62, 1.), step(.86, hash1(id + 2.)));
+        warm = mix(warm, vec3(.45, .62, 1.), step(shop ? .6 : .86, hash1(id + 2.)));
         if (side.y < .6 && fine > .02) {
             // Where the eye's line meets the room's far wall, sides, floor or ceiling.
             vec3 out_ = normalize(v_normal), along = normalize(cross(vec3(0., 1., 0.), out_)), d = normalize(v_at - u_eye.xyz);
             float way = dot(dFdx(v_at), along) * dFdx(uv.x) + dot(dFdy(v_at), along) * dFdy(uv.x) < 0. ? -1. : 1.;
             vec3 go = vec3(dot(d, along) * way, d.y, max(-dot(d, out_), .02));
             vec3 room = vec3(2.1, 2.8, 2.6 + 1.5 * hash1(id + 21.)), in_ = vec3(fract(uv.x / 2.1 + .5) * 2.1, fract(uv.y / 2.8) * 2.8, 0.);
+            if (shop) { room = vec3(6.1, 2.8, 4.5); in_.x = fract(uv.x / 6.1) * 6.1; }
             vec3 walls = (step(0., go) * room - in_) / (abs(go) + 1e-4) * sign(go);
             float t = min(walls.x, min(walls.y, walls.z));
             vec3 hit = in_ + go * t;
             vec3 tone = mix(vec3(.62, .55, .45), vec3(.42, .5, .55), hash1(id + 31.));
             if (t == walls.y) tone = go.y < 0. ? vec3(.3, .2, .13) * (.8 + .3 * step(.5, fract(hit.x * 2.5))) : vec3(.8);
-            else if (t == walls.z) { // a picture on the far wall, something standing before it
+            else if (t == walls.z || shop) { // a picture on the far wall, something standing before it
                 vec2 on = abs(hit.xy - vec2(1.05, 1.6)) - vec2(.38, .28);
                 tone = mix(tone, mix(vec3(.5, .2, .1), vec3(.1, .3, .4), hash1(id + 41.)), step(max(on.x, on.y), 0.));
-                if (hit.y < .75 + .5 * hash1(id + 51.) && abs(hit.x - .9) < .65) tone = vec3(.17, .11, .07);
+                if (shop) { // rows of goods
+                    vec2 spot = vec2((t == walls.z ? hit.x : hit.z + 9.) * 4.5, hit.y * 2.2);
+                    vec2 on_ = fract(spot), which = floor(spot);
+                    tone = vec3(.25, .17, .11);
+                    if (on_.y > .12 && on_.y < .55 + .35 * hash1(which + id) && abs(on_.x - .5) < .42) tone = (.3 + .17 * cos(6.283 * (hash1(which * 1.7 + id) + vec3(0., .33, .67)))) * (.45 + .8 * hash1(which + 7.));
+                } else if (hit.y < .75 + .5 * hash1(id + 51.) && abs(hit.x - .9) < .65) tone = vec3(.17, .11, .07);
             }
             float lamp_ = 1.2 / (.5 + length(hit - vec3(1.05, 2.4, 1.3)) * .9);
-            float drawn = smoothstep(.0, .05, abs(in_.x - 1.05) - .62 - .3 * hash1(id + 61.)); // curtains
+            if (shop) lamp_ = 1.9 / (.8 + length(hit - vec3(clamp(hit.x, 1., 5.1), 2.5, 2.)) * .7);
+            float drawn = shop ? 0. : smoothstep(.0, .05, abs(in_.x - 1.05) - .62 - .3 * hash1(id + 61.)); // curtains
             vec3 day = tone * mix(vec3(.10, .11, .12), vec3(.02), u_counts.w) * (1.4 - hit.z / room.z);
             vec3 inside = mix(day, tone * warm * lamp_ * (.7 + .7 * hash1(id)), lit);
             vec3 cloth = vec3(.75, .68, .58) * (.75 + .25 * sin(in_.x * 46.)) * mix(vec3(.16), warm * .6, lit);
@@ -145,7 +154,7 @@ void surface(int look, vec3 p, vec3 n, float far, inout vec3 c, inout float roug
             if (fine < 1. && fine > 0.) c = max(c, vec3(0.));
             g_room = fine;
         } else {
-            c = mix(c * .35, warm, lit);
+            c = mix(c * .35, shop ? warm * .55 : warm, lit);
             glow += lit * (.55 + .5 * hash1(id));
         }
         clear = mix(1., .6, lit);

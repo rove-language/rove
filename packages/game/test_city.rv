@@ -1,0 +1,48 @@
+# The city, its streets and signs, and cars that help themselves.
+use game
+use math
+use random
+
+test "a car that hangs on an edge gets free when its driver wants to go on":
+    game.clear()
+    let _ = game.land(200, fn(x, z) = 0)
+    game.put(game.ramp(3.4, 1.4, 6), 0, 0) <y: 0>
+    var car = game.add(game.car() <body: sport>, 1.2, 2) <y: 1.5>
+    # Nobody at the wheel: it stays there, leaning.
+    let _ = game.try_out(fn(dt) = game.drive(car, dt), 3) <hold: "">
+    expect math.abs(car.roll) > 0.3
+    let _ = game.try_out(fn(dt) = game.drive(car, dt), 5) <hold: "up">
+    expect math.abs(car.roll) < 0.1
+    expect math.hypot(car.x, car.z) > 10
+
+test "a city has its streets, corners and parks, and the same seed gives the same one":
+    random.seed(5)
+    let town = game.city(3, 2)
+    expect town.streets.length == 7
+    expect town.corners.length == 12
+    expect town.blocks.length == 6
+    expect town.parks.length == 1
+    random.seed(5)
+    expect game.city(3, 2).spots == town.spots
+    let _ = game.land(300, fn(x, z) = 4)
+    expect math.abs(game.ground(0, 31)) < 0.3
+    let c = town.corners
+    expect game.on_road(c[0][0], c[0][1])
+    # Along the streets, not through the houses.
+    let way = game.route(c[0][0], c[0][1], c[11][0], c[11][1])
+    let long = math.abs(c[11][0] - c[0][0]) + math.abs(c[11][1] - c[0][1])
+    var went = 0
+    for i in 1...way.length - 1:
+        went += math.hypot(way[i][0] - way[i - 1][0], way[i][1] - way[i - 1][1])
+    expect math.abs(went - long) < 12
+    expect filter(way, fn(p) = not game.on_road(p[0], p[1])).length == 0
+
+test "neon words are as tall as asked, in the middle, and wider with more letters":
+    let one = game.model([game.neon("BAR", 0, 2, 0) <size: 1.2>])
+    expect math.abs(one.tall - 3.2) < 0.1
+    expect math.abs(one.low[0] + one.high[0]) < 0.01
+    let more = game.model([game.neon("BARBAR")])
+    expect more.high[0] > one.high[0]
+    # One under another instead, and letters nobody bends are left out.
+    expect game.model([game.neon("BAR") <up: yes>]).tall > 3
+    expect game.model([game.neon("£")]).tall < 0.2

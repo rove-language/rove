@@ -6,9 +6,9 @@
 
 [examples/smash.rv](examples/smash.rv) is the whole game in that picture, in about 50 lines.
 
-![Midnight: a red sports car on a rainy street, with neon signs mirrored in the wet road](midnight.jpg)
+![Midnight: a red sports car on a rainy city street, with neon shop signs mirrored in the wet road](midnight.jpg)
 
-[examples/night.rv](examples/night.rv): rain, neon, a wrecking ball and crash-test dummies, in about 90 lines. [Play it](https://rove.conorg.live/midnight).
+[examples/night.rv](examples/night.rv): a rainy city to smash up before the clock runs out, with traffic, chains of blasts, a boost and the police after you, in about 300 lines. [Play it](https://rove.conorg.live/midnight).
 
 ![Deepwood: a beach by a lake with a deer, a pig and a sheep, and a pickaxe in your hand](deepwood.jpg)
 

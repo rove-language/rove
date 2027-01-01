@@ -12,11 +12,12 @@
 //! changing which functions there are also compiles the files that use them.
 //!
 //! `rove run` and `rove test` compile a long file in parts, at the same time.
-//! `rove build` doesn't: a program runs a little faster when the C compiler
-//! sees a whole file.
+//! `rove build` only does that with a very long one, and makes the parts big:
+//! a program runs a little faster when the C compiler sees a whole file.
 //!
-//! Two files that use the same C header are compiled as one, because the
-//! header can keep something in a variable, and there would be two of it.
+//! A C header can keep something in a variable, and there may only be one of
+//! it. So the C a program brings along is compiled in one place, and files
+//! that use the same header are a group: whole, or in parts that share it.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
@@ -126,28 +127,55 @@ impl<'a> Files<'a> {
     /// The C for one group, in the parts it's compiled in. The program's
     /// own last part is the last one.
     fn parts(&self, group: &[usize], uses: &[HashSet<usize>], flags: &[&str]) -> Vec<String> {
-        // A C header can keep something in a variable, so its file is whole.
-        if let ([i], true) = (group, flags == QUICK) {
-            let file = &self.files[*i];
-            if file.c.trim().is_empty() {
-                let bodies = split_by_size(file.code, LONG);
-                if bodies.len() > 1 {
-                    let mut headers = String::new();
-                    let needed = self.needed(group, uses);
-                    for (_, file) in self.files.iter().enumerate().filter(|(j, _)| j != i && needed.contains(j)) {
-                        headers.push_str(&file.header);
-                    }
-                    let mut parts: Vec<String> = bodies.into_iter().map(|body| format!("{headers}{body}")).collect();
-                    if *i == self.files.len() - 1 {
-                        // Only main needs the lines, and it's at the end.
-                        let end = parts.pop().unwrap_or_default();
-                        parts.push(format!("{}\n{end}", self.lines));
-                    }
-                    return parts;
-                }
+        let long = if flags == QUICK { LONG } else { VERY_LONG };
+        let lines: usize = group.iter().map(|&i| self.files[i].code.lines().count()).sum();
+        if flags == QUICK || lines > 2 * long {
+            if let Some(parts) = self.split_group(group, uses, long) {
+                return parts;
             }
         }
         vec![self.text(group, uses)]
+    }
+
+    /// A group in parts of about `long` lines. None when it's as well whole.
+    fn split_group(&self, group: &[usize], uses: &[HashSet<usize>], long: usize) -> Option<Vec<String>> {
+        let mut parts = Vec::new();
+        let all_c: String = group.iter().map(|&i| self.files[i].c).collect();
+        if !all_c.trim().is_empty() {
+            parts.push(self.c_in_one_place(&all_c)?);
+        }
+        for &i in group {
+            let needed = self.needed(&[i], uses);
+            let mut before = ways_to_c(self.files[i].c);
+            for (_, file) in self.files.iter().enumerate().filter(|(j, _)| *j != i && needed.contains(j)) {
+                before.push_str(&file.header);
+            }
+            parts.extend(split_by_size(self.files[i].code, long).into_iter().map(|body| format!("{before}{body}")));
+        }
+        if group.contains(&(self.files.len() - 1)) {
+            // Only main needs the lines, and it's at the end.
+            let end = parts.pop().unwrap_or_default();
+            parts.push(format!("{}\n{end}", self.lines));
+        }
+        (parts.len() > 1).then_some(parts)
+    }
+
+    /// The C that comes with a program, by itself. A C header can keep
+    /// something in a variable, and every part that includes it would have its
+    /// own. So only the functions in here are ever called: it says where they
+    /// are, and the other parts take the header just for its types (ways_to_c).
+    /// None when a header does something by itself as the program starts.
+    fn c_in_one_place(&self, c: &str) -> Option<String> {
+        let by_itself = |path: PathBuf| fs::read_to_string(path).is_ok_and(|text| text.contains("constructor"));
+        if self.headers_of(c).into_iter().any(by_itself) {
+            return None;
+        }
+        let mut text = c.to_string();
+        let mut said = HashSet::new();
+        for name in c_functions(c).filter(|&name| said.insert(name)) {
+            text.push_str(&format!("__typeof__(&{name}) rv_way_{name} = &{name};\n"));
+        }
+        Some(text)
     }
 
     /// The files whose headers a group needs.
@@ -243,8 +271,24 @@ fn is_kept(object: &Path) -> bool {
     true
 }
 
+/// The C functions a file's `c fn` lines name.
+fn c_functions(c: &str) -> impl Iterator<Item = &str> {
+    c.lines().filter_map(|l| l.strip_prefix("/* rove-cfn: ")?.split(' ').next())
+}
+
+/// A file's headers, with its C functions called where they are for everyone.
+fn ways_to_c(c: &str) -> String {
+    let mut text = c.to_string();
+    for name in c_functions(c) {
+        text.push_str(&format!("extern __typeof__(&{name}) rv_way_{name};\n#define {name} (*rv_way_{name})\n"));
+    }
+    text
+}
+
 /// Lines of C that are compiled as one, when a file has more.
 const LONG: usize = 1000;
+/// The same for `rove build`.
+const VERY_LONG: usize = 3500;
 
 /// The files whose names turn up in some C. Every name from another file has
 /// that file's tag in it, like `fn_harbor__serve`.

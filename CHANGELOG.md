@@ -29,10 +29,15 @@ change the language.
   (`sky(22) <rain: 0.6>`), light that bounces, lamps that glow in fog, clouds with
   depth, rooms behind windows, eight new looks (marble, rust, chrome, ice, lava…)
   and a film camera (`lens`). Slower computers leave out the costly parts by themselves.
+- **Cities in `game`.** `game.city(3, 3)` is streets with lights, shops, towers and a
+  park to drive round. `game.neon("OPEN")` bends words out of glass tubes, and a
+  house can have a shop: `<shop: "RAMEN">`. `route` shares its work, so twenty
+  cars after the same goal cost as much as one. Cars that hang on an edge get free.
 - **More physics in `game`.** Hinges, sliders and ball joints with motors, ends and a
   breaking force (`joint`), springs, platforms that carry people and things
   (`held: yes`), people who go limp when hit and get up again, and `ray`.
-  [examples/night.rv](packages/game/examples/night.rv) uses them all but the last.
+  [examples/night.rv](packages/game/examples/night.rv) is a city to smash up with the police
+  after you, and [plays in the browser](https://rove.conorg.live/midnight).
 - **Models and sounds from files in `game`.** `game.model("fox.glb") <tall: 0.9>`
   reads a 3D model as Blender saves it, with its pictures, bones and movements.
   Standing, walking and running play by themselves as it moves, `game.act` plays
@@ -86,6 +91,9 @@ change the language.
   send something big. `harbor` and `http.read_request` answer them by themselves.
 
 ### Changed
+- **The first run of a program with a big package that uses C is much quicker.** Such a
+  package is compiled in parts, as many at once as the computer has processors: a first
+  run with `game` took 43 seconds on four, and takes 16. `rove build` went from 54 to 17.
 - **The guide for AI tools is shorter.** `AGENTS.md`, which `rove new` writes,
   starts with the language alone, and `rove add page` puts page's part in it.
   It asks for promises and tests for any values first, and has the settings that

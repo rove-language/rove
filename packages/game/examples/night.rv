@@ -1,88 +1,343 @@
-# Midnight: a rainy street full of things to crash into, with a minute on the
-# clock. Shows the rain, mirrors, neon, hinges, motors, springs, ropes and people
-# who go limp. Run it with: rove run night.rv
+# Midnight: a rainy city to tear up before the clock runs out, with the police
+# after you. Shows game.city, neon, traffic, hinges, motors, ropes, people who
+# go limp, chains of blasts and a best score. Run it with: rove run night.rv
 use game
 use math
 use random
 
-let neon = ["#ff2f6e", "#28d7ff", "#ffb428", "#8a4dff"]
 game.sky(22) <cloud: 0.5, mist: 0.35, rain: 0.6>
 game.lens() <film: vivid>
 random.seed(3)
-let street = game.road([[0, -170], [0, 170]], 12) <sides: 2.5>
-game.land(380, fn(x, z) = 3)
-for i in 0...20:
-    for s in [-1, 1]:
-        game.put(game.house(11, 9, random.whole(3, 7)) <wall: brick, color: random.pick(["brick", "slate", "cream", "charcoal"]), top: flat>, s * 16, i * 13 - 130) <turn: -1.57 * s>
-        game.put(game.model([game.box(0.15, 1.1, 3.2) <color: random.pick(neon), glow: 3>]), s * 10.3, i * 13 - 127) <y: 6.2, solid: no>
-game.light_road(street)
-game.put(game.model([game.box(0.6, 14, 0.6, -7.4) <look: rust>, game.box(8.5, 0.5, 0.5, -3.4, 13) <look: rust>]), 0, -45) <y: 3>
+let town = game.city(3, 3)
+game.land(440, fn(x, z) = 0) <look: concrete, color: "grey">
 
-var things = []
-var barrels = []
-var hit = []       # which of the things were hit
-var starts = []
+var police = game.car() <color: "#e9edf2", body: small>
+police.parts.add(game.part(game.model([
+    game.box(1.0, 0.07, 0.3) <color: "black", solid: no>,
+    game.box(0.44, 0.13, 0.26, -0.27, 0.05) <color: "#ff2020", glow: 4, solid: no>,
+    game.box(0.44, 0.13, 0.26, 0.27, 0.05) <color: "#2050ff", glow: 4, solid: no>,
+]), 0, 1.5, -0.3))
+let parked = map(["teal", "ivory", "navy", "gold"], fn(c) = game.car() <color: c>)
+let vans = [game.car() <color: "silver", body: van>, game.car() <color: "gold", body: van>]
+let arch = game.model([
+    game.box(0.5, 8.6, 0.5, -7.6) <look: metal, color: "charcoal">, game.box(0.5, 8.6, 0.5, 7.6) <look: metal, color: "charcoal">,
+    game.box(15.6, 2.3, 0.3, 0, 6.6) <look: paint, color: "#15161a">,
+    game.neon("MIDNIGHT", 0, 7, -0.25) <size: 1.5, turn: math.pi>, game.neon("MIDNIGHT", 0, 7, 0.25) <size: 1.5, color: "#28d7ff">,
+])
+game.put(arch, -31, -70)
+let hump = game.ramp(10, 1.3, 6)
+let bar_model = game.model([game.box(9, 0.5, 0.5) <look: chrome>, game.ball(0.5, -4.5, -0.25) <color: "#ff2f6e", glow: 2>, game.ball(0.5, 4.5, -0.25) <color: "#28d7ff", glow: 2>])
+let gates = map([-1, 1], fn(s) = game.model([game.box(3.8, 1.3, 0.12, -1.95 * s) <look: chrome>, game.box(3.6, 0.2, 0.16, -1.95 * s, 0.55) <color: "red", glow: 1.5>]))
+let dummy = game.person() <shirt: "yellow", trousers: "charcoal", hat: "yellow">
+each_street(fn(kind, x, z, turn) = if kind == 3: humps(x, z, turn) else: nothing)
+
 var car = nothing
-var left = 60
-let gate = game.model([game.box(3.4, 1.3, 0.12, 1.75) <look: chrome>, game.box(3.3, 0.2, 0.16, 1.75, 0.55) <color: "red", glow: 1>])
+var targets = []       # what can be smashed
+var traffic = []
+var cops = []
+var pops = []          # points that float up from where they were won
+var score = 0
+var best = number(game.load("midnight best", "0"))
+var chain = 0          # hits close together
+var chain_left = 0.0
+var left = 60.0
+var fuel = 0.5         # for the boost
+var held_up = 0.0      # how long the police have had you, in seconds
+var air = 0.0
+var clock = [0, 0]     # where more time waits
+var clocks = 0
+var on = false
+var boosted = false    # knows how by now
+var over = ""
+var record = false
 
-fn drop(thing):
-    things.add(thing)
+fn target(thing, worth):
+    thing.data = {"worth": worth, "x": thing.x, "z": thing.z, "done": false}
+    targets.add(thing)
     return thing
 
-# What can be hit, put there again for every go.
 fn start():
     game.clear()
-    things = []
-    barrels = []
-    # Gates on hinges, a wrecking ball on a rope, and a bar that a motor turns.
-    for s in [-1, 1]:
-        let _ = game.joint(drop(game.add(gate, s * 3.7, -95) <weight: 40, y: 3.2, turn: if s < 0: 0 else: math.pi>), nothing, s * 3.7, 3.9, -95)
-    var wrecker = game.add(game.model([game.ball(1.1) <look: rust>]), 6, -45) <weight: 900, y: 5>
-    let _ = game.tie(wrecker, [0, 16, -45])
-    var bar = game.add(game.model([game.box(9, 0.5, 0.5) <look: chrome>, game.ball(0.5, -4.5, -0.25) <color: "#ff2f6e", glow: 2>, game.ball(0.5, 4.5, -0.25) <color: "#28d7ff", glow: 2>]), 0, 20) <weight: 300, y: 3.7>
-    let _ = game.joint(bar, nothing, 0, 3.95, 20) <motor: 1.6, power: 6000>
-
-    # Signs on springs, crates, barrels, and crash-test dummies.
-    for z in [-70, 0, 70]:
-        var sign = drop(game.add(game.model([game.box(3, 1, 0.15) <color: random.pick(neon), glow: 2>]), 0, z) <weight: 15, y: 4.6>)
-        for s in [-1, 1]:
-            let _ = game.spring(sign, [s * 5, 11, z])
-    for at in [[-2, -20], [2, 45], [0, 95]]:
-        for row in 0...3:
-            for i in 0...3 - row:
-                let _ = drop(game.add(game.crate(), at[0] + (i - (3 - row) / 2) * 1.05, at[1]) <y: 3 + row * 1.02>)
-        barrels.add(drop(game.add(game.barrel(), at[0] + 0.5, at[1] + 2.5)))
-    for i in 0...11:
-        let _ = drop(game.add(game.person() <shirt: "yellow", trousers: "charcoal", hat: "yellow">, random.number(-4, 4), i * 22 - 105))
-    starts = map(things, fn(t) = [t.x, t.z])
-
-    car = game.add(game.car() <color: "red", body: sport>, 0, -135) <name: "you">
-    car.lights = true
+    targets = []
+    traffic = []
+    cops = []
+    pops = []
+    score = 0
+    chain = 0
     left = 60
-    hit = map(things, fn(t) = false)
+    fuel = 0.5
+    held_up = 0
+    clocks = 0
+    over = ""
+    record = false
+    # On every street something else waits half way.
+    each_street(fill)
+    # Parked cars, cones and crash-test dummies along the pavements.
+    for i in 0...town.spots.length - 1:
+        let s = town.spots[i]
+        match i % 5:
+            0 => let _ = target(game.add(parked[i % 4], s[0], s[1]) <turn: s[2]>, 40)
+            2 => let _ = target(game.add(dummy, s[0], s[1]) <turn: random.number(0, 6)>, 25)
+            3 => let _ = target(game.add(game.barrel() <color: "red">, s[0], s[1]), 50)
+            _ => nothing
+    for i in 0...7:
+        var other = target(game.add(if i % 3 == 2: vans[i % 2] else: parked[i % 4], 0, 0) <y: 0>, 60)
+        let from = town.corners[(i * 2 + 3) % 16]
+        other.x = from[0] + 3
+        other.z = from[1] + 3
+        other.lights = true
+        other.data["from"] = from
+        other.data["to"] = next_corner(from, from)
+        traffic.add(other)
+    car = game.add(game.car() <color: "red", body: sport>, -31, -90) <name: "you">
+    car.lights = true
+    move_clock()
+
+# Three places on every street, and what kind of thing waits there.
+fn each_street(do):
+    var kind = 0
+    for street in town.streets:
+        for part in 0...2:
+            let p = street.spots[math.floor(street.spots.length * (part + 0.5) / 3)]
+            let along = street.spots[0][0] == street.spots[3][0]
+            do(kind % 7, p[0], p[1], if along: 0 else: math.pi / 2)
+            kind += 1
+
+fn humps(x, z, turn):
+    for s in [-1, 1]:
+        game.put(hump, x + math.sin(turn) * s * 3, z + math.cos(turn) * s * 3) <turn: if s < 0: turn else: turn + math.pi>
+
+fn fill(kind, x, z, turn):
+    let ox = math.sin(turn)     # along the street
+    let oz = math.cos(turn)
+    match kind:
+        0 =>
+            for row in 0...3:
+                for i in 0...3 - row:
+                    let side = (i - (3 - row) / 2) * 1.05
+                    let _ = target(game.add(game.crate(), x + oz * side, z - ox * side) <turn: turn, y: row * 1.02>, 15)
+        1 =>
+            var bar = game.add(bar_model, x, z) <weight: 300, y: 0.7>
+            let _ = game.joint(bar, nothing, x, 0.95, z) <motor: 1.6, power: 6000>
+        2 =>
+            for i in 0...5:
+                let _ = target(game.add(game.barrel(), x + ox * i * 2.2 + oz * (i % 2 - 0.5) * 2, z + oz * i * 2.2 - ox * (i % 2 - 0.5) * 2), 50)
+        3 => nothing            # a hump to fly off, which is always there
+        4 =>
+            for s in [-1, 1]:
+                let hinge = [x + oz * s * 4, z - ox * s * 4]
+                let _ = game.joint(target(game.add(gates[if s < 0: 0 else: 1], hinge[0], hinge[1]) <weight: 40, y: 0.2, turn: turn>, 30), nothing, hinge[0], 0.9, hinge[1])
+        5 =>
+            for i in 0...9:
+                let _ = target(game.add(game.cone(), x + ox * i * 2 + oz * 1.5 * math.sin(i), z + oz * i * 2 - ox * 1.5 * math.sin(i)), 10)
+        _ =>
+            for i in 0...4:
+                let _ = target(game.add(dummy, x + random.number(-4, 4), z + random.number(-4, 4)) <turn: random.number(0, 6)>, 25)
+
+# ---- Those who drive by themselves ----
+
+fn next_corner(at, came):
+    let near = filter(town.corners, fn(c) = math.abs(math.hypot(c[0] - at[0], c[1] - at[1]) - 62) < 2 and (c[0] != came[0] or c[1] != came[1]))
+    return random.pick(near)
+
+# Traffic keeps to its side of the street, from corner to corner.
+fn drive_on(other, dt):
+    var d = other.data
+    let from = d["from"]
+    let to = d["to"]
+    let ox = (to[0] - from[0]) / 62
+    let oz = (to[1] - from[1]) / 62
+    if game.drive_to(other, to[0] - ox * 5 - oz * 3, to[1] - oz * 5 + ox * 3, dt) <speed: 11, near: 6>:
+        let next = next_corner(to, from)
+        d["from"] = to
+        d["to"] = next
+
+fn chase(cop, dt):
+    var d = cop.data
+    d["think"] -= dt
+    let gap = game.far(cop, car)
+    if d["think"] <= 0:
+        d["think"] = 0.5
+        d["way"] = if gap < 45: [] else: game.route(cop.x, cop.z, car.x, car.z)
+    # Stuck for a while: back off, and try again.
+    d["stuck"] = if math.abs(cop.speed) < 1.5 and gap > 7: d["stuck"] + dt else: 0
+    if d["stuck"] > 1.2:
+        d["back"] = 1.1
+        d["stuck"] = 0
+    if d["back"] > 0:
+        d["back"] -= dt
+        game.drive_by(cop, -1, 0.7, dt)
+        return nothing
+    let way = d["way"]
+    let goal = if way.length > 7: way[6] else: [car.x + car.vx * 0.35, car.z + car.vz * 0.35]
+    let _ = game.drive_to(cop, goal[0], goal[1], dt) <speed: 31, near: 1>
+    let flash = game.time() * 5 % 2 < 1
+    game.light(cop.x, 2.2, cop.z) <color: if flash: "#ff2020" else: "#2050ff", reach: 13, bright: 9>
+
+fn send_police():
+    let wanted = if score >= 6000: 4 else: if score >= 3000: 3 else: if score >= 1200: 2 else: if score >= 300: 1 else: 0
+    if cops.length >= wanted:
+        return nothing
+    let away = filter(town.corners, fn(c) = math.hypot(c[0] - car.x, c[1] - car.z) > 60)
+    let c = random.pick(away)
+    var cop = game.add(police, c[0], c[1]) <weight: 1300, turn: random.number(0, 6)>
+    cop.lights = true
+    cop.data = {"think": 0, "way": [], "stuck": 0, "back": 0, "hurt": 0}
+    cops.add(cop)
+    if cops.length == 1:
+        game.say("Police!", "Keep moving, or ram them with the boost on.")
+
+fn move_clock():
+    let away = filter(town.corners, fn(c) = math.hypot(c[0] - car.x, c[1] - car.z) > 80)
+    clock = random.pick(away)
+
+# ---- Points ----
+
+fn win(points, x, y, z):
+    chain += 1
+    chain_left = 3
+    let times = math.floor(math.clamp(1 + chain / 5, 1, 8))
+    score += points * times
+    fuel = math.clamp(fuel + 0.04, 0, 1)
+    pops.add([points * times, x, y + 1.5, z, 0.9])
+
+fn hits():
+    for t in targets:
+        var d = t.data
+        if d["done"] or game.far(t, car) > 45:
+            continue
+        let driven = d.contains("to")
+        if t.broken or t.limp or t.bump > 5 or (not driven and math.hypot(t.x - d["x"], t.z - d["z"]) > 0.8):
+            if driven and game.far(t, car) > 12:
+                continue
+            d["done"] = true
+            win(d["worth"], t.x, t.y, t.z)
+            if d["worth"] == 50:
+                t.hidden = true
+                game.blast(t.x, t.y, t.z) <power: 11, reach: 8>
+                if chain_left > 0 and game.far(t, car) < 14:
+                    game.slow(0.3) <seconds: 0.5>
+    for cop in cops:
+        if cop.bump > 6 and game.far(cop, car) < 8 and car.speed > 12:
+            cop.data["hurt"] += cop.bump
+        if cop.data["hurt"] > 24:
+            win(500, cop.x, cop.y, cop.z)
+            game.blast(cop.x, cop.y, cop.z) <power: 9, reach: 7>
+            game.slow(0.25) <seconds: 0.9>
+            game.remove(cop)
+            cop.data["gone"] = true
+    cops = filter(cops, fn(c) = not c.data.contains("gone"))
+
+# ---- Every picture ----
+
+fn play(dt):
+    left -= dt
+    chain_left -= dt
+    if chain_left <= 0:
+        chain = 0
+    let boost = (game.held("shift") or game.held("e")) and fuel > 0 and game.stick()["y"] > 0
+    game.button("shift", "BOOST")
+    if boost:
+        fuel -= dt * 0.28
+        boosted = true
+        let bx = car.x - math.sin(car.turn) * 2.2
+        let bz = car.z - math.cos(car.turn) * 2.2
+        game.puff(bx, car.y + 0.35, bz) <what: fire, count: 2, size: 0.35, speed: 1, life: 0.2>
+        game.light(bx, 0.6, bz) <color: "#4da0ff", bright: 20>
+    game.hum("boost", if boost: 190 else: 90, if boost: 0.1 else: 0) <shape: noise>
+    game.drive(car, dt) <speed: if boost: 48 else: 32, power: if boost: 26 else: 15>
+    game.follow(car) <fov: if boost: 78 else: 64>
+    for t in traffic:
+        if not t.data["done"]:
+            drive_on(t, dt)
+    for cop in cops:
+        chase(cop, dt)
+    send_police()
+    hits()
+    # Off a ramp: every moment in the air counts.
+    if car.on_ground:
+        if air > 0.5:
+            win(round(air * 50), car.x, car.y, car.z)
+        air = 0
+    else:
+        air += dt
+    # Held by the police: when they're close and you're not going anywhere.
+    let caught = math.abs(car.speed) < 3 and filter(cops, fn(c) = game.far(c, car) < 6).length > 0
+    held_up = math.clamp(held_up + (if caught: dt else: 0 - dt * 2), 0, 4)
+    if math.hypot(car.x - clock[0], car.z - clock[1]) < 7:
+        clocks += 1
+        let more = max([16 - clocks, 8])
+        left += more
+        fuel = 1
+        game.say("+{more} seconds") <seconds: 1.2>
+        game.sound("power")
+        move_clock()
+    if left <= 0 or held_up >= 4:
+        over = if left <= 0: "Time's up" else: "Busted"
+        record = score > best
+        if record:
+            best = score
+            game.save("midnight best", text(best))
+        game.sound(if record: "win" else: "lose")
+
+# ---- Words on the screen ----
+
+fn board(dt):
+    game.words("{score}", 24, 52) <size: 40>
+    if chain > 1:
+        let times = math.floor(math.clamp(1 + chain / 5, 1, 8))
+        game.words(if times > 1: "x{times}   {chain} in a row" else: "{chain} in a row", 26, 78) <size: 17, color: "gold">
+        game.bar(26, 88, 150, chain_left / 3)
+    game.words("{math.ceil(math.clamp(left, 0, 999))}", 24, 52) <size: 40, align: right, color: if left < 10: "#ff5a4a" else: "white">
+    game.bar(0, -34, 260, fuel) <align: center, h: 10, color: if fuel > 0.25: "#4da0ff" else: "#ff5a4a">
+    if not boosted and not game.on_touch():
+        game.words("SHIFT to boost", 0, -44) <align: center, size: 13, color: "#b9c4cc">
+    if held_up > 0.3:
+        game.words("Get away!", 0, -96) <align: center, size: 22, color: "#ff5a4a">
+        game.bar(0, -84, 200, held_up / 4) <align: center, color: "#ff5a4a">
+    game.marker("+time", clock[0], 3, clock[1]) <color: "#3dff8a", size: 16>
+    game.light(clock[0], 2, clock[1]) <color: "#3dff8a", reach: 14, bright: 26>
+    game.puff(clock[0], 0.5, clock[1]) <what: glow, size: 0.35, color: "#3dff8a">
+    # Steam from under the street, where streets meet.
+    for c in town.corners:
+        if random.number(0, 1) < dt * 7 and math.hypot(c[0] - car.x, c[1] - car.z) < 90:
+            game.puff(c[0] + 3.5, 0.1, c[1] - 2) <what: smoke, size: 0.7, speed: 0.3, color: "silver", life: 3>
+    for p in pops:
+        p[4] -= dt
+        p[2] += dt * 2
+        game.marker("+{p[0]}", p[1], p[2], p[3]) <size: if p[0] > 200: 24 else: 16, edge: no>
+    pops = filter(pops, fn(p) = p[4] > 0)
+    let small = game.on_touch()      # thumbs need the corner
+    game.map_of(car, if small: 170 else: 84, if small: 56 else: -96, if small: 46 else: 62, [[clock[0], clock[1], "#3dff8a"]] + map(cops, fn(c) = [c.x, c.z, "#ff4040"])) <align: right, reach: 90>
+
+# The city by itself, behind the title and the end.
+fn show(dt):
+    for t in traffic:
+        drive_on(t, dt)
+    let t = game.time() * 0.05
+    game.look(-31 + 3 * math.sin(t * 3), 2.2 + math.sin(t * 2), -98 + 4 * math.cos(t), -31, 5.4, -70)
 
 fn frame(dt):
-    if left > 0:
-        left -= dt
-        game.drive(car, dt) <speed: 34, power: 15>
+    if on and over == "":
+        play(dt)
+        board(dt)
+        return nothing
+    if not on:
+        show(dt)
+        let y = game.high() * 0.7 - 50
+        game.words("Smash the city before the clock runs out.", 0, y) <align: center, size: 20>
+        game.words(if game.on_touch(): "Left thumb to drive. The green light gives you more time." else: "Arrows to drive, Shift to boost, Space to slide. The green light gives you more time.", 0, y + 26) <align: center, size: 14, color: "#c8d2da">
+        if best > 0:
+            game.words("Best {best}", 0, y + 132) <align: center, size: 16, color: "gold">
+        if game.menu(["Drive"], game.high() * 0.7) != nothing or game.pressed("space") or game.held("up"):
+            on = true
+        return nothing
     game.follow(car)
-    for b in barrels:
-        if b.bump > 4 and not b.hidden:
-            b.hidden = true
-            game.blast(b.x, b.y, b.z)
-            game.slow(0.25)
-    for i in 0...things.length - 1:
-        let t = things[i]
-        if t.broken or t.hidden or t.limp or math.hypot(t.x - starts[i][0], t.z - starts[i][1]) > 1:
-            hit[i] = true
-    let hits = filter(hit, fn(h) = h).length
-    game.words("{hits} of {things.length} hit", 24, 40) <size: 26>
-    game.words("{math.ceil(math.clamp(left, 0, 60))}", 24, 40) <size: 34, align: right>
-    if left <= 0 or hits == things.length:
-        game.say("{hits} of {things.length}", if left > 0: "The whole street!" else: "Time's up.")
-        if game.menu(["Again"], game.high() * 0.7) != nothing:
-            start()
+    game.words(over, 0, game.high() * 0.3) <align: center, size: 46>
+    game.words("{score}", 0, game.high() * 0.3 + 66) <align: center, size: 60, color: "gold">
+    game.words(if record: "Your best so far!" else: "Best {best}", 0, game.high() * 0.3 + 98) <align: center, size: 18>
+    if game.menu(["Again"], game.high() * 0.66) != nothing or game.pressed("space"):
+        start()
 
 start()
 game.play(frame) <title: "Midnight">

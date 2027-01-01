@@ -169,6 +169,52 @@ fn lathe(points, x = 0, y = 0, z = 0) <flat: number = 1, look: plain | metal | g
 fn hull(slices, x = 0, y = 0, z = 0) <boxy: number = 0.55, axle: number = 0, arch: number = 0.41, look: plain | metal | glass | wood | stone | paint | concrete | cloth | rock | snow | marble | rust | chrome | gravel | bark | leather | ice | lava = paint, color: text = "white", trim: text = "", turn: number = 0, solid: yes | no = yes>:
     return Shape("hull", 1 - settings.boxy, settings.axle, settings.arch, x, y, z, settings.turn, 0, 0, look_number(settings.look), color(settings.color), 0, 0, settings.solid == "yes", slices, if settings.trim == "": [] else: color(settings.trim))
 
+# Words in bent glass tubes, as tall as `size` metres, facing +z: a bar's name,
+# a number, a title. Their middle is at x, their underside at y. `up` puts one letter under
+# another. glow 0 makes them plain: a name on a boat, a number on a door.
+fn neon(what, x = 0, y = 0, z = 0) <size: number = 1, color: text = "#ff2f6e", glow: number = 2.4, up: yes | no = no, turn: number = 0>:
+    let c = settings.color
+    let unit = settings.size / 6
+    var letters = []
+    for letter in text(what).upper():
+        letters.add(letter)
+    var strokes = []
+    var at = 0
+    for i in 0...letters.length - 1:
+        let drawn = TUBES.get(letters[i], "")
+        var wide = 2
+        var mine = []
+        for way in (if drawn == "": [] else: drawn.split("|")):
+            let points = map(way.split(" "), fn(p) = map(p.split(","), fn(n) = number(n)))
+            wide = max([wide] + map(points, fn(p) = p[0]))
+            mine.add(points)
+        if drawn != "" and filter(mine, fn(w) = max(map(w, fn(p) = p[0])) > 0).length == 0:
+            wide = 0
+        for way in mine:
+            strokes.add(map(way, fn(p) = if settings.up == "yes": [(p[0] - wide / 2) * unit, (p[1] + (letters.length - 1 - i) * 7.6) * unit] else: [(p[0] + at) * unit, p[1] * unit]))
+        at += wide + 2
+    if settings.up == "no":
+        let half = (at - 2) / 2 * unit
+        strokes = map(strokes, fn(way) = map(way, fn(p) = [p[0] - half, p[1]]))
+    return Shape("neon", unit * 0.34, 0, 0, x, y, z, settings.turn, 0, 0, 0, color(c), settings.glow, 0, false, strokes)
+
+# How a glass bender would make each letter, on a grid 4 wide and 6 high.
+let TUBES = {
+    "A": "0,0 2,6 4,0|0.7,2 3.3,2", "B": "0,3.2 3,3.2 4,4 4,5 3,6 0,6 0,0 3,0 4,1 4,2.4 3,3.2", "C": "4,5 3,6 1,6 0,5 0,1 1,0 3,0 4,1",
+    "D": "0,0 0,6 2.4,6 4,4.5 4,1.5 2.4,0 0,0", "E": "3.6,6 0,6 0,0 3.6,0|0,3.1 3,3.1", "F": "3.6,6 0,6 0,0|0,3.1 3,3.1",
+    "G": "4,5 3,6 1,6 0,5 0,1 1,0 3,0 4,1 4,2.8 2.3,2.8", "H": "0,0 0,6|4,0 4,6|0,3 4,3", "I": "0,0 0,6", "J": "3,6 3,1 2,0 1,0 0,1",
+    "K": "0,0 0,6|3.8,6 0,2.6|1.5,3.9 4,0", "L": "0,6 0,0 3.4,0", "M": "0,0 0,6 2.5,2 5,6 5,0", "N": "0,0 0,6 4,0 4,6",
+    "O": "2,6 1,6 0,5 0,1 1,0 3,0 4,1 4,5 3,6 2,6", "P": "0,0 0,6 3,6 4,5 4,3.8 3,2.8 0,2.8", "Q": "2,6 1,6 0,5 0,1 1,0 3,0 4,1 4,5 3,6 2,6|2.6,1.6 4.2,-0.3",
+    "R": "0,0 0,6 3,6 4,5 4,3.8 3,2.8 0,2.8|2,2.8 4,0", "S": "4,5 3,6 1,6 0,5 0,4 1,3.1 3,2.9 4,2 4,1 3,0 1,0 0,1", "T": "0,6 4,6|2,6 2,0",
+    "U": "0,6 0,1 1,0 3,0 4,1 4,6", "V": "0,6 2,0 4,6", "W": "0,6 1.3,0 2.6,5 3.9,0 5.2,6", "X": "0,0 4,6|0,6 4,0", "Y": "0,6 2,3 4,6|2,3 2,0", "Z": "0,6 4,6 0,0 4,0",
+    "0": "2,6 1,6 0,5 0,1 1,0 3,0 4,1 4,5 3,6 2,6|3.2,4.6 0.8,1.4", "1": "0,4.8 1.4,6 1.4,0", "2": "0,5 1,6 3,6 4,5 4,4 0,0 4,0", "3": "0,5 1,6 3,6 4,5 4,4 3,3.1 1.6,3.1|3,3.1 4,2.2 4,1 3,0 1,0 0,1",
+    "4": "3,0 3,6 0,2 4,2", "5": "3.8,6 0.3,6 0,3.2 1,3.6 3,3.6 4,2.6 4,1 3,0 1,0 0,1", "6": "3.8,5.4 3,6 1,6 0,5 0,1 1,0 3,0 4,1 4,2.4 3,3.4 0,3.4", "7": "0,6 4,6 1.4,0",
+    "8": "2,3.2 1,3.2 0,4.2 0,5 1,6 3,6 4,5 4,4.2 3,3.2 1,3.2 0,2.2 0,1 1,0 3,0 4,1 4,2.2 3,3.2 2,3.2", "9": "4,2.6 1,2.6 0,3.6 0,5 1,6 3,6 4,5 4,1 3,0 1,0 0.2,0.6",
+    "-": "0.4,3 3.2,3", "+": "0.4,3 3.6,3|2,4.6 2,1.4", ".": "0,0 0,0.5", "!": "0,6 0,1.8|0,0.5 0,0", "'": "0,6 0,4.8", ":": "0,4.4 0,3.9|0,1.4 0,0.9", "/": "0,0 3,6",
+    "?": "0,5 1,6 3,6 4,5 4,4 2,2.8 2,1.8|2,0.5 2,0", "&": "4,0 1,4 1,5 1.8,6 2.8,5.2 2.6,4.2 0,2 0,1 1,0 2.4,0 4,2", ">": "0,5 3,3 0,1", "<": "3,5 0,3 3,1", "*": "2,0.4 2,3.6|0.4,1.2 3.6,2.8|3.6,1.2 0.4,2.8",
+    "♥": "2.5,0 0,3 0,4.8 1,5.8 2.5,4.4 4,5.8 5,4.8 5,3 2.5,0", "★": "2.5,6 3.3,3.8 5.4,3.7 3.8,2.3 4.3,0.1 2.5,1.3 0.7,0.1 1.2,2.3 -0.4,3.7 1.7,3.8 2.5,6", "→": "0,3 5,3|3.4,4.7 5,3 3.4,1.3",
+}
+
 # A car's windows and roof: [[z, half its width, where the windows start, top], ...].
 fn cabin(slices, pillar, c) = Shape("cabin", 0.42, pillar, 0, 0, 0, 0, 0, 0, 0, 12, color(c), 0, 0, false, slices)
 
@@ -420,6 +466,13 @@ fn half_size(s):
         let zs = map(s.points, fn(p) = p[0])
         let ys = map(s.points, fn(p) = p[1])
         return [s.a / 2, max(ys) / 2, max([max(zs), 0 - min(zs)])]
+    if s.form == "neon":
+        var all = []
+        for way in s.points:
+            all = all + way
+        if all.length == 0:
+            return [0, 0, 0]
+        return [max(map(all, fn(p) = math.abs(p[0]))) + s.a, max(map(all, fn(p) = p[1])) / 2, s.a]
     return [s.a / 2, s.b / 2, s.c / 2]
 
 fn build(m):
@@ -454,10 +507,16 @@ fn shape_corners(s, rough):
     # From far off, nobody misses what's smaller than a hand.
     if rough and s.glow == 0 and ((s.form == "ball" and s.a < 0.12) or (s.form == "box" and max([s.a, s.b, s.c]) < 0.3)):
         return nothing
+    # Thin bars, like those of a window, go too: they'd only flicker.
+    if rough and s.glow == 0 and s.form == "box" and sort([s.a, s.b, s.c])[1] < 0.12:
+        return nothing
     screen.place(s.x, s.y, s.z, s.turn, s.tilt, s.roll, 1, 1, 1)
     screen.paint(s.color, s.glow, s.look)
     match s.form:
-        "box" => box_corners(s.a / 2, s.b, s.c / 2, if rough: 0 else: min([s.round, s.a / 3, s.b / 3, s.c / 3]))
+        "box" =>
+            # A pane far off is its two large sides.
+            let thin = if not rough: -1 else: if s.c < 0.2 and min([s.a, s.b]) > s.c * 3: 2 else: if s.b < 0.2 and min([s.a, s.c]) > s.b * 3: 1 else: if s.a < 0.2 and min([s.b, s.c]) > s.a * 3: 0 else: -1
+            box_corners(s.a / 2, s.b, s.c / 2, thin, if rough: 0 else: min([s.round, s.a / 3, s.b / 3, s.c / 3]))
         "ball" =>
             let small = rough or s.a < 0.15
             round_corners(s, 0, if small: 6 else: 14, if small: 9 else: 22)
@@ -470,11 +529,55 @@ fn shape_corners(s, rough):
         "crown" => crown_corners(s, rough)
         "needles" => needle_corners(s, rough)
         "outline" => outline_corners(s.points, s.a / 2, s.b)
+        "neon" => neon_corners(s, rough)
         "block" => block_corners(s.a)
         _ => nothing
 
+# Glass tubes that bend: every sharp corner becomes a small round one.
+fn neon_corners(s, rough):
+    let ways = if rough: 3 else: 6
+    # A bit thicker from afar, so that it can still be read.
+    let thick = if rough: s.a * 1.5 else: s.a
+    for way in s.points:
+        var line = []
+        for i in 0...way.length - 1:
+            let p = way[i]
+            if i == 0 or i == way.length - 1:
+                line.add(p)
+                continue
+            let back = short_of(p, way[i - 1], s.a * 2.4)
+            let on = short_of(p, way[i + 1], s.a * 2.4)
+            line.add(back)
+            if not rough:
+                line.add([(back[0] + on[0]) / 4 + p[0] / 2, (back[1] + on[1]) / 4 + p[1] / 2])
+            line.add(on)
+        let last = line.length - 1
+        var ring = []
+        for i in 0...last:
+            let a = line[max([i - 1, 0])]
+            let b = line[min([i + 1, last])]
+            let long = max([math.hypot(b[0] - a[0], b[1] - a[1]), 0.0001])
+            let sx = (a[1] - b[1]) / long
+            let sy = (b[0] - a[0]) / long
+            var now = []
+            for k in 0...ways:
+                let turn = k / ways * math.tau
+                let out = math.cos(turn)
+                let on = math.sin(turn)
+                now.add(screen.corner(line[i][0] + sx * out * thick, line[i][1] + sy * out * thick, on * thick, sx * out, sy * out, on))
+            if i > 0:
+                for k in 0...ways - 1:
+                    screen.four(ring[k], ring[k + 1], now[k + 1], now[k])
+            ring = now
+
+# The place `much` from p towards q, but never past halfway.
+fn short_of(p, q, much):
+    let long = max([math.hypot(q[0] - p[0], q[1] - p[1]), 0.0001])
+    let share = min([much / long, 0.45])
+    return [p[0] + (q[0] - p[0]) * share, p[1] + (q[1] - p[1]) * share]
+
 # A box with soft edges: each corner is three points, one for each side it's on.
-fn box_corners(w, h, d, r):
+fn box_corners(w, h, d, thin, r):
     var at = []
     for i in 0...7:
         let sx = if i % 2 == 0: -1 else: 1
@@ -489,7 +592,8 @@ fn box_corners(w, h, d, r):
             screen.corner(x - sx * r, y - sy * r, z, 0, 0, sz),
         ])
     for f in [[0, 0, 2, 6, 4], [0, 1, 3, 7, 5], [1, 0, 1, 5, 4], [1, 2, 3, 7, 6], [2, 0, 1, 3, 2], [2, 4, 5, 7, 6]]:
-        screen.four(at[f[1]][f[0]], at[f[2]][f[0]], at[f[3]][f[0]], at[f[4]][f[0]])
+        if thin < 0 or f[0] == thin:
+            screen.four(at[f[1]][f[0]], at[f[2]][f[0]], at[f[3]][f[0]], at[f[4]][f[0]])
     if r <= 0:
         return nothing
     for e in [[0, 1, 1, 2], [2, 3, 1, 2], [4, 5, 1, 2], [6, 7, 1, 2], [0, 2, 0, 2], [1, 3, 0, 2], [4, 6, 0, 2], [5, 7, 0, 2], [0, 4, 0, 1], [1, 5, 0, 1], [2, 6, 0, 1], [3, 7, 0, 1]]:
@@ -950,7 +1054,8 @@ fn make_net():
             if not cells.contains(name):
                 cells[name] = []
             cells[name].add(me)
-    net = {"spots": spots, "next": next}
+    net = {"spots": spots, "next": next, "cells": cells}
+    ways = []
 
 # The way along the roads between two places, as [[x, z], ...], round what's
 # under water. Empty when there's no dry way.
@@ -960,26 +1065,10 @@ fn route(x, z, to_x, to_z) <deep: number = 0.3>:
     let spots = net["spots"]
     if spots.length == 0:
         return []
-    var start = 0
-    var goal = 0
-    for i in 0...spots.length - 1:
-        if math.hypot(spots[i][0] - x, spots[i][1] - z) < math.hypot(spots[start][0] - x, spots[start][1] - z):
-            start = i
-        if math.hypot(spots[i][0] - to_x, spots[i][1] - to_z) < math.hypot(spots[goal][0] - to_x, spots[goal][1] - to_z):
-            goal = i
-    # Outwards from the goal, so the way reads from start to goal.
-    var from = {}
-    from[goal] = goal
-    var row = [goal]
-    while row.length > 0 and not from.contains(start):
-        var further = []
-        for i in row:
-            for o in net["next"][i]:
-                if not from.contains(o) and depth(spots[o][0], spots[o][1]) <= settings.deep:
-                    from[o] = i
-                    further.add(o)
-        row = further
-    if not from.contains(start):
+    let start = nearest_spot(x, z)
+    let goal = nearest_spot(to_x, to_z)
+    let from = ways_to(goal, settings.deep)
+    if from[start] < 0:
         return []
     var out = [spots[start]]
     var at = start
@@ -987,6 +1076,57 @@ fn route(x, z, to_x, to_z) <deep: number = 0.3>:
         at = from[at]
         out.add(spots[at])
     return out
+
+fn nearest_spot(x, z):
+    let spots = net["spots"]
+    let cx = math.floor(x / 6)
+    let cz = math.floor(z / 6)
+    var best = -1
+    var least = 1e12
+    for iz in cz - 1...cz + 1:
+        for ix in cx - 1...cx + 1:
+            for i in net["cells"].get(ix * 100000 + iz, NONE):
+                let dx = spots[i][0] - x
+                let dz = spots[i][1] - z
+                if dx * dx + dz * dz < least:
+                    least = dx * dx + dz * dz
+                    best = i
+    # Anything further than this could be nearer in a cell that wasn't looked at.
+    if least <= 36:
+        return best
+    for i in 0...spots.length - 1:
+        let dx = spots[i][0] - x
+        let dz = spots[i][1] - z
+        if dx * dx + dz * dz < least:
+            least = dx * dx + dz * dz
+            best = i
+    return best
+
+# For every spot the next one on the way to `goal`, or -1. Everyone who's after
+# the same goal shares them, so a whole police force costs as much as one car.
+var ways = []
+
+fn ways_to(goal, deep):
+    let wet = sea_height()
+    for w in ways:
+        if w[0] == goal and w[1] == deep and w[2] == wet:
+            return w[3]
+    let spots = net["spots"]
+    let next = net["next"]
+    # Outwards from the goal, so the way reads from start to goal.
+    var from = map(spots, fn(s) = -1)
+    from[goal] = goal
+    var row = [goal]
+    while row.length > 0:
+        var further = []
+        for i in row:
+            for o in next[i]:
+                if from[o] < 0 and depth(spots[o][0], spots[o][1]) <= deep:
+                    from[o] = i
+                    further.add(o)
+        row = further
+    ways = take([[goal, deep, wet, from]] + ways, 6)
+    return from
 
 fn curve(a, b, c, d, t) = 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t * t * t)
 
@@ -2492,6 +2632,7 @@ type Thing:
     bump: number = 0
     skid: number = 0
     steer: number = 0
+    hung: number = 0         # for how long a car has tried to get off its side
     stride: number = 0
     r: number = 0.5
     solid: bool = true
@@ -2873,6 +3014,22 @@ fn push_car(car, gas, wheel, sliding, dt, top, power, grip):
     if car.wheels < 0:
         stop("game.drive needs a car: game.add(game.car(), x, z), or your own model with a `weight` and `wheels`")
     car.steer = between(car.steer, wheel, clamp(dt * 7, 0, 1))
+    # On its side, on its roof or hung on an edge, with the driver trying to get
+    # away: after a moment it stands on its wheels again, a step to the lower side.
+    let leans = math.cos(car.roll) < 0.95 or math.cos(car.tilt) < 0.8
+    let still = math.hypot(car.vx, car.vz) < 1.5 and math.abs(car.vy) < 1
+    car.hung = if not leans: 0 else: if gas != 0 and still: car.hung + dt else: max([car.hung - dt * 0.3, 0])
+    if car.hung > 1.1:
+        let lower = if math.sin(car.roll) > 0: -1.7 else: 1.7
+        car.x += math.cos(car.turn) * lower
+        car.z -= math.sin(car.turn) * lower
+        car.y = floor_at(car.x, car.y + 1, car.z) + 0.3
+        car.roll = 0
+        car.tilt = 0
+        car.vx = 0
+        car.vy = 0
+        car.vz = 0
+        car.hung = 0
     rp_drive(car.wheels, gas, car.steer, if sliding: 1 else: 0, top, power, grip * 0.215)
 
 # ---- Falling, tumbling and crashing ----
@@ -3813,8 +3970,12 @@ fn beam(x, y, z, turn) <color: text = "lamp", reach: number = 60, bright: number
 fn lights_now():
     var all = flashes
     let night = sky_now["night"]
-    for t in things:
-        if t.lights and not t.hidden and all.length < 8:
+    # Those nearest to the camera light the road; 8 beams are enough.
+    var lit = filter(things, fn(t) = t.lights and not t.hidden and t.model.beams.length > 0 and math.hypot(t.x - eye.x, t.z - eye.z) < 110)
+    if lit.length > 3:
+        lit = sort(lit) <by: fn(t) = math.hypot(t.x - eye.x - eye.fx * 6, t.z - eye.z - eye.fz * 6)>
+    for t in lit:
+        if all.length < 8:
             let sn = math.sin(t.turn)
             let cs = math.cos(t.turn)
             for b in t.model.beams:
@@ -4234,6 +4395,7 @@ fn take_shot(frame, ask):
         step(frame, 1 / 30)
         # Bounced light settles over a few pictures.
         for i in 1...10:
+            let _ = screen.count_triangles()
             draw_world(1000)
         if screen.picture(parts[0]):
             print("Saved {parts[0]}: {screen.count_triangles()} triangles. In view:")
@@ -4378,7 +4540,7 @@ fn in_the_eye(t):
     if t.weight <= 0 or t.wheels >= 0:
         return false
     let half = t.model.tall * t.size / 2
-    return math.hypot(math.hypot(t.x - eye.x, t.z - eye.z), t.y + half - eye.y) < max([t.model.reach * t.size, half]) * 1.25 + 0.35
+    return math.hypot(math.hypot(t.x - eye.x, t.z - eye.z), t.y + half - eye.y) < max([t.model.reach * t.size, half]) * 1.25 + 0.9
 
 fn draw_thing(t):
     if t.limp:
@@ -4556,8 +4718,38 @@ fn grown(sort_of):
 fn rock(which = 1):
     return once("rock {which}", fn() = model([blob(0.8, 0, -0.35, 0) <look: rock, color: "stone", tall: 0.7, rough: 0.34, solid: yes>, blob(0.45, 0.6, -0.2, 0.3) <look: rock, color: "stone", tall: 0.8, rough: 0.34>]))
 
-# A house: `w` and `d` metres, some floors, a door on its +z side.
-fn windows_of(w, d, floors, shutter):
+# The ground floor of a house as a shop: big lit windows, a door between them,
+# a striped awning and the name in neon.
+fn shop_front(w, front, name, sign, door):
+    let pane = (w - 2.6) / 2
+    let out = front + 0.06
+    var parts = [
+        box(w - 0.3, 2.95, 0.16, 0, 0, front + 0.02) <look: paint, color: door, solid: no>,
+        Shape("box", 1.1, 2.3, 0.14, 0, 0.15, out, 0, 0, 0, 20, color("#2b3a46"), 0.3, 0, false),
+        box(0.04, 0.5, 0.06, 0.42, 1.0, out + 0.1) <look: metal, color: "gold", solid: no>,
+        box(1.7, 0.1, 0.9, 0, 0, front + 0.45) <look: stone, color: "stone">,
+        # The board the name hangs on.
+        box(w - 0.5, 1.05, 0.14, 0, 3.0, front + 0.05) <look: paint, color: "#15161a", solid: no>,
+    ]
+    for side in [-1, 1]:
+        let x = (pane / 2 + 0.85) * side
+        parts.add(Shape("box", pane, 1.95, 0.14, x, 0.6, out, 0, 0, 0, 20, color("#2b3a46"), 0.3, 0, false))
+        parts.add(box(pane + 0.14, 0.09, 0.26, x, 0.5, out) <look: paint, color: door, solid: no>)
+        # The awning: stripes that lean out, with an edge hanging down.
+        let stripes = max([round(pane / 0.42), 2])
+        for i in 0...stripes - 1:
+            let at = x + (i - (stripes - 1) / 2) * pane / stripes
+            let c = if i % 2 == 0: sign else: "ivory"
+            parts.add(box(pane / stripes, 0.04, 1.15, at, 2.62, front + 0.6) <look: cloth, color: c, tilt: 0.32, round: 0, solid: no>)
+            parts.add(box(pane / stripes, 0.2, 0.03, at, 2.26, front + 1.13) <look: cloth, color: c, round: 0, solid: no>)
+    let plain_name = neon(name)
+    let size = clamp((w - 1.6) / max([half_size(plain_name)[0] * 2, 0.1]), 0.3, 0.72)
+    parts.add(neon(name, 0, 3.52 - size / 2, front + 0.22) <size: size, color: sign>)
+    return parts
+
+# A house: `w` and `d` metres, some floors, a door on its +z side. With
+# `shop: "RAMEN"` its ground floor is a shop of that name, lit in the colour `sign`.
+fn windows_of(w, d, floors, shutter, shop = false):
     # Real windows on all four sides: a frame, glass, bars and a sill.
     var parts = []
     for side in 0...3:
@@ -4570,7 +4762,7 @@ fn windows_of(w, d, floors, shutter):
         for floor in 0...floors - 1:
             for i in 0...count - 1:
                 let at = (i - (count - 1) / 2) * long / count
-                if side == 0 and floor == 0 and math.abs(at) < 1.3:
+                if side == 0 and floor == 0 and (shop or math.abs(at) < 1.3):
                     continue
                 let y = floor * 2.8 + 0.95
                 fn there(a, o) = [a * cs + (out + o) * sn, (out + o) * cs - a * sn]
@@ -4588,7 +4780,7 @@ fn windows_of(w, d, floors, shutter):
                         piece(0.48, 1.5, 0.06, at + 0.84 * k, y, 0.03, color(shutter), 4)
     return parts
 
-fn house(w = 7.6, d = 7.6, floors = 2) <color: text = "cream", roof: text = "terracotta", shutters: text = "", door: text = "#5b2f22", wall: windows | brick | wood | stone = windows, top: gable | flat = gable>:
+fn house(w = 7.6, d = 7.6, floors = 2) <color: text = "cream", roof: text = "terracotta", shutters: text = "", door: text = "#5b2f22", wall: windows | brick | wood | stone = windows, top: gable | flat = gable, shop: text = "", sign: text = "#ff2f6e">:
     let up = floors * 2.8
     # Tall blocks have their windows painted on: far cheaper.
     let real = settings.wall != "windows" or floors <= 4
@@ -4597,7 +4789,9 @@ fn house(w = 7.6, d = 7.6, floors = 2) <color: text = "cream", roof: text = "ter
     var parts = [
         box(w + 0.3, 0.5, d + 0.3, 0, -0.25, 0) <look: stone, color: "stone">,
         Shape("box", w, up, d, 0, 0.0, 0, 0, 0, 0, wall_look, color(settings.color), 0, 0.02, true),
-        # The door: frame, leaf, a pane over it, a knob, a little roof and two steps.
+    ]
+    # The door: frame, leaf, a pane over it, a knob, a little roof and two steps.
+    let doorway = [
         box(1.36, 2.5, 0.12, 0, 0.1, front + 0.03) <color: "cream", solid: no>,
         box(1.08, 2.0, 0.14, 0, 0.15, front + 0.05) <look: wood, color: settings.door, solid: no>,
         Shape("box", 1.08, 0.3, 0.14, 0, 2.2, front + 0.05, 0, 0, 0, 20, color("#2b3a46"), 0, 0.01, false),
@@ -4606,10 +4800,11 @@ fn house(w = 7.6, d = 7.6, floors = 2) <color: text = "cream", roof: text = "ter
         box(1.7, 0.18, 1.0, 0, 0, front + 0.5) <look: stone, color: "stone">,
         box(2.1, 0.09, 1.5, 0, 0, front + 0.7) <look: stone, color: "stone">,
     ]
-    for side in [-1, 1]:
+    parts = parts + (if settings.shop == "": doorway else: shop_front(w, front, settings.shop, settings.sign, settings.door))
+    for side in (if settings.shop == "": [-1, 1] else: []):
         parts.add(box(0.07, 0.07, 0.75, 0.75 * side, 2.44, front + 0.36) <look: wood, color: "brown", tilt: 0.5, solid: no>)
     if real:
-        parts = parts + windows_of(w, d, floors, settings.shutters)
+        parts = parts + windows_of(w, d, floors, settings.shutters, settings.shop != "")
         # Cut stones up the corners, and a band at every floor.
         let trim = if settings.wall == "windows" or settings.wall == "brick": "ivory" else: "brown"
         for a in [-1, 1]:
@@ -4624,7 +4819,7 @@ fn house(w = 7.6, d = 7.6, floors = 2) <color: text = "cream", roof: text = "ter
             for i in 1...floors - 1:
                 parts.add(box(w + 0.12, 0.13, d + 0.12, 0, i * 2.8 - 0.16, 0) <color: trim, round: 0.02, solid: no>)
         # Flowers under the windows by the door.
-        for i in [-1, 1]:
+        for i in (if settings.shop == "": [-1, 1] else: []):
             let count = max([math.floor(w / 2.5), 1])
             let at = (count - 1) / 2 * w / count * i
             if math.abs(at) > 1.3:
@@ -4645,6 +4840,190 @@ fn house(w = 7.6, d = 7.6, floors = 2) <color: text = "cream", roof: text = "ter
         for side in [-1, 1]:
             parts.add(tube(0.11, 0.34, w * 0.28 + 0.16 * side, chimney + 1.74, 0 - d * 0.14) <top: 0.085, color: "terracotta", solid: no>)
     return model(parts)
+
+# A tower for the middle of a city: windows all the way up, a step back near
+# the top, and red lights for the planes.
+fn tower(w = 16, floors = 18) <color: text = "slate">:
+    let c = settings.color
+    let up = floors * 2.8
+    let low = math.floor(floors * 0.7) * 2.8
+    return model([
+        box(w, low, w) <look: windows, color: c, round: 0>,
+        box(w + 0.5, 0.6, w + 0.5, 0, low, 0) <look: concrete, color: "grey", round: 0>,
+        box(w * 0.72, up - low, w * 0.72, 0, low, 0) <look: windows, color: c, round: 0>,
+        box(w * 0.72 + 0.5, 0.6, w * 0.72 + 0.5, 0, up, 0) <look: concrete, color: "grey", round: 0>,
+        box(w * 0.3, 2.4, w * 0.3, 0, up + 0.6, 0) <look: metal, color: "silver", round: 0>,
+        tube(0.16, 9, 0, up + 3, 0) <top: 0.05, look: metal, color: "charcoal">,
+        ball(0.34, 0, up + 11.8, 0) <color: "#ff3020", glow: 5>,
+        ball(0.26, w * 0.24, low + 0.8, w * 0.46) <color: "#ff3020", glow: 4>,
+        ball(0.26, 0 - w * 0.46, low + 0.8, 0 - w * 0.24) <color: "#ff3020", glow: 4>,
+    ]) <far: 1200>
+
+# ---- A whole city ----
+
+type City:
+    streets: list        # roads, like from game.road
+    corners: list        # where they cross: [[x, z], ...]
+    spots: list = []     # on the pavement, before the houses: [x, z, which way the street is]
+    blocks: list = []    # the middle of every block: [x, z]
+    parks: list = []     # those that are parks
+    half: number = 0     # from the middle to the outermost street
+    room: number = 0     # how wide a block is inside its pavements
+
+let SHOPS = ["RAMEN", "ARCADE", "♥ BAR", "HOTEL", "PIZZA", "24/7", "CINEMA", "CAFE", "RECORDS", "SUSHI", "KARAOKE", "BOOKS", "TAXI", "FLOWERS"]
+let SIGNS = ["#ff2f6e", "#28d7ff", "#ffb428", "#8a4dff", "#3dff8a", "#ff5a1f"]
+
+# A city of `across` by `deep` blocks round the middle of the world, with
+# streets to drive between them, shops, towers, street lights and a park. Then lay the
+# ground: game.land(440, fn(x, z) = 0) <look: concrete, color: "grey">.
+# `names` are the shops' own: "NOODLES, JAZZ, ...". random.seed first makes it the same city every time.
+fn city(across = 3, deep = 3) <block: number = 62, road: number = 12, floors: number = 6, names: text = "", parks: number = 1>:
+    let gap = settings.block
+    let pave = 3.5
+    let wide = settings.road
+    let names = if settings.names == "": SHOPS else: filter(map(settings.names.split(","), fn(n) = n.trim()), fn(n) = n != "")
+    let ex = across * gap / 2
+    let ez = deep * gap / 2
+    var made = City([], [])
+    made.half = max([ex, ez])
+    made.room = gap - wide - pave * 2
+    for i in 0...across:
+        made.streets.add(road([[i * gap - ex, 0 - ez], [i * gap - ex, ez]], wide) <sides: pave>)
+    for k in 0...deep:
+        made.streets.add(road([[0 - ex, k * gap - ez], [ex, k * gap - ez]], wide) <sides: pave>)
+        for i in 0...across:
+            made.corners.add([i * gap - ex, k * gap - ez])
+    level(0, 0, math.hypot(ex, ez) + gap, 0)
+    for s in made.streets:
+        light_road(s)
+
+    # A few houses of each kind, put down again and again: that's what keeps a city fast.
+    let count = max([math.floor(made.room / 11), 1])
+    let w = made.room / count - 0.15
+    var shops = []
+    var homes = []
+    for i in 0...names.length - 1:
+        let tall = if i % 3 == 0: random.whole(3, 4) else: random.whole(3, max([settings.floors, 4]))
+        shops.add(house(w, 9, tall) <wall: brick, color: ["brick", "slate", "tan", "charcoal", "stone"][i % 5], top: flat, shop: names[i], sign: SIGNS[i % SIGNS.length], door: ["#20303c", "#3c1f24", "#1f3328", "#2a2540"][i % 4]>)
+    for i in 0...4:
+        homes.add(house(w, 9, random.whole(3, max([settings.floors, 4]))) <wall: brick, color: ["slate", "brick", "cream", "charcoal", "stone"][i], top: flat>)
+    let towers = map(0...4, fn(i) = tower(random.whole(14, 18), random.whole(13, 24)) <color: ["slate", "stone", "charcoal", "navy", "tan"][i]>)
+    var next_shop = 0
+    let hung = map(0...5, fn(i) = hanging_sign(["HOTEL", "JAZZ", "OPEN", "♥♥♥", "CLUB", "SUSHI"][i], SIGNS[(i + 2) % 6]))
+
+    fn one(x, z, turn, shop):
+        put(if shop: shops[next_shop % shops.length] else: random.pick(homes), x, z) <turn: turn>
+        if shop:
+            # What its sign and windows throw on the pavement.
+            lamp(x + math.sin(turn) * 6.3, 2.6, z + math.cos(turn) * 6.3) <color: mixed(color(SIGNS[next_shop % shops.length % SIGNS.length]), color("lamp"), 0.3), reach: 11, bright: 9>
+            next_shop += 1
+
+    # Each row stands along the street: `out` is the way its doors look.
+    fn row(x, z, turn, n):
+        let ox = math.sin(turn)
+        let oz = math.cos(turn)
+        for i in 0...n - 1:
+            let at = (i - (n - 1) / 2) * made.room / count
+            one(x + oz * at, z - ox * at, turn, random.number(0, 1) < 0.7)
+            if random.number(0, 1) < 0.4:
+                let side = at + w * 0.46
+                put(random.pick(hung), x + oz * side + ox * 5.3, z - ox * side + oz * 5.3) <turn: turn, y: 4.3>
+            made.spots.add([x + oz * at + ox * (4.5 + pave * 0.72), z - ox * at + oz * (4.5 + pave * 0.72), turn + math.pi / 2])
+
+    var all = []
+    for k in 0...deep - 1:
+        for i in 0...across - 1:
+            all.add([(i + 0.5) * gap - ex, (k + 0.5) * gap - ez])
+    made.blocks = all
+    var green = []
+    if settings.parks > 0:
+        green.add(math.floor(all.length / 2))
+        if settings.parks > 1 and all.length > 1:
+            for i in 2...settings.parks:
+                green.add((green[0] + i * 3 - 2) % all.length)
+    for i in 0...all.length - 1:
+        let b = all[i]
+        if green.contains(i):
+            made.parks.add(b)
+            park(b[0], b[1], made.room)
+            continue
+        let off = made.room / 2 - 4.5
+        row(b[0], b[1] + off, 0, count)
+        row(b[0], b[1] - off, math.pi, count)
+        if count > 2:
+            row(b[0] + off, b[1], math.pi / 2, count - 2)
+            row(b[0] - off, b[1], 0 - math.pi / 2, count - 2)
+        put(random.pick(towers), b[0], b[1])
+    # Across the outermost streets the city goes on, a row of houses and towers behind it.
+    let off = wide / 2 + pave + 4.5
+    for i in 0...across - 1:
+        let x = (i + 0.5) * gap - ex
+        row(x, 0 - ez - off, 0, count)
+        row(x, ez + off, math.pi, count)
+        for s in [-1, 1]:
+            put(random.pick(towers), x + random.number(-12, 12), (ez + off + 20) * s)
+    for k in 0...deep - 1:
+        let z = (k + 0.5) * gap - ez
+        row(0 - ex - off, z, math.pi / 2, count)
+        row(ex + off, z, 0 - math.pi / 2, count)
+        for s in [-1, 1]:
+            put(random.pick(towers), (ex + off + 20) * s, z + random.number(-12, 12))
+    for a in [-1, 1]:
+        for b in [-1, 1]:
+            put(random.pick(towers), (ex + off + 6) * a, (ez + off + 6) * b)
+            # Where the outermost streets run out, a street's width is still open.
+            put(random.pick(homes), ex * a, (ez + off) * b) <turn: if b < 0: 0 else: math.pi>
+            put(random.pick(homes), (ex + off) * a, ez * b) <turn: 0 - math.pi / 2 * a>
+    if across > 1:
+        for i in 1...across - 1:
+            for s in [-1, 1]:
+                one(i * gap - ex, (ez + off) * s, if s < 0: 0 else: math.pi, true)
+    if deep > 1:
+        for k in 1...deep - 1:
+            for s in [-1, 1]:
+                one((ex + off) * s, k * gap - ez, 0 - math.pi / 2 * s, true)
+    return made
+
+# A sign that sticks out from a wall, to be read from along the street.
+fn hanging_sign(what, color):
+    let letters = half_size(neon(what) <up: yes>)[1] * 2
+    let tall = letters * 0.75 + 0.5
+    return model([
+        box(0.16, tall, 1.05) <look: paint, color: "#15161a", solid: no>,
+        box(0.05, 0.05, 0.9, 0, 0.3, -0.6) <look: metal, color: "charcoal", solid: no>,
+        box(0.05, 0.05, 0.9, 0, tall - 0.35, -0.6) <look: metal, color: "charcoal", solid: no>,
+        neon(what, 0.13, 0.25, 0) <size: 0.75, up: yes, color: color, turn: 1.5708>,
+        neon(what, -0.13, 0.25, 0) <size: 0.75, up: yes, color: color, turn: -1.5708>,
+    ])
+
+# A square with grass, trees, benches and a pond with a fountain's light in it.
+fn park(x, z, wide):
+    let half = wide / 2
+    bare(x, z, wide, wide)
+    put(model([
+        box(wide, 0.1, wide) <look: lawn, color: "grass", round: 0>,
+        box(wide, 0.14, 3.2) <look: stone, color: "stone", round: 0>,
+        box(3.2, 0.14, wide) <look: stone, color: "stone", round: 0>,
+        tube(7, 0.16) <look: stone, color: "stone">,
+        tube(3.4, 0.6) <look: marble, color: "ivory">,
+        tube(3.0, 0.63) <look: ice, color: "#1d5d74", glow: 0.5, solid: no>,
+        tube(0.35, 1.7) <top: 0.2, look: marble, color: "ivory">,
+        lathe([[0.15, 0], [1.1, 0.3], [1.2, 0.42], [0.2, 0.3]], 0, 1.5, 0) <look: marble, color: "ivory">,
+    ]), x, z) <y: 0>
+    lamp(x, 2.6, z)
+    for a in [-1, 1]:
+        for b in [-1, 1]:
+            for spot in [[0.3, 0.72], [0.74, 0.34], [0.78, 0.8]]:
+                put(tree(random.pick(["round", "birch"]), random.whole(1, 3)), x + half * spot[0] * a, z + half * spot[1] * b) <turn: random.number(0, 6), y: 0>
+            put(bench(), x + 5.4 * a, z + 3.1 * b) <turn: math.atan2(0 - a, 0 - b), y: 0.1>
+
+fn bench():
+    return once("bench", fn() = model([
+        box(1.7, 0.06, 0.44, 0, 0.44, 0) <look: wood, color: "tan">,
+        box(1.7, 0.42, 0.05, 0, 0.56, -0.24) <look: wood, color: "tan">,
+        box(0.07, 0.96, 0.5, -0.7, 0, 0) <look: metal, color: "charcoal">,
+        box(0.07, 0.96, 0.5, 0.7, 0, 0) <look: metal, color: "charcoal">,
+    ]))
 
 # A garden fence `long` metres, from side to side, and a hedge.
 fn fence(long = 6) <color: text = "ivory">:

@@ -39,6 +39,7 @@ Order: sky, sea, roads, `level`, `bare`, land, then things, then `play` last.
 - `sky(hour) <cloud, mist, wind, warm: 0 to 1>`; call it in every frame for a passing day. `is_night()`. `<rain: 0 to 1>` wets the world: puddles, mirrors, drops; `<wet: 1>` alone is after the rain
 - `sea(height) <waves: 0.3, color>`; call it again to let it rise. `sea_height()`, `depth(x, z)`
 - `road(points, width = 7) <loop: yes, sides: 2, look: sand | stone | wood…, color, lines: no>` gives a road with `.spots`, `[[x, z], …]` 2 m apart
+- `let town = city(3, 3) <names: "JAZZ, NOODLES", floors: 6, parks: 1>` is a whole city: streets with lights, shops, towers. Then `land(440, fn(x, z) = 0) <look: concrete, color: "grey">`. Blocks are 62 m apart round 0, 0. `.corners` `[[x, z], …]`, `.spots` on the pavements `[[x, z, turn along the street], …]`, `.streets` `.blocks` `.parks`. `random.seed` first keeps it the same
 - `level(x, z, r, height)` flat ground. `bare(x, z, w, d)` no grass or scattered things
 - `land(size, fn(x, z) = height) <look: land | lawn | sand | snow | rock, color, detail: 2>`
 - `ground(x, z)`, `slope(x, z)`, `on_road(x, z)`, `floor_at(x, y, z)`
@@ -46,8 +47,8 @@ Order: sky, sea, roads, `level`, `bare`, land, then things, then `play` last.
 - `wall(x, z, w, d) <turn, y, h>` invisible wall
 
 ## Things
-- Ready-made: `tree("round" | "pine" | "birch" | "bush" | "palm", which)`, `rock(which)`, `house(w, d, floors) <color, roof, shutters, wall: windows | brick | wood | stone, door, top: flat>` (door on +z), `car() <body: small | van | truck | sport, color>`, `person() <shirt, trousers, hair, skin, hat>`, `lamp_post()`, `light_road(way, apart)`, `fence(long) <color>`, `hedge(long, h)`. To knock about: `crate(size) <color>`, `barrel() <color>`, `cone()`, `ramp(w, h, d)` (rises towards +z)
-- Your own: `model([shapes])`. Shapes: `box(w, h, d, x, y, z)`, `ball(r, x, y, z) <tall>`, `tube(r, h, x, y, z) <top: r2>`, `roof(w, h, d, x, y, z)`, `blob(r, x, y, z) <rough>`, `outline([[z, y], …], w, x, y, z)`, `lathe([[r, y], …], x, y, z) <flat>` (smooth turned things: vases, limbs), `hull([[z, half width, bottom, top], …], x, y, z) <boxy, axle, trim>` (smooth bodies: cars, boats, planes). A shape's y is its underside. All take `<look, color, glow, turn, tilt, roll, solid: no>`
+- Ready-made: `tree("round" | "pine" | "birch" | "bush" | "palm", which)`, `rock(which)`, `house(w, d, floors) <color, roof, shutters, wall: windows | brick | wood | stone, door, top: flat, shop: "RAMEN", sign>` (door on +z; `shop` puts lit windows, an awning and its name in neon on the ground floor), `tower(w, floors)`, `hanging_sign("JAZZ", color)`, `bench()`, `car() <body: small | van | truck | sport, color>`, `person() <shirt, trousers, hair, skin, hat>`, `lamp_post()`, `light_road(way, apart)`, `fence(long) <color>`, `hedge(long, h)`. To knock about: `crate(size) <color>`, `barrel() <color>`, `cone()`, `ramp(w, h, d)` (rises towards +z)
+- Your own: `model([shapes])`. Shapes: `box(w, h, d, x, y, z)`, `ball(r, x, y, z) <tall>`, `tube(r, h, x, y, z) <top: r2>`, `roof(w, h, d, x, y, z)`, `blob(r, x, y, z) <rough>`, `outline([[z, y], …], w, x, y, z)`, `lathe([[r, y], …], x, y, z) <flat>` (smooth turned things: vases, limbs), `hull([[z, half width, bottom, top], …], x, y, z) <boxy, axle, trim>` (smooth bodies: cars, boats, planes). A shape's y is its underside. `neon("OPEN", x, y, z) <size: 1, color, up: yes>` words in glass tubes, facing +z. All take `<look, color, glow, turn, tilt, roll, solid: no>`
 - Looks: plain metal glass brick wood stone concrete paint tiles cloth leaves rock snow sand road lawn windows marble rust chrome gravel bark leather ice lava. `glow: 3` is neon, and lights the fog and wet ground
 - Colours: `"#c9a676"` or a name: red orange yellow gold green lime forest teal sky blue navy purple pink rose tan brown sand stone slate grey silver charcoal black white cream ivory terracotta…
 - Moving parts: `m.parts.add(part(model, x, y, z) <moves: spin | sail | flap, speed>)`; `m` made with `var`
@@ -172,6 +173,6 @@ test "walking ahead reaches the coin":
 - `random.seed(1)` first in a test makes it the same every run
 
 ## Going fast
-`put` over `add`. Aim for under 300 things that move. Skip work for what's
+`put` over `add`. Make a model once and add it many times: 50 cars of one `let taxi = car()` are drawn as one. Aim for under 300 things that move. Skip work for what's
 far from the player. Far models get fewer corners, and slow computers
 fewer effects, by themselves.
