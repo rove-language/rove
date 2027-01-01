@@ -1,10 +1,10 @@
 in vec3 v_at, v_local, v_normal, v_local_normal;
 in vec4 v_color;
+in float v_sky;
 flat in float v_look, v_own;
 uniform vec4 u_lights[16];       // place, reach
 uniform vec4 u_light_colors[16]; // colour, share of light that's a beam (0 or 1)
 uniform vec4 u_light_ways[16];   // where a beam points, how wide (cosine)
-uniform vec4 u_shore;            // where the sea began: sand reaches a bit above
 uniform vec4 u_counts;           // lights, sea height, 1 if there's a sea, night
 layout(location = 0) out vec4 o_color;
 
@@ -183,6 +183,112 @@ void surface(int look, vec3 p, vec3 n, float far, inout vec3 c, inout float roug
     }
 }
 
+// Blocks: sixteen dots along each side, like a picture made by hand.
+void blocky(int look, vec3 p, vec3 n, inout vec3 c, inout float rough, inout float glow, inout float clear) {
+    vec3 side = abs(n);
+    if (look == 49 || look == 50) { // grass and flowers stand on two crossed sheets; n says where on them
+        vec2 uv = n.xy;
+        uv.y = n.z;
+        float col = floor(uv.x * 16.), row = floor(uv.y * 16.);
+        float who = hash1(floor(v_at.xz) + 3.);
+        if (look == 49) {
+            float high = 3. + 9. * hash1(vec2(col, floor(who * 31.)));
+            if (row > high || hash1(vec2(col, 9. + floor(who * 31.))) < .28) discard;
+            c *= .55 + .55 * uv.y + .25 * hash1(vec2(col, row));
+        } else {
+            vec2 q = vec2(col - 7.5, row - 10.5);
+            float head = step(dot(q, q), 7.5), stem = step(abs(col - 7.5), .6) * step(row, 9.), leaf = step(abs(q.x + 2.), 1.1) * step(abs(row - 3.), 1.1);
+            if (head + stem + leaf < .5) discard;
+            c = head > .5 ? (dot(q, q) < 1.6 ? vec3(.75, .50, .06) : c * (.8 + .3 * hash1(vec2(col, row)))) : vec3(.10, .26, .05) * (.7 + .5 * uv.y);
+        }
+        rough = .9;
+        return;
+    }
+    vec2 uv = side.y > .6 ? p.xz : side.x > side.z ? p.zy : p.xy;
+    vec2 id = floor(uv), f = fract(uv), px = floor(f * 16.);
+    float dots = max(length(dFdx(uv)), length(dFdy(uv)));
+    float fine = 1. - smoothstep(.05, .16, dots); // from far off only the middle colour is left
+    vec3 cell = floor(v_at - v_normal * .1);
+    float own = hash1(cell.xz + cell.y * 7.1);
+    float r = mix(.5, hash1(px + id * 17. + own * 90.), fine), big = mix(.5, hash1(floor(px / 2.) + id * 9. + own * 50.), fine);
+    float edge = mix(1., (px.x < 1. || px.y < 1. || px.x > 14. || px.y > 14.) ? .93 : 1., fine);
+    vec3 dirt = vec3(.235, .135, .070), stone = vec3(.235, .232, .225);
+    float shade = .80 + .26 * r + .14 * big;
+    rough = .93;
+    if (look == 32) { // stone
+        float crack = step(.80, hash1(vec2(floor((px.x + px.y * .5) / 4.), px.y) + own * 40.)) * fine;
+        shade = .84 + .16 * r + .20 * big - .20 * crack;
+    } else if (look == 33) shade = .66 + .44 * r + .24 * big; // dirt
+    else if (look == 34) shade = .74 + .34 * r + .18 * big; // grass from above
+    else if (look == 35) { // and from the side: it hangs over the dirt
+        float hang = 11.5 - 2.6 * hash1(vec2(px.x, own * 31.));
+        shade = .68 + .42 * r + .2 * big;
+        if (f.y * 16. < mix(11.8, hang, fine)) c = dirt;
+    } else if (look == 36) shade = .88 + .15 * r + .08 * big; // sand
+    else if (look == 37 || look == 54) { // bark
+        float line = mix(.5, hash1(vec2(px.x + own * 7., floor(px.y / 5. + hash1(vec2(px.x, 2.)) * 3.))), fine);
+        shade = .62 + .58 * line + .1 * r;
+        if (look == 54) { shade = .92 + .12 * r; if (hash1(vec2(floor(px.x / 5.) + own * 9., px.y)) > .80) shade = mix(.9, .22, fine); }
+    } else if (look == 38) { // the end of a trunk: rings
+        float ring = max(abs(px.x - 7.5), abs(px.y - 7.5));
+        shade = ring > 7. ? .5 : mix(.85, .78 + .28 * step(1., mod(ring, 2.5)), fine) + .1 * r;
+    } else if (look == 39) { // leaves: dark gaps between light ones
+        shade = mix(.72, r < .24 ? .30 : .55 + .62 * big + .16 * r, fine);
+        rough = .8;
+    } else if (look == 40) { // planks
+        float board = floor(px.y / 4.);
+        float end = step(abs(px.x - floor(hash1(vec2(board, 4.)) * 15.)), .4);
+        shade = .78 + .16 * hash1(vec2(board, own * 20.)) + .16 * mix(.5, hash1(vec2(floor(px.x / 5.) + board * 3., px.y)), fine);
+        shade *= mix(1., (mod(px.y, 4.) < 1. || end > .5) ? .62 : 1., fine);
+    } else if (look == 41 || look == 53) { // cobble and gravel: rounded stones
+        float k = look == 41 ? 3.2 : 5.5, near_ = 9., next_ = 9., which = 0.;
+        vec2 g = (px + .5) / 16. * k;
+        for (int a = -1; a < 2; a++) for (int b = -1; b < 2; b++) {
+            vec2 i = floor(g) + vec2(a, b), w = mod(i, ceil(k));
+            float d = length(i + .2 + .6 * hash2(w + 3.) - g);
+            if (d < near_) { next_ = near_; near_ = d; which = hash1(w + 8.); } else next_ = min(next_, d);
+        }
+        shade = mix(.82, (.62 + .5 * which + .1 * r) * mix(.45, 1., smoothstep(.02, .22, next_ - near_)), fine);
+    } else if (look == 42) { // glass: a frame, and a few streaks
+        bool frame = px.x < 1. || px.y < 1. || px.x > 14. || px.y > 14.;
+        float streak = mod(px.x + px.y, 16.);
+        if (!frame && !(streak > 5. && streak < 7. && px.x > 2. && px.x < 9.)) discard;
+        rough = .2;
+        clear = .5;
+        shade = 1.;
+    } else if (look == 43 || look == 51) { // bricks, small or large
+        vec2 size = look == 43 ? vec2(8., 4.) : vec2(16., 8.);
+        float row = floor(px.y / size.y), at = px.x + mod(row, 2.) * size.x * .5;
+        bool joint = mod(px.y, size.y) < 1. || mod(at, size.x) < 1.;
+        shade = .84 + .22 * hash1(vec2(floor(at / size.x), row) + own) + .1 * r;
+        if (joint) { c = mix(c, look == 43 ? vec3(.42, .39, .35) : c * .5, mix(.25, 1., fine)); }
+    } else if (look == 44) { shade = .94 + .07 * r; rough = .7; } // snow
+    else if (look == 45) { if (f.y * 16. < mix(11.5, 12. - 2. * hash1(vec2(px.x, own * 9.)), fine)) { c = dirt; shade = .68 + .42 * r + .2 * big; } else shade = .96; }
+    else if (look == 46) { // ore: coloured bits in stone
+        vec2 q = floor(px / 2.);
+        float bit = step(.70, hash1(q + own * 23.)) * step(.5, min(min(q.x, 7. - q.x), min(q.y, 7. - q.y)) + .0);
+        bit = mix(.22, bit, fine);
+        shade = mix(.84 + .16 * r + .2 * big, .8 + .5 * r, bit);
+        c = mix(stone, c, bit);
+        glow += bit * .05;
+        rough = mix(.93, .35, bit);
+    } else if (look == 47) { // crystal: lit from inside
+        float facet = hash1(floor(vec2(px.x + px.y, px.x - px.y) / 5.) + own * 9.);
+        shade = .7 + .6 * facet;
+        rough = .25;
+        clear = .5;
+    } else if (look == 48) { // a torch: wood, and its flame
+        if (n.y > .5 || fract(p.y) > .50) { c = vec3(1., .62, .22); glow = 1.; shade = 2.4; }
+        else shade = .8 + .3 * r;
+    } else if (look == 55) { // cracks over a block that's being dug: more, the more glow
+        vec2 q = px - 7.5;
+        float ray = abs(fract(atan(q.y, q.x) * .9549 + .13 * hash1(floor(px / 2.))) - .5), out_ = max(abs(q.x), abs(q.y)) / 8.;
+        if (ray < .5 - .11 / (.25 + out_) || out_ > glow * 1.1 || hash1(px + 5.) < .15) discard;
+        c = vec3(.01); glow = 0.; shade = 1.;
+    } else shade = .93 + .1 * r; // one even colour
+    c *= shade * edge;
+}
+
 vec3 bumpy(vec3 n, vec3 at) {
     vec3 px = dFdx(at), py = dFdy(at);
     float hx = dFdx(g_high), hy = dFdy(g_high);
@@ -212,16 +318,21 @@ void main() {
     vec3 c = v_color.rgb;
     float rough = .8, metal = 0., glow = v_color.a, clear = 0.;
     int look = int(v_look + .5);
-    surface(look, v_local, normalize(v_local_normal), far, c, rough, metal, glow, clear);
+    bool block = look >= 32;
+    if (block) blocky(look, v_local, v_local_normal, c, rough, glow, clear);
+    else surface(look, v_local, normalize(v_local_normal), far, c, rough, metal, glow, clear);
+    if (look == 49 || look == 50) n = vec3(0., 1., 0.);
     vec3 flat_n = n;
-    n = bumpy(n, v_at);
+    if (!block) n = bumpy(n, v_at);
     bool leafy = look == 9 || look == 10 || look == 19;
     if (look == 10) n = normalize(vec3(n.x * .3, 1., n.z * .3));
 
     float nl = max(dot(n, u_sun.xyz), 0.);
-    float lit = nl > 0. || leafy ? sunny(v_at, look == 10 ? vec3(0., 1., 0.) : flat_n) : 0.;
+    float lit = nl > 0. || leafy ? sunny(v_at, look == 10 || look == 49 || look == 50 ? vec3(0., 1., 0.) : flat_n) : 0.;
     vec3 f0 = mix(vec3(.04), c, metal);
     vec3 matte = c * (1. - metal);
+    if (block) lit *= smoothstep(.05, .6, v_sky); // past where shadows are drawn, caves are dark too
+    float open = block ? max(v_sky * v_sky, .012) : 1.;
     vec3 sum = matte * u_sunlight.rgb * nl * lit;
     sum += u_sunlight.rgb * nl * lit * shine(n, v, u_sun.xyz, max(rough, .12)) * f0;
     if (clear > 0.) sum += u_sunlight.rgb * nl * lit * shine(flat_n, v, u_sun.xyz, .12) * .04 * clear;
@@ -232,11 +343,12 @@ void main() {
     // Light from the whole sky, from the ground, and a little bounce.
     vec3 high = mix(u_horizon.rgb, u_zenith.rgb, .55);
     vec3 around = mix(u_ground.rgb * 1.5, high * 1.55, n.y * .5 + .5) + u_horizon.rgb * .3 * max(dot(n, vec3(u_sun.x, 0., u_sun.z)), 0.);
-    sum += matte * around * (leafy ? 1.25 : 1.);
+    sum += matte * around * (leafy ? 1.25 : block ? 1.55 : 1.) * open;
     float edge = pow(1. - max(dot(n, v), 0.), 5.);
     vec3 mirror = air(reflect(-v, n));
     mirror = mix(mirror, mix(u_ground.rgb, mirror, smoothstep(-.25, .15, reflect(-v, n).y)), .9);
     float smooth_ = 1. - rough;
+    mirror *= open;
     sum += mirror * (f0 + (max(vec3(smooth_), f0) - f0) * edge) * smooth_ * smooth_ * (metal > .5 ? 1.6 : 1.);
     if (clear > 0.) {
         float rim = .04 + .96 * pow(1. - max(dot(flat_n, v), 0.), 5.);
@@ -261,6 +373,8 @@ void main() {
         vec3 bright = u_light_colors[i].rgb * power * face;
         sum += matte * bright + bright * f0 * min(shine(n, v, l, max(rough, .15)), 8.);
     }
-    sum += c * glow;
-    o_color = vec4(misty(sum, v_at), 1.);
+    if (block) sum += c * vec3(1.25, .74, .36) * glow * glow * (look == 47 ? 2.2 : 1.9); // light of torches nearby
+    else sum += c * glow;
+    if (look == 47) sum += c * glow * 1.6;
+    o_color = vec4(edge_of_view(misty(sum, v_at), v_at), 1.);
 }

@@ -42,6 +42,22 @@ c fn rp_about(body: int, what: int) -> double
 c fn rp_out(me: int, x: double, y: double, z: double, r: double, tall: double, step: double)
 c fn rp_way_out(what: int) -> double
 c fn rp_inside(x: double, y: double, z: double) -> int
+c fn rb_start(high: int, seed: int, sea: int, hills: double, caves: int, trees: int, size: int)
+c fn rb_kind(block: int, what: int, value: double)
+c fn rb_grow(cx: int, cz: int, wild: int)
+c fn rb_write(x: int, y: int, z: int, block: int)
+c fn rb_lit(cx: int, cz: int)
+c fn rb_ready(cx: int, cz: int) -> int
+c fn rb_at(x: int, y: int, z: int) -> int
+c fn rb_put(x: int, y: int, z: int, block: int)
+c fn rb_mesh(cx: int, cz: int, which: int) -> int
+c fn rb_light(x: int, y: int, z: int, torch: int) -> int
+c fn rb_top(x: double, z: double) -> double
+c fn rb_wet(x: double, y: double, z: double) -> double
+c fn rb_near(x: double, y: double, z: double, r: double, up: double) -> int
+c fn rb_ray(x: double, y: double, z: double, dx: double, dy: double, dz: double, far: double) -> int
+c fn rb_hit(what: int) -> int
+c fn rb_changed(tower: int) -> int
 
 # ---- What things look like ----
 
@@ -230,6 +246,8 @@ fn model(shapes) <far: number = 0, shadow: yes | no = yes>:
     return made
 
 fn half_size(s):
+    if s.form == "block":
+        return [0.5, 0.5, 0.5]
     if s.form == "ball" or s.form == "blob":
         return [s.a, s.a * s.b, s.a]
     if s.form == "tube":
@@ -285,6 +303,7 @@ fn shape_corners(s, rough):
         "crown" => crown_corners(s, rough)
         "needles" => needle_corners(s, rough)
         "outline" => outline_corners(s.points, s.a / 2, s.b)
+        "block" => block_corners(s.a)
         _ => nothing
 
 # A box with soft edges: each corner is three points, one for each side it's on.
@@ -900,6 +919,9 @@ fn height_in(heights, side, gap, size, x, z):
 
 # How high the ground is there.
 fn ground(x, z):
+    if world["on"]:
+        ready_at(x, z)
+        return rb_top(x, z)
     if land_now.cells == 0:
         return 0
     return height_in(land_now.heights, land_now.cells + 1, land_now.gap, land_now.size, x, z)
@@ -1106,6 +1128,589 @@ fn grass_tile(x0, z0):
         any = true
     return if any: batch else: 0
 
+# ---- A world of blocks: dig, build, and walk as far as you like ----
+
+# form 0 a whole block, 1 a plant, 2 a torch, 3 water; clear 1 shows what's
+# behind it, 2 keeps its own inner sides away. Then the light it gives, what
+# it takes from light that goes through, its look and colour on the sides,
+# on top and below, and how many seconds it takes to dig.
+let BLOCKS = [
+    ["air", 0, 1, 0, 1, 52, "white", 0, "", 0, "", 0],
+    ["stone", 0, 0, 0, 15, 32, "#8a8986", 0, "", 0, "", 0.9],
+    ["dirt", 0, 0, 0, 15, 33, "#8f6a49", 0, "", 0, "", 0.35],
+    ["grass", 0, 0, 0, 15, 35, "#6b8c3c", 34, "#6b8c3c", 33, "#8f6a49", 0.4],
+    ["sand", 0, 0, 0, 15, 36, "#dccb96", 0, "", 0, "", 0.35],
+    ["water", 3, 0, 0, 3, 52, "sea", 0, "", 0, "", 0],
+    ["log", 0, 0, 0, 15, 37, "#6d5136", 38, "#b08f5c", 38, "#b08f5c", 0.7],
+    ["leaves", 0, 0, 0, 2, 39, "#4f7a30", 0, "", 0, "", 0.2],
+    ["planks", 0, 0, 0, 15, 40, "#b58a55", 0, "", 0, "", 0.6],
+    ["cobble", 0, 0, 0, 15, 41, "#93918c", 0, "", 0, "", 0.9],
+    ["glass", 0, 1, 0, 1, 42, "#dcecf0", 0, "", 0, "", 0.2],
+    ["brick", 0, 0, 0, 15, 43, "#a5573f", 0, "", 0, "", 1],
+    ["snow", 0, 0, 0, 15, 45, "#eef3f8", 44, "#eef3f8", 33, "#8f6a49", 0.35],
+    ["coal", 0, 0, 0, 15, 46, "#26262a", 0, "", 0, "", 1],
+    ["iron", 0, 0, 0, 15, 46, "#d9a47c", 0, "", 0, "", 1.1],
+    ["gold", 0, 0, 0, 15, 46, "#f7cf3e", 0, "", 0, "", 1.2],
+    ["diamond", 0, 0, 0, 15, 46, "#5fe8e4", 0, "", 0, "", 1.5],
+    ["crystal", 0, 0, 12, 15, 47, "#4fb9ff", 0, "", 0, "", 0.6],
+    ["torch", 2, 1, 14, 1, 48, "#7a5a38", 0, "", 0, "", 0.05],
+    ["tall grass", 1, 1, 0, 1, 49, "#6b8c3c", 0, "", 0, "", 0.05],
+    ["poppy", 1, 1, 0, 1, 50, "#d8392b", 0, "", 0, "", 0.05],
+    ["dandelion", 1, 1, 0, 1, 50, "#f2cf35", 0, "", 0, "", 0.05],
+    ["birch", 0, 0, 0, 15, 54, "#e2ddd0", 38, "#cdb98a", 38, "#cdb98a", 0.7],
+    ["birch leaves", 0, 0, 0, 2, 39, "#788f3c", 0, "", 0, "", 0.2],
+    ["needles", 0, 0, 0, 2, 39, "#39623c", 0, "", 0, "", 0.2],
+    ["bedrock", 0, 0, 0, 15, 41, "#3d3b40", 0, "", 0, "", -1],
+    ["stone bricks", 0, 0, 0, 15, 51, "#96948f", 0, "", 0, "", 1],
+    ["gravel", 0, 0, 0, 15, 53, "#98908a", 0, "", 0, "", 0.4],
+    ["lamp", 0, 0, 15, 15, 47, "#ffc56e", 0, "", 0, "", 0.4],
+    ["wool", 0, 0, 0, 15, 52, "white", 0, "", 0, "", 0.3],
+]
+let BLOCK_LOOKS = {"plain": 52, "stone": 32, "dirt": 33, "grass": 34, "sand": 36, "bark": 37, "leaves": 39, "planks": 40, "cobble": 41, "glass": 42, "brick": 43, "snow": 44, "ore": 46, "crystal": 47, "stone bricks": 51, "gravel": 53}
+
+var block_names = []
+var block_ids = {}
+var blocks_made = []
+var block_facts = []   # [seconds to dig, colour, what you get for it]
+var world = {"on": false, "size": 0, "high": 64, "view": 96, "make": nothing}
+var towers = {}        # by their slot: [cx, cz, mesh, batch, mesh without shadow, water, caves]
+var changed = {}       # what was dug and built, by tower: a place in it, and the block
+var dirty = {}         # towers to draw again
+var home = [1000000, 0, 0]
+var flowing = []
+var grew = 0.0
+
+fn add_block(f):
+    let id = block_names.length
+    if id > 255:
+        stop("a world has room for 255 kinds of blocks")
+    block_names.add(f[0])
+    block_ids[f[0]] = id
+    blocks_made.add(f)
+    for i in 1...4:
+        rb_kind(id, i - 1, [0, f[1], f[2], f[3], f[4]][i])
+    for k in 0...2:
+        let same = k > 0 and f[5 + k * 2] == 0
+        let c = color(if same: f[6] else: f[6 + k * 2])
+        rb_kind(id, 4 + k * 4, if same: f[5] else: f[5 + k * 2])
+        for i in 0...2:
+            rb_kind(id, 5 + k * 4 + i, c[i])
+    block_facts.add([f[11], color(f[6]), f[0]])
+
+fn start_blocks():
+    if block_names.length == 0:
+        for b in BLOCKS:
+            add_block(b)
+        for pair in [["stone", "cobble"], ["grass", "dirt"], ["snow", "dirt"], ["tall grass", ""]]:
+            block_facts[block_ids[pair[0]]][2] = pair[1]
+
+# A kind of block of your own, for game.place and `make`: game.block("ruby") <look: "ore", color: "red">.
+# `light` is how far it shines (0 to 15), `hard` the seconds it takes to dig, `gives` what you get for it.
+fn block(name) <look: text = "plain", color: text = "white", light: number = 0, hard: number = 0.6, gives: text = "">:
+    start_blocks()
+    if block_ids.contains(name):
+        stop("there's a block \"{name}\" already")
+    if not BLOCK_LOOKS.contains(settings.look):
+        stop("blocks have no look \"{settings.look}\". Use one of: {join(BLOCK_LOOKS.keys()) <with: ", ">}")
+    let glass = settings.look == "glass"
+    add_block([name, 0, if glass: 1 else: 0, settings.light, if glass: 1 else: 15, BLOCK_LOOKS[settings.look], settings.color, 0, "", 0, "", settings.hard])
+    if settings.gives != "":
+        block_facts[block_ids[name]][2] = settings.gives
+
+# Every kind of block there is, by name.
+fn block_kinds():
+    start_blocks()
+    return map(block_names, fn(n) = n)
+
+fn block_id(name):
+    let id = block_ids.get(name, nothing)
+    if id == nothing:
+        stop("there's no block \"{name}\". There are: {join(block_names) <with: ", ">}")
+    return id
+
+# A world of blocks, a metre each, with hills, woods, water and caves, that
+# goes on as far as anyone walks. `sea` is how high the water stands,
+# `hills` how high the hills are above it, `size` more than 0 gives it an
+# edge. `make`, if given, builds the world instead: fn(x, y, z) gives the
+# name of the block there, "air" for none.
+fn blocks(seed = 1, make = nothing) <high: number = 64, sea: number = 24, hills: number = 14, caves: yes | no = yes, trees: yes | no = yes, size: number = 0, view: number = 96>:
+    start_blocks()
+    world = {"on": true, "size": settings.size, "high": clamp(math.floor(settings.high), 16, 128), "view": clamp(settings.view, 32, 96), "make": make}
+    rb_start(world["high"], math.floor(seed), if make == nothing: math.floor(settings.sea) else: 0, settings.hills, if settings.caves == "yes": 1 else: 0, if settings.trees == "yes": 1 else: 0, math.floor(settings.size))
+    towers = {}
+    changed = {}
+    dirty = {}
+    flowing = []
+    home = [1000000, 0, 0]
+    sea_now["color"] = color("sea")
+    sea_now["edge"] = world["view"]
+
+fn tower_of(v) = math.floor(v / 16)
+
+fn grow(cx, cz):
+    let make = world["make"]
+    rb_grow(cx, cz, if make == nothing: 1 else: 0)
+    if make != nothing:
+        for x in cx * 16...cx * 16 + 15:
+            for z in cz * 16...cz * 16 + 15:
+                for y in 0...world["high"] - 1:
+                    let name = make(x, y, z)
+                    if name != "air":
+                        rb_write(x, y, z, block_id(name))
+    let own = changed.get("{cx} {cz}", nothing)
+    if own != nothing:
+        for at in own.keys():
+            rb_write(cx * 16 + at % 16, math.floor(at / 256), cz * 16 + math.floor(at / 16) % 16, own[at])
+    rb_lit(cx, cz)
+
+fn near_eye(x, z) = math.hypot(x - eye.x, z - eye.z) < 100 or not eye_set
+
+# Makes sure the world is there at a place.
+fn ready_at(x, z):
+    let cx = tower_of(x)
+    let cz = tower_of(z)
+    if rb_ready(cx, cz) == 0:
+        grow(cx, cz)
+
+# Grows the world round the camera: the nearest towers first, a few at a time.
+fn grow_world():
+    let cx = tower_of(eye.x)
+    let cz = tower_of(eye.z)
+    let most = math.ceil(world["view"] / 16) + 1
+    if home[0] != cx or home[1] != cz:
+        home = [cx, cz, 0]
+    var left = if clock < 0.2: 40 else: 1
+    while home[2] < TOWER_ORDER.length and left > 0:
+        let o = TOWER_ORDER[home[2]]
+        if o[2] > most:
+            home[2] = TOWER_ORDER.length
+            break
+        if rb_ready(cx + o[0], cz + o[1]) == 0:
+            grow(cx + o[0], cz + o[1])
+            left -= 1
+            grew = clock
+        home[2] += 1
+    flow()
+
+let TOWER_ORDER = tower_order()
+fn tower_order():
+    var out = []
+    for a in -8...8:
+        for b in -8...8:
+            out.add([a, b, math.hypot(a, b)])
+    return sort(out) <by: fn(o) = o[2]>
+
+fn neighbours_ready(cx, cz):
+    for a in -1...1:
+        for b in -1...1:
+            if rb_ready(cx + a, cz + b) == 0:
+                return false
+    return true
+
+# Draws the towers that are new or changed, the nearest first.
+fn build_towers(most):
+    if not screen.is_ready():
+        return nothing
+    for key in dirty.keys():
+        let spot = dirty[key]
+        let slot = (spot[1] % 16) * 16 + spot[0] % 16
+        let t = towers.get(slot, nothing)
+        if t != nothing and t[0] == spot[0] and t[1] == spot[1]:
+            build_tower(slot, spot[0], spot[1])
+    dirty = {}
+    let cx = tower_of(eye.x)
+    let cz = tower_of(eye.z)
+    var left = most
+    for o in TOWER_ORDER:
+        if left == 0 or o[2] > world["view"] / 16 + 0.5:
+            break
+        let x = cx + o[0]
+        let z = cz + o[1]
+        let slot = (z % 16) * 16 + x % 16
+        let t = towers.get(slot, nothing)
+        if (t == nothing or t[0] != x or t[1] != z) and neighbours_ready(x, z):
+            build_tower(slot, x, z)
+            left -= 1
+
+fn build_tower(slot, cx, cz):
+    var t = towers.get(slot, nothing)
+    if t == nothing:
+        t = [cx, cz, 0, screen.batch(), 0, 0, 0]
+        towers[slot] = t
+    t[0] = cx
+    t[1] = cz
+    screen.batch_clear(t[3])
+    screen.put(t[3], cx * 16 + 8, 0, cz * 16 + 8, 0, 0, 0, 1, 1, 1, [1, 1, 1], 0)
+    for which in 0...3:
+        let n = rb_mesh(cx, cz, which)
+        let at = [2, 5, 4, 6][which]
+        if n > 0 or t[at] > 0:
+            t[at] = screen.block_mesh(t[at], world["high"] + 12)
+
+# What block is at a place: "air" where there's none.
+fn block_at(x, y, z):
+    ready_at(x, z)
+    return block_names[rb_at(math.floor(x), math.floor(y), math.floor(z))]
+
+# Puts a block at a place, or takes it away with "air". Gives back false where that can't be: outside the world, or in bedrock.
+fn place(x, y, z, name):
+    let ix = math.floor(x)
+    let iy = math.floor(y)
+    let iz = math.floor(z)
+    let id = block_id(name)
+    ready_at(x, z)
+    if iy < 0 or iy >= world["high"] or block_facts[rb_at(ix, iy, iz)][0] < 0:
+        return false
+    set_block(ix, iy, iz, id)
+    # What stood on it falls with it, and water runs in.
+    if name == "air" and standing(rb_at(ix, iy + 1, iz)):
+        set_block(ix, iy + 1, iz, 0)
+    flowing.add([ix, iy, iz, 0])
+    return true
+
+fn standing(id) = id >= 18 and id <= 21
+
+fn set_block(x, y, z, id):
+    rb_put(x, y, z, id)
+    let cx = tower_of(x)
+    let cz = tower_of(z)
+    let key = "{cx} {cz}"
+    if not changed.contains(key):
+        changed[key] = {}
+    changed[key][y * 256 + (z % 16) * 16 + x % 16] = id
+    # Light reaches the towers next door too.
+    for k in 0...8:
+        if rb_changed(k) == 1:
+            let a = cx + k % 3 - 1
+            let b = cz + math.floor(k / 3) - 1
+            dirty["{a} {b}"] = [a, b]
+
+# Water runs into what was dug beside it: down, and a few blocks sideways.
+fn flow():
+    let was = flowing
+    flowing = []
+    for f in was:
+        let x = f[0]
+        let y = f[1]
+        let z = f[2]
+        if f[3] > 7 or rb_at(x, y, z) != 0 or y < 1:
+            continue
+        let beside = filter([[x, y + 1, z], [x + 1, y, z], [x - 1, y, z], [x, y, z + 1], [x, y, z - 1]], fn(p) = rb_at(p[0], p[1], p[2]) == 5)
+        if beside.length == 0:
+            continue
+        set_block(x, y, z, 5)
+        if rb_at(x, y - 1, z) == 0:
+            flowing.add([x, y - 1, z, f[3]])
+        else:
+            for p in [[1, 0], [-1, 0], [0, 1], [0, -1]]:
+                flowing.add([x + p[0], y, z + p[1], f[3] + 1])
+
+# Digs a block, with its crumbs and sound. Gives back the name of what you get for it ("" for grass), or nothing if it can't be dug.
+fn dig(x, y, z):
+    let id = rb_at(math.floor(x), math.floor(y), math.floor(z))
+    if id == 0 or id == 5 or not place(x, y, z, "air"):
+        return nothing
+    crumbs(x, y, z, id, 9)
+    if clock - thud_at > 0.03:
+        thud_at = clock
+        tone(random.number(260, 420)) <seconds: 0.09, loud: 0.3, slide: -140, shape: noise>
+    return block_facts[id][2]
+
+fn crumbs(x, y, z, id, many):
+    let c = map(block_facts[id][1], fn(v) = math.pow(v, 0.4545))
+    fn two(v) = "0123456789abcdef"[math.floor(clamp(v, 0, 0.999) * 16)] + "0123456789abcdef"[math.floor(clamp(v, 0, 0.999) * 256) % 16]
+    puff(math.floor(x) + 0.5, math.floor(y) + 0.5, math.floor(z) + 0.5) <what: dust, count: many, size: 0.22, speed: 1.6, color: "#{two(c[0])}{two(c[1])}{two(c[2])}", life: 0.6>
+
+# The block the camera looks at, no further than `far`: {name, x, y, z, and
+# before: the free place in front of it, for game.place}. Or nothing.
+fn aimed(far = 5.5):
+    if not world["on"]:
+        return nothing
+    let id = rb_ray(eye.x, eye.y, eye.z, eye.fx, eye.fy, eye.fz, far)
+    if id == 0:
+        return nothing
+    return {"name": block_names[id], "x": rb_hit(0), "y": rb_hit(1), "z": rb_hit(2), "before": [rb_hit(3), rb_hit(4), rb_hit(5)]}
+
+# ---- Mining and building by hand ----
+
+var bag = {}         # what the player has: a name, and how many
+var bar_names = []   # the same in order, for the row of slots
+var chosen = 0
+var digging = [0, 0, 0, 0.0]
+var aim_now = nothing
+var in_hand = ""
+var swing = 0.0
+
+# Puts blocks or anything else in the player's bag.
+fn give(name, many = 1):
+    if not bag.contains(name):
+        bag[name] = 0
+        bar_names.add(name)
+    bag[name] += many
+
+# How many of these the player has.
+fn has(name) = bag.get(name, 0)
+
+# Takes them out of the bag: false, and nothing happens, if there aren't enough.
+fn spend(name, many = 1):
+    if has(name) < many:
+        return false
+    bag[name] -= many
+    if bag[name] == 0:
+        var left = {}
+        for k in bag.keys():
+            if k != name:
+                left[k] = bag[k]
+        bag = left
+        bar_names = filter(bar_names, fn(n) = n != name)
+        chosen = clamp(chosen, 0, max([bar_names.length - 1, 0]))
+    return true
+
+# The player's hands in a world of blocks, every frame: hold the mouse to
+# dig, right click or F to build, 1 to 9 or the wheel to choose. It draws the
+# row of slots too. Gives back {did: "dug" or "placed", name, x, y, z} when
+# something happened, or nothing. `free` never runs out of blocks.
+fn mine(me, dt) <far: number = 5.5, free: yes | no = no, speed: number = 1>:
+    if not pretend:
+        screen.grab(true)
+        button("space", "jump")
+        button("f", "build")
+    for i in 1...9:
+        if pressed(text(i)) and i <= bar_names.length:
+            chosen = i - 1
+    let wheel = if pretend: 0 else: screen.axis(4)
+    let size = slot_size()
+    let many = min([bar_names.length, 9])
+    for i in 0...many - 1:
+        if on_touch() and tapped(wide() / 2 + (i - many / 2) * size, high() - size - 14, size, size):
+            chosen = i
+    if wheel != 0 and bar_names.length > 0:
+        chosen = (chosen + (if wheel > 0: 1 else: -1)) % min([bar_names.length, 9])
+    in_hand = if chosen < bar_names.length: bar_names[chosen] else: "-"
+    swing = max([swing - dt * 4, 0])
+    let spot = aimed(settings.far)
+    aim_now = spot
+    var did = nothing
+    # On a phone the same thumb looks round: it only digs while it rests.
+    let looking = not pretend and on_touch() and math.abs(screen.axis(7)) + math.abs(screen.axis(8)) > 2
+    if looking:
+        digging[3] = max([digging[3] - dt, 0])
+    else if spot == nothing or not held("mouse"):
+        digging[3] = 0
+    else:
+        if digging[0] != spot["x"] or digging[1] != spot["y"] or digging[2] != spot["z"]:
+            digging = [spot["x"], spot["y"], spot["z"], 0.0]
+        let hard = block_facts[block_ids[spot["name"]]][0]
+        if swing == 0 and hard >= 0:
+            swing = 1
+            crumbs(spot["x"], spot["y"], spot["z"], block_ids[spot["name"]], 2)
+            if not pretend:
+                tone(random.number(180, 260)) <seconds: 0.05, loud: 0.14, slide: -60, shape: noise>
+        digging[3] += if hard < 0: 0 else: dt * settings.speed / max([hard, 0.01])
+        if digging[3] >= 1:
+            digging[3] = 0
+            let got = dig(spot["x"], spot["y"], spot["z"])
+            if got != nothing:
+                if settings.free == "no" and got != "":
+                    give(got)
+                did = {"did": "dug", "name": spot["name"], "x": spot["x"], "y": spot["y"], "z": spot["z"]}
+    if spot != nothing and (pressed("mouse2") or pressed("f")) and block_ids.contains(in_hand):
+        let p = spot["before"]
+        let now = rb_at(p[0], p[1], p[2])
+        # Not where the player stands.
+        let room = 0.5 + clamp(me.r, 0.25, 0.6)
+        let blocked = math.abs(p[0] + 0.5 - me.x) < room and math.abs(p[2] + 0.5 - me.z) < room and p[1] + 1 > me.y + 0.05 and p[1] < me.y + me.model.tall * me.size
+        if (not blocked or standing(block_ids[in_hand])) and (now == 0 or now == 5 or standing(now)) and place(p[0], p[1], p[2], in_hand):
+            did = {"did": "placed", "name": in_hand, "x": p[0], "y": p[1], "z": p[2]}
+            swing = 1
+            if not pretend:
+                tone(random.number(300, 380)) <seconds: 0.07, loud: 0.22, slide: -120, shape: noise>
+            if settings.free == "no":
+                let _ = spend(in_hand)
+    draw_slots(settings.free == "yes")
+    if in_hand == "torch":
+        light(eye.x + eye.fx * 0.5, eye.y, eye.z + eye.fz * 0.5) <reach: 11, bright: 2.2>
+    return did
+
+fn slot_size() = min([54, wide() / 10])
+
+fn draw_slots(free):
+    dot(wide() / 2, high() / 2, 2.5) <seen: 0.8>
+    let many = min([bar_names.length, 9])
+    let size = slot_size()
+    let y = high() - size - 14
+    for i in 0...many - 1:
+        let x = wide() / 2 + (i - many / 2) * size
+        let name = bar_names[i]
+        panel(x + 2, y, size - 4, size - 4) <seen: if i == chosen: 0.8 else: 0.4, color: if i == chosen: "ivory" else: "#10151f", round: 8>
+        if block_ids.contains(name):
+            let f = blocks_made[block_ids[name]]
+            panel(x + size * 0.24, y + size * 0.14, size * 0.48, size * 0.48) <color: f[6], seen: 1, round: 3>
+            if f[7] > 0:
+                panel(x + size * 0.24, y + size * 0.14, size * 0.48, size * 0.16) <color: f[8], seen: 1, round: 3>
+        else:
+            words(name, x + size / 2 - 2, y + size * 0.5) <size: 11, align: center, start: yes>
+        if not free:
+            words(text(bag[name]), x + 9, y + size - 11) <size: 12, color: if i == chosen: "black" else: "white">
+
+# What's in the player's hand, and the cracks in what they dig.
+fn draw_hand():
+    if aim_now != nothing:
+        let m = once("aim", fn() = model(frame_boxes()) <far: 30, shadow: no>)
+        build(models[m.id])
+        screen.put(models[m.id].live, aim_now["x"] + 0.5, aim_now["y"], aim_now["z"] + 0.5, 0, 0, 0, 1, 1, 1, [1, 1, 1], 0)
+        if digging[3] > 0.05:
+            let c = once("cracks", fn() = model([Shape("block", -1, 1, 1, 0, 0, 0, 0, 0, 0, 55, [1, 1, 1], 0, 0, true)]) <far: 30, shadow: no>)
+            build(models[c.id])
+            screen.put(models[c.id].live, aim_now["x"] + 0.5, aim_now["y"] - 0.003, aim_now["z"] + 0.5, 0, 0, 0, 1.006, 1.006, 1.006, [1, 1, 1], digging[3])
+    if in_hand == "":
+        return nothing
+    let turn = math.atan2(eye.fx, eye.fz)
+    let flat = math.hypot(eye.fx, eye.fz)
+    let tilt = 0 - math.atan2(eye.fy, flat)
+    let hit = math.sin(swing * math.pi)
+    let out = 0.62 + hit * 0.14
+    let side = 0 - 0.36 + hit * 0.1
+    let down = 0 - 0.36 - hit * 0.02
+    let sn = math.sin(turn)
+    let cs = math.cos(turn)
+    # Ahead, to the right and down, the way the camera is turned.
+    let x = eye.x + eye.fx * out + cs * side - sn * eye.fy * down
+    let y = eye.y + eye.fy * out + flat * down
+    let z = eye.z + eye.fz * out - sn * side - cs * eye.fy * down
+    let bright = times([1, 1, 1], light_at(eye.x, eye.y, eye.z))
+    if in_hand == "torch":
+        let m = once("torch in hand", fn() = model([box(0.05, 0.3, 0.05) <color: "#6b4a2c">, box(0.055, 0.07, 0.055, 0, 0.3) <color: "#ffb050", glow: 3>]) <far: 10, shadow: no>)
+        build(models[m.id])
+        screen.put(models[m.id].live, x, y, z, turn + 0.4, tilt * 0.6 + 0.15 + hit * 0.5, 0.15, 0.75, 0.75, 0.75, [1, 1, 1], 0)
+    else if block_ids.contains(in_hand):
+        let c = cube(in_hand)
+        build(models[c.id])
+        screen.put(models[c.id].live, x, y, z, turn + 0.6, tilt * 0.5 + hit * 0.4, 0, 0.17, 0.17, 0.17, bright, 0)
+    else:
+        let a = once("bare hand", fn() = model([box(0.11, 0.11, 0.5) <color: "skin", look: cloth>]) <far: 10, shadow: no>)
+        build(models[a.id])
+        screen.put(models[a.id].live, x, y, z, turn + 0.25, tilt - 0.35 + hit * 0.5, 0, 1, 1, 1, bright, 0)
+
+fn frame_boxes():
+    var out = []
+    let t = 0.012
+    for a in [-0.5, 0.5]:
+        for b in [0, 1]:
+            out.add(box(1 + t, t, t, 0, b - t / 2, a) <color: "#08080a", round: 0>)
+            out.add(box(t, t, 1 + t, a, b - t / 2, 0) <color: "#08080a", round: 0>)
+        for c in [-0.5, 0.5]:
+            out.add(box(t, 1, t, a, 0, c) <color: "#08080a", round: 0>)
+    return out
+
+# How light it is among blocks: 1 in the open, next to nothing in a dark cave.
+fn light_at(x, y, z):
+    let ix = math.floor(x)
+    let iy = math.floor(y)
+    let iz = math.floor(z)
+    let sky = rb_light(ix, iy, iz, 0) / 15
+    let torch = rb_light(ix, iy, iz, 1) / 15
+    return clamp(max([sky * sky, torch * 0.9]), 0.03, 1)
+
+# What was dug and built, as text for game.save. game.build_again brings it back, in a world with the same seed.
+fn built():
+    var out = []
+    for key in changed.keys():
+        out.add(key + ":" + (join(map(changed[key].keys(), fn(at) = "{at}={changed[key][at]}")) <with: ",">))
+    return join(out) <with: ";">
+
+fn build_again(saved):
+    if saved == "":
+        return nothing
+    for part in saved.split(";"):
+        let two = part.split(":")
+        var own = {}
+        for spot in two[1].split(","):
+            let pair = spot.split("=")
+            own[number(pair[0])] = number(pair[1])
+        changed[two[0]] = own
+        let at = two[0].split(" ")
+        if rb_ready(number(at[0]), number(at[1])) == 1:
+            grow(number(at[0]), number(at[1]))
+            dirty[two[0]] = [number(at[0]), number(at[1])]
+
+# Over a block that's in the way, if there's room above it.
+fn hop(thing, wx, wz):
+    if not world["on"] or not thing.on_ground or math.hypot(wx, wz) < 0.1 or thing.speed > math.hypot(wx, wz) * 0.6:
+        return nothing
+    let long = math.hypot(wx, wz)
+    let r = clamp(thing.r, 0.25, 0.6) + 0.25
+    let x = math.floor(thing.x + wx / long * r)
+    let z = math.floor(thing.z + wz / long * r)
+    let y = math.floor(thing.y + 0.5)
+    fn full(a, b, c) = rb_near(a + 0.5, b + 0.5, c + 0.5, 0.1, 0.1) == 1
+    if full(x, y, z) and not full(x, y + 1, z) and not full(x, y + 2, z) and not full(math.floor(thing.x), y + 2, math.floor(thing.z)):
+        thing.vy = 5.4
+        thing.on_ground = false
+
+# A hole where something went off, and the blocks that fly out of it.
+fn crater(x, y, z, r):
+    var out = []
+    for ix in math.floor(x - r)...math.floor(x + r):
+        for iy in math.floor(y - r)...math.floor(y + r):
+            for iz in math.floor(z - r)...math.floor(z + r):
+                let id = rb_at(ix, iy, iz)
+                if id == 0 or id == 5 or block_facts[id][0] < 0 or math.hypot(math.hypot(ix + 0.5 - x, iy + 0.5 - y), iz + 0.5 - z) > r * random.number(0.8, 1.05):
+                    continue
+                out.add([ix, iy, iz, id])
+    for o in out:
+        rb_write(o[0], o[1], o[2], 0)
+    for o in out:
+        set_block_quietly(o[0], o[1], o[2])
+    if out.length > 0:
+        rb_put(math.floor(x), math.floor(y), math.floor(z), rb_at(math.floor(x), math.floor(y), math.floor(z)))
+    let every = max([math.floor(out.length / 16), 1])
+    for i in 0...out.length - 1:
+        if i % every != 0 or standing(out[i][3]):
+            continue
+        let o = out[i]
+        var bit = add(cube(block_names[o[3]]), o[0] + 0.5, o[2] + 0.5) <name: "a piece", y: o[1] + 0.2, turn: random.number(0, 3), size: random.number(0.3, 0.55), weight: 30>
+        bit.vx = (o[0] + 0.5 - x) * random.number(1, 3)
+        bit.vy = random.number(4, 9)
+        bit.vz = (o[2] + 0.5 - z) * random.number(1, 3)
+        bits.add([bit, clock + random.number(5, 9)])
+
+fn set_block_quietly(x, y, z):
+    let cx = tower_of(x)
+    let cz = tower_of(z)
+    let key = "{cx} {cz}"
+    if not changed.contains(key):
+        changed[key] = {}
+    changed[key][y * 256 + (z % 16) * 16 + x % 16] = 0
+    for a in tower_of(x - 9)...tower_of(x + 9):
+        for b in tower_of(z - 9)...tower_of(z + 9):
+            dirty["{a} {b}"] = [a, b]
+    flowing.add([x, y, z, 0])
+
+# A loose block as a model, a metre big: to throw, to stack, or to hold.
+fn cube(name):
+    start_blocks()
+    let id = block_id(name)
+    return once("cube {name}", fn() = model([Shape("block", id, 1, 1, 0, 0, 0, 0, 0, 0, 52, [1, 1, 1], 0, 0, true)]) <far: 90>)
+
+fn block_corners(id):
+    let f = if id < 0: ["", 0, 1, 0, 1, 55, "black", 0, "", 0, "", 0] else: blocks_made[id]
+    for s in 0...5:
+        let up = if s == 2: 1 else: if s == 3: -1 else: 0
+        let part = if s == 2: 1 else: if s == 3: 2 else: 0
+        let same = part > 0 and f[5 + part * 2] == 0
+        let look = if same: f[5] else: f[5 + part * 2]
+        screen.paint(color(if same: f[6] else: f[6 + part * 2]), f[3] / 15, look + 64)
+        let nx = if s == 0: 1 else: if s == 1: -1 else: 0
+        let nz = if s == 4: 1 else: if s == 5: -1 else: 0
+        var at = []
+        for c in [[-1, -1], [1, -1], [1, 1], [-1, 1]]:
+            let x = if nx != 0: nx * 0.5 else: c[0] * 0.5
+            let z = if nz != 0: nz * 0.5 else: (if nx != 0: c[0] else: c[1]) * 0.5
+            let y = if up != 0: (up + 1) / 2 else: (c[1] + 1) / 2
+            at.add(screen.corner(x, y, z, nx, up, nz))
+        screen.four(at[0], at[1], at[2], at[3])
+
 # ---- What you can't walk through ----
 
 # An invisible wall: w by d metres, from y up `h` metres.
@@ -1117,7 +1722,10 @@ fn inside_solid(x, y, z) = rp_inside(x, y, z) == 1
 
 # The height you'd stand at: the ground, or what's on it, if it's no
 # higher than a step above y.
-fn floor_at(x, y, z, step = 0.45) = rp_floor(x, y + step, z)
+fn floor_at(x, y, z, step = 0.45):
+    if world["on"] and near_eye(x, z):
+        ready_at(x, z)
+    return rp_floor(x, y + step, z)
 
 # Moves a round thing out of walls, crates and cars. Gives [x, z, way out x, way out z, whether it hit].
 fn pushed(x, y, z, r, tall, me = 0):
@@ -1308,6 +1916,8 @@ fn walk(thing, dt) <speed: number = 3.4, run: number = 7, jump: number = 5.2>:
         thing.vy = settings.jump
         thing.on_ground = false
     move(thing, wx, wz, dt)
+    if settings.jump > 0:
+        hop(thing, wx, wz)
 
 # Out of the way of others on foot, and of things without a weight.
 fn clear_of(thing, x, z, r):
@@ -1330,7 +1940,7 @@ fn clear_of(thing, x, z, r):
 # Moves a thing at this speed, along the ground and round what's solid.
 fn move(thing, wx, wz, dt):
     let quick = clamp(dt * (if thing.on_ground: 12 else: 2.5), 0, 1)
-    let wading = 1 - clamp((sea_height() - thing.y) * 0.6, 0, 0.6)
+    let wading = 1 - clamp((water_at(thing.x, thing.y, thing.z) - thing.y) * 0.6, 0, 0.6)
     thing.vx = between(thing.vx, wx * wading, quick)
     thing.vz = between(thing.vz, wz * wading, quick)
     let r = clamp(thing.r, 0.25, 0.6)
@@ -1351,13 +1961,16 @@ fn move(thing, wx, wz, dt):
 
 fn fall(thing, dt):
     # In deep water you float, up to your chest.
-    let floor = max([floor_at(thing.x, thing.y, thing.z), sea_height() - thing.model.tall * thing.size * 0.7])
+    let water = water_at(thing.x, thing.y, thing.z)
+    let floor = max([floor_at(thing.x, thing.y, thing.z), water - thing.model.tall * thing.size * 0.7])
     if thing.on_ground and thing.y - floor < 0.6 and thing.vy <= 0:
         thing.y = if floor > thing.y: between(thing.y, floor, clamp(dt * 18, 0, 1)) else: floor
         thing.vy = 0
         return nothing
     thing.on_ground = false
     thing.vy -= 14 * dt
+    if world["on"] and thing.vy > 0 and rb_near(thing.x, thing.y + max([thing.model.tall * thing.size, 1]) + thing.vy * dt, thing.z, 0.2, 0.05) == 1:
+        thing.vy = 0 # its head is against the ceiling
     thing.y += thing.vy * dt
     if thing.y <= floor and thing.vy <= 0:
         thing.y = floor
@@ -1365,6 +1978,8 @@ fn fall(thing, dt):
         thing.on_ground = true
 
 fn keep_in(v):
+    if world["on"] and world["size"] > 0:
+        return clamp(v, 0.5 - world["size"] / 2, world["size"] / 2 - 0.5)
     if land_now.cells == 0:
         return v
     return clamp(v, 2 - land_now.size / 2, land_now.size / 2 - 2)
@@ -1383,6 +1998,7 @@ fn go(thing, x, z, dt) <speed: number = 1.6, near: number = 0.6>:
         move(thing, 0, 0, dt)
         return true
     move(thing, dx / gap * settings.speed, dz / gap * settings.speed, dt)
+    hop(thing, dx / gap, dz / gap)
     return false
 
 # Drives a car with the stick: up is gas, down brakes and reverses, space is the handbrake.
@@ -1698,6 +2314,8 @@ fn push(thing, x, y, z):
 # A bang that throws everything within `reach` metres, with its fire, smoke and sound.
 fn blast(x, y, z) <power: number = 14, reach: number = 9, seen: yes | no = yes>:
     move_ahead()
+    if world["on"]:
+        crater(x, y, z, settings.reach * 0.3 * settings.power / 14)
     rp_blast(x, y, z, settings.power, settings.reach)
     for t in things:
         if t.weight > 0 and t.body > 0:
@@ -1869,7 +2487,7 @@ fn follow(thing) <far: number = 0, high: number = 0, style: behind | above | sid
         let x = hx - math.sin(view_turn) * flat * far
         let y = hy + math.sin(view_tilt) * far
         let z = hz - math.cos(view_turn) * flat * far
-        if ground(x, z) + 0.35 > y or inside_solid(x, y, z):
+        if (if world["on"]: rb_near(x, y, z, 0.3, 0.3) == 1 else: ground(x, z) + 0.35 > y) or inside_solid(x, y, z):
             room = max([from * (i - 1) / 8, 1])
             break
     room_now = if room < room_now: between(room_now, room, clamp(dt * 14, 0, 1)) else: between(room_now, room, clamp(dt * 3, 0, 1))
@@ -1877,7 +2495,7 @@ fn follow(thing) <far: number = 0, high: number = 0, style: behind | above | sid
         room_now = room
     let x = hx - math.sin(view_turn) * flat * room_now
     let z = hz - math.cos(view_turn) * flat * room_now
-    let y = max([hy + math.sin(view_tilt) * room_now, ground(x, z) + 0.3])
+    let y = if world["on"]: hy + math.sin(view_tilt) * room_now else: max([hy + math.sin(view_tilt) * room_now, ground(x, z) + 0.3])
     let ahead = clamp(quick * 0.08, 0, 2)
     aim_eye(x, y, z, hx + math.sin(view_turn) * ahead, hy, hz + math.cos(view_turn) * ahead, dt * 16)
 
@@ -1978,7 +2596,10 @@ fn sea(height) <waves: number = 0.3, color: text = "sea">:
     sea_now["color"] = color(settings.color)
 
 # How deep the water is at a place: 0 on dry land.
-fn depth(x, z) = max([sea_height() - ground(x, z), 0])
+fn depth(x, z) = if world["on"]: max([water_at(x, ground(x, z) + 0.1, z) - ground(x, z), 0]) else: max([sea_height() - ground(x, z), 0])
+
+# How high the water stands at a place, or -1000 where there's none.
+fn water_at(x, y, z) = if world["on"]: max([rb_wet(x, y + 0.1, z), rb_wet(x, y + 0.9, z)]) else: sea_height()
 
 fn sea_height() = if sea_now["on"]: sea_now["high"] else: -1000
 
@@ -2352,6 +2973,9 @@ fn play(frame) <title: text = "Rove game">:
         # Phones start lighter. keep_smooth goes on from there.
         if screen.axis(12) > 0:
             screen.set_quality(0.85, 1)
+            world["view"] = min([world["view"], 64])
+            if world["on"]:
+                sea_now["edge"] = world["view"]
         let ask = screen.setting("level")
         if ask != nothing:
             screen.set_quality(1.0, number(ask))
@@ -2440,6 +3064,8 @@ fn step(frame, dt):
     step_now = dt
     shown = []
     flashes = []
+    if world["on"]:
+        grow_world()
     move_bodies(dt)
     for b in bangs:
         b[3] -= dt
@@ -2466,6 +3092,18 @@ fn draw_world(grass_most):
                 let s = stills[m.id][sent[m.id]]
                 screen.put(m.still, s[0], s[1], s[2], s[3], 0, 0, s[4], s[5], s[6], s[7], 0)
                 sent[m.id] += 1
+    var ponds = []
+    if world["on"]:
+        build_towers(if grass_most > 900: 400 else: if grew == clock and dirty.keys().length == 0: 0 else: 1)
+        for t in towers.values():
+            if t[2] > 0:
+                draws.add([t[2], t[3], 1000, true, 0, 0])
+            if t[4] > 0:
+                draws.add([t[4], t[3], 70, false, 0, 0])
+            if t[6] > 0:
+                draws.add([t[6], t[3], 60, false, 0, 0])
+            if t[5] > 0:
+                ponds.add([t[5], t[3], 1000])
     for t in things:
         if not t.hidden and not in_the_eye(t):
             draw_thing(t)
@@ -2475,6 +3113,8 @@ fn draw_world(grass_most):
         build(models[m.id])
         for k in marks:
             screen.put(models[m.id].live, k[0], k[1], k[2], k[3], 0, 0, k[4], 1, k[5], [1, 1, 1], 0)
+    if in_hand != "" or aim_now != nothing:
+        draw_hand()
     for m in models:
         if m.built:
             if stills[m.id].length > 0:
@@ -2486,7 +3126,7 @@ fn draw_world(grass_most):
     for p in puffs:
         let left = 1 - p.age / p.life
         screen.puff(p.x, p.y, p.z, p.size, p.look, p.turn + p.age * 0.4, p.color, p.solid * left * clamp(p.age * 12, 0, 1))
-    screen.draw(eye, sky_now, sea_now, lights_now(), draws, clock, puffs.length)
+    screen.draw(eye, sky_now, sea_now, lights_now(), draws, clock, puffs.length, ponds)
 
 # A loose thing that flies right through the camera isn't drawn meanwhile.
 fn in_the_eye(t):
@@ -2496,9 +3136,10 @@ fn in_the_eye(t):
     return math.hypot(math.hypot(t.x - eye.x, t.z - eye.z), t.y + half - eye.y) < max([t.model.reach * t.size, half]) * 1.25 + 0.35
 
 fn draw_thing(t):
+    let tint = if world["on"]: times(t.tint, light_at(t.x, t.y + 0.6, t.z)) else: t.tint
     screen.base(t.x, t.y, t.z, t.turn, t.tilt, t.roll, t.size)
     if t.model.shapes.length > 0:
-        screen.put_on(models[t.model.id].live, 0, 0, 0, 0, 0, 0, t.tint, t.glow)
+        screen.put_on(models[t.model.id].live, 0, 0, 0, 0, 0, 0, tint, t.glow)
     var wheel_at = 0
     for p in t.model.parts:
         var turn = p.turn
@@ -2524,7 +3165,7 @@ fn draw_thing(t):
             wheel_at += 1
         if not t.on_ground and (p.moves == "leg" or p.moves == "arm"):
             tilt = -0.5 * p.side
-        screen.put_on(models[p.model.id].live, p.x, y, p.z, turn, tilt, roll, if p.moves == "leg" or p.moves == "arm" or p.moves == "head": [1, 1, 1] else: t.tint, t.glow)
+        screen.put_on(models[p.model.id].live, p.x, y, p.z, turn, tilt, roll, if p.moves == "leg" or p.moves == "arm" or p.moves == "head": times([1, 1, 1], tint[0] / max([t.tint[0], 0.001])) else: tint, t.glow)
 
 # ---- Trying a game without a screen ----
 

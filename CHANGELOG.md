@@ -17,6 +17,11 @@ change the language.
   tumble, stack and break into planks, cars ride on springs and jump ramps, things float, hang on
   ropes and blow up. Tests play the game with no screen. `rove add game`, and
   [examples/smash.rv](packages/game/examples/smash.rv) is a whole game in about 50 lines.
+- **Block worlds in `game`.** `game.blocks(10)` is a world of blocks with hills,
+  woods, lakes and caves that goes on as far as you walk, and `game.mine` gives
+  the player hands to dig and build with. Torches light caves, water runs into
+  what you dig, and explosions leave holes. [examples/blocks.rv](packages/game/examples/blocks.rv)
+  is a whole game with it in about 75 lines.
 - **`rove check --fix` writes what was meant.** Code written from memory of
   Python or JavaScript has the same mistakes again and again: `None`, `elif`,
   `len(x)`, `x in xs`, `[f(x) for x in xs]`, `'text'`, `a && b`, `x => x + 1`.

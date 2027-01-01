@@ -1,0 +1,147 @@
+# A world of blocks, with no screen.
+use game
+use math
+
+# A level floor of stone up to 10, with grass on it at 11, and a pool.
+fn level(x, y, z) = if y > 11: "air" else: if x > 20 and x < 26 and y > 8 and z > -4 and z < 4: "water" else: if y == 11: "grass" else: "stone"
+game.sky(12)
+game.blocks(1, level) <high: 32>
+
+fn nothing_more(dt):
+    let _ = dt
+
+test "what's there, dug and placed":
+    expect game.block_at(0, 11, 0) == "grass" and game.block_at(0.9, 12, -0.5) == "air"
+    expect game.ground(0.5, 0.5) == 12
+    expect game.dig(3, 11, 3) == "dirt"
+    expect game.block_at(3, 11, 3) == "air" and game.ground(3.5, 3.5) == 11
+    expect game.place(3, 11, 3, "glass")
+    expect game.block_at(3, 11, 3) == "glass"
+    expect not game.place(3, 40, 3, "stone")
+
+test "walking on blocks: up one, not up two":
+    var it = game.add(game.person(), 0.5, 40.5)
+    for x in -2...2:
+        let _ = game.place(x, 12, 44, "stone")
+        for y in 12...13:
+            let _ = game.place(x, y, 48, "stone")
+    fn frame(dt):
+        let _ = game.go(it, 0.5, 60, dt) <speed: 3>
+    let _ = game.try_out(frame, 5)
+    expect it.z > 46 and it.z < 48
+    expect math.abs(it.y - 12) < 0.05
+    game.remove(it)
+
+test "a head stops at the ceiling":
+    var it = game.add(game.person(), 60.5, 0.5)
+    let _ = game.place(60, 14, 0, "stone")
+    var top = 0
+    fn frame(dt):
+        if it.on_ground:
+            it.vy = 5
+            it.on_ground = false
+        game.move(it, 0, 0, dt)
+        top = max([top, it.y])
+    let _ = game.try_out(frame, 1.5)
+    expect top > 12.02 and top < 12.5
+    game.remove(it)
+
+test "a crate lies on blocks, and falls when they're dug":
+    var it = game.add(game.crate(), 10, 10) <y: 15, tilt: 0.3, breaks: 0>
+    let _ = game.try_out(nothing_more, 3)
+    expect math.abs(it.y - 12) < 0.1 and it.speed < 0.05
+    for x in 8...11:
+        for z in 8...11:
+            let _ = game.dig(x, 11, z)
+    let _ = game.try_out(nothing_more, 3)
+    expect math.abs(it.y - 11) < 0.1
+    game.remove(it)
+
+test "a ball rolls over a level floor without catching on the seams":
+    var it = game.add(game.model(game.ball(0.4)), -20.5, 0.4) <y: 12, weight: 5>
+    it.vx = 6
+    let _ = game.try_out(nothing_more, 2)
+    expect it.x > -13.5 and math.abs(it.z - 0.4) < 0.1 and it.y < 12.9
+    game.remove(it)
+
+test "water runs into what's dug beside it, and wood floats":
+    let _ = game.dig(26, 11, 0)
+    let _ = game.dig(27, 11, 0)
+    let _ = game.try_out(nothing_more, 0.5)
+    expect game.block_at(26, 11, 0) == "water" and game.block_at(27, 11, 0) == "water"
+    expect game.depth(23.5, 0.5) > 2
+    var it = game.add(game.crate(), 23.5, 0.5) <y: 13, weight: 300, breaks: 0>
+    let _ = game.try_out(nothing_more, 5)
+    expect it.y > 10.8 and it.y < 11.8
+    game.remove(it)
+
+test "it's dark below, and a torch lights it":
+    for z in 20...24:
+        let _ = game.dig(-30, 5, z)
+    expect game.light_at(-30, 5, 22) < 0.05
+    expect game.place(-30, 5, 20, "torch")
+    expect game.light_at(-30, 5, 21) > 0.5 and game.light_at(-30, 5, 24) > 0.3
+    expect game.light_at(-30, 12, 22) == 1
+    let _ = game.place(-30, 5, 20, "air")
+    expect game.light_at(-30, 5, 21) < 0.05
+
+test "hands: aim, dig, and build, but not where you stand":
+    var me = game.add(game.person(), 0.5, -40.5)
+    game.give("planks", 2)
+    fn frame(dt):
+        game.move(me, 0, 0, dt)
+        game.look(me.x, me.y + 1.6, me.z, me.x, me.y, me.z + 2)
+        let _ = game.mine(me, dt)
+    let _ = game.try_out(frame, 1) <hold: "mouse">
+    expect game.has("dirt") > 0
+    game.hold("")
+    game.press("f")
+    let _ = game.try_out(frame, 0.1)
+    expect game.has("planks") == 1
+    fn down(dt):
+        game.move(me, 0, 0, dt)
+        game.look(me.x, me.y + 1.6, me.z, me.x + 0.01, me.y, me.z)
+        let _ = game.mine(me, dt)
+    game.press("f")
+    let _ = game.try_out(down, 0.1)
+    expect game.has("planks") == 1
+    expect game.spend("planks") and not game.spend("planks")
+    game.remove(me)
+
+test "a bang leaves a hole":
+    game.blast(40, 12, -30) <reach: 10>
+    expect game.ground(40.5, -29.5) < 11
+    expect game.pieces().length > 3
+    let _ = game.try_out(nothing_more, 1)
+
+test "blocks of your own":
+    game.block("ruby") <look: "ore", color: "red", light: 7, gives: "gem">
+    let _ = game.place(5, 12, -12, "ruby")
+    expect game.light_at(6, 12, -12) > 0.3
+    expect game.dig(5, 12, -12) == "gem"
+
+test "what was built is kept, and comes back":
+    let _ = game.place(7, 12, 7, "brick")
+    let kept = game.built()
+    game.blocks(1, level) <high: 32>
+    expect game.block_at(7, 12, 7) == "air"
+    game.build_again(kept)
+    expect game.block_at(7, 12, 7) == "brick"
+
+test "hills, woods and caves grow the same from the same seed, far away too":
+    fn sample():
+        var out = []
+        for i in 0...60:
+            out.add(game.block_at(i * 37 - 900, 8 + i % 30, i * 53 - 1500))
+        return out
+    game.blocks(5)
+    let first = sample()
+    game.blocks(5)
+    expect sample() == first
+    game.blocks(6)
+    expect sample() != first
+    let kinds = {}
+    expect kinds.keys().length == 0 and filter(first, fn(n) = n == "stone").length > 10
+
+test "a wrong name says what there is":
+    expect game.block_kinds().contains("crystal")

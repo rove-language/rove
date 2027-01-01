@@ -77,5 +77,5 @@ void main() {
     foam = max(foam, smoothstep(.10, .0, down) * .7);
     foam = max(foam, smoothstep(.95, 1.35, h) * u_sea.y * smoothstep(.45, .7, lace) * .7);
     c = mix(c, light * .62, foam);
-    o_color = vec4(misty(c, v_at), 1.);
+    o_color = vec4(edge_of_view(misty(c, v_at), v_at), 1.);
 }

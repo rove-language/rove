@@ -2,13 +2,13 @@
 # the same on a computer and in a browser. After a change to physics.h, run
 # this in the package's folder: rove run tools/physics.rv
 #
-# physics.h keeps to what C and JavaScript share. What's left to do is small:
+# It takes in blocks.h, the world of blocks. physics.h keeps to what C and JavaScript share. What's left to do is small:
 # the kinds in front of names go, lists of names get their numbers, and what's
 # between /*js and */ is for the browser only.
 use files
 
 let SWAPS = [
-    ["static num *", "let "], ["static int ", "let "], ["static num ", "let "], ["(void)", "()"], ["(int)", ""],
+    ["static num *", "let "], ["(unsigned char *)", ""], ["static int ", "let "], ["static num ", "let "], ["(void)", "()"], ["(int)", ""],
     ["for (int ", "for (let "], ["(num ", "("], ["(int ", "("], ["num *", "let "], [", *", ", "], ["static void ", "function "],
 ]
 
@@ -28,7 +28,8 @@ var out = ["// Made from physics.h by tools/physics.rv: change that one, not thi
 var skip = true
 var inside = false
 var names = nothing
-for line in files.read("physics.h").lines():
+let whole = files.read("physics.h").replace("#include \"blocks.h\"", files.read("blocks.h"))
+for line in whole.lines():
     let at = line.find("/*js ")
     if at != nothing:
         inside = not line.ends_with("*/")

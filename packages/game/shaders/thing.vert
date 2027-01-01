@@ -9,6 +9,7 @@ layout(location = 7) in vec4 i_tint;  // colour, glow
 uniform mat4 u_view;
 out vec3 v_at, v_local, v_normal, v_local_normal;
 out vec4 v_color;
+out float v_sky; // how much of the sky it sees: only blocks know
 flat out float v_look, v_own;
 void main() {
     vec4 p = vec4(a_at, 1.);
@@ -35,6 +36,13 @@ void main() {
     v_local_normal = a_normal;
     v_color = vec4(a_color.rgb * i_tint.rgb, a_color.a + i_tint.a);
     v_look = a_look;
+    v_sky = 1.;
+    if (a_look >= 32.) { // blocks: what's after the point is the sky's share of their light
+        v_look = floor(a_look);
+        v_sky = fract(a_look) / .9;
+        v_local = a_at;
+        if (v_look >= 96.) { v_look -= 64.; v_local.xz += .5; v_sky = 1.; }
+    }
     v_own = fract(i_x.w * .137 + i_z.w * .219);
     gl_Position = u_view * vec4(at, 1.);
 }

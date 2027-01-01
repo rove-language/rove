@@ -1,0 +1,77 @@
+# Deepwood: a world of blocks with no edge. Dig, build, and find eight blue
+# crystals in the caves. Slimes come at night. Run it with: rove run blocks.rv
+use game
+use math
+use random
+
+game.blocks(10)
+game.build_again(game.load("built"))
+var me = game.add(game.person(), 0.5, 0.5) <name: "you">
+me.y = game.ground(0.5, 0.5)
+game.give("torch", 16)
+game.give("planks", 24)
+game.give("glass", 8)
+let slime = game.model([game.box(0.8, 0.6, 0.8) <color: "lime", look: paint>, game.box(0.1, 0.14, 0.05, 0.18, 0.3, 0.4) <color: "black">, game.box(0.1, 0.14, 0.05, -0.18, 0.3, 0.4) <color: "black">])
+
+game.face(-0.5)
+game.say("Deepwood", "Find eight blue crystals in the caves.") <seconds: 6>
+
+var hour = 9.0
+var life = 10.0
+var slimes = []
+var saved_at = 0.0
+
+fn frame(dt):
+    hour += dt / 25
+    game.sky(hour) <mist: 0.1>
+    game.walk(me, dt)
+    game.follow(me) <style: first>
+    let did = game.mine(me, dt)
+    let found = game.has("crystal")
+    if did != nothing and did["name"] == "crystal" and did["did"] == "dug":
+        game.sound("coin")
+        if found == 8:
+            game.say("All eight!", "The caves are yours. Keep building.")
+    if did != nothing and game.time() - saved_at > 5:
+        saved_at = game.time()
+        game.save("built", game.built())
+
+    # Slimes hop after you at night, and melt in the morning.
+    if game.is_night() and slimes.length < 5 and random.number(0, 1) < dt * 0.4:
+        let turn = random.number(0, 6.28)
+        let x = me.x + math.sin(turn) * 18
+        let z = me.z + math.cos(turn) * 18
+        slimes.add(game.add(slime, x, z) <y: game.ground(x, z), name: "slime">)
+    for s in slimes:
+        let _ = game.go(s, me.x, me.z, dt) <speed: 2.2, near: 0.9>
+        if s.on_ground:
+            s.vy = 3.5
+            s.on_ground = false
+        if game.pressed("mouse") and game.far(s, me) < 2.8:
+            game.sound("hit")
+            game.push(s, (s.x - me.x) * 5, 4, (s.z - me.z) * 5)
+            s.data["hits"] = s.data.get("hits", 0) + 1
+            if s.data["hits"] > 2:
+                game.puff(s.x, s.y + 0.4, s.z) <what: dust, count: 12, color: "lime">
+                s.hidden = true
+        else if game.touching(s, me, 0.2):
+            life -= 1
+            game.sound("hit")
+            game.shake(0.3)
+            game.push(me, (me.x - s.x) * 7, 3, (me.z - s.z) * 7)
+        if s.hidden or not game.is_night() or game.far(s, me) > 40:
+            s.hidden = true
+            game.remove(s)
+    slimes = filter(slimes, fn(s) = not s.hidden)
+    life = min([life + dt * 0.1, 10])
+    if life <= 0:
+        game.sound("lose")
+        game.say("You wake up where you began.")
+        me.x = 0.5
+        me.z = 0.5
+        me.y = game.ground(0.5, 0.5)
+        life = 10.0
+    game.bar(24, 30, 150, life / 10) <color: "red">
+    game.words("{found} of 8 crystals", 24, 54) <size: 16>
+
+game.play(frame) <title: "Deepwood">

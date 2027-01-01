@@ -74,6 +74,35 @@ cones and cars have a weight already. Everything `put` is solid, sloped boxes to
 - `far(a, b)`, `touching(a, b, room)`
 - Walls, houses, trees, ramps, other things, hills and deep water are handled
 
+## Block worlds: dig, build, caves
+A whole game to start from: examples/blocks.rv.
+
+```rove check
+use game
+
+game.blocks(10)
+var me = game.add(game.person(), 0.5, 0.5)
+game.give("torch", 16)
+
+fn frame(dt):
+    game.walk(me, dt)
+    game.follow(me) <style: first>
+    let did = game.mine(me, dt)
+    if did != nothing and did["name"] == "crystal":
+        game.sound("coin")
+
+game.play(frame)
+```
+
+- `blocks(seed) <high: 64, sea: 24, hills: 14, caves, trees, size: 0, view: 96>`: hills, woods, lakes, caves and ores that never end (`size: 200` gives it an edge). Instead of `land` and `sea`. Or your own: `blocks(1, fn(x, y, z) = if y < 10: "stone" else: "air")`
+- A block is a metre, and has whole numbers: block 3 goes from 3 to 4, so its middle is 3.5. `ground(x, z)` is the top
+- `mine(me, dt) <free: yes>` is the player's hands: aim, hold to dig, right click or F to build, a row of slots. Gives `{did: "dug" or "placed", name, x, y, z}` or nothing. The bag: `give(name, n)`, `has(name)`, `spend(name, n)` (false if there are too few; for crafting)
+- Yourself: `block_at(x, y, z)`, `place(x, y, z, "brick")`, `dig(x, y, z)`, `aimed()` {name, x, y, z, before}, `light_at(x, y, z)` 0 to 1
+- Blocks: stone dirt grass sand water log leaves planks cobble glass brick snow coal iron gold diamond crystal torch "tall grass" poppy dandelion birch "birch leaves" needles bedrock "stone bricks" gravel lamp wool, and air
+- Your own: `block("ruby") <look: "ore", color: "red", light: 7, hard: 1, gives: "gem">`. Looks: plain stone dirt grass sand bark leaves planks cobble glass brick snow ore crystal "stone bricks" gravel
+- `cube("gold")` is a loose block to `add`. `blast` leaves a hole. Water runs into what's dug beside it. People and `go` hop over one block
+- `save("world", built())`, and after `blocks(same seed)`: `build_again(load("world"))`
+
 ## Camera, keys, screen
 - `follow(thing) <far, high, style: behind | above | side | first>`, `look(x, y, z, at_x, at_y, at_z)`, `face(turn)`, `shake(0.4)`
 - `held("e")`, `pressed("space")`, `stick()` {x, y}, `pointer()`, `button("e", "OPEN")` a thumb button on touch screens, `on_touch()`

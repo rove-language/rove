@@ -251,13 +251,20 @@ function rg_corner(x, y, z, nx, ny, nz) {
   return S.v.length / 11 - 1;
 }
 function rg_three(a, b, c) { S.i.push(a, b, c); }
-function rg_mesh() {
-  const gl = G.gl, vao = gl.createVertexArray(); gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(S.v), gl.STATIC_DRAW);
+function rg_mesh(from = 0, v = S.v, i = S.i, r = S.r) {
+  const gl = G.gl, old = G.meshes[from], vao = old ? old.vao : gl.createVertexArray(), at = old ? old.at : [gl.createBuffer(), gl.createBuffer()]; gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, at[0]); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
   [[0, 3, 0], [1, 3, 12], [2, 4, 24], [3, 1, 40]].forEach(([at, n, from]) => { gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, n, gl.FLOAT, false, 44, from); });
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(S.i), gl.STATIC_DRAW);
-  G.meshes.push({ vao, n: S.i.length, r: S.r }); S.v = []; S.i = [];
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, at[1]); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(i), gl.STATIC_DRAW);
+  const made = { vao, at, n: i.length, r }; S.v = []; S.i = [];
+  if (old) { G.meshes[from] = made; return from; }
+  G.meshes.push(made);
   return G.meshes.length - 1;
+}
+// Puts the corners rb_mesh just made into mesh `from`, instead of what it was; 0 makes a new one.
+function rg_mesh_blocks(from, reach) {
+  const [v, n, i, k] = globalThis.rove_blocks;
+  return rg_mesh(from, v ? v.subarray(0, n) : [], i ? i.subarray(0, k) : [], reach);
 }
 function rg_batch() { const gl = G.gl; G.batches.push({ data: new Float32Array(16 * 16), n: 0, dirty: true, buffer: gl ? gl.createBuffer() : null, shown: new Float32Array(16 * 16), size: 0 }); return G.batches.length - 1; }
 function rg_batch_clear(i) { G.batches[i].n = 0; G.batches[i].dirty = true; }
@@ -287,7 +294,7 @@ function rg_put_puff(i, x, y, z, size, kind, turn, r, g, b, a) {
 function rg_draw(mesh, batch, m, ex, ez, least, most) {
   const gl = G.gl, s = G.meshes[mesh], q = G.batches[batch];
   let n = q.n, data = q.data;
-  if (!n) return 0;
+  if (!n || !s.n) return 0;
   if (m >= 0) {
     const v = mat(m), P = [];
     for (const [k, f] of [[0, 1], [0, -1], [1, 1], [1, -1], [2, 1], [2, -1]]) { const a = v[3] + f * v[k], b = v[7] + f * v[4 + k], c = v[11] + f * v[8 + k], d = v[15] + f * v[12 + k], l = 1 / (Math.hypot(a, b, c) || 1); P.push(a * l, b * l, c * l, d * l); }

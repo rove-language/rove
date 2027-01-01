@@ -53,6 +53,7 @@ c fn rg_paint(r: double, g: double, b: double, glow: double, look: double)
 c fn rg_corner(x: double, y: double, z: double, nx: double, ny: double, nz: double) -> int
 c fn rg_three(a: int, b: int, c: int)
 c fn rg_mesh() -> int
+c fn rg_mesh_blocks(old: int, reach: double) -> int
 c fn rg_batch() -> int
 c fn rg_batch_clear(i: int)
 c fn rg_put(i: int, x: double, y: double, z: double, turn: double, tilt: double, roll: double, sx: double, sy: double, sz: double, r: double, g: double, b: double, glow: double)
@@ -158,6 +159,8 @@ fn four(a, b, c, d):
         rg_three(a, b, c)
         rg_three(a, c, d)
 fn mesh() = if ready: rg_mesh() else: 0
+# The mesh of the blocks that rb_mesh in game.rv just worked out: `old` is filled again, 0 makes one.
+fn block_mesh(old, reach) = if ready: rg_mesh_blocks(old, reach) else: 0
 fn batch() = if ready: rg_batch() else: 0
 fn batch_clear(b):
     if ready:
@@ -317,7 +320,7 @@ fn shade_box(slot, sky, eye, half, ahead):
 # `sky` is the light of this moment, `lights` a list of [x, y, z, reach,
 # colour, way or nothing, width], and `draws` a list of [mesh, batch, how
 # far off it's still drawn, whether it throws a shadow, moves].
-fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
+fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
     fit()
     aim(eye)
     let w = made_for[0]
@@ -330,7 +333,7 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
     share("u_ground", sky["ground"], sky["low"])
     share("u_glare", sky["glare"], sky["wind"])
     rg_share("u_size", w, h, 1 / w, 1 / h)
-    rg_share("u_shore", sea["shore"], 0, 0, 0)
+    rg_share("u_shore", sea["shore"], sea.get("edge", 0), 0, 0)
     rg_share("u_counts", lights.length, sea["high"], if sea["on"]: 1 else: 0, sky["night"])
     for i in 0...lights.length - 1:
         let l = lights[i]
@@ -405,6 +408,13 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
         rg_rules(true, true, 0, 0)
         rg_use(programs["water"])
         rg_draw_one(sea_shape)
+    if ponds.length > 0:
+        rg_share("u_sea", 0, 0.05, 0, 0)
+        share("u_sea_color", sea["color"], if level > 2: 1 else: 0)
+        rg_rules(true, true, 0, 0)
+        rg_use(programs["water"])
+        for d in ponds:
+            rg_draw(d[0], d[1], 2, eye.x, eye.z, 0, d[2])
     if puff_count > 0:
         rg_share("u_right", rg_matrix(1, 0), rg_matrix(1, 4), rg_matrix(1, 8), 0)
         rg_share("u_up", rg_matrix(1, 1), rg_matrix(1, 5), rg_matrix(1, 9), 0)

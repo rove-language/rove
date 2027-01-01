@@ -10,14 +10,7 @@
  * rubs. Bodies that lie still fall asleep and cost next to nothing. */
 #ifndef ROVE_PHYSICS_H
 #define ROVE_PHYSICS_H
-#include <math.h>
-#include <stdlib.h>
-typedef double num;
-#define FLOOR(x) ((int)floor(x))
-#define MOD(x, n) ((int)fmod(x, n))
-static num *more_room(num *old, int n) { return (num *)realloc(old, sizeof(num) * (size_t)n); }
-/*js const sqrt = Math.sqrt, fabs = Math.abs, sin = Math.sin, cos = Math.cos, exp = Math.exp, atan2 = Math.atan2, FLOOR = Math.floor, MOD = (x, n) => x % n;
-const more_room = (array, n) => { const big = new Float64Array(n); if (array) big.set(array); return big; };*/
+#include "blocks.h"
 
 /* ---- What's kept for each body, touch, car and rope ---- */
 enum { /* body */
@@ -55,6 +48,7 @@ static void rp_land(int n, num size, num gap, num half) {
 static void rp_height(int i, num y) { LH[i] = y; }
 static void rp_sea(num y) { sea_y = y; }
 static num ground(num x, num z) {
+    if (bhigh > 0) return rb_top(x, z);
     if (cells == 0) return 0;
     num fx = clamp_((x + land_size / 2) / land_gap, 0, cells - 1.001), fz = clamp_((z + land_size / 2) / land_gap, 0, cells - 1.001);
     int ix = FLOOR(fx), iz = FLOOR(fz);
@@ -101,7 +95,7 @@ static num wall_top(int w, num x, num z) {
 }
 /* The ground, or what's built on it if that's no higher than y. */
 static num built(num x, num y, num z) {
-    num best = ground(x, z);
+    num best = bhigh > 0 ? rb_below(x, y, z) : ground(x, z);
     if (nw == 0) return best;
     for (int g = (int)G[square(x, z)]; g >= 0; g = (int)H[g * 2 + 1]) {
         num top = wall_top((int)H[g * 2] * NW, x, z);
@@ -450,6 +444,42 @@ static void pair(int a, int b, num room) {
     else if (B[b + BALL] > 0) { first_box(a); ball_box(a, b, key, B[b], B[b + 1], B[b + 2], B[b + BALL], 0, room); }
     else { first_box(a); second_box(b); boxes(a, b, key, room); }
 }
+/* The blocks round a body, as few boxes as they make: a level floor is one,
+ * so nothing catches on the seams between its blocks. */
+/*c*/static num BB[40 * 6]; /*js const BB = new Float64Array(240);*/
+static void on_blocks(int a, int i, num room) {
+    num x = B[a], y = B[a + 1], z = B[a + 2], r = B[a + REACH] + room;
+    int x0 = FLOOR(x - r), x1 = FLOOR(x + r), y0 = FLOOR(y - r), y1 = FLOOR(y + r), z0 = FLOOR(z - r), z1 = FLOOR(z + r), n = 0;
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 4000) return;
+    for (int v = y0; v <= y1; v++) for (int w = z0; w <= z1; w++) for (int u = x0; u <= x1; u++) {
+        if (rb_solid(u, v, w) == 0) continue;
+        int from = u, joined = 0;
+        while (u < x1 && rb_solid(u + 1, v, w) == 1) u++;
+        for (int k = 0; k < n && joined == 0; k++) { /* goes on from the row before */
+            int q = k * 6;
+            if (BB[q] == from && BB[q + 1] == u && BB[q + 2] == v && BB[q + 5] == w - 1) { BB[q + 5] = w; joined = 1; }
+        }
+        if (joined == 1 || n == 40) continue;
+        int q = n * 6;
+        BB[q] = from; BB[q + 1] = u; BB[q + 2] = v; BB[q + 3] = v; BB[q + 4] = w; BB[q + 5] = w;
+        n++;
+    }
+    for (int k = 0; k < n; k++) for (int o = k + 1; o < n; o++) { /* and from the layer below */
+        int q = k * 6, p = o * 6;
+        if (BB[p + 2] == BB[q + 3] + 1 && BB[p] == BB[q] && BB[p + 1] == BB[q + 1] && BB[p + 4] == BB[q + 4] && BB[p + 5] == BB[q + 5]) { BB[q + 3] = BB[p + 3]; BB[p + 2] = -99; }
+    }
+    for (int k = 0; k < n; k++) {
+        int q = k * 6;
+        if (BB[q + 2] == -99) continue;
+        for (int c = 0; c < 3; c++) {
+            F[c] = (BB[q + c * 2] + BB[q + c * 2 + 1] + 1) / 2; F[12 + c] = (BB[q + c * 2 + 1] + 1 - BB[q + c * 2]) / 2;
+            for (int d = 0; d < 3; d++) F[3 + c * 3 + d] = c == d ? 1 : 0;
+        }
+        num key = 3e10 + i * 65536.0 + k;
+        if (B[a + BALL] > 0) ball_box(0, a, key, x, y, z, B[a + BALL], 0, room);
+        else { second_box(a); boxes(0, a, key, room); }
+    }
+}
 static void find_touches(num dt) {
     /* The last ones are kept to start from. */
     num *swap = LAST; LAST = T; T = swap;
@@ -468,7 +498,7 @@ static void find_touches(num dt) {
         if (B[a + KIND] != SOLID || B[a + ASLEEP] == 1) continue;
         num x = B[a], y = B[a + 1], z = B[a + 2], r = B[a + REACH];
         num fast = sqrt(B[a + VX] * B[a + VX] + B[a + VY] * B[a + VY] + B[a + VZ] * B[a + VZ]), room = 0.03 + fast * dt;
-        on_ground(a, room);
+        if (bhigh > 0) on_blocks(a, i, room); else on_ground(a, room);
         if (nw > 0) for (int g = (int)G[square(x, z)]; g >= 0; g = (int)H[g * 2 + 1]) {
             int w = (int)H[g * 2] * NW;
             num dx = x - W[w], dz = z - W[w + 1], far = r + room + sqrt(W[w + 2] * W[w + 2] + W[w + 3] * W[w + 3]) + (W[w + 8] != 0 ? W[w + 22] : 0);
@@ -544,16 +574,20 @@ static void move(int b, num h) {
 }
 /* Water lifts what's under it, and holds it back. */
 static void swim(int b, num dt) {
-    num x = B[b], y = B[b + 1], z = B[b + 2], r = B[b + BALL];
+    num x = B[b], y = B[b + 1], z = B[b + 2], r = B[b + BALL], sea = sea_y;
     B[b + WET] = 0;
-    if (y - B[b + REACH] > sea_y || ground(x, z) > sea_y) return;
+    if (bhigh > 0) { /* water may reach its underside, or only its middle */
+        sea = rb_wet(x, y - B[b + REACH] * 0.5, z);
+        if (sea < -999) sea = rb_wet(x, y, z);
+        if (sea < -999) return;
+    } else if (y - B[b + REACH] > sea || ground(x, z) > sea) return;
     num size = r > 0 ? 4.19 * r * r * r : 8 * B[b + HW] * B[b + HH] * B[b + HD];
     /* A car is mostly air, but it isn't tight. */
     if (B[b + CAR] >= 0) size *= 0.17;
     num tall = r > 0 ? r * 2 : 2 * (fabs(B[b + R10]) * B[b + HW] + fabs(B[b + R11]) * B[b + HH] + fabs(B[b + R12]) * B[b + HD]), wet = 0;
     for (int k = 0; k < 4; k++) {
         num u = (k % 2 == 0 ? 0.6 : -0.6) * (r > 0 ? r * 0.2 : B[b + HW]), w = (k < 2 ? 0.6 : -0.6) * (r > 0 ? r * 0.2 : B[b + HD]);
-        num py = y + B[b + R10] * u + B[b + R12] * w, under = clamp_((sea_y - py) / tall + 0.5, 0, 1);
+        num py = y + B[b + R10] * u + B[b + R12] * w, under = clamp_((sea - py) / tall + 0.5, 0, 1);
         wet += under / 4;
         hit(b, x + B[b + R00] * u + B[b + R02] * w, py, z + B[b + R20] * u + B[b + R22] * w, 0, under * size * 1000 * PULL * dt / 4, 0);
     }
@@ -590,6 +624,17 @@ static void stand_off(num y, num r, num tall, num step, num keep) {
 /* Moves someone out of walls and bodies. `me` is their own body. */
 static void rp_out(int me, num x, num y, num z, num r, num tall, num step) {
     way_out[0] = x; way_out[1] = z; way_out[2] = way_out[3] = way_out[4] = 0;
+    /* First the blocks straight beside them, then those at the corners, so a flat wall feels flat. */
+    if (bhigh > 0 && there(FLOOR(x) >> 4, FLOOR(z) >> 4) == 1) for (int pass = 0; pass < 2; pass++)
+        for (int a = FLOOR(x - r); a <= FLOOR(x + r); a++) for (int c = FLOOR(z - r); c <= FLOOR(z + r); c++) {
+            if ((a == FLOOR(x) || c == FLOOR(z)) != (pass == 0)) continue;
+            for (int v = FLOOR(y + step); v <= FLOOR(y + tall); v++) {
+                if (rb_solid(a, v, c) == 0 || v + 1 <= y + step) continue;
+                F[0] = a + 0.5; F[1] = v + 0.5; F[2] = c + 0.5; F[12] = F[13] = F[14] = 0.5;
+                for (int k = 0; k < 9; k++) F[3 + k] = k % 4 == 0 ? 1 : 0;
+                stand_off(y, r, tall, v + 1 < y + step + r ? v + 1 - y - r : step, 0);
+            }
+        }
     if (nw > 0) for (int g = (int)G[square(x, z)]; g >= 0; g = (int)H[g * 2 + 1]) {
         int w = (int)H[g * 2] * NW;
         if (W[w + 8] == 0 && (y + tall < W[w + 6] || y + step > W[w + 7])) continue;
@@ -613,6 +658,7 @@ static void rp_out(int me, num x, num y, num z, num r, num tall, num step) {
 static num rp_way_out(int k) { return way_out[k]; }
 /* Is this place inside a wall? */
 static int rp_inside(num x, num y, num z) {
+    if (bhigh > 0 && rb_near(x, y, z, 0.12, 0.12) == 1) return 1;
     if (nw > 0) for (int g = (int)G[square(x, z)]; g >= 0; g = (int)H[g * 2 + 1]) {
         int w = (int)H[g * 2] * NW;
         num dx = x - W[w + 9], dy = y - W[w + 10], dz = z - W[w + 11];
@@ -731,7 +777,8 @@ static void drive_car(int b, int c, num small) {
 }
 static void mind_car(int b, int c, num dt) {
     K[c + DRIVEN] += dt;
-    K[c + FLOOD] = clamp_((sea_y - (B[b + 1] + K[c + SPOTS + 1]) - 0.12) * 4, 0, 5);
+    num sea = bhigh > 0 ? rb_wet(B[b], B[b + 1], B[b + 2]) : sea_y;
+    K[c + FLOOD] = clamp_((sea - (B[b + 1] + K[c + SPOTS + 1]) - 0.12) * 4, 0, 5);
     if (K[c + DOWN] > 0) { K[c + OVER] = 0; B[b + WY] -= B[b + WY] * 1.1 * dt; return; }
     /* In the air it levels out a bit, and on its roof or side it gets back up. */
     B[b + WX] -= B[b + WX] * 1.2 * dt; B[b + WZ] -= B[b + WZ] * 1.2 * dt;
@@ -749,7 +796,7 @@ static void settle(int b, num dt) {
     for (int k = 0; k < 3; k++) B[b + WX + k] *= slow;
     if (fabs(B[b]) > edge_) { B[b] = clamp_(B[b], -edge_, edge_); B[b + VX] = 0; }
     if (fabs(B[b + 2]) > edge_) { B[b + 2] = clamp_(B[b + 2], -edge_, edge_); B[b + VZ] = 0; }
-    num low = ground(B[b], B[b + 2]);
+    num low = bhigh > 0 ? 0 : ground(B[b], B[b + 2]);
     if (B[b + 1] < low - 0.2) { B[b + 1] = low + B[b + HH]; B[b + VY] = 0; } /* it got under the ground somehow */
     face(b);
     num calm = 0;
@@ -771,10 +818,11 @@ static void rp_step(num dt) {
         int b = i * NB;
         B[b + BUMP] = 0; B[b + HITV] = 0;
         if (B[b + KIND] != SOLID || B[b + ASLEEP] == 1) continue;
+        if (bhigh > 0 && there(FLOOR(B[b]) >> 4, FLOOR(B[b + 2]) >> 4) == 0) { B[b + ASLEEP] = 1; continue; } /* far off, it waits */
         awake++;
         for (int k = 0; k < 6; k++) B[b + GX + k] = 0;
         if (B[b + CAR] >= 0) mind_car(b, (int)B[b + CAR] * NC, dt);
-        if (sea_y > -999) swim(b, dt);
+        if (sea_y > -999 || bhigh > 0) swim(b, dt);
     }
     if (awake == 0) { nt = 0; return; }
     find_touches(dt);
@@ -821,5 +869,6 @@ static int rp_count(int what) { /* 0 touches, 1 bodies that are awake */
     for (int i = 1; i < nb; i++) if (B[i * NB + KIND] == SOLID && B[i * NB + ASLEEP] == 0) n++;
     return n;
 }
-static void rp_clear(void) { nb = 1; nt = 0; nl = 0; nk = 0; nr = 0; nw = 0; ng = 0; cells = 0; sea_y = -1000; edge_ = 1e9; if (G) for (int i = 0; i < HASH; i++) G[i] = -1; }
+static void rb_put(int x, int y, int z, int k) { rb_write(x, y, z, k); rb_relight(x, z); wake_near(x + 0.5, y + 0.5, z + 0.5, 1.2); }
+static void rp_clear(void) { nb = 1; nt = 0; nl = 0; nk = 0; nr = 0; nw = 0; ng = 0; cells = 0; bhigh = 0; sea_y = -1000; edge_ = 1e9; if (G) for (int i = 0; i < HASH; i++) G[i] = -1; }
 #endif

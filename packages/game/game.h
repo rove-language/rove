@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "letters.h"
+#include "blocks.h"
 
 /* ---- The parts of SDL2 and OpenGL that are used ---- */
 typedef unsigned int GLuint, GLenum;
@@ -77,7 +78,7 @@ enum { RG_FLOAT = 0x1406, RG_UINT = 0x1405, RG_TEX = 0x0DE1, RG_ARRAY = 0x8892, 
 typedef struct { int kind, unit, shared; GLint at; } RgPlace;
 typedef struct { GLuint p, shaders[2]; RG_LIST(RgPlace) places; } RgProgram;
 typedef struct { int w, h, color, depth; GLuint f, buffers[2]; } RgTarget;
-typedef struct { GLuint vao; int n; float r; } RgMesh;
+typedef struct { GLuint vao; int n; float r; GLuint at[2]; } RgMesh;
 typedef struct { RG_LIST(float) data; RG_LIST(float) shown; GLuint buffer; GLsizeiptr size; bool dirty; } RgBatch;
 typedef struct { char name[40]; float v[4]; int m, t; } RgShared;
 typedef struct { double freq, slide, at; double seconds, wait; float loud, low; int shape; bool on; } RgNote;
@@ -456,8 +457,22 @@ static int rg_mesh(void) {
     int parts[4][2] = {{3, 0}, {3, 12}, {4, 24}, {1, 40}};
     for (GLuint i = 0; i < 4; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, parts[i][0], RG_FLOAT, 0, 44, (void *)(intptr_t)parts[i][1]); }
     glBindBuffer(RG_ELEMENTS, b[1]); glBufferData(RG_ELEMENTS, rg.order.n * 4, rg.order.at, 0x88E4);
+    s.at[0] = b[0]; s.at[1] = b[1];
     RG_ADD(rg.meshes, s);
     return rg.meshes.n - 1;
+}
+/* Puts the corners rb_mesh just made into mesh `i`, instead of what it was; 0 makes a new one. */
+static int rg_mesh_blocks(int i, double reach) {
+    if (i == 0) { rg_shape(); i = rg_mesh(); }
+    RgMesh *s = &rg.meshes.at[i];
+    rg.corners.n = rg.order.n = 0;
+    for (int k = 0; k < nv * 11; k++) RG_ADD(rg.corners, (float)BV[k]);
+    for (int k = 0; k < ni; k++) RG_ADD(rg.order, (unsigned)BI[k]);
+    s->n = ni; s->r = (float)reach;
+    glBindVertexArray(s->vao);
+    glBindBuffer(RG_ARRAY, s->at[0]); glBufferData(RG_ARRAY, rg.corners.n * 4, rg.corners.at, 0x88E4);
+    glBindBuffer(RG_ELEMENTS, s->at[1]); glBufferData(RG_ELEMENTS, rg.order.n * 4, rg.order.at, 0x88E4);
+    return i;
 }
 static int rg_batch(void) { RgBatch q = {.dirty = true}; glGenBuffers(1, &q.buffer); RG_ADD(rg.batches, q); return rg.batches.n - 1; }
 static void rg_batch_clear(int i) { rg.batches.at[i].data.n = 0; rg.batches.at[i].dirty = true; }
@@ -480,7 +495,7 @@ static int rg_draw(int mesh, int batch, int m, double ex, double ez, double leas
     RgMesh *s = &rg.meshes.at[mesh]; RgBatch *q = &rg.batches.at[batch];
     int all = q->data.n / 16, n = all;
     float *data = q->data.at;
-    if (!all) return 0;
+    if (!all || !s->n) return 0;
     if (m >= 0) {
         const float *v = rg.mats[m];
         float P[6][4];
