@@ -87,6 +87,12 @@ impl Checker {
             _ => false,
         };
         if !own {
+            // A function that isn't there is the first thing to say.
+            if let ExprKind::Name(name) = &func.kind {
+                if self.scopes.find(name).is_none() && builtin(name).is_none() {
+                    return Err(self.unknown_name(name, func.span, true));
+                }
+            }
             no_names(args)?;
         }
 
@@ -104,6 +110,10 @@ impl Checker {
                             "if it needs to change, make it with var instead of let:\n    var {locked} = ..."
                         )));
                 }
+            }
+            // xs.add("a") to a list of number, like xs[0] = "a".
+            if let ("add", [item], Some(said)) = (name.text.as_str(), args, self.items_of(target)) {
+                self.keeps_kind(&said.field("this"), item, arg_types[0])?;
             }
             if let Some((_, tag_span)) = tag {
                 return Err(error(format!(".{}() doesn't have any settings.", name.text), tag_span)
@@ -181,6 +191,41 @@ impl Checker {
         self.finish_call(call, callee, name, name_span, args, &arg_types, tag)
     }
 
+    /// `using join <with: word>` puts `word` in every call after it. A call
+    /// where `word` is something newer would use that one.
+    pub(super) fn using_means_the_same(
+        &self,
+        callee: Option<&Callee>,
+        declared: &[SettingInfo],
+        tag: &[Setting],
+        at: Span,
+    ) -> CheckResult<()> {
+        for setting in declared {
+            if matches!(setting.kind, Kind::Choice(_)) || tag.iter().any(|s| s.name.text == setting.name) {
+                continue;
+            }
+            let from = self.usings_on.iter().rev().filter(|on| on.line < at.line && on.callee.as_ref() == callee);
+            let Some((on, written)) =
+                from.filter_map(|on| Some((on, on.settings.iter().find(|s| s.name.text == setting.name)?))).next()
+            else {
+                continue;
+            };
+            let mut inside = vec![&written.value];
+            while let Some(expr) = inside.pop() {
+                inside.extend(crate::results::parts(expr));
+                let (ExprKind::Name(name) | ExprKind::Word(name)) = &expr.kind else { continue };
+                if self.scopes.line_of(name).is_some_and(|line| line > on.line) {
+                    return Err(error(
+                        format!("the using on line {} gives this the setting {}: {name}, but \"{name}\" is something else here.", on.line, setting.name),
+                        at,
+                    )
+                    .with_fix("give one of the two another name, or write the setting here too."));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The checks every call to a known function gets: the number of
     /// values, sure type mistakes, and its settings tag.
     #[allow(clippy::too_many_arguments)]
@@ -198,6 +243,10 @@ impl Checker {
             no_names(args)?;
         }
         self.info.calls.insert(key(call.span), callee.clone());
+        if !self.usings_on.is_empty() {
+            let declared = self.info.settings_of(&callee);
+            self.using_means_the_same(Some(&callee), &declared, tag.map_or(&[], |(settings, _)| settings), name_span)?;
+        }
         let returns = match &callee {
             Callee::Type(_) | Callee::ModuleType { .. } | Callee::From { .. } => unreachable!("types are made in construct"),
             Callee::Builtin(b) => {
@@ -330,12 +379,17 @@ impl Checker {
         name_span: Span,
     ) -> CheckResult<()> {
         if let Some(arg) = args.first() {
-            if matches!(name, "sort" | "min" | "max") && self.is_mixed_list(arg) {
-                let message = if name == "sort" {
-                    "I can't sort this list, because it mixes kinds of values (like text and numbers)."
-                        .to_string()
-                } else {
-                    format!("{name} can't compare the items in this list, because they are different kinds of values.")
+            let no_order = if matches!(name, "sort" | "min" | "max") { self.no_order(arg) } else { None };
+            if let Some(kind) = no_order {
+                let message = match (name, kind) {
+                    ("sort", Ty::Unknown) => {
+                        "I can't sort this list, because it mixes kinds of values (like text and numbers).".to_string()
+                    }
+                    ("sort", _) => format!("I can't sort this list, because there's no order for {kind}."),
+                    (_, Ty::Unknown) => {
+                        format!("{name} can't compare the items in this list, because they are different kinds of values.")
+                    }
+                    _ => format!("{name} can't compare the items in this list, because there's no order for {kind}."),
                 };
                 return Err(error(message, Span::new(name_span.line, name_span.col, name.len())));
             }

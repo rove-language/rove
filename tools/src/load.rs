@@ -72,6 +72,37 @@ pub fn read(text: &str) -> Result<Arc<Program>, RoveError> {
     Ok(program)
 }
 
+/// Every mistake that keeps a text from being read. Reading stops at the
+/// first one, so the part of the file it's in is left out, from a line that
+/// starts at the left to the next one, and the rest is read again.
+fn reading_mistakes(text: &str, first: RoveError) -> Vec<RoveError> {
+    const MOST: usize = 20;
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    let starts = |line: &str| {
+        !line.is_empty()
+            && !line.starts_with([' ', '\t', '\r', ')', ']', '}', '#'])
+            && !line.starts_with("|>")
+            && !line.starts_with("else")
+    };
+    let mut found = vec![first];
+    while found.len() < MOST {
+        let Some(at) = found.last().and_then(|e| e.span).map(|s| s.line - 1).filter(|at| *at < lines.len()) else { break };
+        let from = (0..=at).rev().find(|i| starts(lines[*i])).unwrap_or(0);
+        let to = (at + 1..lines.len()).find(|i| starts(lines[*i])).unwrap_or(lines.len());
+        if lines[from..to].iter().all(|line| line.trim().is_empty()) {
+            break;
+        }
+        lines[from..to].fill("");
+        match read(&lines.join("\n")) {
+            // A mistake in what's left out is about the hole, not the text.
+            Err(next) if next.span.is_some_and(|s| s.line <= lines.len() && !lines[s.line - 1].trim().is_empty()) => found.push(next),
+            _ => break,
+        }
+    }
+    found.sort_by_key(|e| e.span.map_or(0, |s| s.line));
+    found
+}
+
 struct Loader {
     done: Vec<Loaded>,
     /// Libraries already loaded, by their full path: two libraries can
@@ -90,7 +121,10 @@ impl Loader {
             source.text = text.clone();
         }
         let report = |err: RoveError| Failure::Rove(Report::one(err, &source));
-        let program = read(&source.text).map_err(report)?;
+        let program = read(&source.text).map_err(|first| {
+            let all = reading_mistakes(&source.text, first);
+            Failure::Rove(Report(all.into_iter().map(|error| Mistake::new(error, &source)).collect()))
+        })?;
         self.stack.push((module.clone(), full_path(&source.path)));
 
         let mut imports = Imports::new();

@@ -51,7 +51,7 @@ pub struct Entry {
     pub second_name: Option<Key>,
     /// For a `let` made from a list written out in full: true when it holds
     /// values that can't be put in order together, like `[1, "a"]`.
-    pub mixed_list: bool,
+    pub no_order: Option<Ty>,
     /// For a `type`: where its name is written.
     pub type_key: Option<Key>,
     /// What it says it holds, like `m: Message` or `state: writing | done`.
@@ -69,7 +69,7 @@ impl Entry {
             settings_of: None,
             arity: None,
             second_name: None,
-            mixed_list: false,
+            no_order: None,
             type_key: None,
             said: None,
             keeps: false,
@@ -84,7 +84,7 @@ impl Entry {
             settings_of: None,
             arity: None,
             second_name: None,
-            mixed_list: false,
+            no_order: None,
             type_key: None,
             said: None,
             keeps: false,
@@ -107,7 +107,7 @@ impl Entry {
             settings_of: Some(k),
             arity: None,
             second_name: None,
-            mixed_list: false,
+            no_order: None,
             type_key: None,
             said: None,
             keeps: false,
@@ -122,6 +122,8 @@ pub struct Scopes {
     /// name in another block.
     ids: Vec<usize>,
     opened: usize,
+    /// The line each name was made on, by its block.
+    lines: HashMap<(usize, String), usize>,
     /// Every name some code has used, with the block it was made in.
     used: RefCell<HashSet<(usize, String)>>,
     /// The name made at the top of the file whose code is being checked, or
@@ -145,6 +147,19 @@ impl Scopes {
 
     pub fn define(&mut self, name: &str, entry: Entry) {
         self.blocks.last_mut().expect("a block is open").insert(name.to_string(), entry);
+    }
+
+    /// The name just made is from this line.
+    pub fn made_on(&mut self, name: &str, line: usize) {
+        if let Some(id) = self.ids.last() {
+            self.lines.insert((*id, name.to_string()), line);
+        }
+    }
+
+    /// The line the name that's meant here was made on.
+    pub fn line_of(&self, name: &str) -> Option<usize> {
+        let (_, id) = self.blocks.iter().zip(&self.ids).rev().find(|(block, _)| block.contains_key(name))?;
+        self.lines.get(&(*id, name.to_string())).copied()
     }
 
     pub fn depth(&self) -> usize {

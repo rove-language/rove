@@ -147,7 +147,8 @@ something new in it, like `[]`, that the program changes.
 
 A line without a mistake is never touched, and a mistake that could mean two
 things is told and left to you. `sorted(xs)` is one: it makes a copy, where
-Rove's `sort(xs)` can change `xs` itself.
+Rove's `sort(xs)` can change `xs` itself. `a * b // c` is another: in Python
+it isn't `a * (b // c)`.
 
 ### `rove check --json`
 

@@ -134,6 +134,20 @@ pub const LIST_METHODS: &[Method] = &[
     Method { name: "slice", args: 2, returns: Returns::List },
 ];
 
+/// Is this one of the actions values have, with that many values? If not, but
+/// the name is, it's a function in a field of that name, like `cart.add(a, b)`.
+pub fn is_action(name: &str, args: usize) -> bool {
+    LIST_METHODS
+        .iter()
+        .chain(TEXT_METHODS)
+        .chain(DICT_METHODS)
+        .any(|m| m.name == name && (m.args == args || (TO_THE_END.contains(&name) && m.args == args + 1)))
+}
+
+pub fn is_action_name(name: &str) -> bool {
+    LIST_METHODS.iter().chain(TEXT_METHODS).chain(DICT_METHODS).any(|m| m.name == name)
+}
+
 /// Methods on a dictionary, like `ages.get("Mia", 0)`.
 pub const DICT_METHODS: &[Method] = &[
     Method { name: "contains", args: 1, returns: Returns::Bool },

@@ -157,7 +157,7 @@ test "sorting again changes nothing" for any xs: list of number:
 ```output
 main.rv
   ok      boxes works with what it needs (tried 200 calls)
-  ok      every egg has a box (proved)
+  ok      every egg has a box (proved for whole numbers)
   FAILED  no box is empty
           when eggs is 0:
           expected ((boxes(eggs, 6) - 1) * 6) <= (eggs - 1)
@@ -185,6 +185,8 @@ end: one with a `while` in it, or that calls a function with one, is tried
 instead. Numbers so big that a sum no longer fits a whole number (over nine
 quintillion) are left out of the proof: there the program stops and says so.
 
+- A function with [settings](../reference/settings.md) is called with its
+  usual ones.
 - `needs` lines at the start leave values out.
 - Up to four names. Say the kind of one that isn't a number: `text`, `bool`,
   `list of number` or `list of text`. Without a kind, Rove looks for one that
@@ -226,6 +228,9 @@ every run.
 A function is skipped, with the reason, if it or anything it calls can
 reach outside the program (any library but `math` and `json`, `input`, C),
 uses a top-level `var`, or takes more than four values.
+
+Only the usual settings are tried: a promise that breaks with `<n: 0>` needs
+a test of its own.
 
 Trying values can miss some. [`rove check`](rove-command.md#proved-promises)
 proves the promises of many functions on whole numbers and lists instead, and

@@ -75,7 +75,7 @@ pub fn lower(program: &mut Program) -> Result<(), RoveError> {
             tries.push(Stmt {
                 kind: StmtKind::TryPromises {
                     function: f.name.clone(),
-                    params: f.params.iter().map(|p| if rule { p.said() } else { p.name.text.clone() }).collect(),
+                    params: f.params.iter().map(Param::said).collect(),
                     promises: rule || f.body.iter().any(|s| matches!(s.kind, StmtKind::Promise { needs: false, .. })),
                 },
                 span,

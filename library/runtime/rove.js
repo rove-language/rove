@@ -42,6 +42,7 @@ class RvDec {
 class RvList {
     constructor(items) {
         this.items = items;
+        this.own = false; // see rv_add_to
         this.locked = false;
         this.copied = 0; // see rv_may_change
     }
@@ -53,10 +54,28 @@ class RvList {
 // than RV_FEW keys has a Map instead, from a key's tag (see rv_key_tag) to
 // [key, value].
 const RV_FEW = 8;
+// Items `at` to `end` of an array that may only grow meanwhile.
+class RvWalk {
+    constructor(items, at, end) {
+        this.items = items;
+        this.at = at;
+        this.end = end;
+    }
+    [Symbol.iterator]() {
+        return this;
+    }
+    next() {
+        return this.at < this.end ? { done: false, value: this.items[this.at++] } : { done: true, value: undefined };
+    }
+}
+
 class RvDict {
     constructor(few) {
         this.few = few; // or null once `many` has them
         this.many = null;
+        this.order = null; // the keys of `many` from `from` on, once a loop asked
+        this.from = 0;
+        this.own = false; // see rv_add_to
         this.locked = false;
         this.copied = 0; // see rv_may_change
     }
@@ -96,17 +115,38 @@ class RvDict {
         }
         const pair = this.many.get(tag);
         if (pair) pair[1] = value;
-        else this.many.set(tag, [key, value]);
+        else {
+            this.many.set(tag, [key, value]);
+            if (this.order !== null) this.order.push(key);
+        }
     }
     remove(tag) {
         if (this.few !== null) this.few.splice(this.place(tag), 2);
-        else this.many.delete(tag);
+        else {
+            this.many.delete(tag);
+            if (this.order === null) return;
+            // Taking out the oldest key again and again is quick.
+            if (rv_key_tag(this.order[this.from]) !== tag) this.order = null;
+            else if (++this.from > 1000 && this.from * 2 > this.order.length) {
+                this.order = this.order.slice(this.from);
+                this.from = 0;
+            }
+        }
     }
     keys() {
         if (this.few === null) return Array.from(this.many.values(), (pair) => pair[0]);
         const keys = [];
         for (let i = 0; i < this.few.length; i += 2) keys.push(this.few[i]);
         return keys;
+    }
+    // The keys as they are now, for a loop that may stop early.
+    walk() {
+        if (this.few !== null) return this.keys();
+        if (this.order === null) {
+            this.order = this.keys();
+            this.from = 0;
+        }
+        return new RvWalk(this.order, this.from, this.order.length);
     }
     values() {
         if (this.few === null) return Array.from(this.many.values(), (pair) => pair[1]);
@@ -277,10 +317,42 @@ function rv_whole_or_undefined(v) {
 
 // Where printing goes: the terminal under node, or the page's own function.
 const rv_node = typeof process !== "undefined" && process.versions && process.versions.node && typeof window === "undefined";
+
+// A file's name is bytes, and JavaScript shows those that aren't text as
+// \ufffd. The bytes of such names are kept as they're listed, and used when a
+// path has one in it. null: two names look the same, so neither is meant.
+const rv_odd_names = new Map();
+
+function rv_any_names(fs) {
+    const as_bytes = (path) => {
+        if (typeof path !== "string" || !path.includes("\ufffd")) return path;
+        const parts = path.split("/").map((part) => rv_odd_names.get(part) ?? Buffer.from(part));
+        return Buffer.concat(parts.flatMap((part, i) => (i === 0 ? [part] : [Buffer.from("/"), part])));
+    };
+    const own = {
+        readdirSync(path) {
+            return fs.readdirSync(as_bytes(path), { encoding: "buffer" }).map((bytes) => {
+                const name = bytes.toString();
+                if (name.includes("\ufffd") && !Buffer.from(name).equals(bytes)) {
+                    const known = rv_odd_names.get(name);
+                    rv_odd_names.set(name, known === undefined || (known && known.equals(bytes)) ? Buffer.from(bytes) : null);
+                }
+                return name;
+            });
+        },
+    };
+    const two_paths = ["copyFileSync", "renameSync", "symlinkSync"];
+    const one_path = ["appendFileSync", "chmodSync", "existsSync", "lstatSync", "mkdirSync", "readFileSync", "readlinkSync", "realpathSync"];
+    for (const name of [...one_path, "rmSync", "rmdirSync", "statSync", "unlinkSync", "writeFileSync"])
+        own[name] = (path, ...rest) => fs[name](as_bytes(path), ...rest);
+    for (const name of two_paths) own[name] = (from, to, ...rest) => fs[name](as_bytes(from), as_bytes(to), ...rest);
+    return Object.assign(Object.create(fs), own);
+}
+
 let rv_fs = null;
 if (rv_node) {
     try {
-        rv_fs = require("fs");
+        rv_fs = rv_any_names(require("fs"));
     } catch (e) {
         rv_fs = null;
     }
@@ -543,10 +615,19 @@ function rv_test_begin(name) {
         }
     }
     rv_in_test = true;
+    rv_expects = 0;
     rv_test_name = name;
     rv_test_held = "";
     rv_test_saved = rv_save_state();
     return true;
+}
+
+// How many expect lines the test has reached.
+let rv_expects = 0;
+
+// A test that has an expect, and ended without reaching one, tested nothing.
+function rv_test_expected(w) {
+    if (rv_expects === 0) rv_test_fail("this expect was never reached, and no other one was, so nothing was tested", w);
 }
 
 function rv_test_pass() {
@@ -600,8 +681,12 @@ function rv_test(name, body) {
 
 function rv_expect_compare_failed(code, left_text, left, right_text, right, w) {
     let why = `expected ${code}`;
-    if (left_text) why += `\n  ${left_text} is ${rv_brief(left)}`;
-    if (right_text) why += `\n  ${right_text} is ${rv_brief(right)}`;
+    let [one, other] = [rv_brief(left), rv_brief(right)];
+    // 51 and 50.99999999999999 look the same in ten digits.
+    if (one === other && rv_is_number(left) && rv_is_number(right))
+        [one, other] = [left, right].map((n) => (rv_is_whole(n) ? rv_brief(n) : String(rv_as_double(n)).replace(/e([+-])(\d)$/, "e$10$2")));
+    if (left_text) why += `\n  ${left_text} is ${one}`;
+    if (right_text) why += `\n  ${right_text} is ${other}`;
     rv_test_fail(why, w);
 }
 
@@ -810,6 +895,13 @@ function rv_try_said(param, kind) {
     return !said.startsWith("list of");
 }
 
+// Does the function say that it takes this kind of value here?
+function rv_try_meant(param, kind) {
+    const said = param.split(": ")[1] || "";
+    if (kind === "texts" || kind === "numbers") return said === (kind === "texts" ? "list of text" : "list of number");
+    return said === kind;
+}
+
 function rv_try_promises(name, f, n, params, promises, why_not, w) {
     const rule = name[0] === '"';
     if (rv_test_only && (rv_test_only[0] === "<" || !name.includes(rv_test_only))) return;
@@ -832,6 +924,7 @@ function rv_try_promises(name, f, n, params, promises, why_not, w) {
     let kinds = null;
     let best = null;
     let best_good = -1;
+    let always = ""; // one call, when it stops for every value of its kinds
     let fits = false;
     let most = 200; // the biggest values that don't take too long
     // Nothing says what kind of value each parameter takes, so find the
@@ -842,16 +935,19 @@ function rv_try_promises(name, f, n, params, promises, why_not, w) {
         if (rule && !these.every((kind, i) => rv_try_said(params.split(", ")[i], kind))) continue;
         let good = 0;
         let bad = 0;
+        let stop_seen = "";
         for (let t = 0; t < 20; t++) {
             const size = Math.min(t * 10, most);
             const values = these.map((kind) => rv_try_make(kind, size, 0));
-            const { outcome } = rv_try_once(name, f, values, size < 10);
+            const { outcome, call, stop } = rv_try_once(name, f, values, size < 10);
             if (rv_try_slow) most = Math.floor(size / 2);
             if (outcome === "fine" || rv_try_fails(outcome)) good++;
             if (outcome === "wrong kind") bad++;
             if (outcome === "not allowed" && !(rule && rv_broke_kind)) fits = true;
+            if (outcome === "wrong kind" && !stop_seen) stop_seen = `${call} stopped: ${stop.message}`;
             if (outcome === "endless") break;
         }
+        if (good === 0 && bad > 0 && !always && these.every((kind, i) => rv_try_meant(params.split(", ")[i], kind))) always = stop_seen;
         if (good > 0 && (rule ? bad === 0 : good >= bad)) kinds = these;
         if (rule && good + bad === 0 && fits) break;
         if (good + bad > 0 && good > best_good) {
@@ -875,7 +971,11 @@ function rv_try_promises(name, f, n, params, promises, why_not, w) {
     }
     if (!kinds) {
         const why = fits ? "fit what it needs" : "it can work with";
-        rv_test_print(`skipped ${title}: I couldn't make up values that ${why}\n`);
+        rv_test_print(
+            always
+                ? `skipped ${title}: it stopped for every value I made up. ${always}\n`
+                : `skipped ${title}: I couldn't make up values that ${why}\n`
+        );
         return;
     }
     let fine = 0;
@@ -947,7 +1047,7 @@ function rv_try_promises(name, f, n, params, promises, why_not, w) {
     }
     rv_tests_passed++;
     const calls = rule ? "time" : "call";
-    const how = rv_proved.includes(name) ? "proved" : `tried ${fine} ${fine === 1 ? calls : `${calls}s`}`;
+    const how = rv_proved.includes(name) ? "proved for whole numbers" : `tried ${fine} ${fine === 1 ? calls : `${calls}s`}`;
     rv_test_print(`ok      ${title} (${how})\n`);
 }
 
@@ -994,7 +1094,9 @@ function rv_out_of_memory_error(e) {
 }
 
 function rv_too_deep_stop() {
-    const [w, name] = rv_calls.length ? rv_calls.slice(-2) : [RV_NOWHERE, "fn"];
+    // The last one may be a small function that the endless one calls.
+    const at = 2 * RV_DEPTH_TO_SPARE;
+    const [w, name] = rv_calls.length ? rv_calls.slice(rv_calls.length > at ? -at - 2 : -2) : [RV_NOWHERE, "fn"];
     rv_depth = 0;
     const message =
         name === "fn" ? "a function kept calling itself and never stopped." : `${name} kept calling itself and never stopped.`;
@@ -1038,10 +1140,25 @@ function rv_read(v, name, w) {
     return v;
 }
 
+// Calls that each keep a lot can fill the memory long before there are
+// RV_MAX_DEPTH of them, and then there's nobody left to say why. So from
+// 10,000 calls deep, how full it is gets looked at now and then.
+let rv_depth_checked = 10000;
+const RV_DEPTH_TO_SPARE = 16;
+
+function rv_check_depth() {
+    if (rv_depth > RV_MAX_DEPTH + RV_DEPTH_TO_SPARE) throw rv_too_deep_stop();
+    if (rv_node) {
+        const memory = require("v8").getHeapStatistics();
+        if (memory.used_heap_size > memory.heap_size_limit * 0.75) throw rv_too_deep_stop();
+    }
+    rv_depth_checked = Math.min(rv_depth + 500, RV_MAX_DEPTH + RV_DEPTH_TO_SPARE);
+}
+
 // Every function starts with this. `w` is where its name is written.
 function rv_enter(w, name) {
     rv_calls.push(w, name);
-    if (++rv_depth > RV_MAX_DEPTH) throw rv_too_deep_stop();
+    if (++rv_depth > rv_depth_checked) rv_check_depth();
     if (rv_try_until) rv_still_trying();
 }
 function rv_leave() {
@@ -1550,6 +1667,37 @@ function rv_cant_do(op, a, b, w) {
 // Each operation first tries two plain numbers, the common case, and
 // only then the rest. `r + 0` turns -0 into 0: a whole number has no -0.
 
+// `name += [item]` or `name += {key: value}`. A new list each time would make
+// a loop slower and slower, so one made here is the variable's own, and the
+// next += adds to it in place. Any other read of the variable goes through
+// rv_shared, and the += after that makes a new one. rove.c does the same.
+function rv_add_to(a, b, w) {
+    if (a instanceof RvList && b instanceof RvList) {
+        if (a.own && a !== b) {
+            for (const item of b.items) a.items.push(item);
+            return a;
+        }
+        const both = rv_add(a, b, w);
+        both.own = true;
+        return both;
+    }
+    if (a instanceof RvDict && b instanceof RvDict) {
+        if (a.own && a !== b) {
+            for (const [key, value] of b.pairs()) a.put(key, value);
+            return a;
+        }
+        const both = rv_add(a, b, w);
+        both.own = true;
+        return both;
+    }
+    return rv_add(a, b, w);
+}
+
+function rv_shared(v) {
+    if (v instanceof RvList || v instanceof RvDict) v.own = false;
+    return v;
+}
+
 function rv_add(a, b, w) {
     if (typeof a === "number" && typeof b === "number") {
         const r = a + b;
@@ -1765,11 +1913,35 @@ function rv_order(a, b, depth = 0) {
     return undefined;
 }
 
+// The two values, maybe inside lists, that couldn't be put in order.
+function rv_orderless(a, b) {
+    for (let depth = 0; a instanceof RvList && b instanceof RvList && depth < 1000; depth++) {
+        const n = Math.min(a.items.length, b.items.length);
+        let i = 0;
+        while (i < n && rv_equal(a.items[i], b.items[i])) i++;
+        if (i === n) break;
+        [a, b] = [a.items[i], b.items[i]];
+    }
+    return [a, b];
+}
+
+// Why a list can't be put in order: two kinds of values, or one with no order.
+function rv_no_order(a, b, kinds) {
+    [a, b] = rv_orderless(a, b);
+    const [one, other] = [rv_type_name(a), rv_type_name(b)];
+    // Lists still: one holds itself.
+    return one === other && !(a instanceof RvList) ? `there's no order for ${one}` : kinds;
+}
+
 // nan isn't less than, more than or equal to anything.
 const rv_is_nan = (v) => rv_is_number(v) && Number.isNaN(rv_as_double(v));
 
 function rv_compare(a, b, op, w) {
     const c = rv_order(a, b);
+    if (c === undefined && a instanceof RvList && b instanceof RvList) {
+        const [one, other] = rv_orderless(a, b).map(rv_type_name);
+        rv_stop(w, null, `I can't compare these lists using ${op}, because one has ${one} where the other has ${other}.`);
+    }
     if (c === undefined) rv_stop(w, null, `I can't compare ${rv_type_name(a)} with ${rv_type_name(b)} using ${op}.`);
     return c;
 }
@@ -1850,7 +2022,7 @@ const rv_norm = (k) => (typeof k === "number" ? k : rv_whole(k, RV_NOWHERE));
 function rv_iterate(items, w) {
     if (items instanceof RvList) return items.items.slice();
     if (typeof items === "string") return rv_chars(items);
-    if (items instanceof RvDict) return items.keys();
+    if (items instanceof RvDict) return items.walk();
     rv_stop(w, null, `for can only walk through a list, a range, text or a dictionary, not ${rv_type_name(items)}.`);
 }
 
@@ -1987,6 +2159,7 @@ function rv_owned(v) {
 
 // `var ys = [a, b]`: the parts that were made with let become copies.
 function rv_unlock_parts(v) {
+    if (v instanceof RvRecord && !v.locked) for (let i = 0; i < v.fields.length; i++) v.fields[i] = rv_owned(v.fields[i]);
     if (v instanceof RvList) for (let i = 0; i < v.items.length; i++) v.items[i] = rv_owned(v.items[i]);
     if (v instanceof RvDict) v.change(rv_owned);
     return v;
@@ -2289,6 +2462,12 @@ function rv_no_method(target, name, w) {
 // `thing.name(...)` on a record calls the function kept in its field.
 function rv_field_call(target, name, args, w) {
     return rv_call(rv_get_field(target, name, w), args, w);
+}
+
+// `cart.add(a, b)`, where add with two values can only be a field's.
+function rv_action_field(target, name, w) {
+    if (target instanceof RvRecord) return rv_get_field(target, name, w);
+    rv_stop(w, null, `${rv_type_name(target)} has no ".${name}()" that takes this many values.`);
 }
 
 function rv_m_add(target, value, w) {
@@ -2652,6 +2831,308 @@ function rv_pattern_trouble(p) {
 // Inside [ ], what \W takes: all but the letters, digits and _.
 const RV_NOT_WORD = "\\p{M}\\p{Pd}\\p{Ps}\\p{Pe}\\p{Pi}\\p{Pf}\\p{Po}\\u203f\\u2040\\u2054\\ufe33\\ufe34\\ufe4d-\\ufe4f\\uff3f\\p{S}\\p{Z}\\p{C}";
 
+const RV_WORD = `[${RV_POSIX_CLASSES.alnum}_]`;
+const RV_EDGE = `(?:(?<=${RV_WORD})(?!${RV_WORD})|(?<!${RV_WORD})(?=${RV_WORD}))`;
+const RV_NOT_EDGE = `(?:(?<=${RV_WORD})(?=${RV_WORD})|(?<!${RV_WORD})(?!${RV_WORD}))`;
+
+// JavaScript's own way to run a pattern tries every way to fit it, and for
+// some patterns, like (a+)+, that's more than anyone can wait for. Those are
+// run here, as in rove.c: a step that was tried at a place isn't tried there
+// again, so the time grows with the text and no faster.
+//
+// A step is [kind, ...]. Places to go to are counted from the step.
+const RV_P_ONE = 0, // [, fits]: a character that fits
+    RV_P_RUN = 1, // [, fits, least, most]: as many as there are
+    RV_P_SPLIT = 2, // [, first, then]: try one way, then the other
+    RV_P_JUMP = 3,
+    RV_P_HERE = 4, // [, expression]: something about this place, like ^
+    RV_P_DONE = 5,
+    RV_P_MARK = 6, // [, number]: keep where this is, for RV_P_MOVED
+    RV_P_MOVED = 7; // [, number]: only go on if something was taken since
+
+// Most patterns have few steps. Past this, JavaScript runs it.
+const RV_PATTERN_STEPS = 20000;
+
+// The steps of a pattern that's written for JavaScript, or null for one with
+// a \1, which depends on more than the place.
+class RvSteps {
+    constructor(source) {
+        this.source = source;
+        this.at = 0;
+        this.runs = 0; // repeats with no end
+        this.nested = false; // one thing to repeat inside another
+        this.fits = new Map();
+        this.marks = 0;
+        const steps = this.choices();
+        this.steps = steps && steps.length < RV_PATTERN_STEPS ? steps.map((step) => [...step]) : null;
+        if (!this.steps) return;
+        this.steps.push([RV_P_DONE]);
+        // The marks around each step, the last one first.
+        let around = [];
+        for (const step of this.steps) {
+            step.around = around;
+            if (step[0] === RV_P_MARK) around = [step[1], ...around];
+            else if (step[0] === RV_P_MOVED) around = around.slice(1);
+        }
+    }
+
+    choices() {
+        let steps = [];
+        const all = [steps];
+        while (this.at < this.source.length && this.source[this.at] !== ")") {
+            if (this.source[this.at] === "|") {
+                this.at++;
+                all.push((steps = []));
+                continue;
+            }
+            const part = this.repeated();
+            if (!part || steps.length + part.length > RV_PATTERN_STEPS) return null;
+            for (const step of part) steps.push(step);
+        }
+        if (all.length > 1) this.many = true;
+        return all.reduceRight((rest, one) => [[RV_P_SPLIT, 1, one.length + 2], ...one, [RV_P_JUMP, rest.length + 1], ...rest]);
+    }
+
+    repeated() {
+        const before = this.many;
+        this.many = false;
+        const body = this.one();
+        if (!body) return null;
+        const count = /^(?:[*+?]|\{(\d+)(,?)(\d*)\})/.exec(this.source.slice(this.at, this.at + 40));
+        if (!count) {
+            this.many = this.many || before;
+            return body;
+        }
+        this.at += count[0].length;
+        const sign = count[0][0];
+        const least = sign === "{" ? Number(count[1]) : sign === "+" ? 1 : 0;
+        const most = sign === "?" ? 1 : sign === "{" ? (count[3] ? Number(count[3]) : count[2] ? Infinity : least) : Infinity;
+        if (most === Infinity) this.runs++;
+        if (most > 1 && this.many) this.nested = true;
+        this.many = true;
+        if (body.length === 1 && body[0][0] === RV_P_ONE) return [[RV_P_RUN, body[0][1], least, most]];
+        const copies = most === Infinity ? least + 1 : most;
+        if (copies * (body.length + 3) > RV_PATTERN_STEPS) return null;
+        const steps = [];
+        for (let i = 0; i < least; i++) steps.push(...body);
+        // One more that takes nothing isn't one more.
+        const more = (mark) => [[RV_P_MARK, mark], ...body, [RV_P_MOVED, mark]];
+        if (most === Infinity) steps.push([RV_P_SPLIT, 1, body.length + 4], ...more(this.marks++), [RV_P_JUMP, -body.length - 3]);
+        else for (let left = most - least; left > 0; left--) steps.push([RV_P_SPLIT, 1, left * (body.length + 3)], ...more(this.marks++));
+        return steps;
+    }
+
+    one() {
+        const s = this.source;
+        for (const edge of [RV_EDGE, RV_NOT_EDGE])
+            if (s.startsWith(edge, this.at)) {
+                this.at += edge.length;
+                return [[RV_P_HERE, new RegExp(edge, "uy")]];
+            }
+        const c = s[this.at];
+        if (c === "(") {
+            this.at += s.startsWith("(?:", this.at) ? 3 : 1;
+            const inside = this.choices();
+            this.at++;
+            return inside;
+        }
+        if (c === "^" || c === "$") {
+            this.at++;
+            return [[RV_P_HERE, new RegExp(c === "^" ? "^" : "$", "uy")]];
+        }
+        let end = this.at + 1;
+        if (c === "[") {
+            while (s[end] !== "]") end += s[end] === "\\" ? 2 : 1;
+            end++;
+        } else if (c === "\\") {
+            if (/[1-9]/.test(s[end])) return null;
+            end += s[end] === "x" ? 3 : s[end] === "u" ? 5 : 1;
+        } else end = this.at + (s.codePointAt(this.at) > 0xffff ? 2 : 1);
+        const written = s.slice(this.at, end);
+        this.at = end;
+        if (!this.fits.has(written)) this.fits.set(written, rv_pattern_fits(written));
+        return [[RV_P_ONE, this.fits.get(written)]];
+    }
+}
+
+// Whether a character, by its number, is one of these. Each is asked once.
+function rv_pattern_fits(written) {
+    const re = new RegExp(`^${written}$`, "u");
+    const known = new Map();
+    const short = new Int8Array(128);
+    const ask = (code) => re.test(String.fromCodePoint(code));
+    return (code) => {
+        if (code < 128) return (short[code] ||= ask(code) ? 1 : -1) > 0;
+        let fits = known.get(code);
+        if (fits === undefined) known.set(code, (fits = ask(code)));
+        return fits;
+    };
+}
+
+// Running the steps over one text.
+class RvMatcher {
+    constructor(steps, text, whole) {
+        this.steps = steps;
+        this.text = text;
+        this.whole = whole;
+        this.tried = new Map(); // by step: one bit for each place, in pages
+        // A run with no end takes all from `from` up to `to`. What comes after
+        // it was tried from every place from `low` on. By step.
+        this.stretches = steps.map(() => null);
+        this.marks = [];
+    }
+
+    // Was this step tried here before? It is now. What comes of it depends on
+    // how many of the repeats around it have taken nothing yet.
+    seen(step, at) {
+        const { around } = this.steps[step];
+        let still = 0;
+        while (still < around.length && this.marks[around[still]] === at) still++;
+        const key = step + still * this.steps.length;
+        let pages = this.tried.get(key);
+        if (!pages) this.tried.set(key, (pages = []));
+        const page = (pages[at >>> 12] ||= new Uint32Array(128));
+        const word = (at & 4095) >>> 5;
+        const bit = 1 << (at & 31);
+        if (page[word] & bit) return true;
+        page[word] |= bit;
+        return false;
+    }
+
+    forget(at) {
+        this.stretches.fill(null);
+        for (const pages of this.tried.values()) if (pages[at >>> 12]) pages[at >>> 12][(at & 4095) >>> 5] &= ~(1 << (at & 31));
+    }
+
+    // Where a match that starts at `at` ends, or -1.
+    from(at) {
+        const { steps, text } = this;
+        const size = text.length;
+        const back = []; // step, place, and the least place or -1; or -2, a mark, and what it was
+        this.marks.fill(-1);
+        let step = 0;
+        for (;;) {
+            const s = steps[step];
+            let fits = true;
+            switch (s[0]) {
+                case RV_P_ONE: {
+                    fits = at < size;
+                    if (fits) {
+                        const code = text.codePointAt(at);
+                        fits = s[1](code);
+                        at += code > 0xffff ? 2 : 1;
+                    }
+                    step++;
+                    break;
+                }
+                case RV_P_RUN: {
+                    if (this.seen(step, at)) {
+                        fits = false;
+                        break;
+                    }
+                    const from = at;
+                    const known = s[3] === Infinity ? this.stretches[step] : null;
+                    let count = 0;
+                    let least = s[2] === 0 ? at : -1;
+                    while (at < size && count < s[3]) {
+                        if (known && count >= s[2] && at >= known.from && at <= known.to) {
+                            at = known.to;
+                            break;
+                        }
+                        const code = text.codePointAt(at);
+                        if (!s[1](code)) break;
+                        at += code > 0xffff ? 2 : 1;
+                        if (++count === s[2]) least = at;
+                    }
+                    fits = least >= 0;
+                    if (fits && known && known.to === at && at > from) {
+                        if (known.from > from) known.from = from;
+                        // Taking nothing is for this run to try by itself.
+                        fits = s[2] === 0 && known.low <= least;
+                        at = fits ? least : known.low;
+                    } else if (fits && s[3] === Infinity && at > from) this.stretches[step] = { from, to: at, low: at };
+                    step++;
+                    if (least >= 0 && at > least) back.push(step, at, least);
+                    break;
+                }
+                case RV_P_SPLIT:
+                    if (this.seen(step, at)) {
+                        fits = false;
+                        break;
+                    }
+                    back.push(step + s[2], at, -1);
+                    step += s[1];
+                    break;
+                case RV_P_JUMP:
+                    step += s[1];
+                    break;
+                case RV_P_MARK:
+                    back.push(-2, this.marks[s[1]], s[1]);
+                    this.marks[s[1]] = at;
+                    step++;
+                    break;
+                case RV_P_MOVED:
+                    fits = this.marks[s[1]] !== at;
+                    step++;
+                    break;
+                case RV_P_HERE:
+                    s[1].lastIndex = at;
+                    fits = s[1].test(text);
+                    step++;
+                    break;
+                default:
+                    if (!this.whole || at === size) return at;
+                    fits = false;
+            }
+            while (!fits) {
+                if (back.length === 0) return -1;
+                const least = back.pop();
+                at = back.pop();
+                step = back.pop();
+                if (step === -2) {
+                    this.marks[least] = at;
+                    continue;
+                }
+                fits = true;
+                if (least < 0) break;
+                // The run, one character shorter.
+                const run = steps[step - 1];
+                let known = run[3] === Infinity ? this.stretches[step - 1] : null;
+                if (known && (at > known.to || at < known.from)) known = null;
+                if (known && known.low < at) at = known.low;
+                if (at <= least) {
+                    fits = run[2] === 0;
+                    if (!fits) continue;
+                    at = least + 1;
+                }
+                at--;
+                if (at > least && rv_in_pair(text, at)) at--;
+                if (known && (at > least || run[2] > 0)) known.low = at;
+                if (at > least) back.push(step, at, least);
+            }
+        }
+    }
+}
+
+// Whether this place is in the middle of one character.
+function rv_in_pair(text, at) {
+    const [a, b] = [text.charCodeAt(at - 1), text.charCodeAt(at)];
+    return a >= 0xd800 && a < 0xdc00 && b >= 0xdc00 && b < 0xe000;
+}
+
+// The steps to run over a text this long, or null when JavaScript's own way
+// is sure to be quick. At worst that tries every way to share the text out
+// between the repeats.
+function rv_own_steps(re, source, size, more) {
+    re.own ??= new RvSteps(source);
+    const own = re.own;
+    if (!own.steps) return null;
+    if (own.nested && size > 12) return own.steps;
+    let ways = 1;
+    for (let i = 1; i <= own.runs + more; i++) ways *= size / i;
+    return own.runs > 0 && ways > 1e8 ? own.steps : null;
+}
+
 function rv_pattern(pattern, whole, method, w) {
     if (typeof pattern !== "string") rv_stop(w, null, `.${method}() needs a pattern as text, but got ${rv_brief(pattern)}.`);
     rv_uncut_text(pattern, "a pattern", w);
@@ -2678,8 +3159,7 @@ function rv_pattern(pattern, whole, method, w) {
             }
             // The edge of a word, by the same letters as \w.
             if (!in_brackets && (next === "b" || next === "B")) {
-                const word = `[${RV_POSIX_CLASSES.alnum}_]`;
-                source += next === "b" ? `(?:(?<=${word})(?!${word})|(?<!${word})(?=${word}))` : `(?:(?<=${word})(?=${word})|(?<!${word})(?!${word}))`;
+                source += next === "b" ? RV_EDGE : RV_NOT_EDGE;
                 continue;
             }
             const plain = !/[\p{L}\p{N}^$\\.*+?()[\]{}|\/]/u.test(next) && !(next === "-" && in_brackets);
@@ -2723,6 +3203,7 @@ function rv_pattern(pattern, whole, method, w) {
     try {
         if (trouble) throw trouble;
         re = new RegExp(whole ? `^(?:${source})$` : source, whole ? "u" : "gu");
+        re.written = source;
     } catch (e) {
         rv_stop(
             w,
@@ -2738,15 +3219,32 @@ function rv_pattern(pattern, whole, method, w) {
 function rv_m_matches(target, pattern, w) {
     if (target instanceof RvRecord) return rv_field_call(target, "matches", [pattern], w);
     if (typeof target !== "string") rv_no_method(target, "matches", w);
-    return rv_pattern(pattern, true, "matches", w).test(target);
+    const re = rv_pattern(pattern, true, "matches", w);
+    const steps = rv_own_steps(re, re.written, target.length, 0);
+    return steps ? new RvMatcher(steps, target, true).from(0) >= 0 : re.test(target);
 }
 
 function rv_m_find_all(target, pattern, w) {
     if (target instanceof RvRecord) return rv_field_call(target, "find_all", [pattern], w);
     if (typeof target !== "string") rv_no_method(target, "find_all", w);
     const re = rv_pattern(pattern, false, "find_all", w);
-    re.lastIndex = 0;
-    return new RvList(Array.from(target.matchAll(re), (m) => m[0]));
+    const steps = rv_own_steps(re, re.written, target.length, 1);
+    if (!steps) {
+        re.lastIndex = 0;
+        return new RvList(Array.from(target.matchAll(re), (m) => m[0]));
+    }
+    const found = [];
+    const matcher = new RvMatcher(steps, target, false);
+    for (let at = 0; at <= target.length; ) {
+        const end = matcher.from(at);
+        if (end >= 0) {
+            found.push(target.slice(at, end));
+            matcher.forget(end);
+        }
+        if (end > at) at = end;
+        else at += at + 1 < target.length && rv_in_pair(target, at + 1) ? 2 : 1;
+    }
+    return new RvList(found);
 }
 
 function rv_m_code(target, w) {
@@ -2825,7 +3323,7 @@ function rv_sort_cmp(a, b, how) {
             const r = a[0] instanceof RvRecord ? a[0] : b[0];
             rv_stop(how.where, "say what to sort by, like <by: fn(p) = p.name>", `I don't know how to put ${r.type.name} values in order.`);
         }
-        rv_stop(how.where, null, "I can't sort this list, because it mixes kinds of values (like text and numbers).");
+        rv_stop(how.where, null, `I can't sort this list, because ${rv_no_order(a[0], b[0], "it mixes kinds of values (like text and numbers)")}.`);
     }
     return how.high_first ? -c : c;
 }
@@ -2913,6 +3411,17 @@ function rv_quick_sort(items, lo, n, how, stable) {
 
 // sort. method: 0 auto, 1 quick, 2 merge, 3 insertion, 4 radix.
 // stable: 0 yes, 1 no. A let list is copied first.
+// `sort(xs)` on a line of its own is there to change xs.
+function rv_in_place(list, what, copy, w) {
+    if (list instanceof RvList && list.locked)
+        rv_stop(
+            w,
+            `make it with var, or keep the copy this gives back:\n    let ${copy} = ${what}(...)`,
+            `this list was made with let, so ${what} can't change it in place.`
+        );
+    return list;
+}
+
 function rv_sort(list, high_first, method, stable, by, w) {
     rv_need_list(list, "sort", w);
     if (by !== null && !(by instanceof RvFunc)) rv_stop(w, null, "the by setting needs a function, like <by: fn(x) = x * 2>.");
@@ -2949,7 +3458,7 @@ function rv_radix_check(pairs, how) {
         if (typeof k !== "string") texts = false;
         if (!numbers && !texts) {
             if (rv_order(pairs[0][0], k) === undefined)
-                rv_stop(how.where, null, "I can't sort this list, because it mixes kinds of values (like text and numbers).");
+                rv_stop(how.where, null, `I can't sort this list, because ${rv_no_order(pairs[0][0], k, "it mixes kinds of values (like text and numbers)")}.`);
             rv_stop(how.where, "use method merge or quick for other values.", `radix sort works on numbers and text, but the list has ${rv_brief(k)} in it.`);
         }
     }
@@ -2993,7 +3502,7 @@ function rv_extreme(list, biggest, w) {
     let best = list.items[0];
     for (let i = 1; i < list.items.length; i++) {
         const c = rv_order(list.items[i], best);
-        if (c === undefined) rv_stop(w, null, `${fn} can't compare the items in this list, because they are different kinds of values.`);
+        if (c === undefined) rv_stop(w, null, `${fn} can't compare the items in this list, because ${rv_no_order(best, list.items[i], "they are different kinds of values")}.`);
         // With nan in it, a list has no biggest or smallest number.
         if (rv_is_nan(best)) continue;
         if ((biggest ? c > 0 : c < 0) || rv_is_nan(list.items[i])) best = list.items[i];
@@ -3045,6 +3554,7 @@ function rv_map(list, f, w) {
 function rv_take(list, count, from_end, w) {
     if (typeof list !== "string") rv_need_list(list, "take", w);
     if (!rv_is_number(count) || rv_as_double(count) < 0) rv_stop(w, null, "take needs a count that is 0 or more.");
+    if (Math.floor(rv_as_double(count)) !== rv_as_double(count)) rv_stop(w, null, `take needs a whole number of items, but got ${rv_brief(count)}.`);
     let n = Math.trunc(rv_as_double(count));
     if (typeof list === "string") {
         const letters = Array.from(list);
@@ -3142,7 +3652,12 @@ function rv_add_commas(number, lakhs) {
     return rest === undefined ? cut : `${cut}.${rest}`;
 }
 
-function rv_slot(v, digits, width, align, commas, w) {
+function rv_slot(v, digits, width, align, commas, using, w) {
+    // `using text <digits: 2>` is for the numbers after it, and leaves the rest as they are.
+    if (using && !rv_is_number(v)) {
+        if (using & 1) digits = null;
+        if (using & 2) commas = 0;
+    }
     if (!commas && digits === null && width === 0) return rv_show(v, false);
     let piece;
     if (digits !== null) {
@@ -3424,8 +3939,10 @@ function rv_math_abs(x, w) {
     if (rv_is_whole(x)) return x < 0 ? rv_neg(x, w) : x;
     return rv_dec(Math.abs(rv_num(x, "abs", w)));
 }
-const rv_math_floor = (x, w) => (rv_is_whole(x) ? x : rv_number_result(Math.floor(rv_num(x, "floor", w))));
-const rv_math_ceil = (x, w) => (rv_is_whole(x) ? x : rv_number_result(Math.ceil(rv_num(x, "ceil", w))));
+// A decimal with nothing after the point, as the whole number it is if it fits in one, like round's answer.
+const rv_whole_if_fits = (d, w) => (d >= -(2 ** 63) && d < 2 ** 63 ? rv_whole(BigInt(d), w) : rv_dec(d));
+const rv_math_floor = (x, w) => (rv_is_whole(x) ? x : rv_whole_if_fits(Math.floor(rv_num(x, "floor", w)), w));
+const rv_math_ceil = (x, w) => (rv_is_whole(x) ? x : rv_whole_if_fits(Math.ceil(rv_num(x, "ceil", w)), w));
 // `math.floor(a / b)` and `math.ceil(a / b)`. A decimal can't hold what two
 // huge whole numbers divide to, so for whole numbers these never make one.
 // `at` is where the / is.
@@ -3438,15 +3955,616 @@ function rv_math_ceil_of(a, b, at, w) {
     if (!rv_is_whole(a) || !rv_is_whole(b) || b === 0) return rv_math_ceil(rv_div(a, b, at), w);
     return rv_rem(a, b, at) === 0 ? rv_div(a, b, at) : rv_whole(rv_big(rv_math_floor_of(a, b, at, w)) + 1n, w);
 }
-const rv_math_sin = (x, w) => rv_dec(Math.sin(rv_num(x, "sin", w)));
-const rv_math_cos = (x, w) => rv_dec(Math.cos(rv_num(x, "cos", w)));
-const rv_math_tan = (x, w) => rv_dec(Math.tan(rv_num(x, "tan", w)));
-const rv_math_atan2 = (y, x, w) => rv_dec(Math.atan2(rv_num(y, "atan2", w), rv_num(x, "atan2", w)));
-const rv_math_hypot = (x, y, w) => rv_dec(Math.hypot(rv_num(x, "hypot", w), rv_num(y, "hypot", w)));
+// e^x and x^y, worked out the way Arm's optimized routines do (their exp.c and pow.c:
+// Copyright (c) 2018, Arm Limited, MIT licence), which is what glibc and musl
+// use too. Having them here gives a program the same last digit on every
+// computer, and in JavaScript.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions: the above copyright
+// notice and this permission notice shall be included in all copies or
+// substantial portions of the Software. The Software is provided "as is",
+// without warranty of any kind.
+// For each k below 128, 2^(k/128) is about [2k + 1] * (1 + [2k]).
+const rv_exp_table = [
+    0.0, 1.0, 9.447885451727066e-17, 1.0054299011128027, -1.507066976926039e-17, 1.0108892860517005,
+    -5.679155082825012e-17, 1.016378314910953, 4.9997448722726326e-17, 1.0218971486541166,
+    -4.823683599994895e-17, 1.0274459491187637, 7.357846871247418e-18, 1.0330248790212284,
+    5.773230223741951e-17, 1.0386341019613787, 8.189317638195515e-17, 1.0442737824274138,
+    5.326891139980878e-17, 1.0499440858006872, 1.6665881442326747e-18, 1.0556451783605572,
+    -1.128113245461828e-17, 1.061377227289262, -7.402825309426177e-17, 1.0671404006768237,
+    -3.578659767309563e-18, 1.0729348675259756, -6.170654745608695e-17, 1.0787607977571199,
+    2.919139999949279e-17, 1.0846183622133092, -2.7939114859515733e-17, 1.0905077326652577,
+    -5.399285355184285e-17, 1.0964290818163769, 4.776959425256223e-17, 1.102382583307841,
+    -7.927701432338473e-17, 1.1083684117236787, 9.341710609905046e-17, 1.1143867425958924,
+    -5.534520675707472e-17, 1.1204377524096067, 4.585670326662351e-17, 1.1265216186082418,
+    2.8582430411116143e-17, 1.1326385195987192, 7.826573258636076e-17, 1.1387886347566916,
+    4.053626906769216e-17, 1.1449721444318042, 2.823784425951061e-17, 1.1511892299529827,
+    -7.882802262487991e-17, 1.1574400736337511, 3.2904726646008416e-17, 1.1637248587775775,
+    -1.5792094703347882e-18, 1.1700437696832502, 4.721368121170128e-17, 1.1763969916502812,
+    1.3045277096919659e-17, 1.182784710984341, 3.3484623336251524e-17, 1.189207115002721,
+    3.8611199774925664e-17, 1.1956643920398273, 5.527550048505249e-17, 1.202156731452703,
+    -3.927184172445234e-17, 1.2086843236265816, -6.346552106729483e-17, 1.215247359980469,
+    -8.684417614865944e-17, 1.2218460329727576, -1.5456342819397733e-17, 1.22848053610687,
+    -8.70763476495455e-17, 1.2351510639369334, 3.750854201303127e-17, 1.241857812073484,
+    -6.616854503526488e-17, 1.2486009771892048, -5.346099009198751e-18, 1.255380757024691,
+    -2.443726321015018e-17, 1.2621973503942507, 2.1023049675215714e-18, 1.2690509571917332,
+    7.771067937501065e-17, 1.275941778396392, 1.3357510088834541e-17, 1.2828700160787783,
+    6.938291696959204e-17, 1.2898358734066657, 1.9572585293112036e-17, 1.2968395546510096,
+    6.632256961675804e-17, 1.3038812651919358, -5.478069123926778e-17, 1.3109612115247644,
+    -4.140839310392624e-17, 1.318079601266064, -2.1571477251208752e-17, 1.3252366431597413,
+    -3.8287766552120535e-17, 1.3324325470831615, 6.663804589232195e-17, 1.339667524053303,
+    2.3936187400285282e-17, 1.3469417862329458, 5.68648095791174e-17, 1.3542555469368927,
+    1.1264523354521684e-18, 1.3616090206382248, 7.007875046906994e-17, 1.3690024229745905,
+    -5.0119214278381254e-17, 1.3764359707545302, -4.8923067513522756e-17, 1.383909881963832,
+    -3.5260089953269434e-17, 1.3914243757719262, -6.872303720902018e-17, 1.3989796725383112,
+    5.001446664133532e-18, 1.4065759938190154, -6.835808657661922e-17, 1.4142135623730951,
+    -1.1307344092910212e-17, 1.4218926021691656, -8.416011634717156e-18, 1.42961333839197,
+    -2.9247977035436566e-17, 1.4373759974489824, -2.092304381843353e-17, 1.4451808069770467,
+    -3.9778645875427124e-17, 1.4530279958490526, -3.833464968654295e-17, 1.460917794180647,
+    5.763611164480894e-17, 1.4688504333369818, -2.3591094770850053e-17, 1.4768261459394993,
+    7.260074661098575e-17, 1.4848451658727524, 9.50689710108796e-18, 1.4929077282912648,
+    -4.272956133839906e-17, 1.5010140696264256, -6.735219232374683e-17, 1.5091644275934228,
+    -2.8396044410430936e-17, 1.5173590411982147, -7.226635472101257e-17, 1.5255981507445384,
+    5.786121003395918e-17, 1.533881997840956, 5.1548301170786783e-17, 1.5422108254079407,
+    -9.416257568878152e-18, 1.550584877685, 2.4253985766689806e-17, 1.559004400237837, -6.604314051707707e-17,
+    1.567469639965553, -6.432131775424189e-18, 1.5759808451078865, -1.2204007601863921e-17, 1.5845382652524937,
+    -6.336161863401293e-17, 1.593142151342267, -3.7800879246373815e-17, 1.6017927556826934,
+    1.5341410053603723e-17, 1.6104903319492543, 1.2932855580427452e-17, 1.6192351351948637,
+    -4.123367330661149e-17, 1.6280274218573478, 4.703083974463456e-17, 1.6368674497669644,
+    -6.152602891550265e-17, 1.645755478153965, 5.827849326195279e-17, 1.6546917676561943,
+    3.540948262646183e-17, 1.6636765803267364, -3.2741571320938764e-17, 1.6727101796415966,
+    4.875160526227062e-17, 1.681792830507429, -5.718569790077838e-17, 1.6909247992693053,
+    -4.719539664590972e-18, 1.7001063537185235, -5.773451958805706e-17, 1.709337763100463,
+    -1.0772487078934056e-17, 1.718619298122478, -6.221808618533911e-17, 1.7279512309618377,
+    1.821405440362259e-17, 1.7373338352737062, -6.155536546227639e-17, 1.746767386199169,
+    1.685487290628973e-17, 1.7562521603732995, 5.3581249177694816e-17, 1.7657884359332727,
+    3.621615935336894e-17, 1.7753764925265212, 8.588379527574144e-18, 1.785016611318935, 1.01562190116415e-17,
+    1.7947090750031072, -2.869134889187244e-17, 1.804454167806624, -5.495118966122005e-17, 1.8142521755003989,
+    -5.56965572431627e-17, 1.8241033854070534, 1.790126907604513e-17, 1.8340080864093424,
+    -3.2211766346200164e-17, 1.843966568958626, 5.265370768556274e-17, 1.8539791250833855,
+    3.5089866402403033e-17, 1.864046048397789, -3.266924100901318e-17, 1.8741676341103,
+    -4.3657593008079375e-17, 1.8843441790323345, 1.7963932659833022e-17, 1.8945759815869656,
+    3.4300925275214166e-17, 1.9048633418176741, -5.545065618639427e-17, 1.9152065613971474,
+    -5.149009745457733e-17, 1.925605943636125, 5.336805878514151e-17, 1.9360617934922943,
+    3.498978661192973e-17, 1.9465744175792332, 4.5784915277060095e-17, 1.9571441241754002,
+    -5.241934575393899e-17, 1.9677712232331759, 2.0414278897578303e-17, 1.978456026387951,
+    4.124842848606488e-18, 1.9891988469672663,
+];
+
+// 1/c, and the log of c in two parts, for 128 c's from 0.7 to 1.4.
+const rv_log_table = [
+    1.4140625, -0.3464667673462145, 5.929407345889625e-15, 1.40625, -0.34092658697056777,
+    -2.544157440035963e-14, 1.3984375, -0.3353555419211034, -3.443525940775045e-14, 1.390625,
+    -0.3297532863724655, -2.500123826022799e-15, 1.3828125, -0.32411946865420305, -8.929337133850617e-15,
+    1.375, -0.31845373111855224, 1.7625431312172662e-14, 1.3671875, -0.31275571000389846,
+    1.5688303180062087e-15, 1.359375, -0.3070250352949415, 2.9655274673691784e-14, 1.3515625,
+    -0.3012613305781997, 3.7923164802093147e-14, 1.34375, -0.2954642128938758, 3.993416384387844e-14,
+    1.3359375, -0.28963329258306203, 1.9352855826489123e-14, 1.3359375, -0.28963329258306203,
+    1.9352855826489123e-14, 1.328125, -0.28376817313062475, -1.9852665484979036e-14, 1.3203125,
+    -0.27786845100342816, -2.814323765595281e-14, 1.3125, -0.2719337154836694, 2.7643769993528702e-14,
+    1.3046875, -0.2659635484970977, -4.025092402293806e-14, 1.296875, -0.25995752443691345,
+    -1.2621729398885316e-14, 1.2890625, -0.25391520998095984, -3.600176732637335e-15, 1.2890625,
+    -0.25391520998095984, -3.600176732637335e-15, 1.28125, -0.2478361639045943, 1.3029797173308663e-14,
+    1.2734375, -0.2417199368871934, 4.8230289429940886e-14, 1.265625, -0.23556607131274632,
+    -2.0592242769647135e-14, 1.2578125, -0.22937410106487732, 3.149265065191484e-14, 1.25,
+    -0.22314355131425145, 4.169796584527195e-14, 1.25, -0.22314355131425145, 4.169796584527195e-14, 1.2421875,
+    -0.21687393830063684, 2.2477465222466186e-14, 1.234375, -0.21056476910735, 3.6507188831790577e-16,
+    1.2265625, -0.2042155414286526, -3.827767260205414e-14, 1.2265625, -0.2042155414286526,
+    -3.827767260205414e-14, 1.21875, -0.19782574332987224, -4.7641388950792196e-14, 1.2109375,
+    -0.19139485299967873, 4.9278276214647115e-14, 1.203125, -0.18492233849406148, 4.9485167661250996e-14,
+    1.203125, -0.18492233849406148, 4.9485167661250996e-14, 1.1953125, -0.1784076574728033,
+    -1.5003333854266542e-14, 1.1875, -0.17185025692663203, -2.7194441649495324e-14, 1.1875,
+    -0.17185025692663203, -2.7194441649495324e-14, 1.1796875, -0.1652495728952772, -2.99659267292569e-14,
+    1.171875, -0.15860503017665906, 2.0472357800461955e-14, 1.171875, -0.15860503017665906,
+    2.0472357800461955e-14, 1.1640625, -0.15191604202584585, 3.879296723063646e-15, 1.15625,
+    -0.1451820098444614, -3.6506824353335045e-14, 1.1484375, -0.13840232285906495, -5.4183331379008994e-14,
+    1.1484375, -0.13840232285906495, -5.4183331379008994e-14, 1.140625, -0.131576357788731,
+    1.1729485484531301e-14, 1.140625, -0.131576357788731, 1.1729485484531301e-14, 1.1328125,
+    -0.12470347850091912, -3.811763084710266e-14, 1.125, -0.11778303565643, 4.654729747598445e-14, 1.125,
+    -0.11778303565643, 4.654729747598445e-14, 1.1171875, -0.11081436634026431, -2.5799991283069902e-14,
+    1.109375, -0.10379679368168127, 3.7700471749674615e-14, 1.109375, -0.10379679368168127,
+    3.7700471749674615e-14, 1.1015625, -0.09672962645856842, 1.7306161136093256e-14, 1.1015625,
+    -0.09672962645856842, 1.7306161136093256e-14, 1.09375, -0.089612158689647, -4.012913552726574e-14,
+    1.0859375, -0.08244366921110213, 2.7541708360737882e-14, 1.0859375, -0.08244366921110213,
+    2.7541708360737882e-14, 1.078125, -0.07522342123763792, 5.0396178134370583e-14, 1.078125,
+    -0.07522342123763792, 5.0396178134370583e-14, 1.0703125, -0.06795066190852594, 1.8195060030168815e-14,
+    1.0625, -0.06062462181648698, 5.213620639136504e-14, 1.0625, -0.06062462181648698, 5.213620639136504e-14,
+    1.0546875, -0.053244514518837605, 2.532168943117445e-14, 1.0546875, -0.053244514518837605,
+    2.532168943117445e-14, 1.046875, -0.045809536031242715, -5.148849572685811e-14, 1.046875,
+    -0.045809536031242715, -5.148849572685811e-14, 1.0390625, -0.038318864302141264, 4.6652946995830086e-15,
+    1.0390625, -0.038318864302141264, 4.6652946995830086e-15, 1.03125, -0.03077165866670839,
+    -4.529814257790929e-14, 1.03125, -0.03077165866670839, -4.529814257790929e-14, 1.0234375,
+    -0.023167059281490765, -4.361324067851568e-14, 1.015625, -0.015504186535963527, -1.7274567499706107e-15,
+    1.015625, -0.015504186535963527, -1.7274567499706107e-15, 1.0078125, -0.0077821404420319595,
+    -2.298941004620351e-14, 1.0078125, -0.0077821404420319595, -2.298941004620351e-14, 1.0, 0.0, 0.0, 1.0, 0.0,
+    0.0, 0.9921875, 0.007843177461040796, -1.4902732911301337e-14, 0.984375, 0.01574835696817445,
+    -3.527980389655325e-14, 0.9765625, 0.023716526617363343, -4.730054772033249e-14, 0.96875,
+    0.03174869831457272, 7.580310369375161e-15, 0.9609375, 0.039845908547249564, -4.9893776716773285e-14,
+    0.953125, 0.048009219186383234, -2.262629393030674e-14, 0.9453125, 0.056239718322899535,
+    -2.345674491018699e-14, 0.94140625, 0.06038051098892083, -1.3352588834854848e-14, 0.93359375,
+    0.06871389254808946, -3.765296820388875e-14, 0.92578125, 0.07711730334438016, 5.1128335719851986e-14,
+    0.91796875, 0.08559193033545398, -5.046674438470119e-14, 0.9140625, 0.08985632912185793,
+    3.1218748807418837e-15, 0.90625, 0.09844007281321865, 3.3871241029241416e-14, 0.8984375,
+    0.10709813555638448, -1.7376727386423858e-14, 0.89453125, 0.11145544092528326, 3.957125899799804e-14,
+    0.88671875, 0.12022742699821265, -5.2849453521890294e-14, 0.8828125, 0.12464244520731427,
+    -3.767012502308738e-14, 0.875, 0.13353139262449076, 3.1859736349078334e-14, 0.87109375,
+    0.13800567301939282, 5.0900642926060466e-14, 0.86328125, 0.14701474296180095, 8.710783796122478e-15,
+    0.859375, 0.15154989812720032, 6.157896229122976e-16, 0.8515625, 0.16068238169043525,
+    3.821577743916796e-14, 0.84765625, 0.16528009093906348, 3.9440046718453496e-14, 0.83984375,
+    0.17453941635187675, 2.2924522154618074e-14, 0.8359375, 0.17920142945774842, -3.742530094732263e-14,
+    0.83203125, 0.18388527877016259, -2.5223102140407338e-14, 0.82421875, 0.1933193110035063,
+    -1.0320443688698849e-14, 0.8203125, 0.19806991376208316, 1.0634128304268335e-14, 0.8125,
+    0.20763936477828793, -4.3425422595242564e-14, 0.80859375, 0.21245865121420593, -1.2527395755711364e-14,
+    0.8046875, 0.21730127569003344, -5.204008743405884e-14, 0.80078125, 0.22216746534115828,
+    -3.979844515951702e-15, 0.79296875, 0.2319714654378231, -4.7955860343296286e-14, 0.7890625,
+    0.2369097470783572, 5.015686013791602e-16, 0.78515625, 0.24187253642048745, -7.252318953240293e-16,
+    0.78125, 0.2468600779315011, 2.4688324156011588e-14, 0.7734375, 0.2569104137850218, 5.465121253624792e-15,
+    0.76953125, 0.26197371574153294, 4.102651071698446e-14, 0.765625, 0.2670627852490952,
+    -4.996736502345936e-14, 0.76171875, 0.27217788591576664, 4.903580708156347e-14, 0.7578125,
+    0.27731928541618345, 5.089628039500759e-14, 0.75390625, 0.28248725557466514, 1.1782016386565151e-14,
+    0.74609375, 0.29290401643288533, 4.727452940514406e-14, 0.7421875, 0.29815337231912054,
+    -4.4204083338755686e-14, 0.73828125, 0.3034304294199046, 1.548345993498083e-14, 0.734375,
+    0.30873548164959175, 2.1522127491642888e-14, 0.73046875, 0.3140688276249648, 1.1054030169005386e-14,
+    0.7265625, 0.31943077076641657, -5.534326352070679e-14, 0.72265625, 0.3248216194012912,
+    -5.351646604259541e-14, 0.71875, 0.33024168687052224, 5.4612144489920215e-14, 0.71484375,
+    0.3356912916381134, 2.8136969901227338e-14, 0.7109375, 0.3411707574027787, -1.156568624616423e-14,
+];
+
+// The bits of one decimal: [0] the low half, [1] the high half.
+const rv_one_double = new Float64Array(1);
+const rv_halves = new Int32Array(rv_one_double.buffer);
+
+const rv_two_to = (n) => {
+    rv_halves[0] = 0;
+    rv_halves[1] = (n + 1023) << 20;
+    return rv_one_double[0];
+};
+
+// sign * e^(x + more), where more is far smaller than x.
+function rv_exp_of(x, more, sign) {
+    const size = Math.abs(x);
+    if (size < 5.551115123125783e-17) return sign;
+    if (size >= 1024) return sign * (x > 0 ? Infinity : 0);
+    const whole = 184.6649652337873 * x + 6755399441055744.0 - 6755399441055744.0;
+    const r = x + whole * -0.005415212348111709 + whole * -1.2864023111638346e-14 + more;
+    const near = (whole & 127) * 2;
+    const twos = whole >> 7;
+    const r2 = r * r;
+    const rest =
+        rv_exp_table[near] +
+        r +
+        r2 * (0.49999999999996786 + r * 0.16666666666665886) +
+        r2 * r2 * (0.0416666808410674 + r * 0.008333335853059549);
+    const two = rv_exp_table[near + 1];
+    if (size < 512) {
+        const scale = two * rv_two_to(twos);
+        return sign * (scale + scale * rest);
+    }
+    if (whole >= 0) {
+        const scale = two * rv_two_to(twos - 1009);
+        return sign * (2 ** 1009 * (scale + scale * rest));
+    }
+    // The smallest numbers have fewer digits, so it's rounded for those.
+    const scale = two * rv_two_to(twos + 1022);
+    let y = scale + scale * rest;
+    if (y < 1) {
+        let low = scale - y + scale * rest;
+        const high = 1 + y;
+        low = 1 - high + y + low;
+        y = high + low - 1;
+    }
+    return sign * (2 ** -1022 * y);
+}
+
+const rv_exp = (x) => (Number.isFinite(x) ? rv_exp_of(x, 0, 1) : Math.exp(x));
+
+// The second half of what some of these give back.
+let rv_low = 0;
+let rv_turns = 0;
+
+// d with the last 27 of its bits dropped, so a product of two is exact.
+function rv_top_half(d) {
+    rv_one_double[0] = d;
+    rv_halves[0] &= ~0x7ffffff;
+    return rv_one_double[0];
+}
+
+// log(size), in full as the number given back and rv_low.
+function rv_log_parts(size) {
+    let twos = 0;
+    if (size < 2 ** -1022) {
+        size *= 2 ** 52;
+        twos = -52;
+    }
+    rv_one_double[0] = size;
+    const from = (rv_halves[1] - 0x3fe69555) | 0;
+    const near = ((from >>> 13) & 127) * 3;
+    twos += from >> 20;
+    rv_halves[1] -= from & 0xfff00000;
+    const z = rv_one_double[0];
+    if (rv_halves[0] < 0) rv_halves[1]++;
+    rv_halves[0] = 0;
+    const zh = rv_one_double[0];
+    const inverse = rv_log_table[near];
+    const rh = zh * inverse - 1;
+    const rl = (z - zh) * inverse;
+    const r = rh + rl;
+    const t1 = twos * 0.6931471805598903 + rv_log_table[near + 1];
+    const t2 = t1 + r;
+    const l1 = twos * 5.497923018708371e-14 + rv_log_table[near + 2];
+    const l2 = t1 - t2 + r;
+    const a = -0.5 * r;
+    const a2 = r * a;
+    const a3 = r * a2;
+    const ah = -0.5 * rh;
+    const ah2 = rh * ah;
+    const h = t2 + ah2;
+    const l3 = rl * (a + ah);
+    const l4 = t2 - h + ah2;
+    const p =
+        a3 *
+        (-0.6666666666666679 +
+            r * 0.5000000000000007 +
+            a2 * (0.7999999995323976 + r * -0.6666666663487739 + a2 * (-1.142909628459501 + r * 1.0000415263675542)));
+    const l = l1 + l2 + l3 + l4 + p;
+    const high = h + l;
+    rv_low = h - high + l;
+    return high;
+}
+
+const rv_log = (x) => (Number.isFinite(x) && x > 0 ? rv_log_parts(x) : Math.log(x));
+
+// log(x) * (high + low), for the bases 10 and 2.
+function rv_log_times(x, high, low) {
+    if (!Number.isFinite(x)) return x;
+    const whole = rv_log_parts(x);
+    const rest = rv_low;
+    const top = rv_top_half(whole);
+    return top * high + ((whole - top + rest) * high + whole * low);
+}
+
+function rv_power(x, y) {
+    let size = Math.abs(x);
+    let sign = 1;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x === 0 || y === 0) return Math.pow(x, y);
+    if (x < 0) {
+        if (Math.floor(y) !== y) return Math.pow(x, y);
+        if (y % 2 !== 0) sign = -1;
+    }
+    if (Math.abs(y) < 2 ** -65 || size === 1) return sign;
+    if (Math.abs(y) >= 2 ** 63) return size > 1 === y > 0 ? Infinity : 0;
+    const high = rv_log_parts(size);
+    const low = rv_low;
+    // times y
+    rv_one_double[0] = y;
+    rv_halves[0] &= ~0x7ffffff;
+    const yh = rv_one_double[0];
+    rv_one_double[0] = high;
+    rv_halves[0] &= ~0x7ffffff;
+    const hh = rv_one_double[0];
+    return rv_exp_of(yh * hh, (y - yh) * hh + y * (high - hh + low), sign);
+}
+
+// sin, cos, tan and atan2, worked out the way fdlibm does:
+//
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Developed at SunSoft, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this software is freely
+// granted, provided that this notice is preserved.
+// The digits of 2/pi, 24 bits at a time, and pi/2 in pieces.
+const rv_two_over_pi = [
+    0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041,
+    0xFE5163, 0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C,
+    0xFE1DEB, 0x1CB129, 0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41,
+    0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F,
+    0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF, 0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D,
+    0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292, 0xEA6BFB, 0x5FB11F, 0x8D5D08,
+    0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3, 0x91615E, 0xE61B08,
+    0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA, 0x73A8C9,
+    0x60E27B, 0xC08C6B,
+];
+const rv_half_pi = [1.570796251296997, 7.549789415861596e-8, 5.390302529957765e-15, 3.282003415807913e-22, 1.270655753080676e-29];
+
+// The same for a big x, where the digits of 2/pi that matter are far along.
+function rv_less_many_turns(x) {
+    let size = Math.abs(x);
+    const at = [], f = [], q = [], sum = [], whole = [];
+    let e = 0;
+    while (size >= 16777216) {
+        size *= 5.960464477539063e-8;
+        e += 24;
+    }
+    while (size < 8388608) {
+        size *= 2;
+        e--;
+    }
+    for (let i = 0; i < 3; i++) {
+        at[i] = Math.floor(size);
+        size = (size - at[i]) * 16777216;
+    }
+    let last = at[2] !== 0 ? 2 : at[1] !== 0 ? 1 : 0;
+    let from = e < 3 ? 0 : Math.trunc((e - 3) / 24), shift = e - 24 * (from + 1), terms = 4, half = 0, n = 0;
+    let z;
+    for (let i = 0; i <= last + 4; i++) f[i] = from - last + i < 0 ? 0 : rv_two_over_pi[from - last + i];
+    for (let i = 0; i <= 4; i++) {
+        q[i] = 0;
+        for (let j = 0; j <= last; j++) q[i] += at[j] * f[last + i - j];
+    }
+    while (true) {
+        z = q[terms];
+        for (let i = 0, j = terms; j > 0; i++, j--) {
+            let up = Math.floor(5.960464477539063e-8 * z);
+            whole[i] = Math.trunc(z - 16777216 * up);
+            z = q[j - 1] + up;
+        }
+        z *= rv_two_to(shift);
+        z -= 8 * Math.floor(z * 0.125);
+        n = Math.trunc(z);
+        z -= n;
+        half = 0;
+        if (shift > 0) {
+            let more = whole[terms - 1] >> (24 - shift);
+            n += more;
+            whole[terms - 1] -= more << (24 - shift);
+            half = whole[terms - 1] >> (23 - shift);
+        } else if (shift === 0) {
+            half = whole[terms - 1] >> 23;
+        } else if (z >= 0.5) {
+            half = 2;
+        }
+        if (half > 0) {
+            let carry = false;
+            n++;
+            for (let i = 0; i < terms; i++) {
+                if (carry) {
+                    whole[i] = 0xffffff - whole[i];
+                } else if (whole[i] !== 0) {
+                    carry = true;
+                    whole[i] = 0x1000000 - whole[i];
+                }
+            }
+            if (shift === 1) whole[terms - 1] &= 0x7fffff;
+            if (shift === 2) whole[terms - 1] &= 0x3fffff;
+            if (half === 2) {
+                z = 1 - z;
+                if (carry) z -= rv_two_to(shift);
+            }
+        }
+        let seen = 0;
+        for (let i = terms - 1; i >= 4; i--) seen |= whole[i];
+        if (z !== 0 || seen !== 0) break;
+        // Too much cancelled: take more digits of 2/pi.
+        let more = 1;
+        while (whole[4 - more] === 0) more++;
+        for (let i = terms + 1; i <= terms + more; i++) {
+            f[last + i] = rv_two_over_pi[from + i];
+            q[i] = 0;
+            for (let j = 0; j <= last; j++) q[i] += at[j] * f[last + i - j];
+        }
+        terms += more;
+    }
+    if (z === 0) {
+        terms--;
+        shift -= 24;
+        while (whole[terms] === 0) {
+            terms--;
+            shift -= 24;
+        }
+    } else {
+        z *= rv_two_to(-shift);
+        if (z >= 16777216) {
+            let up = Math.floor(5.960464477539063e-8 * z);
+            whole[terms] = Math.trunc(z - 16777216 * up);
+            terms++;
+            shift += 24;
+            whole[terms] = Math.trunc(up);
+        } else {
+            whole[terms] = Math.trunc(z);
+        }
+    }
+    let unit = rv_two_to(shift);
+    for (let i = terms; i >= 0; i--) {
+        q[i] = unit * whole[i];
+        unit *= 5.960464477539063e-8;
+    }
+    for (let i = terms; i >= 0; i--) {
+        sum[terms - i] = 0;
+        for (let k = 0; k <= 4 && k <= terms - i; k++) sum[terms - i] += rv_half_pi[k] * q[i + k];
+    }
+    let y = 0;
+    for (let i = terms; i >= 0; i--) y += sum[i];
+    let rest = sum[0] - y;
+    for (let i = 1; i <= terms; i++) rest += sum[i];
+    let minus = (half !== 0) !== (x < 0);
+    rv_low = minus ? -rest : rest;
+    rv_turns = (x < 0 ? -n : n) & 7;
+    return minus ? -y : y;
+}
+
+// x less the nearest multiple of pi/2, as the number given back and rv_low.
+// rv_turns is which multiple it was.
+function rv_less_turns(x) {
+    let size = Math.abs(x);
+    if (!Number.isFinite(x)) { // infinity is at no angle
+        rv_low = rv_turns = 0;
+        return NaN;
+    }
+    if (size < 1647099) {
+        let n = x * 0.6366197723675814 + 6755399441055744 - 6755399441055744;
+        let r = x - n * 1.5707963267341256, w = n * 6.077100506506192e-11;
+        let y = r - w;
+        if (Math.abs(y) < size * 3.0517578125e-5) {
+            let t = r;
+            w = n * 6.077100506303966e-11;
+            r = t - w;
+            w = n * 2.0222662487959506e-21 - ((t - r) - w);
+            y = r - w;
+            if (Math.abs(y) < size * 2 ** -48) {
+                t = r;
+                w = n * 2.0222662487111665e-21;
+                r = t - w;
+                w = n * 8.4784276603689e-32 - ((t - r) - w);
+                y = r - w;
+            }
+        }
+        rv_low = (r - y) - w;
+        rv_turns = Math.trunc(n);
+        return y;
+    }
+    return rv_less_many_turns(x);
+}
+
+function rv_sin_part(x, low) {
+    let z = x * x, w = z * z;
+    let r = 0.00833333333332249 + z * (-0.0001984126982985795 + z * 2.7557313707070068e-6) +
+               z * w * (-2.5050760253406863e-8 + z * 1.58969099521155e-10);
+    let v = z * x;
+    return x - ((z * (0.5 * low - v * r) - low) - v * -0.16666666666666632);
+}
+
+function rv_cos_part(x, low) {
+    let z = x * x, w = z * z;
+    let r = z * (0.0416666666666666 + z * (-0.001388888888887411 + z * 2.480158728947673e-5)) +
+               w * w * (-2.7557314351390663e-7 + z * (2.087572321298175e-9 + z * -1.1359647557788195e-11));
+    let half = 0.5 * z, one = 1 - half;
+    return one + (((1 - one) - half) + (z * r - x * low));
+}
+
+function rv_sin(x) {
+    let low = 0;
+    let turns = 0;
+    if (Math.abs(x) < 2 ** -26) return x;
+    if (Math.abs(x) > 0.785398) {
+        x = rv_less_turns(x);
+        low = rv_low;
+        turns = rv_turns;
+    }
+    let y = turns & 1 ? rv_cos_part(x, low) : rv_sin_part(x, low);
+    return turns & 2 ? -y : y;
+}
+
+function rv_cos(x) {
+    let low = 0;
+    let turns = 0;
+    if (Math.abs(x) > 0.785398) {
+        x = rv_less_turns(x);
+        low = rv_low;
+        turns = rv_turns;
+    }
+    let y = turns & 1 ? rv_sin_part(x, low) : rv_cos_part(x, low);
+    return ((turns + 1) & 2) ? -y : y;
+}
+
+function rv_tan(x) {
+    let low = 0;
+    let turns = 0;
+    if (Math.abs(x) < 2 ** -27) return x;
+    if (Math.abs(x) > 0.785398) {
+        x = rv_less_turns(x);
+        low = rv_low;
+        turns = rv_turns;
+    }
+    let odd = turns & 1, big = Math.abs(x) >= 0.6744, minus = x < 0;
+    if (big) {
+        if (minus) {
+            x = -x;
+            low = -low;
+        }
+        x = (0.7853981633974483 - x) + (3.061616997868383e-17 - low);
+        low = 0;
+    }
+    let z = x * x, w = z * z;
+    let r = 0.13333333333320124 + w * (0.021869488294859542 + w * (0.0035920791075913124 +
+               w * (0.0005880412408202641 + w * (7.817944429395571e-5 + w * -1.8558637485527546e-5))));
+    let v = z * (0.05396825397622605 + w * (0.0088632398235993 + w * (0.0014562094543252903 +
+               w * (0.0002464631348184699 + w * (7.140724913826082e-5 + w * 2.590730518636337e-5)))));
+    let s = z * x;
+    r = low + z * (s * (r + v) + low) + s * 0.3333333333333341;
+    w = x + r;
+    if (big) {
+        s = odd ? -1 : 1;
+        v = s - 2 * (x + (r - w * w / (w + s)));
+        return minus ? -v : v;
+    }
+    if (!odd) return w;
+    let wh = rv_top_half(w), a = -1 / w, ah = rv_top_half(a);
+    v = r - (wh - x);
+    return ah + a * (1 + ah * wh + ah * v);
+}
+
+// The angle whose tangent is x, for x from 0 up.
+function rv_atan(x) {
+    let high = 0, low = 0;
+    if (x >= 2 ** 66) return 1.5707963267948966;
+    if (x < 2 ** -27) return x;
+    if (x >= 2.4375) {
+        high = 1.5707963267948966, low = 6.123233995736766e-17;
+        x = -1 / x;
+    } else if (x >= 1.1875) {
+        high = 0.982793723247329, low = 1.3903311031230998e-17;
+        x = (x - 1.5) / (1 + 1.5 * x);
+    } else if (x >= 0.6875) {
+        high = 0.7853981633974483, low = 3.061616997868383e-17;
+        x = (x - 1) / (x + 1);
+    } else if (x >= 0.4375) {
+        high = 0.4636476090008061, low = 2.2698777452961687e-17;
+        x = (2 * x - 1) / (2 + x);
+    }
+    let z = x * x, w = z * z;
+    let s1 = z * (0.3333333333333293 + w * (0.14285714272503466 + w * (0.09090887133436507 +
+                w * (0.06661073137387531 + w * (0.049768779946159324 + w * 0.016285820115365782)))));
+    let s2 = w * (-0.19999999999876483 + w * (-0.11111110405462356 + w * (-0.0769187620504483 +
+                w * (-0.058335701337905735 + w * -0.036531572744216916))));
+    if (high === 0) return x - x * (s1 + s2);
+    return high - ((x * (s1 + s2) - low) - x);
+}
+
+function rv_atan2(y, x) {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x === 0 || y === 0) return Math.atan2(y, x);
+    let z = rv_atan(Math.abs(y / x));
+    if (x < 0) z = 3.141592653589793 - (z - 1.2246467991473532e-16);
+    return y < 0 ? -z : z;
+}
+
+// How long the line from 0, 0 to x, y is.
+function rv_hypot(x, y) {
+    if (Math.abs(x) === Infinity || Math.abs(y) === Infinity) return Infinity; // whatever the other is
+    let a = Math.abs(x), b = Math.abs(y), scale = 1;
+    if (a < b) {
+        a = Math.abs(y);
+        b = Math.abs(x);
+    }
+    if (!Number.isFinite(a) || b === 0) return a;
+    if (b < a * 2 ** -60) return a + b;
+    if (a > 2 ** 510) {
+        scale = 2 ** 700;
+        a *= 2 ** -700;
+        b *= 2 ** -700;
+    } else if (b < 2 ** -450) {
+        scale = 2 ** -700;
+        a *= 2 ** 700;
+        b *= 2 ** 700;
+    }
+    let ah = rv_top_half(a), al = a - ah, bh = rv_top_half(b), bl = b - bh;
+    let a2 = a * a, a3 = ah * ah - a2 + 2 * ah * al + al * al;
+    let b2 = b * b, b3 = bh * bh - b2 + 2 * bh * bl + bl * bl;
+    return scale * Math.sqrt(b3 + a3 + b2 + a2);
+}
+
+const rv_math_sin = (x, w) => rv_dec(rv_sin(rv_num(x, "sin", w)));
+const rv_math_cos = (x, w) => rv_dec(rv_cos(rv_num(x, "cos", w)));
+const rv_math_tan = (x, w) => rv_dec(rv_tan(rv_num(x, "tan", w)));
+const rv_math_atan2 = (y, x, w) => rv_dec(rv_atan2(rv_num(y, "atan2", w), rv_num(x, "atan2", w)));
+const rv_math_hypot = (x, y, w) => rv_dec(rv_hypot(rv_num(x, "hypot", w), rv_num(y, "hypot", w)));
 const rv_math_radians = (x, w) => rv_dec(rv_num(x, "radians", w) * (Math.PI / 180.0));
 const rv_math_degrees = (x, w) => rv_dec(rv_num(x, "degrees", w) * (180.0 / Math.PI));
 function rv_math_result(d, fn, w) {
-    if (!Number.isFinite(d)) rv_stop(w, null, `the answer of math.${fn} is too big for a number (the most is about 1.8e308).`);
+    if (Math.abs(d) === Infinity) rv_stop(w, null, `the answer of math.${fn} is too big for a number (the most is about 1.8e308).`);
     return rv_dec(d);
 }
 function rv_math_pow(x, n, w) {
@@ -3465,16 +4583,16 @@ function rv_math_pow(x, n, w) {
     if (a === 0 && b < 0) rv_stop(w, null, "math.pow can't raise 0 to a number below 0: that divides by zero.");
     if (a < 0 && b !== Math.floor(b))
         rv_stop(w, null, `math.pow can't raise a negative number (${rv_brief(x)}) to a power that isn't whole (${rv_brief(n)}).`);
-    return rv_math_result(Math.pow(a, b), "pow", w);
+    return rv_math_result(rv_power(a, b), "pow", w);
 }
-const rv_math_exp = (x, w) => rv_math_result(Math.exp(rv_num(x, "exp", w)), "exp", w);
+const rv_math_exp = (x, w) => rv_math_result(rv_exp(rv_num(x, "exp", w)), "exp", w);
 function rv_math_log(x, base, w) {
     const d = rv_num(x, "log", w),
         by = base === null ? 0 : rv_num(base, "log", w);
     if (d <= 0) rv_stop(w, null, `math.log needs a number above 0, but got ${rv_brief(x)}.`);
-    if (base === null) return rv_dec(Math.log(d));
+    if (base === null) return rv_dec(rv_log(d));
     if (by <= 0 || by === 1) rv_stop(w, null, `the base setting needs a number above 0 that isn't 1, but got ${rv_brief(base)}.`);
-    return rv_dec(by === 10 ? Math.log10(d) : by === 2 ? Math.log2(d) : Math.log(d) / Math.log(by));
+    return rv_dec(by === 10 ? rv_log_times(d, 0.4342944771051407, 4.798111141615973e-9) : by === 2 ? rv_log_times(d, 1.4426950216293335, 1.9259629911266175e-8) : rv_log(d) / rv_log(by));
 }
 function rv_math_clamp(x, low, high, w) {
     const l = rv_num(low, "clamp", w),
@@ -4693,7 +5811,7 @@ function rv_system_read_key(w) {
 function rv_json_parse(text, w) {
     if (typeof text !== "string") rv_stop(w, null, `json.parse needs text, but got ${rv_type_name(text)}.`);
     const s = text;
-    let at = 0,
+    let at = text[0] === "\uFEFF" ? 1 : 0, // the mark some Windows programs start a file with
         depth = 0;
     const stop = (what, say_found) => {
         let line = 1,
@@ -5242,6 +6360,10 @@ function rv_main(files, program) {
         });
         worker.on("exit", (code) => process.exit(code));
         worker.on("error", (e) => {
+            if (e && e.code === "ERR_WORKER_OUT_OF_MEMORY") {
+                console.error("Stopped: the computer ran out of memory.");
+                process.exit(1);
+            }
             console.error(e);
             process.exit(70);
         });
@@ -5249,7 +6371,7 @@ function rv_main(files, program) {
     }
     rv_setup(files, process.argv.slice(2));
     let code = rv_guard(program);
-    if (code === 0 && rv_testing) {
+    if (code === 0 && rv_testing && !rv_exited) {
         rv_test_print(`#rove-tests ${rv_tests_passed} ${rv_tests_failed}\n`);
         code = rv_tests_failed ? 1 : 0;
     }

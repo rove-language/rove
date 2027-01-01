@@ -1,0 +1,12 @@
+fn typed(v):
+    let _s: text = v
+    return 1
+fn put(xs: list, n):
+    if n > 0:
+        xs[0] = n
+    return xs.length
+test "typed" for any n: number:
+    expect typed(n) == 1
+test "put" for any n: number:
+    let xs = [1]
+    expect put(xs, n) == 1

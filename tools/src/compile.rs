@@ -596,7 +596,7 @@ fn c_lines_named(c_code: &str, said: &str) -> String {
 }
 
 /// Does this program call C functions, with `c fn` lines?
-fn calls_c(c_code: &str) -> bool {
+pub fn calls_c(c_code: &str) -> bool {
     c_code.contains("\n/* rove-calls-c */\n")
 }
 

@@ -105,6 +105,7 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
     let mut checker = Checker {
         imports: imports.clone(),
         use_lines: HashMap::new(),
+        usings_on: Vec::new(),
         scopes: Scopes::default(),
         info: Checked::default(),
         reassigned: HashSet::new(),
@@ -306,11 +307,20 @@ fn uses_come_first(statements: &[Stmt]) -> CheckResult<()> {
     Ok(())
 }
 
+/// A `using`, and what it's for: None for how text shows values.
+struct UsingOn {
+    callee: Option<Callee>,
+    settings: Vec<Setting>,
+    line: usize,
+}
+
 struct Checker {
     imports: Imports,
     /// The line each library's `use` is on.
     use_lines: HashMap<String, usize>,
     scopes: Scopes,
+    /// The `using` lines and blocks the code being checked may be under.
+    usings_on: Vec<UsingOn>,
     info: Checked,
     /// Names that get a whole new value somewhere with a plain `=`. A `var`
     /// with one of these names could hold anything, so its type is unknown.
@@ -420,7 +430,7 @@ fn error(message: impl Into<String>, span: Span) -> RoveError {
 impl Checker {
     /// A list that's certain to mix values with no order between them,
     /// like `[1, "a"]`: written out in full, or a `let` made from one.
-    fn is_mixed_list(&mut self, expr: &Expr) -> bool {
+    fn no_order(&mut self, expr: &Expr) -> Option<Ty> {
         match &expr.kind {
             ExprKind::List(items) => {
                 let mut seen: Option<Ty> = None;
@@ -431,20 +441,17 @@ impl Checker {
                         ExprKind::Bool(_) => Ty::Bool,
                         ExprKind::Nothing => Ty::Nothing,
                         ExprKind::List(_) => Ty::List,
-                        _ => return false,
+                        _ => return None,
                     };
-                    if matches!(ty, Ty::Bool | Ty::Nothing) && items.len() > 1 {
-                        return true;
-                    }
                     match seen {
-                        Some(other) if other != ty => return true,
+                        Some(other) if other != ty => return Some(Ty::Unknown),
                         _ => seen = Some(ty),
                     }
                 }
-                false
+                seen.filter(|ty| matches!(ty, Ty::Bool | Ty::Nothing) && items.len() > 1)
             }
-            ExprKind::Name(name) => self.scopes.find(name).is_some_and(|e| e.mixed_list),
-            _ => false,
+            ExprKind::Name(name) => self.scopes.find(name).and_then(|e| e.no_order),
+            _ => None,
         }
     }
 }
@@ -828,7 +835,13 @@ fn word_from_other_languages(name: &str, called: bool) -> Option<String> {
         "True" | "TRUE" => "Rove writes true in small letters.",
         "False" | "FALSE" => "Rove writes false in small letters.",
         "str" | "String" | "string" | "toString" if called => "text(value) turns any value into text.",
-        "int" | "float" | "parseInt" | "parseFloat" | "Number" | "atoi" if called => {
+        "int" | "parseInt" if called => {
+            "number(\"42\") turns text into a number. To round a number down, put use math at the top and write math.floor(x)."
+        }
+        "sorted" if called => {
+            "sort(items) gives the items in order, or sort(items) <order: high_first>. It changes the list itself when that's a var, and gives a copy when it's a let."
+        }
+        "float" | "parseFloat" | "Number" | "atoi" if called => {
             "number(\"42\") turns text into a number."
         }
         "println" | "printf" | "puts" | "echo" | "console" | "printLn" => {

@@ -84,9 +84,7 @@ fn main():
                     output = load.stem(file)
             let built = attempt(fn() = cbuild.compile_c(c, output))
             match built:
-                ok(_) =>
-                    let _ = attempt(fn() = files.delete(output + ".c"))
-                    print("Built {output}")
+                ok(_) => print("Built {output}")
                 err(why) => fail_with(why)
         err(why) => fail_with(why)
 

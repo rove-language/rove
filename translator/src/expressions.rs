@@ -15,6 +15,10 @@ fn written_out(expr: &Expr) -> bool {
     }
 }
 
+/// How the code for a choice's place in the list begins when an `if` picks
+/// it: a plain C number, where everything else is an RV.
+const PICKED: &str = "(int)";
+
 impl<'a> Gen<'a> {
     /// Work out several expressions left to right, then use them. Simple
     /// ones are used directly; the rest go through temporaries so C can't
@@ -36,7 +40,8 @@ impl<'a> Gen<'a> {
                 names.push(part.code);
             } else {
                 let t = self.fresh("_t");
-                setup.push_str(&format!("RV {t} = {}; ", part.code));
+                let kind = if part.code.starts_with(PICKED) { "int" } else { "RV" };
+                setup.push_str(&format!("{kind} {t} = {}; ", part.code));
                 names.push(t);
             }
         }
@@ -294,10 +299,11 @@ impl<'a> Gen<'a> {
             }
         }
         let record = target;
-        let target = self.expr(record);
         if name.text == "length" {
+            let target = self.looked_into(record);
             return CExpr::complex(format!("rv_length({}, {})", target.code, self.rw(name.span)));
         }
+        let target = self.expr(record);
         CExpr::complex(self.read_field(record, &target.code, name))
     }
 
@@ -319,7 +325,8 @@ impl<'a> Gen<'a> {
                         let mut parts = vec![value];
                         parts.extend(self.settings_args(&chosen, FORMAT_SETTINGS, expr.span));
                         let w = self.rw(expr.span);
-                        let slot = self.in_order(parts, |c| format!("rv_buf_slot(&{b}, {}, {w})", c.join(", ")));
+                        let using = numbers_only(&chosen);
+                        let slot = self.in_order(parts, |c| format!("rv_buf_slot(&{b}, {}, {using}, {w})", c.join(", ")));
                         code.push_str(&format!("{}; ", slot.code));
                     }
                 }
@@ -327,6 +334,19 @@ impl<'a> Gen<'a> {
         }
         code.push_str(&format!("rv_buf_done(&{b}); }})"));
         CExpr::complex(code)
+    }
+
+    /// An `if` that picks a choice word, with the code for each word.
+    fn picked(&mut self, value: &Expr, code: &dyn Fn(&mut Self, &str) -> String) -> CExpr {
+        match &value.kind {
+            ExprKind::IfValue { condition, yes, no } => {
+                let condition = self.expr(condition).code;
+                let yes = self.picked(yes, code).code;
+                let no = self.picked(no, code).code;
+                CExpr::complex(format!("(rv_truthy({condition}) ? {yes} : {no})"))
+            }
+            _ => CExpr::constant(code(self, rove_settings::choice_word(value))),
+        }
     }
 
     /// The C arguments for a list of settings: a number for each choice
@@ -343,9 +363,13 @@ impl<'a> Gen<'a> {
                 let chosen = chosen.iter().find(|c| c.name == spec.name);
                 match spec.kind {
                     SettingKind::Choice(choices) => {
+                        let at = |word: &str| choices.iter().position(|c| *c == word).expect("the checker checks choices");
+                        if let Some(picks) = chosen.and_then(Chosen::picks) {
+                            let picked = self.picked(picks, &|_, word| at(word).to_string());
+                            return CExpr::complex(format!("{PICKED}{}", picked.code));
+                        }
                         let word = chosen.and_then(Chosen::word).or(spec.default).unwrap();
-                        let at = choices.iter().position(|c| *c == word).expect("the checker checks choices");
-                        CExpr::constant(at.to_string())
+                        CExpr::constant(at(word).to_string())
                     }
                     _ => match chosen.map(|c| &c.value) {
                         Some(Value::Word(name)) => self.read_name(name, span),
@@ -363,6 +387,9 @@ impl<'a> Gen<'a> {
     /// The value for one setting of a function written in Rove.
     pub(super) fn user_setting(&mut self, setting: &SettingInfo, chosen: &Chosen, span: Span) -> CExpr {
         match (&setting.kind, &chosen.value) {
+            (Kind::Choice(_), _) if chosen.picks().is_some() => {
+                self.picked(chosen.picks().unwrap(), &|gen, word| gen.literal(word))
+            }
             (Kind::Choice(_), _) => {
                 let word = chosen.word().expect("choice settings are words").to_string();
                 CExpr::constant(self.literal(&word))
@@ -389,4 +416,12 @@ impl<'a> Gen<'a> {
             _ => "rv_nothing()".to_string(),
         }
     }
+}
+
+/// The settings of a slot that only mean something for numbers and come
+/// from a `using`, so that text and lists are shown as they are: 1 for
+/// digits, 2 for commas.
+pub(crate) fn numbers_only(chosen: &[Chosen]) -> u8 {
+    let using = |name: &str| chosen.iter().any(|c| c.name == name && matches!(c.from, rove_settings::From::Using(_)));
+    u8::from(using("digits")) + 2 * u8::from(using("commas"))
 }

@@ -131,6 +131,24 @@ pub fn leave_interrupts_to_the_program() {}
 /// manager or a closed terminal), rove passes it on: the program would go on
 /// alone otherwise, and whoever started `rove run` couldn't know.
 fn run_and_wait(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+    // `kill -9` gives rove no time to pass anything on, so Linux is asked to
+    // end the program then.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        extern "C" {
+            fn prctl(option: i32, number: std::ffi::c_ulong) -> i32;
+        }
+        const PR_SET_PDEATHSIG: i32 = 1;
+        const SIGTERM: std::ffi::c_ulong = 15;
+        // SAFETY: prctl is one system call, which is allowed after a fork.
+        unsafe {
+            command.pre_exec(|| {
+                prctl(PR_SET_PDEATHSIG, SIGTERM);
+                Ok(())
+            });
+        }
+    }
     let mut child = command.spawn()?;
     #[cfg(unix)]
     {
@@ -235,11 +253,28 @@ fn run(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure> {
 
 /// `rove run --js`: the program as JavaScript, run with node. The output
 /// is the same as `rove run`'s; this is how the two are compared.
+/// A `rove run --js` that was killed leaves its folder behind. Folders a day
+/// old whose process has ended go, so they don't pile up.
+fn sweep_old_runs() {
+    #[cfg(target_os = "linux")]
+    for entry in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_prefix("rove-js-")).and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|a| a.as_secs() > 86400) && !Path::new(&format!("/proc/{id}")).exists() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 pub fn run_js(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure> {
     let source = compile::load(path)?;
     let js = compile::to_js(&source)?;
     let node = compile::node()?;
     let dir = std::env::temp_dir().join(format!("rove-js-{}", std::process::id()));
+    sweep_old_runs();
     std::fs::create_dir_all(&dir).map_err(|e| Failure::Other(format!("Error: couldn't make {}: {e}", dir.display())))?;
     let file = dir.join(format!("{}.cjs", compile::stem(path)));
     std::fs::write(&file, js).map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", file.display())))?;
@@ -317,7 +352,10 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
     while i < args.len() {
         match args[i].as_str() {
             "-o" => {
-                output = args.get(i + 1).map(PathBuf::from);
+                let Some(name) = args.get(i + 1) else {
+                    return Err(Failure::Other("Error: -o needs a name for the program, like: rove build hello.rv -o hi".into()));
+                };
+                output = Some(PathBuf::from(name));
                 i += 2;
             }
             "--static" => {
@@ -391,16 +429,49 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
     if upload.is_some() {
         return Err(Failure::Other("Error: --upload goes with --board, like: --board esp32 --upload /dev/ttyUSB0".into()));
     }
-    let source = compile::load(&file)?;
-    let c_code = compile::to_c(&source)?;
     let output = output.unwrap_or_else(|| {
         let name = format!("{}{}", compile::stem(&file), std::env::consts::EXE_SUFFIX);
         file.with_file_name(name)
     });
-    compile::compile_c_for(&c_code, &output, Speed::Full, &how)?;
-    let _ = std::fs::remove_file(output.with_extension("c"));
+    if output.is_dir() {
+        return Err(Failure::Other(format!(
+            "Error: there's a folder called {0}, so the program can't have that name.\n\n  Fix: give it another one, like: rove build {1} -o {0}-app",
+            output.display(),
+            file.display()
+        )));
+    }
+    if same_file(&file, &output) {
+        return Err(Failure::Other(format!(
+            "Error: -o {} would put the program in place of the code it's made from.\n\n  Fix: give it another name.",
+            output.display()
+        )));
+    }
+    let source = compile::load(&file)?;
+    let c_code = compile::to_c(&source)?;
+    // Under a name of its own until it's done, as the C is written next to it:
+    // app.c may be yours.
+    let partial = output.with_file_name(format!(".rove-build-{}{}", compile::own_id(), std::env::consts::EXE_SUFFIX));
+    let built = compile::compile_c_for(&c_code, &partial, Speed::Full, &how).and_then(|()| {
+        std::fs::rename(&partial, &output)
+            .map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", output.display())))
+    });
+    // When the C compiler finds a mistake that isn't in your code, its
+    // message says where the C is, for the report.
+    let wanted = built.is_err() && !compile::calls_c(&c_code);
+    for left in ["c", "c.o", "bridge.cpp", "bridge.o"].into_iter().filter(|_| !wanted) {
+        let _ = std::fs::remove_file(partial.with_extension(left));
+    }
+    if built.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    built?;
     println!("Built {}", output.display());
     Ok(ExitCode::SUCCESS)
+}
+
+/// Do these two name one file that's there?
+fn same_file(one: &Path, other: &Path) -> bool {
+    matches!((one.canonicalize(), other.canonicalize()), (Ok(one), Ok(other)) if one == other)
 }
 
 fn show_js(path: &Path) -> Result<ExitCode, Failure> {

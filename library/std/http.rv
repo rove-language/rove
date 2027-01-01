@@ -283,6 +283,7 @@ fn read_request(connection, seconds = 10, limit = 10000000):
     let deadline = time.now() + seconds
     var got = ""
     var bytes = 0
+    var told = false
     while true:
         let left = deadline - time.now()
         if left <= 0:
@@ -299,6 +300,21 @@ fn read_request(connection, seconds = 10, limit = 10000000):
         let read = parse_request(got, bytes, limit)
         if read != nothing:
             return read
+        if not told and waits_to_send(got):
+            net.send(connection, GO_AHEAD)
+            told = true
+
+# Some programs send a big body only once the server has said go ahead
+# (curl does), or after a wait of a second or more.
+let GO_AHEAD = "HTTP/1.1 100 Continue\r\n\r\n"
+
+# Is a request whose body hasn't arrived yet waiting to be told to send it?
+fn waits_to_send(got):
+    let head_end = got.find("\r\n\r\n")
+    if head_end == nothing:
+        return false
+    let headers = parse_head(got.slice(0, head_end))[1]
+    return headers.contains("expect") and headers["expect"].lower() == "100-continue"
 
 # Read a request from the text that has arrived so far. bytes is that
 # text's size in bytes (kept by the caller, so it isn't counted again for
@@ -398,7 +414,7 @@ fn write_response(connection, response):
 fn request(method, url, body = "", headers = {}) <seconds: number = 30>:
     return fetch(method, url, body, headers, settings.seconds)
 
-# Fetch an address: `ok(response)` or `err(why)`. `<seconds: 30>` is the most to wait.
+# Fetch an address: `ok(response)` or `err(why)`. `<seconds: 30>` is the most to wait. When the server says the page moved (a status like 301 or 302), that is the answer: the new address is in response.headers["location"].
 fn get(url, headers = {}) <seconds: number = 30>:
     return fetch("GET", url, "", headers, settings.seconds)
 

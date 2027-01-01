@@ -25,6 +25,7 @@ use math
 use random
 use files
 use json
+use time
 
 # ---- Making lists of numbers ----
 
@@ -207,24 +208,82 @@ fn scaled(xs) <to: zero_to_one | standard = zero_to_one>:
 # many as there are, so the list keeps its length for a chart;
 # <start: empty> puts nothing (a missing value) there instead.
 fn rolling(xs, size) <how: mean | sum | min | max | median = mean, start: shrink | empty = shrink>:
-    if size < 1:
+    if size < 1 or size != math.floor(size):
         stop("data.rolling needs a size of 1 or more, not {size}.")
+    let _ = numbers_in(xs, "skip", "rolling")
+    let counts = windows(map(xs, fn(x) = if x == nothing: 0 else: 1), size, "sum")
+    var values = []
+    var sizes = []
+    if settings.how == "median":
+        values = rolling_median(xs, size)
+    else:
+        values = windows(xs, size, if settings.how == "mean": "sum" else: settings.how)
+        sizes = windows(map(xs, fn(x) = if x == nothing: nothing else: math.abs(x)), size, "max")
     var out = []
-    var i = 0
-    while i < xs.length:
-        if i + 1 < size and settings.start == "empty":
+    for i in 0...xs.length - 1:
+        if (i + 1 < size and settings.start == "empty") or counts[i] == 0:
             out.add(nothing)
+        else if settings.how == "sum":
+            out.add(tidy(values[i], sizes[i]))
+        else if settings.how == "mean":
+            out.add(tidy(values[i] / counts[i], sizes[i]))
         else:
-            var from = i - size + 1
-            if from < 0:
-                from = 0
-            let part = numbers_in(xs.slice(from, i + 1), "skip", "rolling")
-            if part.length == 0:
-                out.add(nothing)
-            else:
-                out.add(summarize(part, settings.how))
-        i += 1
+            out.add(values[i])
     return out
+
+# The sum, min or max of each item and the `size - 1` before it, without
+# going through all of those each time. The list is cut in blocks of `size`:
+# every window is the end of one block and the start of the next.
+fn windows(xs, size, how):
+    let n = xs.length
+    var starts = []
+    for i in 0...n - 1:
+        starts.add(if i % size == 0: xs[i] else: both(starts[i - 1], xs[i], how))
+    var ends = xs.slice(0, n)
+    for back in 1...n:
+        let i = n - back
+        if i % size < size - 1 and i < n - 1:
+            ends[i] = both(xs[i], ends[i + 1], how)
+    var out = []
+    for i in 0...n - 1:
+        let from = i - size + 1
+        out.add(if from <= 0 or from % size == 0: starts[i] else: both(ends[from], starts[i], how))
+    return out
+
+fn both(a, b, how):
+    if a == nothing:
+        return b
+    if b == nothing:
+        return a
+    match how:
+        "sum" => return a + b
+        "min" => return if b < a: b else: a
+        _ => return if b > a: b else: a
+
+fn rolling_median(xs, size):
+    var sorted = [] # what's in the window, low to high
+    var out = []
+    for i in 0...xs.length - 1:
+        if i >= size and xs[i - size] != nothing:
+            let at = place_in(sorted, xs[i - size])
+            sorted = sorted.slice(0, at) + sorted.slice(at + 1)
+        if xs[i] != nothing:
+            let at = place_in(sorted, xs[i])
+            sorted = sorted.slice(0, at) + [xs[i]] + sorted.slice(at)
+        out.add(if sorted.length == 0: nothing else: percentile_sorted(sorted, 50))
+    return out
+
+# The first place in a sorted list where nothing before it is as big as x.
+fn place_in(sorted, x):
+    var low = 0
+    var high = sorted.length
+    while low < high:
+        let middle = math.floor((low + high) / 2)
+        if sorted[middle] < x:
+            low = middle + 1
+        else:
+            high = middle
+    return low
 
 # The position of the biggest item (the first, if several tie):
 # data.position_of_max([3, 9, 2]) is 1.
@@ -2033,3 +2092,26 @@ test "big whole numbers add up exactly in a group":
 test "a row of empty values is a row, with tabs too":
     expect row_count(parse_csv("a\tb\n1\t2\n\t\n4\t5") <separator: "\t">) == 3
     expect row_count(parse_csv("a,b\n1,2\n,\n4,5\n\n")) == 3
+
+test "rolling values, the same as working each one out":
+    var xs = []
+    for i in 0...59:
+        xs.add(if i % 7 == 3: nothing else: (i * 37) % 23 - 9)
+    for size in [1, 2, 5, 8, 60, 100]:
+        for i in [0, 1, 4, 9, 33, 59]:
+            let seen = filter(xs.slice(if i < size: 0 else: i - size + 1, i + 1), fn(x) = x != nothing)
+            if seen.length == 0:
+                expect rolling(xs, size)[i] == nothing
+                continue
+            expect round(rolling(xs, size)[i]) <digits: 9> == round(average(seen)) <digits: 9>
+            expect rolling(xs, size) <how: sum>[i] == sum(seen)
+            expect rolling(xs, size) <how: min>[i] == min(seen)
+            expect rolling(xs, size) <how: max>[i] == max(seen)
+            expect rolling(xs, size) <how: median>[i] == median(seen)
+
+test "rolling values over a long list are quick":
+    let start = time.now()
+    let xs = map(1...50000, fn(i) = i % 100)
+    expect rolling(xs, 7000) <how: max>[49999] == 99
+    expect rolling(xs, 7000)[49999] == 49.5
+    expect time.now() - start < 5

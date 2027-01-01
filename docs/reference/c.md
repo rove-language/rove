@@ -28,7 +28,10 @@ named like a C keyword is an error.
 | `text` | text | text, or `nothing` for NULL |
 | `pointer` | a pointer, or `nothing` for NULL | a pointer, or `nothing` for NULL |
 
-A value that doesn't fit its C type stops the program before the call. A
+A value that doesn't fit its C type stops the program before the call. So
+does text with the character `\u{0}` in it, where C would take the text to
+end, unless the value after it is the text's size: one whose name is or ends
+in `size`, `length`, `len` or `bytes` (like `text_size`). A
 `c fn` with no `->` gives back `nothing`.
 
 C functions can only be called; to pass one as a value, wrap it:

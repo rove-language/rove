@@ -131,6 +131,10 @@ pub fn run_tests(args: &[String]) -> ExitCode {
         }
     }
     println!("\n{passed} passed, {failed} failed");
+    if let (Some(only), 0) = (only, passed + failed) {
+        eprintln!("Error: no test has \"{only}\" in its name.");
+        return ExitCode::FAILURE;
+    }
     if failed == 0 {
         ExitCode::SUCCESS
     } else {
@@ -254,7 +258,7 @@ fn test_blocks(file: &Path, ready: &Ready, only: Option<&str>, has_out: bool, sh
             if p + f == 0 && !has_test_blocks(file) && !has_promises(file) {
                 println!("  (no tests in this file)");
             } else if p + f == 0 {
-                println!("  (no tests matched)");
+                println!("{}", if only.is_some() { "  (no tests matched)" } else { "  (no tests ran)" });
             }
             (p, f)
         }

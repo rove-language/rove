@@ -81,7 +81,6 @@ want them different. Use them, but expect to update code that uses them.
 | `rove lsp` (editor help) | what it shows and offers is still growing |
 | Error and stop messages | they will keep getting clearer; don't read them from a program |
 | What `rove c` and `rove js` show | the C and JavaScript Rove writes are not a format to build on |
-| `math` functions in the browser | `math.cos`, `math.sin` and friends come from the computer's maths library natively and from JavaScript's in a browser; the two can differ in the last bit, which a huge number like `math.cos(7e14)` makes visible. Making them match exactly needs Rove's own versions. |
 | A tag on a call inside `{ }` | a setting the call takes goes to the call, and only the rest format the result (`"{round(x) <digits: 2>}"`); sending it to both, or making it always formatting, are the other ways this could go |
 | `using` on a library's function (`using time.date <zone: "UTC">`) | written as the call is, `library.function`; a `using` for a whole library at once (`using time <zone: "UTC">`) is the other way this could have gone, and may come later as well |
 | `time.date`'s `"zone"` field | named by its distance from UTC (`"UTC+05:30"`) so it is the same everywhere; short names like `"IST"` may come back as a separate field |

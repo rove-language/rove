@@ -551,25 +551,70 @@ impl File {
     /// file's, and nobody would be told.
     fn make_new(&mut self, row: usize, name: &str) -> Option<()> {
         let start = self.indent(row);
-        self.put(row, start, start, "var ")?;
-        if start > 0 {
-            return Some(());
+        let outer = self.function(row);
+        if self.used_outside(row, name) {
+            return None;
         }
+        self.put(row, start, start, "var ")?;
         let mut done = BTreeSet::new();
         for other in 0..self.lines.len() {
-            let top = self.top(other);
-            let own = self.indent(other) > 0 && starts(&self.lines[top], 0, "fn ");
+            // The functions inside the one this line is in, or all of them.
+            let Some(own) = self.function(other) else { continue };
+            if Some(own) == outer || outer.is_some_and(|outer| !self.inside(outer).contains(&own)) {
+                continue;
+            }
             let text = string(&self.lines[other]);
-            if own && text.trim() == format!("global {name}") {
+            if text.trim() == format!("global {name}") || text.trim() == format!("nonlocal {name}") {
                 return None;
             }
-            let given = string(&self.lines[top]).split(|c: char| !is_word(c)).any(|word| word == name);
-            if own && !given && self.sets(other, name) && done.insert(top) {
+            if !reads(&self.lines[own], name) && self.sets(other, name) && done.insert(own) {
+                if self.used_outside(other, name) {
+                    return None;
+                }
                 let start = self.indent(other);
                 self.put(other, start, start, "var ")?;
             }
         }
         Some(())
+    }
+
+    /// Is a name that's first set here, in an if or a loop, used outside that
+    /// too? Then it can't be made here, and where else can't be told.
+    fn used_outside(&self, row: usize, name: &str) -> bool {
+        let (start, own) = (self.indent(row), self.around(row, &["fn ", "def ", "test "]));
+        let first = own.map_or(0, |own| own + 1);
+        let Some(block) = (first..row).rev().find(|&r| !self.is_blank(r) && self.indent(r) < start) else {
+            return false;
+        };
+        let within = self.inside(block);
+        let mut others = match own {
+            Some(own) => self.inside(own),
+            None => (0..self.lines.len()).collect(),
+        };
+        others.retain(|r| !within.contains(r) && !self.is_blank(*r));
+        let level = self.indent(block);
+        let used = others.iter().find(|&&r| self.around(r, &["fn ", "def ", "test "]) == own && reads(&self.lines[r], name));
+        // A line after it that sets the name anew is no use of this one.
+        used.is_some_and(|&r| !(self.indent(r) <= level && self.sets(r, name)))
+    }
+
+    /// The line with the nearest function around this one.
+    fn function(&self, row: usize) -> Option<usize> {
+        self.around(row, &["fn ", "def "])
+    }
+
+    /// The nearest line around this one that starts with one of these.
+    fn around(&self, row: usize, words: &[&str]) -> Option<usize> {
+        let mut indent = self.indent(row);
+        for above in (0..row).rev() {
+            if !self.is_blank(above) && self.indent(above) < indent {
+                indent = self.indent(above);
+                if words.iter().any(|word| starts(&self.lines[above], indent, word)) {
+                    return Some(above);
+                }
+            }
+        }
+        None
     }
 
     /// The names that lines like `total = 5` and `var total = 5` make.
@@ -833,14 +878,15 @@ impl File {
             let others = self.made_names();
             let near =
                 did_you_mean(&here, others.iter().map(String::as_str).filter(|n| *n != here)).is_some();
-            let reads = |l: &Vec<char>| string(l).split(|c: char| !is_word(c)).any(|word| word == here);
-            let slip =
-                (near || mistake.pointer.is_some()) && self.lines.iter().filter(|l| reads(l)).count() < 2;
+            let slip = (near || mistake.pointer.is_some())
+                && self.lines.iter().filter(|l| reads(l, &here)).count() < 2;
             let new = !slip && col == start && starts(line, skip_spaces(line, end), "= ");
             // The same name further up in this block of the file comes first:
             // this line may be about that one.
             let top = self.top(row);
-            if (top..row).any(|r| self.sets(r, &here)) {
+            if (top..row).any(|r| self.sets(r, &here))
+                || start == 0 && (0..row).any(|r| self.indent(r) == 0 && self.sets(r, &here))
+            {
                 return None;
             }
             return if new { self.make_new(row, &here) } else { None };
@@ -874,17 +920,16 @@ impl File {
             return self.put(row, to - 1, to - 1, ", nothing");
         }
         if message.starts_with("an if that gives a value starts with the question") {
-            let (from, to) = around(line, col, &[]);
-            let yes = string(&line[from..col]);
-            let other = *places_of(line, col, to, "else").first()?;
-            let question = string(&line[col + 2..other]);
-            let no = string(&line[other + 4..to]);
-            return self.put(
-                row,
-                from,
-                to,
-                &format!("if {}: {} else: {}", question.trim(), yes.trim(), no.trim()),
-            );
+            // The first of several: a if x else b if y else c.
+            let (mut from, to) = around(line, col, &[]);
+            while let Some(before) = string(&line[..from]).trim_end().chars().count().checked_sub(2) {
+                if !starts(line, before, "if") || before == start || before > 0 && is_word(line[before - 1]) {
+                    break;
+                }
+                from = around(line, before, &[]).0;
+            }
+            let meant = python_if(line, from, to)?;
+            return self.put(row, from, to, &meant);
         }
         if message.starts_with("I don't know anything called") {
             return self.name(row, col, &here);
@@ -1161,6 +1206,27 @@ impl File {
             let name = &name[name.trim_end_matches(is_word).len()..];
             let value = string(&line[col + 1..to]);
             if !is_print(line, before) {
+                // sorted(xs, reverse=True): only what takes values by name here too.
+                let open = (0..before).rev().find(|&i| line[i] == '(' && closed(line, i).is_none_or(|to| to > before))?;
+                let called = string(&line[..open]);
+                let called = &called[called.trim_end_matches(|c| is_word(c) || c == '.').len()..];
+                let makes = |l: &Vec<char>| {
+                    let text = string(l);
+                    ["fn ", "def ", "type ", "class ", "dict "].iter().any(|word| {
+                        text.trim_start().strip_prefix(word).is_some_and(|rest| {
+                            rest.strip_prefix(called).is_some_and(|rest| !rest.starts_with(is_word))
+                        })
+                    })
+                };
+                let library = called.split_once('.').is_some_and(|(library, _)| {
+                    self.lines.iter().any(|l| {
+                        let text = string(l);
+                        ["use ", "import "].iter().any(|w| text.strip_prefix(w).is_some_and(|name| reads(&name.chars().collect::<Vec<_>>(), library)))
+                    })
+                });
+                if called.is_empty() || !library && !self.lines.iter().any(makes) {
+                    return None;
+                }
                 // Item(name="pen"),
                 let from = before - name.chars().count();
                 // and every other one of the call.
@@ -1208,6 +1274,8 @@ impl File {
                 skip_spaces(line, col + 1),
                 " or ",
             ),
+            // {name!r}
+            '!' if col > 0 && line[col - 1] != ' ' && (is_word(line[col - 1]) || ")]".contains(line[col - 1])) => None,
             '!' => {
                 let to = value_end(line, col + 1)?;
                 // Rove's `not` is about the whole comparison.
@@ -1314,6 +1382,23 @@ impl File {
             if each == name && when.is_some() { some } else { format!("map({some}, fn({name}) = {each})") };
         self.put(row, open, to + 1, &new)
     }
+}
+
+/// Is this name in the line?
+fn reads(line: &[char], name: &str) -> bool {
+    string(line).split(|c: char| !is_word(c)).any(|word| word == name)
+}
+
+/// Python's `a if x else b if y else c`, from `from` to `to`, as Rove's.
+fn python_if(line: &[char], from: usize, to: usize) -> Option<String> {
+    let part = |a: usize, b: usize| string(&line[a..b]).trim().to_string();
+    let Some(&when) = places_of(line, from, to, "if").first() else { return Some(part(from, to)) };
+    let other = *places_of(line, when, to, "else").first()?;
+    let (yes, question) = (part(from, when), part(when + 2, other));
+    if yes.is_empty() || question.is_empty() || !places_of(line, when, other, ":").is_empty() {
+        return None;
+    }
+    Some(format!("if {question}: {yes} else: {}", python_if(line, other + 4, to)?))
 }
 
 /// Just after the 'text' at `at`.

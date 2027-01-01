@@ -433,6 +433,9 @@ var unshown = false
 var for_test = false
 # The test can stop somewhere, or go on forever, or expect what isn't so.
 var stuck = false
+# The names that were given a kind, like `let n: number`, and whether they can
+# be nothing.
+var kinds = {}
 # An expect in the test was reached.
 var reached = false
 # What `?` handed straight back on the line being followed.
@@ -752,16 +755,40 @@ fn some_list(way, most, held):
 # With a new name, and what that holds: `let` takes a copy unless it's
 # locked, and `var` takes one when it is.
 fn named(way, name, value, can_change):
+    let made = copied(way, value, can_change)
+    return naming(made[0], name, made[1])
+
+# The way after it, and the value.
+fn copied(way, value, can_change):
     if value.what == "ok" and is_list(value.of):
-        return naming(way, name, Val("ok", UNKNOWN))
+        return [way, Val("ok", UNKNOWN)]
     if not is_list(value):
-        return naming(way, name, value)
+        return [way, value]
     let it = way.lists[value.of]
     if it.held == (if can_change: "here" else: "locked"):
-        return naming(way, name, value)
+        return [way, value]
     let held = if not can_change: "locked" else if it.held == "locked": "here" else: "outside"
-    let made = with_held(way, Held(it.length, held, it.sure))
-    return naming(made[0], name, made[1])
+    return with_held(way, Held(it.length, held, it.sure))
+
+# A value goes in a name that may say what kind it holds, which stops for
+# any other.
+fn keeping_kind(name, value, way):
+    let said = kinds.get(name, nothing)
+    if said == nothing:
+        return way
+    let fits = match_kind(said, value)
+    if fits:
+        return way
+    stuck = true
+    return vaguely(way)
+
+fn match_kind(said, value):
+    match value.what:
+        "whole" => return said[0] == "number"
+        "list" => return said[0] == "list"
+        "bool" => return said[0] == "bool"
+        "nothing" => return said[1]
+        _ => return false
 
 # The lists that a loop's lines may change.
 fn changed_lists(body, start):
@@ -983,7 +1010,13 @@ fn line(stmt, way):
 
 fn line_itself(stmt, way):
     match kind(stmt):
-        "Let" => return past(map(value_of(stmt.value, way), fn(one) = named(one[0], stmt.name.text, one[1], stmt.can_change)))
+        "Let" =>
+            let name = stmt.name.text
+            if checker.checks_kind(stmt):
+                kinds[name] = [stmt.kind.text, stmt.maybe]
+            else if kinds.contains(name):
+                kinds.remove(name)
+            return past(map(value_of(stmt.value, way), fn(one) = named(keeping_kind(name, one[1], one[0]), name, one[1], stmt.can_change)))
         "Assign" => return past(assigned(stmt, way))
         "If" =>
             var ends = no_ends()
@@ -1037,6 +1070,11 @@ fn assigned(stmt, way):
     if kind(stmt.target) == "Index":
         var after = []
         for one in value_of(stmt.value, way):
+            if kind(stmt.target.target) == "Var":
+                let at = place_of(one[0], stmt.target.target.name)
+                if at != nothing and is_list(one[0].names[at][1]) and one[0].lists[one[0].names[at][1].of].held == "locked":
+                    stuck = true
+                    continue
             if stmt.op == "=":
                 let ways = new_key(stmt.target, one[0])
                 if ways != nothing:
@@ -1056,10 +1094,11 @@ fn assigned(stmt, way):
             # It's outside the function.
             out.add(one[0])
         else if stmt.op == "=":
-            out.add(setting(one[0], at, one[1]))
+            let made = copied(one[0], one[1], true)
+            out.add(setting(keeping_kind(stmt.target.name, one[1], made[0]), at, made[1]))
         else:
             for new in worked_out(stmt.op.slice(0, 1), one[0].names[at][1], one[1], one[0]):
-                out.add(setting(new[0], at, new[1]))
+                out.add(setting(keeping_kind(stmt.target.name, new[1], new[0]), at, new[1]))
     return out
 
 # Where the newest name like this one is.

@@ -47,6 +47,8 @@ type Answer:
     seconds: number
     score: any
     why: text
+    tokens_cached: number = 0
+    tokens_written: number = 0
 
 # A finished run: every answer, and how many were already saved.
 type Run:
@@ -59,7 +61,9 @@ type Run:
 
 # A Claude model, with the key in ANTHROPIC_API_KEY. `options` goes in every
 # request, like {"output_config": {"effort": "high"}}. <price:> is dollars for
-# a million tokens in and out, like "4 20", to show what a run cost.
+# a million tokens in and out, like "4 20", to show what a run cost. A third
+# number is the price of tokens read from a cache, and a fourth of those
+# written to it.
 fn claude(name, options = {}) <url: text = "https://api.anthropic.com", price: text = "">:
     let all = {"max_tokens": 16000} + options
     return Model(name, "claude", settings.url + "/v1/messages", "ANTHROPIC_API_KEY", all, nothing, read_price(settings.price))
@@ -77,9 +81,10 @@ fn read_price(words):
     if words == "":
         return nothing
     let parts = map(words.words(), number)
-    if parts.length != 2:
-        stop("a price is two numbers, for tokens in and out, like \"4 20\".")
-    return parts
+    if parts.length < 2 or parts.length > 4:
+        stop("a price is two numbers, for tokens in and out, like \"4 20\". A third is for tokens read from a cache, and a fourth for those written to it.")
+    # Without their own price, those cost what any token in does.
+    return parts + [parts[0], parts[0]].slice(parts.length - 2)
 
 # ---- Running ----
 
@@ -296,18 +301,22 @@ fn read_reply(model, reply):
         for block in reply["content"]:
             if block["type"] == "text":
                 words += block["text"]
-        let tokens_in = usage.get("input_tokens", 0) + (usage.get("cache_read_input_tokens", 0) or else 0) + (usage.get("cache_creation_input_tokens", 0) or else 0)
-        return {"answer": words, "ended": "{reply["stop_reason"]}", "tokens_in": tokens_in, "tokens_out": usage.get("output_tokens", 0)}
+        let cached = usage.get("cache_read_input_tokens", 0) or else 0
+        let written = usage.get("cache_creation_input_tokens", 0) or else 0
+        let tokens_in = usage.get("input_tokens", 0) + cached + written
+        return {"answer": words, "ended": "{reply["stop_reason"]}", "tokens_in": tokens_in, "tokens_out": usage.get("output_tokens", 0), "tokens_cached": cached, "tokens_written": written}
     let choice = reply["choices"][0]
     let said = choice["message"].get("content", nothing) or else ""
-    return {"answer": said, "ended": "{choice.get("finish_reason", "")}", "tokens_in": usage.get("prompt_tokens", 0), "tokens_out": usage.get("completion_tokens", 0)}
+    let details = usage.get("prompt_tokens_details", nothing) or else {}
+    let cached = details.get("cached_tokens", 0) or else 0
+    return {"answer": said, "ended": "{choice.get("finish_reason", "")}", "tokens_in": usage.get("prompt_tokens", 0), "tokens_out": usage.get("completion_tokens", 0), "tokens_cached": cached, "tokens_written": 0}
 
 # ---- Scoring ----
 
 fn judged(ask, got, problem, score):
     if got == nothing:
         return Answer(ask["id"], ask["attempt"], ask["row"], nothing, "", 0, 0, 0, nothing, problem)
-    var out = Answer(ask["id"], ask["attempt"], ask["row"], got["answer"], got["ended"], got["tokens_in"], got["tokens_out"], got["seconds"], nothing, "")
+    var out = Answer(ask["id"], ask["attempt"], ask["row"], got["answer"], got["ended"], got["tokens_in"], got["tokens_out"], got["seconds"], nothing, "", got.get("tokens_cached", 0), got.get("tokens_written", 0))
     let row = ask["row"]
     let words = got["answer"]
     match attempt(fn() = score(row, words)):
@@ -361,12 +370,17 @@ fn compare(first, second):
     return ok(grade.verdict(grade.versus(scores(first), scores(second))))
 
 # What a run cost in dollars, or nothing if the model has no price. Tokens
-# read from a cache count at the full price, so it can be less than this.
+# read from a cache, or written to it, count at their own price if <price:>
+# has one, and otherwise as much as any token in.
 fn cost(run):
     let price = run.model.price
     if price == nothing:
         return nothing
-    return (sum(map(run.answers, fn(a) = a.tokens_in)) * price[0] + sum(map(run.answers, fn(a) = a.tokens_out)) * price[1]) / 1000000
+    var total = 0
+    for a in run.answers:
+        let plain = a.tokens_in - a.tokens_cached - a.tokens_written
+        total += plain * price[0] + a.tokens_out * price[1] + a.tokens_cached * price[2] + a.tokens_written * price[3]
+    return total / 1000000
 
 # The whole result as text (Markdown): the score, each group, what went
 # wrong, and the first <show:> answers that didn't get full marks. Read those:

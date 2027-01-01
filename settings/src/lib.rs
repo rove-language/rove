@@ -70,6 +70,22 @@ impl Chosen {
             Value::Expr(_) => None,
         }
     }
+
+    /// The `if` that picks a choice word, if there is one.
+    pub fn picks(&self) -> Option<&Expr> {
+        match &self.value {
+            Value::Expr(expr @ Expr { kind: ExprKind::IfValue { .. }, .. }) => Some(expr),
+            _ => None,
+        }
+    }
+}
+
+/// The choice word this is, in a setting with choices.
+pub fn choice_word(value: &Expr) -> &str {
+    match &value.kind {
+        ExprKind::Word(word) | ExprKind::Text(word) | ExprKind::Name(word) => word,
+        _ => unreachable!("the checker makes sure choice settings are words"),
+    }
 }
 
 impl Resolved {

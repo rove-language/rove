@@ -330,7 +330,7 @@ fn larger(x, y):
 
 ```output
 main.rv
-  ok      larger keeps its promises (proved)
+  ok      larger keeps its promises (proved for whole numbers)
 
 1 passed, 0 failed
 ```
@@ -419,7 +419,7 @@ test "a line comes back together" for any line: text:
 
 ```output
 main.rv
-  ok      the order doesn't matter (proved)
+  ok      the order doesn't matter (proved for whole numbers)
   ok      a line comes back together (tried 200 times)
 
 2 passed, 0 failed

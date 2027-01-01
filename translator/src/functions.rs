@@ -169,7 +169,16 @@ impl<'a> Gen<'a> {
             lead: String::new(),
             tail: self.rw_len(span, 6),
         };
+        out.line("rv_expects++;");
         self.condition(condition, failing, out);
+    }
+
+    /// The end of a test. One that never got to an `expect` tested nothing.
+    pub(super) fn test_end(&mut self, body: &[Stmt], out: &mut Code) {
+        if let Some(at) = first_expect(body) {
+            out.line(format!("rv_test_expected({});", self.rw_len(at, 6)));
+        }
+        out.line("rv_test_pass();");
     }
 
     /// A `needs` or `promises` line. The report about a `needs` points at
@@ -312,4 +321,12 @@ impl<'a> Gen<'a> {
 /// The C name of a function written with plain numbers: `fw_x` for `fn_x`.
 pub(super) fn plain_name(code: &str) -> String {
     code.replacen("fn_", "fw_", 1)
+}
+
+/// Where the first `expect` in a test is, if it has one.
+pub(crate) fn first_expect(body: &[Stmt]) -> Option<Span> {
+    body.iter().find_map(|stmt| match stmt.kind {
+        StmtKind::Expect { .. } => Some(stmt.span),
+        _ => rove_reader::lower::blocks(stmt).into_iter().find_map(|block| first_expect(block)),
+    })
 }

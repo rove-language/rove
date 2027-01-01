@@ -78,8 +78,7 @@ itself (`None`, `elif`, `len(x)`, `x in xs`, `[f(x) for x in xs]`, `'text'`,
   `items.contains(x)`, and compare with `==`. `1e-4` is a number.
 - A loop has one name: `for key in ages:`, then `ages[key]`. There is no
   `for k, v in` and no `let a, b =`.
-- Patterns: no `.*?` (refused; use `[^x]*`), and `[)]` for a real `)`. Never
-  repeat a repeat, like `([a-z]+)*`: write `[a-z]*`, or a browser can hang.
+- Patterns: no `.*?` (refused; use `[^x]*`), and `[)]` for a real `)`.
 - Big files: `for line in files.lines(path)` reads a piece at a time, whatever
   the file's size. `let all = files.lines(path)` holds every line in memory.
 - Actions (methods) that do exist:

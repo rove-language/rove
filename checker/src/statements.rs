@@ -15,7 +15,9 @@ impl Checker {
         if let Some(setup) = setup {
             setup(&mut self.scopes);
         }
+        let usings = self.usings_on.len();
         let result = self.block_in_scope(statements);
+        self.usings_on.truncate(usings);
         self.scopes.pop();
         result
     }
@@ -152,6 +154,9 @@ impl Checker {
     /// the lines that use it aren't reported too.
     pub(super) fn define(&mut self, name: &Name, entry: Entry) -> CheckResult<()> {
         let result = self.define_if_allowed(name, entry);
+        if result.is_ok() {
+            self.scopes.made_on(&name.text, name.span.line);
+        }
         if result.is_err() && !self.scopes.defined_here(&name.text) {
             self.scopes.define(&name.text, Entry::value(MadeWith::Var, Ty::Unknown));
         }
@@ -238,7 +243,7 @@ impl Checker {
                     if let ExprKind::Lambda { params, .. } = &value.kind {
                         entry.arity = Some(lambda_arity(params));
                     }
-                    entry.mixed_list = self.is_mixed_list(value);
+                    entry.no_order = self.no_order(value);
                     if let Some(callee) = self.function_named(value) {
                         self.second_names.insert(key(name.span), callee);
                         entry.second_name = Some(key(name.span));
@@ -295,10 +300,12 @@ impl Checker {
                 not_saved_for_later(name)?;
                 self.loop_depth += 1;
                 let name_text = name.text.clone();
+                let line = name.span.line;
                 let result = self.block(
                     body,
                     Some(&move |scopes: &mut Scopes| {
-                        scopes.define(&name_text, Entry { said, ..Entry::value(MadeWith::Var, item_ty) })
+                        scopes.define(&name_text, Entry { said, ..Entry::value(MadeWith::Var, item_ty) });
+                        scopes.made_on(&name_text, line);
                     }),
                 );
                 self.loop_depth -= 1;
@@ -392,7 +399,7 @@ impl Checker {
                 }
                 Ok(())
             }
-            StmtKind::Using { feature, settings, body, .. } => {
+            StmtKind::Using { feature, settings, body, section } => {
                 let callee = self.using_target(feature)?;
                 match &callee {
                     Some(callee) => {
@@ -406,10 +413,17 @@ impl Checker {
                         self.check_tag("text formatting", &declared, settings)?;
                     }
                 }
-                self.info.usings.insert(key(stmt.span), callee);
+                self.info.usings.insert(key(stmt.span), callee.clone());
+                if section.is_none() {
+                    self.usings_on.push(UsingOn { callee, settings: settings.clone(), line: stmt.span.line });
+                }
                 match body {
-                    Some(body) => self.block(body, None),
-                    None => Ok(()),
+                    Some(body) => {
+                        let result = self.block(body, None);
+                        self.usings_on.pop();
+                        result
+                    }
+                    None => Ok(()), // until the end of the block
                 }
             }
             StmtKind::Use { module } => {

@@ -187,3 +187,10 @@ test "asking nobody at once is refused":
     match attempt(go):
         ok(_) => expect false
         err(why) => expect why.contains("has to be 1 or more")
+
+test "tokens from a cache have a price of their own":
+    let answer = evals.Answer("a", 1, {}, "", "end", 1000000, 1000000, 1, 1, "", 400000, 200000)
+    let run = fn(price) = evals.cost(evals.Run("r", evals.claude("a") <price: price>, [answer], 0))
+    expect run("4 20") == 24
+    expect round(run("4 20 0.4 5")) <digits: 9> == 22.76
+    expect "{attempt(fn() = evals.claude("a") <price: "4">)}".contains("a price is two numbers")

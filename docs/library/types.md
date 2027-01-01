@@ -52,13 +52,9 @@ is taken, so put the longer one first. The `\s` class has the spaces of other
 writing too, like the one web pages put between a number and its unit. A
 backslash before a letter that has no meaning there is refused.
 
-Don't repeat a group that already repeats, like `([a-z]+)*` or `(a+)+`. As
-JavaScript (in the browser, or with `rove run --js`), a text that almost fits
-such a pattern is tried in every possible way: each extra letter doubles the
-time, so 30 letters take seconds and 40 about an hour. `(a|a)*`,
-where two choices fit the same text, does the same. Repeat once instead:
-`[a-z]*` and `a+` fit exactly the same texts, at once. This matters most for
-text a visitor types.
+A pattern can't be made to hang by the text it's tried on: one that repeats a
+repeat, like `(a+)+`, takes a time that grows with the text's length, and
+doesn't double with each letter.
 
 ```rove
 let t = "  Mia, 91 , Lisbon  "

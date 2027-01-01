@@ -1,7 +1,8 @@
 # Text formatting
 
 A value inside a `{slot}` in text can have a settings tag, which sets how
-it's shown. `using text <...>` sets them for every slot after it.
+it's shown. `using text <...>` sets them for every slot after it. Its `digits`
+and `commas` are for the numbers; text and lists are shown as they are.
 
 | Setting | Values | Default |
 | --- | --- | --- |

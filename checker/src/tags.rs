@@ -33,35 +33,8 @@ impl Checker {
         let value = &setting.value;
         let name = &info.name;
         match &info.kind {
-            Kind::Choice(choices) => {
-                let word = match &value.kind {
-                    ExprKind::Word(word) | ExprKind::Text(word) => word,
-                    _ => {
-                        return Err(RoveError::new(
-                            format!(
-                                "the {name} setting needs one of its choice words, like <{name}: {}>.",
-                                choices[0]
-                            ),
-                            value.span,
-                        )
-                        .with_fix(format!("choices for {name}: {}", list_choices(info))))
-                    }
-                };
-                if !choices.contains(word) {
-                    let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
-                    let span = Span::new(value.span.line, value.span.col, word.chars().count());
-                    let mut err = RoveError::new(
-                        format!("\"{word}\" isn't {article} {name} that {owner} knows."),
-                        span,
-                    )
-                    .with_fix(format!("choices for {name}: {}", list_choices(info)));
-                    if let Some(guess) = did_you_mean(word, choices.iter().map(String::as_str)) {
-                        err = err.with_pointer(format!("did you mean \"{guess}\"?"));
-                    }
-                    return Err(err);
-                }
-                Ok(())
-            }
+            Kind::Choice(_) if matches!(value.kind, ExprKind::Name(_)) => Err(needs_choice(info, value.span)),
+            Kind::Choice(_) => self.choice_value(owner, info, value),
             Kind::Number => self.value_of_type(value, Ty::Number, || {
                 format!("the {name} setting needs a number, like <{name}: 30>.")
             }),
@@ -98,6 +71,37 @@ impl Checker {
                 self.takes_one_item(value, &format!("{owner} gives the {name} function one item at a time"))
             }
         }
+    }
+
+    /// One of the setting's words, or an `if` that picks one.
+    fn choice_value(&mut self, owner: &str, info: &SettingInfo, value: &rove_reader::ast::Expr) -> CheckResult<()> {
+        let Kind::Choice(choices) = &info.kind else { return Ok(()) };
+        let name = &info.name;
+        if let ExprKind::IfValue { condition, yes, no } = &value.kind {
+            self.expr(condition)?;
+            self.choice_value(owner, info, yes)?;
+            return self.choice_value(owner, info, no);
+        }
+        let word = match &value.kind {
+            ExprKind::Word(word) | ExprKind::Text(word) | ExprKind::Name(word) => word,
+            _ => {
+                return Err(needs_choice(info, value.span))
+            }
+        };
+        if !choices.contains(word) {
+            let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+            let span = Span::new(value.span.line, value.span.col, word.chars().count());
+            let mut err = RoveError::new(
+                format!("\"{word}\" isn't {article} {name} that {owner} knows."),
+                span,
+            )
+            .with_fix(format!("choices for {name}: {}", list_choices(info)));
+            if let Some(guess) = did_you_mean(word, choices.iter().map(String::as_str)) {
+                err = err.with_pointer(format!("did you mean \"{guess}\"?"));
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn value_of_type(
@@ -158,4 +162,10 @@ fn list_choices(info: &SettingInfo) -> String {
         .map(|c| if info.default.as_deref() == Some(c) { format!("{c} (default)") } else { c.clone() })
         .collect();
     shown.join(", ")
+}
+
+fn needs_choice(info: &SettingInfo, span: Span) -> RoveError {
+    let (name, Kind::Choice(choices)) = (&info.name, &info.kind) else { unreachable!("only for settings with choices") };
+    RoveError::new(format!("the {name} setting needs one of its choice words, like <{name}: {}>.", choices[0]), span)
+        .with_fix(format!("choices for {name}: {}", list_choices(info)))
 }

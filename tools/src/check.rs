@@ -21,7 +21,7 @@ struct Found {
     /// Functions sure to keep their promises for every whole number and list.
     proved: Vec<rove_checker::Proof>,
     /// What went wrong outside the programs, like a file that isn't there.
-    others: Vec<String>,
+    others: Vec<(PathBuf, String)>,
     /// The lines that --fix changed: their file, number and new code.
     fixed: Vec<(String, usize, String)>,
     /// Could --fix change something?
@@ -31,6 +31,9 @@ struct Found {
 pub fn check(args: &[String]) -> Result<ExitCode, Failure> {
     let json = args.iter().any(|a| a == "--json");
     let fix = args.iter().any(|a| a == "--fix");
+    if let Some(other) = args.iter().find(|a| a.starts_with("--") && *a != "--json" && *a != "--fix") {
+        return Err(Failure::Other(format!("Error: rove check has no option called {other}. It has --fix and --json.")));
+    }
     let paths: Vec<PathBuf> =
         args.iter().filter(|a| *a != "--json" && *a != "--fix").map(PathBuf::from).collect();
     let one = if let [path] = &paths[..] { !path.is_dir() } else { false };
@@ -39,8 +42,8 @@ pub fn check(args: &[String]) -> Result<ExitCode, Failure> {
     if fix {
         found.fixed = fix_all(&files, one)?;
     }
-    for looked in look_at_all(&files, one) {
-        found.keep(looked);
+    for (file, looked) in files.iter().zip(look_at_all(&files, one)) {
+        found.keep(file, looked);
     }
     // One line is as quickly put right by whoever reads it.
     if !fix && !json && !found.mistakes.is_empty() {
@@ -247,7 +250,7 @@ fn look_at(path: &Path, one: bool) -> Looked {
 }
 
 impl Found {
-    fn keep(&mut self, looked: Looked) {
+    fn keep(&mut self, file: &Path, looked: Looked) {
         match looked {
             Ok(found) => {
                 found.mistakes.into_iter().for_each(|mistake| add(&mut self.mistakes, mistake));
@@ -257,7 +260,7 @@ impl Found {
             Err(Failure::Rove(report)) => {
                 report.0.into_iter().for_each(|mistake| add(&mut self.mistakes, mistake))
             }
-            Err(Failure::Other(message)) => self.others.push(message),
+            Err(Failure::Other(message)) => self.others.push((file.to_path_buf(), message)),
         }
     }
 
@@ -286,7 +289,7 @@ impl Found {
         }
         let mut problems: Vec<String> =
             compile::together(&self.mistakes).iter().map(compile::Repeated::shown).collect();
-        problems.extend(self.others.iter().cloned());
+        problems.extend(self.others.iter().map(|(_, message)| message.clone()));
         let checked = match files {
             [file] if one => file.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned()),
             [_] => "1 file".to_string(),
@@ -317,7 +320,9 @@ impl Found {
     fn print_json(&self) {
         let mut mistakes: Vec<Json> =
             compile::together(&self.mistakes).iter().map(|m| mistake_json(m.first, &m.also)).collect();
-        mistakes.extend(self.others.iter().map(|message| obj([("message", message.as_str().into())])));
+        mistakes.extend(self.others.iter().map(|(file, message)| {
+            obj([("file", file.display().to_string().as_str().into()), ("message", message.as_str().into())])
+        }));
         let notes = self.notes.iter().map(|note| mistake_json(note, &[])).collect();
         let proved = self.proved.iter().map(|proof| proof.name.as_str().into()).collect();
         let fixed = self

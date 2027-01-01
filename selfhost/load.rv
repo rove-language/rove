@@ -311,7 +311,41 @@ fn read_program(source):
 fn report_problem(source, why):
     if problems.latest == nothing:
         stop(why)
-    fail_in(source, problems.latest)
+    fail_with(source, reading_mistakes(source.text, problems.latest))
+
+# Every mistake that keeps a text from being read. Reading stops at the
+# first one, so the part of the file it's in is left out, from a line that
+# starts at the left to the next one, and the rest is read again.
+fn reading_mistakes(source_text, first):
+    var lines = source_text.split("\n")
+    var found = [first]
+    while found.length < 20 and found[-1].span != nothing and found[-1].span.line <= lines.length:
+        let at = found[-1].span.line - 1
+        var from = at
+        while from > 0 and not starts_part(lines[from]):
+            from -= 1
+        var to = at + 1
+        while to < lines.length and not starts_part(lines[to]):
+            to += 1
+        if filter(lines.slice(from, to), fn(line) = line.trim() != "").length == 0:
+            break
+        for i in from...to - 1:
+            lines[i] = ""
+        let read = attempt(fn() = lower.lower(parser.read(join(lines) <with: "\n">)))
+        let next = problems.latest
+        match read:
+            ok(_) => break
+            err(_) => nothing
+        # A mistake in what's left out is about the hole, not the text.
+        if next == nothing or next.span == nothing or next.span.line > lines.length or lines[next.span.line - 1].trim() == "":
+            break
+        found.add(next)
+    return sort(found) <by: fn(p) = if p.span == nothing: 0 else: p.span.line>
+
+fn starts_part(line):
+    if line == "" or [" ", "\t", "\r", ")", "]", "\}", "#"].contains(line[0]):
+        return false
+    return not line.starts_with("|>") and not line.starts_with("else")
 
 fn load(source, module):
     let program = read_program(source)
@@ -351,7 +385,9 @@ fn load(source, module):
         err(why) =>
             if checker.mistakes.length > 1:
                 fail_with(source, checker.mistakes)
-            report_problem(source, why)
+            if problems.latest == nothing:
+                stop(why)
+            fail_with(source, [problems.latest])
     loading.pop()
     done.add(Loaded(source, module, program, checked, uses))
     let unit = done.length - 1

@@ -187,7 +187,8 @@ fn socket(app: App, path: text, handler: function) = route(app, "SOCKET", path, 
 
 # Serve the files in a folder as they are, for pictures, CSS and the like:
 # folder(app, "/static", "public") answers /static/logo.png with
-# public/logo.png.
+# public/logo.png. Files and folders whose names start with a dot, like .env,
+# are left out (but for .well-known).
 fn folder(app: App, prefix: text, path: text):
     if path.trim() == "":
         # "" and a file's name after it would be the whole computer.
@@ -657,7 +658,7 @@ fn serve(routes, show = nothing) <port: number = 8000, host: text = "localhost",
     cli.show("[bold]harbor[/] is serving at [cyan]http://{shown_host}:{net.port(server)}[/]  {note}")
     let production = settings.mode == "production"
     let log = settings.log == "requests"
-    app.turns = Turns(fn(job) = spawn job(), settings.changes == "together", bell: new_bell())
+    app.turns = Turns(fn(job) = spawn job(), settings.changes == "together", news: fn() = net.ready([server] + app.waiting.keys(), 0.001).length > 0, bell: new_bell())
     var last_look = time.now()
     var last_tidy = time.now()
     while true:
@@ -722,6 +723,8 @@ type Waiting:
     # What has arrived so far, and its size in bytes.
     got: text = ""
     bytes: number = 0
+    # Were they told to go ahead and send a big body?
+    told: bool = false
     # When they connected, or this request started to arrive, or the last
     # answer went out.
     since: number = 0
@@ -755,6 +758,9 @@ fn read_more(app, w, may_keep, production, log):
     w.bytes += http.byte_size(more)
     let read = http.parse_request(w.got, w.bytes)
     if read == nothing:
+        if not w.told and http.waits_to_send(w.got):
+            net.send(w.connection, http.GO_AHEAD)
+            w.told = true
         return "stay"
     let keep = may_keep and may_ask_again(read)
     let method = route_method(read)
@@ -767,6 +773,7 @@ fn read_more(app, w, may_keep, production, log):
     let next = reply_to(app, w.connection, read, w.since, production, log, keep)
     w.got = ""
     w.bytes = 0
+    w.told = false
     w.since = time.now()
     w.answered = true
     return next
@@ -783,6 +790,8 @@ type Turns:
     start: any
     # Whether requests that change things may go on at the same time too.
     together: bool
+    # Whether visitors have sent something that serve hasn't read yet.
+    news: any = fn() = false
     # Jobs that change things, waiting for the one before them.
     changes: list = []
     changing: bool = false
@@ -848,11 +857,21 @@ fn do_jobs(turns, first):
         net.send(turns.bell[0], "!")
 
 fn do_changes(turns):
+    var since = time.now()
     while turns.changes.length > 0:
         safely(take_first(turns.changes))
         if turns.asleep:
             turns.asleep = false
             net.send(turns.bell[0], "!")
+        # After a slow one, first let serve read the requests that came in
+        # meanwhile: those that change nothing needn't wait for the rest.
+        # However many there are, the next one's turn comes.
+        if time.now() - since > 0.005:
+            let news = turns.news
+            let until = time.now() + 0.05
+            while news() and time.now() < until:
+                time.sleep(0)
+            since = time.now()
     turns.changing = false
 
 # Whatever goes wrong while answering, the server carries on.
@@ -1269,6 +1288,10 @@ fn served_file(app, path):
             # "/notes.txt%00.png" would send notes.txt as a picture.
             if rest.split("/").contains("..") or rest.contains("\u{0}"):
                 return not_found()
+            # .env, .git and the like are never for visitors. .well-known is
+            # where the web keeps what they may ask for.
+            if filter(rest.split("/"), fn(part) = part.starts_with(".") and part != "." and part != ".well-known").length > 0:
+                continue
             var full = pair[1] + "/" + rest
             if files.is_folder(full):
                 full = full + "/index.html"
@@ -1801,6 +1824,23 @@ test "a slash inside a part is no way past a question":
     expect status_of(try_request(app, "GET /open%2Fx/settings HTTP/1.1\r\n\r\n")) == 403
     expect status_of(try_request(app, "GET /open/..%2F..%2Fdocs HTTP/1.1\r\n\r\n")) == 404
     expect status_of(try_request(app, "GET /files/..%2Fx HTTP/1.1\r\n\r\n")) == 403
+
+test "a folder's hidden files are left out":
+    let place = files.temp_folder()
+    files.make_folder("{place}/.well-known")
+    files.write("{place}/.env", "secret")
+    files.write("{place}/.well-known/mine.txt", "shown")
+    var site = app({})
+    folder(site, "/", place)
+    expect visit(site, ["GET /.env HTTP/1.1\r\n\r\n"])[1].contains("404")
+    expect not visit(site, ["GET /.env HTTP/1.1\r\n\r\n"])[1].contains("secret")
+    expect visit(site, ["GET /.well-known/mine.txt HTTP/1.1\r\n\r\n"])[1].contains("shown")
+    files.delete_folder(place)
+
+test "a visitor who asks first is told to send":
+    let told = visit(app({"POST /up": fn(request) = "{request.body.length} came"}), ["POST /up HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n", "hello"])
+    expect told[1].starts_with(http.GO_AHEAD)
+    expect told[1].contains("5 came")
 
 test "a folder's address can end with a /":
     var app = app({"/files/": "."})

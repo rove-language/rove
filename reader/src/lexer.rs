@@ -186,6 +186,19 @@ impl Lexer {
 
         let written: String = line[start..end].iter().collect();
         let span = Span::new(line_no, start + 1, end - start);
+        // -9223372036854775808 is a whole number, but without the - it's one
+        // too big: it's read as (-9223372036854775807 - 1).
+        if written == "9223372036854775808" && self.minus_before() {
+            let minus = self.tokens.pop().expect("there's a - before it");
+            let at = |from: usize| Span::new(line_no, start + 1 + from, if from == 0 { end - start } else { 1 });
+            self.push(TokenKind::Symbol("("), minus.span);
+            self.push(TokenKind::Symbol("-"), minus.span);
+            self.push(TokenKind::Whole(i64::MAX), at(0));
+            self.push(TokenKind::Symbol("-"), at(1));
+            self.push(TokenKind::Whole(1), at(2));
+            self.push(TokenKind::Symbol(")"), at(end - start - 1));
+            return Ok(end);
+        }
         let kind = if is_decimal || exponent {
             let n: f64 = written.parse().expect("digits with one point always parse");
             if n.is_infinite() {
@@ -204,6 +217,17 @@ impl Lexer {
         };
         self.push(kind, span);
         Ok(end)
+    }
+
+    /// Whether the last token is a - that makes what comes next negative,
+    /// and doesn't take it away from something.
+    fn minus_before(&self) -> bool {
+        let mut last = self.tokens.iter().rev().map(|t| &t.kind);
+        last.next() == Some(&TokenKind::Symbol("-"))
+            && !matches!(
+                last.next(),
+                Some(TokenKind::Whole(_) | TokenKind::Decimal(_) | TokenKind::Text(_) | TokenKind::Name(_) | TokenKind::Symbol(")" | "]"))
+            )
     }
 
     fn text(&mut self, line: &[char], start: usize, line_no: usize) -> Result<usize, RoveError> {

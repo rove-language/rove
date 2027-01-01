@@ -71,6 +71,7 @@ impl<'a> Gen<'a> {
                         return self
                             .in_order(parts, |c| format!("rv_math_{name}_of({}, {}, {at}, {w})", c[0], c[1]));
                     }
+                    let in_place = std::mem::take(&mut self.in_place);
                     let mut parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
                     let n = parts.len();
                     let function = format!("rv_{}_{}", m.name, b.name);
@@ -80,6 +81,9 @@ impl<'a> Gen<'a> {
                     let slot = stand_ins::of_builtin(&self.stand_ins, b);
                     return self.in_order(parts, |c| {
                         let mut values = c.to_vec();
+                        if in_place {
+                            values[0] = format!("rv_in_place({}, \"random.shuffle\", \"shuffled\", {w})", c[0]);
+                        }
                         values.push(w.clone());
                         may_pretend(slot, b, &c[..n], &w, format!("{function}({})", values.join(", ")))
                     });
@@ -104,10 +108,14 @@ impl<'a> Gen<'a> {
                         .iter()
                         .zip(&info.params)
                         .zip(&wheres)
-                        .map(|((value, (param, c_type)), w)| {
+                        .enumerate()
+                        .map(|(i, ((value, (param, c_type)), w))| {
                             let what = c::string(&format!("{param} in {}", info.rove_name));
                             if gives_up {
                                 return format!("rv_c_give_up({value}, {what}, {w})");
+                            }
+                            if c_type == "text" && info.params.get(i + 1).is_some_and(|(name, _)| is_size(name)) {
+                                return format!("rv_c_sized_text({value}, {what}, {w})");
                             }
                             format!("rv_c_{c_type}({value}, {what}, {w})")
                         })
@@ -255,7 +263,7 @@ impl<'a> Gen<'a> {
         parts.extend(args.iter().map(|a| self.expr(a)));
         let w = self.rw(name.span);
         let method = name.text.clone();
-        let known = LIST_METHODS.iter().chain(TEXT_METHODS).chain(DICT_METHODS).any(|m| m.name == method);
+        let known = rove_library::catalog::is_action(&method, args.len());
         self.in_order(parts, |c| match method.as_str() {
             // `xs.add(5)` is `rv_m_add(xs, 5, where)` in the runtime.
             _ if known => {
@@ -271,8 +279,10 @@ impl<'a> Gen<'a> {
                 } else {
                     format!("(RV[]){{{}}}", c[1..].join(", "))
                 };
+                let any = rove_library::catalog::is_action_name(field);
+                let get = if any { "rv_action_field" } else { "rv_field_get" };
                 format!(
-                    "rv_call(rv_field_get({}, {}, {w}), {}, {argv}, {w})",
+                    "rv_call({get}({}, {}, {w}), {}, {argv}, {w})",
                     c[0],
                     c::string(field),
                     c.len() - 1
@@ -291,6 +301,7 @@ impl<'a> Gen<'a> {
     ) -> CExpr {
         let b = rove_library::builtin(name).unwrap();
         let chosen = self.resolved.call(call).to_vec();
+        let in_place = std::mem::take(&mut self.in_place);
         let mut parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
         let n = parts.len();
         // Settings are worked out after the values, as written.
@@ -303,6 +314,10 @@ impl<'a> Gen<'a> {
                     let argv = if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", a.join(", ")) };
                     format!("rv_print({n}, {argv}, {}, {})", s[0], s[1])
                 }
+                "sort" if in_place => format!(
+                    "rv_sort(rv_in_place({}, \"sort\", \"sorted\", {w}), {}, {}, {}, {}, {w})",
+                    a[0], s[0], s[1], s[2], s[3]
+                ),
                 "sort" => format!("rv_sort({}, {}, {}, {}, {}, {w})", a[0], s[0], s[1], s[2], s[3]),
                 "average" => format!("rv_average({}, {w})", a[0]),
                 "sum" => format!("rv_sum({}, {w})", a[0]),
@@ -353,4 +368,9 @@ impl<'a> Gen<'a> {
             format!("rv_c_fn_{name}")
         }
     }
+}
+
+/// Is this what a C function calls the size of the text before it?
+fn is_size(name: &str) -> bool {
+    ["size", "length", "len", "bytes"].iter().any(|word| name == *word || name.ends_with(&format!("_{word}")))
 }

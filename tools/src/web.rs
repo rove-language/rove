@@ -131,7 +131,7 @@ fn compile_wasm(c_code: &str, wasm: &Path) -> Result<(), Failure> {
         ));
     }
     let tools = find_toolchain()?;
-    let c_path = wasm.with_extension("c");
+    let c_path = wasm.with_file_name(format!(".rove-build-{}.c", compile::own_id()));
     fs::write(&c_path, c_code)
         .map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", c_path.display())))?;
     let mut command = Command::new(&tools.cc);
@@ -222,6 +222,13 @@ fn build_into(file: &Path, folder: &Path, live: bool, wasm: bool) -> Result<Stri
     let stem = compile::stem(file);
     let program = format!("{stem}.{}", if wasm { "wasm" } else { "js" });
     // Build beside, then move into place, so a page never loads half a file.
+    // rove-web.js says that the folder is from an earlier build.
+    if folder.join("index.html").exists() && !folder.join("rove-web.js").exists() {
+        return Err(Failure::Other(format!(
+            "Error: {0} has an index.html of its own, which this would overwrite.\n\n  Fix: build into another folder, or take that index.html out of {0} first. For a page of your own, save it as {stem}.html beside the program.",
+            folder.display()
+        )));
+    }
     let partial = folder.join(format!(".{stem}.partial"));
     if wasm {
         let c_code = compile::to_c_for_page(&source)?;

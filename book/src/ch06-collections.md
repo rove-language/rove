@@ -368,11 +368,6 @@ braces (`\{` and `\}`, or they'd be a slot) and the backslash itself
 (`"\\."` is the pattern `\.`, a real dot). Often you can avoid both:
 `[0-9][0-9]?` means "one or two digits" without braces.
 
-One habit to keep for programs in the browser: don't repeat something that
-already repeats. `([a-z]+)*` can keep a browser busy for an hour on a text of 40
-letters that almost fits, because it tries every way to divide them. `[a-z]*`
-fits the same texts and answers at once.
-
 ### Characters and their numbers
 
 ```rove

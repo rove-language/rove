@@ -1,0 +1,6 @@
+# A value that may stay itself doesn't send the notes round and round.
+var best = "a"
+for x in ["b", "c"]:
+    best = if x > best: x else: best
+print({"state": best})
+print({"state": "a"}["state"] == "b")

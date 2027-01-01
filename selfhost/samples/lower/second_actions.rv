@@ -1,0 +1,22 @@
+type Store:
+    get: function
+type Team:
+    names: list
+fn find_user(id) = "user {id}"
+let store = Store(find_user)
+let first = ["Ann"]
+var team = Team(first)
+team.names.add("Bo")
+var top = []
+for row in [["a"]]:
+    top = row
+top.add("b")
+fn tidy(xs):
+    sort(xs)
+var mine = [2, 1]
+tidy(mine)
+using text <digits: 2>
+print("{store.get(7)} {team} {top} {mine} {2.5}")
+test "late":
+    for x in mine:
+        expect x > 0

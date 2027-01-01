@@ -53,6 +53,16 @@ change the language.
   stops. It had nothing to say about `number`, and didn't know actions.
 - **[`benchmarks/loop`](benchmarks/loop)** times changing a line, checking and
   testing in Rove, Rust, Go, Python and TypeScript.
+- **`rove check` tells every mistake in how a program is written at once**, not only the
+  first one.
+- **More is noticed before running**: comparing text with a number (`guess == 7`, which
+  is never true), adding text to a `list of number`, a `using` whose setting means
+  something else where a call is, and a function with `using` settings that's handed to
+  `map`. `del`, `global`, `with`, `from ... import` and `sorted` say what to write.
+- **evals**: `<price: "4 20 0.4 5">` also has the prices of tokens read from a cache and
+  written to it.
+- `http.waits_to_send` and `http.GO_AHEAD`, for a server whose visitors ask before they
+  send something big. `harbor` and `http.read_request` answer them by themselves.
 
 ### Changed
 - **The guide for AI tools is shorter.** `AGENTS.md`, which `rove new` writes,
@@ -104,6 +114,25 @@ in JavaScript.
 - `files.list(...) <deep: yes>` doesn't follow links that lead back to a folder it's in.
 - **rove_grade.py** refuses a dataset column called `answer`, which the completion
   replaced: rename it. **evals** refuses `<at_once: 0>` and `<tries: 0>`.
+- **A test whose `expect` lines never ran fails**, as in a loop over an empty list: it
+  tested nothing. So does `rove test` when no test has the name it was given, and a
+  program that leaves before its tests under `--js`.
+- **`sort(xs)` and `random.shuffle(xs)` on a line of their own stop for a `let` list**
+  that reached them through a function. They did nothing there, without a word.
+- **`a == b == c` is refused**, like `a < b < c`: it compared `true` with `c`. Write
+  `a == b and b == c`.
+- `b = xs`, and a record made straight into a `var`, can change even if `xs` was made
+  with `let`: it's a copy then, as with `var b = xs`.
+- `take(xs, 1.5)` stops, `settings.n = 2` inside a function is a mistake (it crashed the
+  compiler), and a `dict` can't have a key called `length`, which was read as how many keys it has.
+- Text with a zero character in it isn't cut off there when it's given to the system or
+  to C: the program stops. `"a.txt\u{0}.png"` wrote to `a.txt`. A C function that's told
+  the text's size, in a value named `size` or `length` after it, still gets all of it.
+- `math.floor` and `math.ceil` give a whole number up to 9 quintillion, not only to 9
+  quadrillion.
+- `rove build` doesn't overwrite an `index.html` that isn't its own.
+- **harbor**: `harbor.folder` leaves out files and folders whose names start with a dot,
+  like `.env` (but for `.well-known`).
 
 ### Fixed
 - **Tasks that lost a race end.** `await first(...)` left the thread and connection
@@ -150,6 +179,36 @@ in JavaScript.
 - **evals** no longer waits forever after a busy or failing server when curl is
   8.18, which Ubuntu 26.04 has. It now goes back for missing answers up to 5
   times instead of 3.
+- **Patterns can't hang.** One like `(a+)+` on a text that almost fits took time that
+  doubled with each letter in JavaScript, and could in C. Both now take time in step
+  with the text's length.
+- **Mathematics gives the same last digit everywhere**: `math.sin`, `exp`, `pow`, `log`
+  and the others are Rove's own now, the same in C, in JavaScript and on every computer.
+- `xs += [x]` in a loop no longer copies the list each time, and taking the oldest key out of
+  a big dictionary is quick.
+- **`rove build app.rv` leaves your `app.c` alone.** It wrote over it and then deleted it.
+  `-o` with the program's own file is refused.
+- `rove check` no longer runs out of memory on `best = if x > best: x else: best`.
+- **Proofs**: a promise isn't called proved when a kind (`let t: text = v`), a list that
+  can't change, or a record's field could stop the program.
+- A record's field that has the name of an action, like `get` or `add`, can be called with any
+  number of values.
+- `-9223372036854775808` can be written, and a setting's choice can be picked with `if`.
+- `using text <digits: 2>` leaves text in slots as it is, where it stopped the program.
+- `rove check --fix`: a name set in a function inside a function stays its own, as in
+  Python; `x = 5` then `x = 6` gets one `var`; `a if x else b if y else c` comes out right;
+  and `{name!r}`, `max(xs, key=len)` and names first set inside an `if` are left to you.
+- A function that calls itself without end is named, not a small one it calls. In
+  JavaScript it stops in seconds, and running out of memory is told.
+- Killing `rove run` ends its program too, also with `kill -9` on Linux.
+- Files whose names aren't text can be read, copied and deleted in JavaScript.
+- A failed `expect` shows all the digits when two numbers look the same, "skipped" says what
+  stopped, and sorting `true` and `false` says that they have no order.
+- `json.parse` reads text that starts with a byte order mark.
+- **harbor**: pages no longer wait for a whole line of slow requests that change
+  something, only for the one that's going on. A socket message that isn't text closes
+  that visitor's socket, and nobody else's.
+- **data.rolling** takes the same time whatever the size, and no longer loses digits.
 
 ## [0.7.0] - 2026-12-31
 

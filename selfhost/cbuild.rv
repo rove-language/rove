@@ -7,6 +7,8 @@
 # joined by the C++ compiler, which brings the C++ library along.
 
 use files
+use load
+use random
 use system
 use translate
 
@@ -93,9 +95,6 @@ fn c_lines_named(code, said):
             out += "\n\n  It's about the c fn line for {name}: {file}, line {at}."
     return out
 
-# The path with its ending changed: app.c for app.
-fn with_ending(path, ending) = path + ending
-
 # Compile the C for a program into a program at `output`, the way
 # `rove build` does: optimized, with the C's own -I and -l marks.
 fn compile_c(code, output):
@@ -103,7 +102,9 @@ fn compile_c(code, output):
     let c_code = split[0]
     let bridge = split[1]
     let cc = c_compiler()
-    let c_path = with_ending(output, ".c")
+    # Names of its own for what's only there while it builds: app.c may be yours.
+    let own = load.join_path(load.folder_of(output), ".rove-build-{random.whole(100000000, 999999999)}")
+    let c_path = own + ".c"
     files.write(c_path, c_code)
     let marks = c_marks(c_code)
     let folders = marks[0]
@@ -111,17 +112,18 @@ fn compile_c(code, output):
     let flags = ["-O2", "-w", "-std=gnu11", "-ffp-contract=off"]
     if bridge == nothing:
         run_compiler([cc] + flags + folders + ["-o", output, c_path] + links + ["-lm", "-lpthread"], c_code, c_path)
+        files.delete(c_path)
         return
     # With C++: the C and the bridge each to an object file, then joined.
     let cxx = cpp_compiler()
-    let c_object = with_ending(output, ".c.o")
-    let cpp_path = with_ending(output, ".bridge.cpp")
-    let cpp_object = with_ending(output, ".bridge.o")
+    let c_object = own + ".c.o"
+    let cpp_path = own + ".bridge.cpp"
+    let cpp_object = own + ".bridge.o"
     files.write(cpp_path, bridge)
     run_compiler([cc] + flags + ["-c"] + folders + ["-o", c_object, c_path], c_code, c_path)
     run_compiler([cxx, "-O2", "-w", "-std=c++17", "-c"] + folders + ["-o", cpp_object, cpp_path], code, cpp_path)
     run_compiler([cxx, "-o", output, c_object, cpp_object] + links + ["-lm", "-lpthread"], code, c_path)
-    for leftover in [c_object, cpp_object, cpp_path]:
+    for leftover in [c_path, c_object, cpp_object, cpp_path]:
         let _ = attempt(fn() = files.delete(leftover))
 
 test "the C++ part starts only at a mark on its own line":

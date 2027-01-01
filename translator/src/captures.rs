@@ -44,6 +44,8 @@ pub struct Captures {
     /// them can grow in place (see `rv_add_to` in rove.c), so every other
     /// read of them tells the text it's shared.
     pub appended: HashSet<DeclId>,
+    /// Those of them that a list or a dictionary written out is added to.
+    pub collected: HashSet<DeclId>,
     /// The fields read from or set in each variable, `p.score`, in order.
     pub fields: HashMap<DeclId, Vec<String>>,
     /// Variables that are given another value after they're made.
@@ -169,6 +171,9 @@ impl Walker<'_> {
                         self.out.replaced.insert(decl);
                         if *op == AssignOp::Add {
                             self.out.appended.insert(decl);
+                            if matches!(value.kind, ExprKind::List(_) | ExprKind::Dict(_)) {
+                                self.out.collected.insert(decl);
+                            }
                         }
                     }
                 }

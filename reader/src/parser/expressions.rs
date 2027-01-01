@@ -163,6 +163,7 @@ impl Parser {
 
     pub(super) fn comparison(&mut self) -> ParseResult<Expr> {
         let mut left = self.range()?;
+        let mut before = None;
         while let Some(op) = self.binary_op(&["==", "!=", "<=", ">=", "<", ">"]) {
             // Inside a tag, the closing bracket ends the tag.
             if self.in_tag > 0 && (self.is_sym(TAG_CLOSE) || self.is_sym(TAG_OPEN)) {
@@ -173,6 +174,14 @@ impl Parser {
                 break;
             }
             let op_token = self.advance();
+            // `a == b == c` would compare c with true or false. (The checker
+            // says so for `1 < x < 10`, where the kinds don't fit.)
+            let same = |op| matches!(op, BinaryOp::Equal | BinaryOp::NotEqual);
+            if before.is_some_and(|before| same(before) || same(op)) {
+                return Err(RoveError::new("I can only compare two values at a time.", op_token.span)
+                    .with_fix("use and for the rest, like: a == b and b == c"));
+            }
+            before = Some(op);
             let right = self.range()?;
             left = binary(op, op_token.span, left, right);
         }

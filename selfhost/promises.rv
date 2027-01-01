@@ -50,7 +50,7 @@ fn lower(given):
         if rule and promised.length > 0:
             problems.fail(problems.with_fix(problems.problem("a test expects things, and a function promises them.", promised[0].span), "write expect here."))
         if rule or lines.length > 0:
-            let names = map(stmt.params, fn(p) = if rule: show.said(p) else: p.name.text)
+            let names = map(stmt.params, fn(p) = show.said(p))
             tries.add(parser.TryPromises(stmt.name, names, rule or promised.length > 0, if lines.length > 0: lines[0].span else: stmt.span))
     return lower_block(statements) + tries
 

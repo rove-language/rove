@@ -465,6 +465,9 @@ struct Prover<'a> {
     rule: bool,
     /// The test can stop somewhere, or go on forever, or expect what isn't so.
     stuck: bool,
+    /// The names that were given a kind, like `let n: number`, and whether
+    /// they can be nothing.
+    kinds: HashMap<&'a str, (&'a str, bool)>,
     /// What `?` handed straight back on the line being followed.
     passed_up: Vec<(Way, Val)>,
     /// An expect in the test was reached.
@@ -494,6 +497,7 @@ pub fn find_proofs(statements: &[Stmt], info: &Checked) -> Found {
         unshown: false,
         rule: false,
         stuck: false,
+        kinds: HashMap::new(),
         passed_up: Vec::new(),
         reached: false,
         notes: Vec::new(),
@@ -861,6 +865,24 @@ impl<'a> Prover<'a> {
         }
     }
 
+    /// A value goes in a name that may say what kind it holds, which stops
+    /// for any other.
+    fn keeping_kind(&mut self, name: &str, value: &Val, way: Way) -> Way {
+        let Some((kind, maybe)) = self.kinds.get(name) else { return way };
+        let fits = match value {
+            Val::Whole(_) => *kind == "number",
+            Val::List(_) => *kind == "list",
+            Val::Bool(_) => *kind == "bool",
+            Val::Nothing => *maybe,
+            _ => false,
+        };
+        if fits {
+            return way;
+        }
+        self.stuck = true;
+        way.vaguely()
+    }
+
     /// The lists that a loop's lines may change.
     fn changed_lists(&self, body: &[Stmt], start: &Way) -> Vec<usize> {
         let mut own = HashSet::new();
@@ -1109,8 +1131,14 @@ impl<'a> Prover<'a> {
     fn line_itself(&mut self, stmt: &'a Stmt, way: Way) -> Ends {
         let mut ends = Ends::default();
         match &stmt.kind {
-            StmtKind::Let { name, value, can_change, .. } => {
-                for (mut way, value) in self.value(value, way) {
+            StmtKind::Let { name, value, can_change, kind, maybe } => {
+                let kind = kind.as_ref().map(|kind| kind.text.as_str()).filter(|kind| *kind != "any");
+                match kind {
+                    Some(kind) => self.kinds.insert(&name.text, (kind, *maybe)),
+                    None => self.kinds.remove(name.text.as_str()),
+                };
+                for (way, value) in self.value(value, way) {
+                    let mut way = self.keeping_kind(&name.text, &value, way);
                     let value = Self::named(&mut way, value, *can_change);
                     way.names.push((name.text.clone(), value));
                     ends.next.push(way);
@@ -1119,6 +1147,13 @@ impl<'a> Prover<'a> {
             StmtKind::Assign { target, op, value } => {
                 if let ExprKind::Index { target: list, index } = &target.kind {
                     for (way, _) in self.value(value, way) {
+                        if let ExprKind::Name(name) = &list.kind {
+                            let held = way.names.iter().rev().find(|(with, _)| with == name).map(|(_, value)| value);
+                            if matches!(held, Some(Val::List(at)) if way.lists[*at].held == Held::Locked) {
+                                self.stuck = true;
+                                continue;
+                            }
+                        }
                         if *op == AssignOp::Set {
                             if let Some(ways) = self.new_key(list, index, &way) {
                                 ends.next.extend(ways);
@@ -1144,13 +1179,18 @@ impl<'a> Prover<'a> {
                     };
                     let old = way.names[at].1.clone();
                     let new = match op {
-                        AssignOp::Set => vec![(way, value)],
+                        AssignOp::Set => {
+                            let mut way = way;
+                            let value = Self::named(&mut way, value, true);
+                            vec![(way, value)]
+                        }
                         AssignOp::Add => self.worked_out(BinaryOp::Add, old, value, way),
                         AssignOp::Subtract => self.worked_out(BinaryOp::Subtract, old, value, way),
                         AssignOp::Multiply => self.worked_out(BinaryOp::Multiply, old, value, way),
                         AssignOp::Divide => self.worked_out(BinaryOp::Divide, old, value, way),
                     };
-                    for (mut way, value) in new {
+                    for (way, value) in new {
+                        let mut way = self.keeping_kind(name, &value, way);
                         way.names[at].1 = value;
                         ends.next.push(way);
                     }

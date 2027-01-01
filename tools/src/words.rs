@@ -500,10 +500,9 @@ impl<'a> Look<'_, 'a> {
             }
             ExprKind::Name(name) => {
                 for value in held.get(name.as_str()).into_iter().flatten() {
-                    // Only one step: `a = b` and `b = a` would go round.
-                    if !matches!(value.kind, ExprKind::Name(_)) {
-                        self.makes(key, value, held);
-                    }
+                    // Only one step: `a = b` and `b = a` would go round, and
+                    // so would `best = if x > best: x else: best`.
+                    self.makes(key, value, &Held::new());
                 }
             }
             _ => {}

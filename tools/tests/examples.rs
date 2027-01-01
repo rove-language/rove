@@ -99,7 +99,7 @@ fn rove_test_tries_tests_for_any_values() {
         let out = command.output().unwrap();
         let report = String::from_utf8_lossy(&out.stdout);
         for part in [
-            "ok      either way round (proved)",
+            "ok      either way round (proved for whole numbers)",
             "ok      text (tried 200 times)",
             // Found by the proof: 200 tries would hardly ever meet it.
             "when n is 123456:",

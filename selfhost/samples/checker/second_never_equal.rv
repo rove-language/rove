@@ -1,0 +1,3 @@
+let guess = input("Guess: ")
+if guess == 7:
+    print("right")

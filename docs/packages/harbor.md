@@ -197,7 +197,7 @@ Add a route: when a request with this method asks for this path, call handler wi
 
 ### `harbor.folder(app: App, prefix: text, path: text)`
 
-Serve the files in a folder as they are, for pictures, CSS and the like: folder(app, "/static", "public") answers /static/logo.png with public/logo.png.
+Serve the files in a folder as they are, for pictures, CSS and the like: folder(app, "/static", "public") answers /static/logo.png with public/logo.png. Files and folders whose names start with a dot, like .env, are left out (but for .well-known).
 
 ### `harbor.when_missing(app: App, handler: function)`
 
