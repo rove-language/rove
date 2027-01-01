@@ -6,6 +6,22 @@ change the language.
 
 ## [Unreleased]
 
+### Added
+- **[`benchmarks/loop`](benchmarks/loop)** times changing a line, checking and
+  testing in Rove, Rust, Go, Python and TypeScript.
+
+### Changed
+- **`rove test` is much quicker in a real project, and says less.** Packages in
+  `rove_packages` are tested by the people who make them, so they're left out
+  unless you name one. In a folder, a file whose tests all pass takes one line,
+  and one with a failure shows only what failed; `--all`, or naming the file,
+  shows every test. Each file is read and built once instead of three times.
+- **A long file is built in parts, at the same time**, by `rove run` and
+  `rove test`.
+- **`rove check` takes about a third of the time it did on a whole project.**
+- **secrets** (and so login): inside a `test` block, new passwords get a light
+  hash. Everywhere else they get the full one, as before.
+
 ## [0.7.0] - 2026-12-31
 
 ### Added

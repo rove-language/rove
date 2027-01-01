@@ -53,6 +53,7 @@ const USAGE: &str = "Rove
   rove web FILE.rv             try a program in the browser: serves it, and reloads it when you save
   rove test [FOLDER or FILE]   run every test block, and every .rv/.rove with a .out next to it
   rove test FILE.rv NAME       only the tests with NAME in their name, or in a section like '<setup>'
+      --all                    show every test, also those that pass in a folder's files
   rove test docs/              run every Rove example in the .md pages there, and check its output
   rove test PAGE.md --fix      the same, and rewrite output blocks that differ
   rove test --js [...]         the same, with every program run as JavaScript

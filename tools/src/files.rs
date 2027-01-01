@@ -11,6 +11,10 @@
 //! name. So changing the inside of a function compiles one file again, and
 //! changing which functions there are also compiles the files that use them.
 //!
+//! `rove run` and `rove test` compile a long file in parts, at the same time.
+//! `rove build` doesn't: a program runs a little faster when the C compiler
+//! sees a whole file.
+//!
 //! Two files that use the same C header are compiled as one, because the
 //! header can keep something in a variable, and there would be two of it.
 
@@ -21,12 +25,13 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use rove_translator::{CODE_MARK, FILE_MARK};
 
 use crate::compile::own_headers;
-use crate::pieces::{quietly, runtime_objects, split, With};
+use crate::pieces::{quietly, runtime_objects, split, split_by_size, With, QUICK};
 
 struct File<'a> {
     /// What its names in C start with, like `harbor__`.
@@ -118,9 +123,35 @@ impl<'a> Files<'a> {
         if c.is_empty() { Vec::new() } else { own_headers(&format!("{}{c}", self.marks)) }
     }
 
-    /// The C for one group: its own files, and the headers of those it uses.
-    fn text(&self, group: &[usize], uses: &[HashSet<usize>]) -> String {
-        let last = self.files.len() - 1;
+    /// The C for one group, in the parts it's compiled in. The program's
+    /// own last part is the last one.
+    fn parts(&self, group: &[usize], uses: &[HashSet<usize>], flags: &[&str]) -> Vec<String> {
+        // A C header can keep something in a variable, so its file is whole.
+        if let ([i], true) = (group, flags == QUICK) {
+            let file = &self.files[*i];
+            if file.c.trim().is_empty() {
+                let bodies = split_by_size(file.code, LONG);
+                if bodies.len() > 1 {
+                    let mut headers = String::new();
+                    let needed = self.needed(group, uses);
+                    for (_, file) in self.files.iter().enumerate().filter(|(j, _)| j != i && needed.contains(j)) {
+                        headers.push_str(&file.header);
+                    }
+                    let mut parts: Vec<String> = bodies.into_iter().map(|body| format!("{headers}{body}")).collect();
+                    if *i == self.files.len() - 1 {
+                        // Only main needs the lines, and it's at the end.
+                        let end = parts.pop().unwrap_or_default();
+                        parts.push(format!("{}\n{end}", self.lines));
+                    }
+                    return parts;
+                }
+            }
+        }
+        vec![self.text(group, uses)]
+    }
+
+    /// The files whose headers a group needs.
+    fn needed(&self, group: &[usize], uses: &[HashSet<usize>]) -> HashSet<usize> {
         let mut needed: HashSet<usize> = HashSet::new();
         // A header can name things from other headers, so theirs come too.
         let mut to_do: Vec<usize> = group.iter().flat_map(|&i| uses[i].iter().copied()).collect();
@@ -129,6 +160,13 @@ impl<'a> Files<'a> {
                 to_do.extend(names_in(&self.files[i].header, &self.files));
             }
         }
+        needed
+    }
+
+    /// The C for one group: its own files, and the headers of those it uses.
+    fn text(&self, group: &[usize], uses: &[HashSet<usize>]) -> String {
+        let last = self.files.len() - 1;
+        let needed = self.needed(group, uses);
         let mut text = String::new();
         if group.contains(&last) {
             text.push_str(self.lines);
@@ -152,28 +190,29 @@ impl<'a> Files<'a> {
     /// False means it didn't work, and the program should be compiled whole.
     pub fn compile(&self, output: &Path, pieces: &Path, with: &With) -> bool {
         let uses: Vec<HashSet<usize>> = self.files.iter().map(|f| names_in(f.code, &self.files)).collect();
-        let mut groups = self.groups();
-        let program = groups.pop().expect("the program is a file");
+        let groups = self.groups();
         let mut kept = Vec::new();
         let mut jobs = Vec::new();
-        for group in &groups {
-            let text = self.text(group, &uses);
-            let mut hasher = DefaultHasher::new();
-            (pieces, with.folders, &text).hash(&mut hasher);
-            for header in group.iter().flat_map(|&i| self.headers_of(self.files[i].c)) {
-                fs::read(header).ok().hash(&mut hasher);
+        let mut program = String::new();
+        for (at, group) in groups.iter().enumerate() {
+            let mut parts = self.parts(group, &uses, with.flags);
+            if at + 1 == groups.len() {
+                // Its last part is nearly always new, so it isn't kept.
+                program = parts.pop().unwrap_or_default();
             }
-            let object = with.cache.join(format!("file-{:016x}.o", hasher.finish()));
-            if object.exists() {
-                // Mark it as used, so cleaning keeps it.
-                let opened = fs::File::options().append(true).open(&object);
-                let _ = opened.and_then(|f| f.set_modified(SystemTime::now()));
-            } else {
-                jobs.push(Job { text, object: object.clone() });
+            for text in parts {
+                let mut hasher = DefaultHasher::new();
+                (pieces, with.folders, &text).hash(&mut hasher);
+                for header in group.iter().flat_map(|&i| self.headers_of(self.files[i].c)) {
+                    fs::read(header).ok().hash(&mut hasher);
+                }
+                let object = with.cache.join(format!("file-{:016x}.o", hasher.finish()));
+                if !is_kept(&object) {
+                    jobs.push(Job { text, object: object.clone() });
+                }
+                kept.push(object);
             }
-            kept.push(object);
         }
-        let program = self.text(&program, &uses);
         if jobs.is_empty() {
             return crate::pieces::one_file(&program, output, pieces, with, &kept);
         }
@@ -196,6 +235,16 @@ impl<'a> Files<'a> {
         done
     }
 }
+
+/// Is this object there already? Then mark it as used, so cleaning keeps it.
+fn is_kept(object: &Path) -> bool {
+    let Ok(file) = fs::File::options().append(true).open(object) else { return false };
+    let _ = file.set_modified(SystemTime::now());
+    true
+}
+
+/// Lines of C that are compiled as one, when a file has more.
+const LONG: usize = 1000;
 
 /// The files whose names turn up in some C. Every name from another file has
 /// that file's tag in it, like `fn_harbor__serve`.
@@ -230,9 +279,32 @@ fn compile_all(jobs: &[Job], output: &Path, pieces: &Path, with: &With) -> bool 
     !failed.load(Ordering::Relaxed)
 }
 
+/// What's being compiled right now. `rove test` builds many programs side by
+/// side, and they often need the same file: it's made once, and there are
+/// never more C compilers at work than processors.
+static MAKING: (Mutex<Vec<PathBuf>>, Condvar) = (Mutex::new(Vec::new()), Condvar::new());
+
+fn compile_one(i: usize, job: &Job, output: &Path, pieces: &Path, with: &With) -> bool {
+    let most = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let (making, freed) = &MAKING;
+    let mut now = making.lock().unwrap_or_else(PoisonError::into_inner);
+    while now.len() >= most || now.contains(&job.object) {
+        now = freed.wait(now).unwrap_or_else(PoisonError::into_inner);
+    }
+    if is_kept(&job.object) {
+        return true;
+    }
+    now.push(job.object.clone());
+    drop(now);
+    let done = make_object(i, job, output, pieces, with);
+    making.lock().unwrap_or_else(PoisonError::into_inner).retain(|object| *object != job.object);
+    freed.notify_all();
+    done
+}
+
 /// It is made under a temporary name first, so another `rove run` at the same
 /// moment never sees half of one.
-fn compile_one(i: usize, job: &Job, output: &Path, pieces: &Path, with: &With) -> bool {
+fn make_object(i: usize, job: &Job, output: &Path, pieces: &Path, with: &With) -> bool {
     let id = crate::compile::own_id();
     let (source, object) = (beside(output, &format!("-{id}-{i}.c")), beside(&job.object, &format!("-{id}")));
     let done = fs::write(&source, &job.text).is_ok()

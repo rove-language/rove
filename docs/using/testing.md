@@ -247,3 +247,23 @@ that it prints exactly what the `.out` file holds.
 | `rove test FILE.rv '<section>'` | tests inside a named section |
 
 `rove test` exits with 1 if any test fails.
+
+In a folder, a file whose tests all pass takes one line, and one with a
+failure shows only what failed:
+
+```text
+ok      ./prices.rv (4 tests)
+./stock.rv
+  FAILED  nothing left
+          expected left(3, 3) == 1
+            left(3, 3) is 0
+          --> stock.rv, line 9
+
+5 passed, 1 failed
+```
+
+`rove test --all` shows every test. So does naming a file.
+
+Packages in `rove_packages` are tested by the people who make them, so
+`rove test` leaves those out. To test one anyway, name its folder:
+`rove test rove_packages/login`.

@@ -8,7 +8,7 @@ print(secrets.check_password("correct horse", saved))   # true
 print(secrets.check_password("wrong horse", saved))     # false
 ```
 
-Never save a password itself. Save what hash_password gives: it can check a password, but nobody can turn it back into one, not even with a copy of your whole database. Each guess is made slow and hungry for memory on purpose, so trying millions of them costs too much.
+Never save a password itself. Save what hash_password gives: it can check a password, but nobody can turn it back into one, not even with a copy of your whole database. Each guess is made slow and hungry for memory on purpose, so trying millions of them costs too much. Inside a `test` block the hash is a light one, so tests that sign people in stay quick.
 
 For a whole sign-up and sign-in system, see the login package, which uses this one.
 

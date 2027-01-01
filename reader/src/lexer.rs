@@ -18,7 +18,7 @@ const SYMBOLS: [&str; 31] = [
 
 /// Every symbol the lexer knows, longest first, so that `...` wins over `.`
 /// and `==` over `=`.
-fn symbol_table() -> Vec<&'static str> {
+fn symbol_table() -> Vec<(&'static str, Vec<char>)> {
     let mut table = SYMBOLS.to_vec();
     for tag in [TAG_OPEN, TAG_CLOSE] {
         if !table.contains(&tag) {
@@ -27,7 +27,7 @@ fn symbol_table() -> Vec<&'static str> {
     }
     // A stable sort, so symbols of the same length keep the order above.
     table.sort_by_key(|s| std::cmp::Reverse(s.chars().count()));
-    table
+    table.into_iter().map(|s| (s, s.chars().collect())).collect()
 }
 
 fn closer_for(opener: &str) -> &'static str {
@@ -44,7 +44,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, RoveError> {
 
 struct Lexer {
     tokens: Vec<Token>,
-    symbols: Vec<&'static str>,
+    symbols: Vec<(&'static str, Vec<char>)>,
     /// Widths of the blocks we're inside, like [0, 4, 8].
     indents: Vec<usize>,
     /// Brackets that are still open. While any are, line breaks and
@@ -63,9 +63,11 @@ impl Lexer {
 
     fn run(mut self, source: &str) -> Result<Vec<Token>, RoveError> {
         let mut line_count = 0;
+        let mut line: Vec<char> = Vec::new();
         for (index, text) in source.split('\n').enumerate() {
             line_count = index + 1;
-            let line: Vec<char> = text.trim_end_matches('\r').chars().collect();
+            line.clear();
+            line.extend(text.trim_end_matches('\r').chars());
             self.line(&line, line_count)?;
         }
 
@@ -109,11 +111,11 @@ impl Lexer {
                 '"' => i = self.text(line, i, line_no)?,
                 c if c.is_alphabetic() || c == '_' => {
                     let end = i + line[i..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').count();
-                    let word: String = line[i..end].iter().collect();
+                    let word = &line[i..end];
                     let span = Span::new(line_no, col, end - i);
-                    match KEYWORDS.iter().find(|k| **k == word) {
+                    match KEYWORDS.iter().find(|k| k.len() == word.len() && k.chars().eq(word.iter().copied())) {
                         Some(keyword) => self.push(TokenKind::Keyword(keyword), span),
-                        None => self.push(TokenKind::Name(word), span),
+                        None => self.push(TokenKind::Name(word.iter().collect()), span),
                     }
                     i = end;
                 }
@@ -220,14 +222,11 @@ impl Lexer {
 
     fn symbol(&mut self, line: &[char], i: usize, line_no: usize) -> Result<usize, RoveError> {
         let col = i + 1;
-        let found = self.symbols.iter().copied().find(|sym| {
-            let sym: Vec<char> = sym.chars().collect();
-            line[i..].starts_with(&sym)
-        });
-        let Some(sym) = found else {
+        let found = self.symbols.iter().find(|(_, chars)| line[i..].starts_with(chars));
+        let Some((sym, length)) = found.map(|(sym, chars)| (*sym, chars.len())) else {
             return Err(unknown_character(line[i], Span::new(line_no, col, 1)));
         };
-        let span = Span::new(line_no, col, sym.chars().count());
+        let span = Span::new(line_no, col, length);
 
         match sym {
             "(" | "[" | "{" => self.open_brackets.push((sym, span)),
@@ -257,7 +256,7 @@ impl Lexer {
             _ => {}
         }
         self.push(TokenKind::Symbol(sym), span);
-        Ok(i + sym.chars().count())
+        Ok(i + length)
     }
 }
 

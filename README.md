@@ -176,6 +176,20 @@ mistakes to look for. Any of these gives it to your agent:
 
 Projects made with `rove new` also get a one-page guide, `AGENTS.md`.
 
+An agent goes round one loop all day: change a line, check, run the tests, read
+what they say. The same small program and its five tests, in five languages:
+
+| | Change to result | Program, in tokens | A failing test, in tokens |
+| --- | --- | --- | --- |
+| **Rove** | **117 ms** | **293** | 83 |
+| Rust | 124 ms | 477 | 168 |
+| Go | 196 ms | 504 | **55** |
+| Python, with mypy and pytest | 274 ms | 355 | 189 |
+| TypeScript, with tsc and vitest | 347 ms | 405 | 349 |
+
+Measured on 1 January 2027 on a 4-core Linux machine. Run it yourself:
+[`benchmarks/loop`](benchmarks/loop).
+
 ## The `rove` command
 
 | Command | What it does |

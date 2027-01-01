@@ -13,6 +13,7 @@ rove check [FILE or FOLDER]  look for mistakes without running anything: in one 
     --json                   the same as JSON, for programs and AI tools
 rove test [FOLDER or FILE]   run test blocks, and every .rv with a .out next to it
 rove test FILE.rv NAME       only tests with NAME in their name, or in a section like '<setup>'
+    --all                    show every test, also those that pass in a folder's files
 rove time FILE.rv            run, then show the time spent in each named section
 rove settings [NAME]         list the built-ins, or one built-in's settings, or a library's functions
 rove c FILE.rv               show the C code Rove makes

@@ -256,3 +256,7 @@ static bool secrets_same(const char *a, const char *b) {
     for (size_t i = 0; i < n; i++) different |= (unsigned char)(a[i] ^ b[i]);
     return different == 0;
 }
+
+/* Is a `test` block running right now? Rove's runtime keeps rv_in_test, and
+ * only sets it between the start and the end of one under `rove test`. */
+static bool secrets_in_test(void) { return rv_in_test; }

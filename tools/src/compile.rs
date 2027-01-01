@@ -162,9 +162,7 @@ pub struct Looked {
 /// Everything `rove check` does, giving back the notes on the program's
 /// own file. (A library's notes are for the people who write it.)
 pub fn notes(source: &Source) -> Result<Looked, Failure> {
-    to_c(source)?;
-    let again = source.clone();
-    let mut loaded = crate::load::load_all(again)?;
+    let mut loaded = crate::load::load_all(source.clone())?;
     let found = crate::project::notes(&loaded);
     let main = loaded.pop().expect("the program itself is last");
     let rove_checker::Found { notes: broken, proved, .. } = rove_checker::find_proofs(&main.program.statements, &main.checked);

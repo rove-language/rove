@@ -540,7 +540,8 @@ each function is the one with the same name in `lib.js`.
 - `rove new NAME`: a new project folder with a program, a test and this guide
 - `rove check`: find every mistake in the project without running (`rove check app.rv` for one file, `--json` for tools).
   Lines starting with `Note:` (a value nothing uses) don't stop the program
-- `rove test`: run every test
+- `rove test`: run every test in the project. Short on purpose: a file that
+  passes is one line, a failure is shown whole (`--all` shows every test)
 - `rove web app.rv`: try a browser app, reloading on save
 - `rove build app.rv --web`: a folder for any web host
 - `rove add NAME`: add a package. Web: page, wire, kit, motion, harbor,
