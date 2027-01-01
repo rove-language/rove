@@ -33,6 +33,11 @@ change the language.
   sums become plain JavaScript numbers, with a quick check in front that keeps
   Rove's answers and messages the same.
 
+### Fixed
+- **evals** no longer waits forever after a busy or failing server when curl is
+  8.18, which Ubuntu 26.04 has. It now goes back for missing answers up to 5
+  times instead of 3.
+
 ## [0.7.0] - 2026-12-31
 
 ### Added
