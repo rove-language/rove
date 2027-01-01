@@ -20,6 +20,7 @@ struct Found {
     notes: Vec<Mistake>,
     /// Functions sure to keep their promises for every whole number and list.
     proved: Vec<rove_checker::Proof>,
+    unproved: Vec<String>,
     /// What went wrong outside the programs, like a file that isn't there.
     others: Vec<(PathBuf, String)>,
     /// The lines that --fix changed: their file, number and new code.
@@ -220,6 +221,7 @@ impl Found {
                 found.mistakes.into_iter().for_each(|mistake| add(&mut self.mistakes, mistake));
                 found.notes.into_iter().for_each(|note| add(&mut self.notes, note));
                 self.proved.extend(found.proved);
+                self.unproved.extend(found.unproved);
             }
             Err(Failure::Rove(report)) => {
                 report.0.into_iter().for_each(|mistake| add(&mut self.mistakes, mistake))
@@ -261,7 +263,7 @@ impl Found {
         };
         if problems.is_empty() {
             println!("No mistakes found in {checked}.");
-            for line in rove_checker::proved_lines(&self.proved) {
+            for line in rove_checker::proved_lines(&self.proved).into_iter().chain(rove_checker::unproved_line(&self.unproved)) {
                 println!("{line}");
             }
             return;
@@ -278,7 +280,8 @@ impl Found {
         }
     }
 
-    /// {"ok": ..., "mistakes": [...], "notes": [...], "proved": [...], "fixed": [...]}, on
+    /// {"ok": ..., "mistakes": [...], "notes": [...], "proved": [...], "unproved": [...],
+    /// "fixed": [...]}, on
     /// one line of its own, whatever was found.
     fn print_json(&self) {
         let mut mistakes: Vec<Json> =
@@ -306,6 +309,7 @@ impl Found {
                 ("mistakes", Json::List(mistakes)),
                 ("notes", Json::List(notes)),
                 ("proved", Json::List(proved)),
+                ("unproved", Json::List(self.unproved.iter().map(|name| name.as_str().into()).collect())),
                 ("fixed", Json::List(fixed))
             ])
             .to_string()

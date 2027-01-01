@@ -20,6 +20,8 @@ var notes = []
 var others = []
 # Functions sure to keep their promises for every whole number.
 var proved = []
+# Those with promises it can't tell about.
+var unproved = []
 
 fn main():
     let paths = system.args()
@@ -39,6 +41,8 @@ fn main():
             print(proved_line(keeping))
         if passing.length > 0:
             print(passes_line(passing))
+        if unproved.length > 0:
+            print(unproved_line(unproved))
         system.exit(0)
     print(join(problems) <with: "\n\n">) <to: errors>
     if not one:
@@ -59,6 +63,14 @@ fn proved_line(proved):
     if count > shown:
         names = "{join(each.slice(0, shown - 1)) <with: ", ">} and {count - shown + 1} more"
     return "{names} keep their promises, whatever {given} they're given."
+
+# The functions whose promises it can't tell about: silence would read as if
+# they held.
+fn unproved_line(names):
+    let shown = 6
+    let them = if names.length == 1: "it" else: "them"
+    let list = if names.length > shown: "{join(names.slice(0, shown - 1)) <with: ", ">} and {names.length - shown + 1} more" else: join(names) <with: ", ">
+    return "Not proved, and not shown to break: {list}. rove test tries {them} with made-up values."
 
 # The same for tests for any values.
 fn passes_line(tests):
@@ -109,6 +121,7 @@ fn look_at(path, one):
                 # What's sure to go wrong is a mistake, though it can be built.
                 keep(if note.label == "Note": notes else: mistakes, load.Mistake(note, source))
             proved = proved + project.proved
+            unproved = unproved + project.unproved
         err(why) =>
             if load.failure == nothing:
                 stop(why)

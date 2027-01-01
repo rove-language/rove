@@ -7,6 +7,11 @@ change the language.
 ## [Unreleased]
 
 ### Added
+- **`rove check` says what it can't prove.** A function whose promises it can't
+  prove or show to break is named, instead of only "No mistakes found", and is in
+  `"unproved"` with `--json`.
+- **`harbor.choices(request, "topping")`**: every value of a field sent several
+  times, like boxes to tick. `request.form` has only the last one.
 - **`rove guide`** shows one part of the guide for AI tools, like `rove guide tasks`.
   The `AGENTS.md` that `rove new` writes is now one short page, with the rest a
   command away.
@@ -37,6 +42,12 @@ change the language.
   name. Custom properties come along, and what's solid is as it looks, arches and hills too.
 - **`rove build --web` takes along the models, sounds and pictures a program names**, and
   `rove web` reloads the page when another tool saves one.
+- **Rove inside Godot: the [`godot`](packages/godot) package and `rove build --godot`.**
+  Keep the editor, the scenes and the rest of your project, and write the code in
+  Rove: `godot.node("Coin", "Area3D", ready: ready, frame: frame)` is a kind of node in
+  Godot's list, with its settings in the inspector, signals, and functions that
+  GDScript can call. The editor loads a new build by itself. Mistakes say which
+  name you meant, and are shown with their file and line. Godot 4.4 or newer.
 - **Block worlds in `game`.** `game.blocks(10)` is a world of blocks with hills,
   woods, lakes and caves that goes on as far as you walk, and `game.mine` gives
   the player hands to dig and build with. Torches light caves, water runs into
@@ -145,6 +156,11 @@ in JavaScript.
   like `.env` (but for `.well-known`).
 
 ### Fixed
+- **A `harbor` server could stop answering forms for good** when several arrived at
+  once and a visitor hung up meanwhile. `net.ready` no longer stops when another
+  task closes one of its connections.
+- **`.upper()` and `.lower()` lost letters** beside a byte that isn't UTF-8, like the
+  é in a file from an old Windows program.
 - **Tasks that lost a race end.** `await first(...)` left the thread and connection
   of each loser behind, and a long-running server ran out.
 - **Going through a text by position** takes as long as the text, not its length

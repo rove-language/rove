@@ -562,7 +562,7 @@ fn assemble(units, all_tags, parts, runtime):
     # On a board the Arduino sketch has main, and starts the program from
     # its setup().
     let n = units.length
-    out.add("#ifndef RV_BOARD\nint main(int argc, char **argv) \{\n    rv_setup(rv_all_files, {n}, argc, argv);\n    return rv_run(rove_main);\n\}\n#else\nvoid rove_board_start(void) \{\n    rv_setup(rv_all_files, {n}, 0, NULL);\n    rv_run(rove_main);\n\}\n#endif\n")
+    out.add("#ifdef RV_LIBRARY\nstatic bool rove_library_start(void) \{ return rv_host_start(rv_all_files, {n}, rove_main); \}\n#elif !defined(RV_BOARD)\nint main(int argc, char **argv) \{\n    rv_setup(rv_all_files, {n}, argc, argv);\n    return rv_run(rove_main);\n\}\n#else\nvoid rove_board_start(void) \{\n    rv_setup(rv_all_files, {n}, 0, NULL);\n    rv_run(rove_main);\n\}\n#endif\n")
     # Built for a web browser, the page starts the program instead. It
     # also gets every type, so records that went to the page come back.
     var types = ""

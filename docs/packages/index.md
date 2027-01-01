@@ -67,6 +67,7 @@ Asking models, testing them and training them.
 | Package | For |
 | --- | --- |
 | [`game`](game.md) | 3D games from one file, for the browser and as an app: physics, cars, people, roads, weather and sound |
+| [`godot`](godot.md) | your game's code in Rove, in a project made with the Godot editor: nodes, signals, settings in the inspector |
 
 ## Automation
 

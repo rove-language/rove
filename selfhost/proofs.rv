@@ -471,7 +471,7 @@ fn find_proofs(statements, checked):
                 constants[stmt.name.text] = Val("whole", just(n))
     var says = filter(functions, says_something)
     if says.length == 0:
-        return [[], []]
+        return [[], [], []]
     # Believe that they all leave lists alone, and cross out those that
     # don't, until the rest stand.
     quiet_ones = map(functions, fn(f) = f.name.text)
@@ -500,11 +500,15 @@ fn find_proofs(statements, checked):
             break
     telling = true
     var proved = []
+    var unproved = []
     for f in says:
         let rule = checker.is_rule(f)
+        let told = notes.length
         if if rule: always_passes(f) else: keeps_promises(f):
             proved.add(Proof(f.name.text, takes(f).contains("list"), rule))
-    return [notes, proved]
+        else if not rule and makes_promises(f) and notes.length == told:
+            unproved.add(f.name.text)
+    return [notes, proved, unproved]
 
 # A whole number written out, like `12` or `-3`.
 fn written_out(e):

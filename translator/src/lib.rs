@@ -689,7 +689,8 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
     // On a board the Arduino sketch has main, and starts the program from
     // its setup().
     out.push_str(&format!(
-        "#ifndef RV_BOARD\nint main(int argc, char **argv) {{\n    rv_setup(rv_all_files, {}, argc, argv);\n    return rv_run(rove_main);\n}}\n#else\nvoid rove_board_start(void) {{\n    rv_setup(rv_all_files, {}, 0, NULL);\n    rv_run(rove_main);\n}}\n#endif\n",
+        "#ifdef RV_LIBRARY\nstatic bool rove_library_start(void) {{ return rv_host_start(rv_all_files, {}, rove_main); }}\n#elif !defined(RV_BOARD)\nint main(int argc, char **argv) {{\n    rv_setup(rv_all_files, {}, argc, argv);\n    return rv_run(rove_main);\n}}\n#else\nvoid rove_board_start(void) {{\n    rv_setup(rv_all_files, {}, 0, NULL);\n    rv_run(rove_main);\n}}\n#endif\n",
+        units.len(),
         units.len(),
         units.len()
     ));

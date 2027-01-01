@@ -51,7 +51,7 @@ pub use info::{
 };
 pub use shapes::Shape;
 pub use results::{expressions, parts, starts_tasks};
-pub use proofs::{find_proofs, given_words, proved_lines, Found, Proof};
+pub use proofs::{find_proofs, given_words, proved_lines, unproved_line, Found, Proof};
 pub use tries::why_not_try;
 use dicts::{said_by, said_for_good};
 use scope::{Entry, MadeWith, Said, Scopes};

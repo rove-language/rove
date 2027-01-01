@@ -1,0 +1,52 @@
+# Roll the ball with the arrow keys and pick up the coins. Two kinds of
+# node in Rove, in a project made like any other in Godot.
+#
+#     rove add godot
+#     rove build coins.rv --godot
+#
+# Then open the folder in Godot, or run it: godot --path .
+
+use godot
+use math
+
+let COINS = 12
+
+# ---- Ball ----
+
+fn ball_ready(me):
+    me.data.score = 0
+    let main = godot.get(me, "owner")
+    for i in 1...COINS:
+        let turn = i * math.pi * 2 / COINS
+        let coin = godot.make("res://coin.tscn", {"position": [7 * math.cos(turn), 0.7, 7 * math.sin(turn)], "worth": if i % 3 == 0: 5 else: 1})
+        godot.add(main, coin)
+
+fn ball_physics(me, dt):
+    let way = godot.stick("ui_left", "ui_right", "ui_up", "ui_down")
+    let push = godot.get(me, "push")
+    godot.call(me, "apply_central_force", [[way[0] * push, 0, way[1] * push]])
+    let at = godot.get(me, "position")
+    godot.set(godot.find(me, "../Camera"), "position", [at[0] * 0.6, 7, at[2] * 0.6 + 9])
+    if at[1] < -8:    # over the edge: back to the middle
+        godot.set(me, "position", [0, 1, 0])
+        godot.set(me, "linear_velocity", [0, 0, 0])
+
+fn score(me, worth):
+    me.data.score += worth
+    godot.set(godot.find(me, "../Score"), "text", text(me.data.score))
+
+# ---- Coin ----
+
+fn coin_ready(me):
+    godot.on(me, "body_entered", fn(body) = taken(me, body))
+
+fn coin_frame(me, dt):
+    godot.call(me, "rotate_y", [dt * 2])
+
+fn taken(me, body):
+    if godot.call(body, "has_method", ["score"]):
+        godot.call(body, "score", [godot.get(me, "worth")])
+        godot.remove(me)
+
+godot.node("Ball", "RigidBody3D", ready: ball_ready, physics: ball_physics, inspector: {"push": godot.slider(12, 1, 50)}, methods: {"score": score})
+godot.node("Coin", "Area3D", ready: coin_ready, frame: coin_frame, inspector: {"worth": 1})

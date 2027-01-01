@@ -1,0 +1,19 @@
+# What can be tried without Godot. The rest is tried with it: see the README.
+use godot
+
+test "a wrong name gets the closest right one":
+    expect godot.did_you_mean("positon", ["scale", "position", "rotation"]) == ". Did you mean \"position\"?"
+    expect godot.did_you_mean("lightEnergy", ["light_energy", "light_color"]) == ". Did you mean \"light_energy\"?"
+    expect godot.did_you_mean("zebra", ["scale", "position"]) == ""
+
+test "outside Godot, node kinds are only noted":
+    fn ready(me) = me.data.ready
+    godot.node("Coin", "Area3D", ready: ready, inspector: {"worth": 5, "how": godot.slider(1, 0, 2), "mode": godot.choice(["easy", "hard"])}, signals: ["taken"])
+    expect true
+
+test "what needs Godot says so":
+    let said = attempt(fn() = godot.the("Input"))
+    expect text(said).contains("rove build --godot")
+    let me = godot.Thing(nothing)
+    expect text(attempt(fn() = godot.get(me, "position"))).contains("rove build --godot")
+    expect text(attempt(fn() = godot.call(me, "hide"))).contains("rove build --godot")

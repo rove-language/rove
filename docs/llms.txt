@@ -565,7 +565,8 @@ each function is the one with the same name in `lib.js`.
   (Stripe, Razorpay), money, calendar, mail. AI: talk (ask Claude, GPT and
   others, with answers word by word), evals (test a model on many questions),
   grade (graders), tensor, llm. Games: game (3D, browser and app; read its
-  AI-GUIDE.md first). Automation: clockwork (jobs that run by themselves).
+  AI-GUIDE.md first), godot (a game made in
+  the Godot editor; read its AI-GUIDE.md first). Automation: clockwork (jobs that run by themselves).
   Robots: robot, robot_sim
 - `rove settings`: every built-in and library. `rove settings number split math`
   explains built-ins, actions and libraries, as many as you like at once

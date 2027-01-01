@@ -370,7 +370,11 @@ for (let i = 0; i < files; i++) {
     const [a, b] = [run(rove, ['check', file]), run(twin, [file])];
     if (a.stdout !== b.stdout || a.stderr !== b.stderr) problem(start, 'the two checkers say different things');
   }
-  if (!found.ok) {
+  // What's sure to go wrong is a mistake, though the program can be built:
+  // those are what's tried below.
+  const shown = [...found.mistakes, ...found.notes];
+  const SURE = /doesn't keep this promise|which isn't so when|there's no item at|^this (fails when|always fails)|so this (can stop|always stops)/;
+  if (found.mistakes.some(m => !SURE.test(m.message))) {
     count.refused++;
     continue;
   }
@@ -400,7 +404,7 @@ for (let i = 0; i < files; i++) {
   }
   // What each example should stop with.
   const expected = [];
-  for (const note of found.notes) {
+  for (const note of shown) {
     const isPromise = /^(\w+) doesn't keep this promise when (.*): it gives back/.exec(note.message);
     const isCall = /^(\w+) needs .*, which isn't so when (.*), so this call/.exec(note.message);
     const isPlace = /^(there's no item) at .* when (.*), so this can stop/.exec(note.message);
@@ -435,5 +439,9 @@ for (let i = 0; i < files; i++) {
   });
 }
 fs.rmSync(folder, { recursive: true });
+if (count.proved === 0 || count.broken === 0) {
+  console.log('Nothing was proved, or nothing broken, so this tried nothing.');
+  problems++;
+}
 console.log(`from seed ${first}: ${JSON.stringify(count)}, ${problems} problems`);
 process.exit(problems > 0 ? 1 : 0);

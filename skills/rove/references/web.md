@@ -172,7 +172,7 @@ wrong. `wire.again(notes)` asks again.
 | Data | `cellar` (above), `data` (tables, CSV, statistics), `shape` (checking data), `chart` (SVG charts) |
 | Business | `login` (accounts), `secrets` (passwords, signing), `pay` (Stripe, Razorpay), `money` (exact amounts), `calendar` (days and dates), `mail` |
 | AI | `talk` (ask a model), `evals` and `grade` (test and score models), `tensor` (number grids that learn), `llm` (small language models) |
-| Games | `game`: 3D, in the browser and as an app. Read `rove_packages/game/AI-GUIDE.md`, one page, before writing any |
+| Games | `game`: 3D, in the browser and as an app. Read `rove_packages/game/AI-GUIDE.md`, one page, before writing any; `godot`: nodes for a game made in the Godot editor. Read `rove_packages/godot/AI-GUIDE.md` |
 | Automation | `clockwork`: jobs that run by themselves (schedules, new files, web hooks) |
 | Robots | `robot`, `robot_sim` |
 

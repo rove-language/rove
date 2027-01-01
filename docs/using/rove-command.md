@@ -8,6 +8,7 @@ rove build FILE.rv [-o OUT]  make a fully optimized program file
     --static                 with everything it needs inside, for computers without Rove
     --target KIND            for another kind of computer, like aarch64-linux-musl
     --web                    for web browsers: a folder for any web host
+    --godot                  for a game made in Godot: node kinds, put in its project
 rove web FILE.rv             try a program in the browser, building again when you save
 rove check [FILE or FOLDER]  look for mistakes without running anything: in one file, or in the whole project
     --json                   the same as JSON, for programs and AI tools
@@ -238,8 +239,13 @@ that key, so then only an empty one is shown.
 
 An editor that uses `rove lsp` shows the same mistakes and notes while you
 type. What's in a list, text, decimals and most products of two
-unknown numbers are beyond it: then it says nothing, and `rove test` tries
-values. The promises are still checked while the program runs. A proof is
+unknown numbers are beyond it. Then it says so, and `rove test` tries values:
+
+```text
+Not proved, and not shown to break: area. rove test tries it with made-up values.
+```
+
+The promises are still checked while the program runs. A proof is
 about what a function gives back, not about whether it ever finishes.
 
 A [test for any values](testing.md#tests-for-any-values) is proved the same
@@ -263,7 +269,7 @@ Error: this fails when a is -1 and b is 0.
 ```
 
 With `--json`, the names are in `"proved"`, those of tests with quotes around
-them.
+them, and in `"unproved"`.
 
 ## `rove settings`
 

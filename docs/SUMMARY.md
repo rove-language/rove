@@ -62,6 +62,7 @@
     - [tensor](packages/tensor.md)
     - [llm](packages/llm.md)
     - [game](packages/game.md)
+    - [godot](packages/godot.md)
     - [clockwork](packages/clockwork.md)
     - [robot](packages/robot.md)
     - [robot_sim](packages/robot_sim.md)

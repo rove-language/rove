@@ -204,6 +204,8 @@ pub struct Looked {
     pub notes: Vec<Mistake>,
     /// Functions sure to keep their promises for every whole number and list.
     pub proved: Vec<rove_checker::Proof>,
+    /// Functions with promises that can't be proved or shown to break.
+    pub unproved: Vec<String>,
 }
 
 /// Everything `rove check` does, giving back what it says about the program's
@@ -212,14 +214,14 @@ pub fn notes(source: &Source) -> Result<Looked, Failure> {
     let mut loaded = crate::load::load_all(source.clone())?;
     let found = crate::project::notes(&loaded);
     let main = loaded.pop().expect("the program itself is last");
-    let rove_checker::Found { notes: broken, proved, .. } = rove_checker::find_proofs(&main.program.statements, &main.checked);
+    let rove_checker::Found { notes: broken, proved, unproved, .. } = rove_checker::find_proofs(&main.program.statements, &main.checked);
     let mut all: Vec<RoveError> = main.checked.notes.into_iter().chain(broken).chain(found).collect();
     all.sort_by_key(|n| n.span.map_or((0, 0), rove_checker::key));
     // One place, one note: the first is the more certain one.
     all.dedup_by_key(|n| n.span.map(rove_checker::key));
     let (notes, mistakes) =
         all.into_iter().map(|n| Mistake::new(n, &main.source)).partition(|m| m.error.when == When::Note);
-    Ok(Looked { mistakes, notes, proved })
+    Ok(Looked { mistakes, notes, proved, unproved })
 }
 
 /// What following a program found, for `rove test`: ROVE_PROVED has the
@@ -385,6 +387,9 @@ pub struct BuildFor {
     pub single_file: bool,
     /// Another kind of computer, like `aarch64-linux-musl` (`--target`).
     pub target: Option<String>,
+    /// For another program to load, like Godot (`--godot`), not to start:
+    /// with these flags for the C compiler.
+    pub loaded: Option<Vec<String>>,
 }
 
 /// Compile C into a program at `output`.
@@ -459,12 +464,19 @@ pub fn compile_c_for(code: &str, output: &Path, speed: Speed, how: &BuildFor) ->
     };
     let (folders, links) = c_marks(c_code);
     let mut extra: Vec<&str> = Vec::new();
+    let mut objects: Vec<&str> = Vec::new();
+    if let Some(flags) = &how.loaded {
+        objects.extend(["-DRV_LIBRARY", "-fPIC", "-fvisibility=hidden"]);
+        objects.extend(flags.iter().map(String::as_str));
+        extra.push("-shared");
+        extra.extend(&objects);
+    }
     if how.single_file {
         extra.push("-static");
     }
     let Some(bridge) = bridge else {
         // A big program is compiled a file at a time, several at once.
-        let here = how.target.is_none() && !how.single_file && matches!(speed, Speed::Full);
+        let here = how.target.is_none() && !how.single_file && how.loaded.is_none() && matches!(speed, Speed::Full);
         let cache = cache_dir();
         let with =
             pieces::With { cc: &cc, flags: &pieces::FULL, cache: &cache, folders: &folders, links: &links };
@@ -511,6 +523,7 @@ pub fn compile_c_for(code: &str, output: &Path, speed: Speed, how: &BuildFor) ->
     let result = Command::new(&cc)
         .args(&words)
         .args([opt, "-w", "-std=gnu11", "-ffp-contract=off", "-c"])
+        .args(&objects)
         .args(&folders)
         .arg("-o")
         .arg(&c_object)
@@ -521,6 +534,7 @@ pub fn compile_c_for(code: &str, output: &Path, speed: Speed, how: &BuildFor) ->
     let result = Command::new(&cxx)
         .args(&cxx_words)
         .args([opt, "-w", "-std=c++17", "-c"])
+        .args(&objects)
         .args(&folders)
         .arg("-o")
         .arg(&cpp_object)

@@ -13,6 +13,7 @@ lists its commands.
 | `rove build FILE.rv --target KIND` | ...for another kind of computer, like `aarch64-linux-musl` (uses `zig cc`, or the compiler in `ROVE_CC`) |
 | `rove build FILE.rv --web` | ...for web browsers: a folder with the page, the program as JavaScript, and `rove-web.js` (Chapter 18) |
 | `rove build FILE.rv --web --wasm` | ...the same, with the program as WebAssembly, for heavy work (needs clang and lld) |
+| `rove build FILE.rv --godot` | ...as a part of a game made in Godot, put in the Godot project the file is in. With `--target` too, for other computers, like `x86_64-windows-gnu` (needs `zig`) |
 | `rove web FILE.rv [--port N] [--wasm]` | try a program in the browser: build it, serve it at `http://localhost:8000`, and build again when a file in its folder is saved |
 | `rove check FILE.rv` | look for mistakes without running anything: every mistake, lines sure to stop the program and broken promises too, then notes, like values nothing uses |
 | `rove check` | ...the same for every Rove file in this folder and the ones inside it, without the packages |

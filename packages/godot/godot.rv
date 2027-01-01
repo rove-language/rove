@@ -1,0 +1,449 @@
+# Rove inside Godot: node kinds written in Rove, for a game made in the
+# Godot editor.
+#
+#     use godot
+#
+#     fn ready(me):
+#         godot.on(me, "body_entered", fn(body) = take(me, body))
+#
+#     fn frame(me, dt):
+#         godot.call(me, "rotate_y", [dt * 2])
+#
+#     fn take(me, body):
+#         godot.send(me, "taken", [godot.get(me, "worth")])
+#         godot.remove(me)
+#
+#     godot.node("Coin", "Area3D", ready: ready, frame: frame,
+#         inspector: {"worth": 5}, signals: ["taken"])
+#
+# `rove build coin.rv --godot` puts it in the project, and Coin is in
+# Godot's list of nodes. Everything Godot has is reached by the name it has
+# in Godot's own documentation: properties with get and set, and methods
+# with call.
+
+use math
+
+use c "godot.h"
+
+c fn gd_inside() -> bool
+c fn gd_put() -> bool
+c fn gd_take()
+c fn gd_put_number(v: double)
+c fn gd_put_kept(v: pointer)
+c fn gd_put_call(id: int64, of: pointer)
+c fn gd_build(kind: text, n: int64) -> bool
+c fn gd_take_me()
+c fn gd_drop(n: int64)
+c fn gd_let_go(kept: pointer)
+c fn gd_keep() -> pointer <free: gd_let_go>
+c fn gd_call(method: text, n: int64) -> int64
+c fn gd_get(name: text) -> bool
+c fn gd_set(name: text) -> bool
+c fn gd_the(name: text) -> bool
+c fn gd_kind_name() -> text
+c fn gd_wanted() -> text
+c fn gd_which() -> int64
+c fn gd_is_object() -> bool
+c fn gd_is_gone() -> bool
+c fn gd_class(name: text, parent: text, does: int64) -> int64
+c fn gd_class_setting(c: int64, name: text, hint: int64, hints: text)
+c fn gd_class_signal(c: int64, name: text)
+c fn gd_class_method(c: int64, name: text)
+
+# Something of Godot's: a node, a resource, a Transform3D. For a node of a
+# kind made here, `data` is for your own values: it lasts as long as the
+# node does, and is the same wherever you find the node again.
+type Thing:
+    at: any
+    data: dict = {}
+    slot: number = 0
+
+var kinds = [nothing]     # each node kind's functions, by its number
+var own_methods = [nothing]   # each method's function
+var mine = {}             # the nodes of kinds made here, by slot
+var calls = {}            # the functions given to signals
+var next_call = 0
+
+# What godot.h says happened. Less than METHOD: a function of a node kind,
+# in the order `node` has them.
+let METHOD = 20
+let FUNCTION = 21
+let GONE = 22
+let FORGET = 23
+
+fn only_in_godot():
+    if not gd_inside():
+        stop("this needs Godot, and the program is running on its own. Build it with rove build --godot, and run the game")
+
+# ---- Values, there and back ----
+
+var hand = nothing        # a value on its way to C, or from it
+
+# Put a value on the pile for Godot.
+fn put(v):
+    hand = v
+    if not gd_put():
+        only_in_godot()
+        stop("Godot can't have {shown(v)}. Give it a number, text, true or false, a list, a dictionary or something of its own")
+
+# Take the value on top of the pile.
+fn take_top():
+    gd_take()
+    return hand
+
+# ---- What goes wrong, said so it can be mended ----
+
+# Is it still there? A node that was removed isn't.
+fn there(thing: Thing):
+    gd_put_kept(thing.at)
+    let gone = gd_is_gone()
+    gd_drop(1)
+    return not gone
+
+fn must_be_there(thing, doing):
+    if not there(thing):
+        stop("{doing}, but it isn't there any more: it was removed. godot.there(thing) says whether one still is")
+
+# What a thing is, for a message: Sprite2D "Ship".
+fn about(thing: Thing):
+    gd_put_kept(thing.at)
+    if not gd_is_object():
+        let name = gd_kind_name()
+        gd_drop(1)
+        return name
+    if gd_call("get_class", 0) != 0:
+        gd_drop(1)
+        return "something that isn't there any more"
+    let class = take_top()
+    gd_put_kept(thing.at)
+    if gd_get("name"):
+        return "{class} \"{take_top()}\""
+    gd_drop(1)
+    return class
+
+fn steps_between(a, b):
+    var row = map(0...b.length, fn(i) = i)
+    for i in 0...a.length - 1:
+        var before = row[0]
+        row[0] = i + 1
+        for j in 0...b.length - 1:
+            let now = row[j + 1]
+            row[j + 1] = min([now + 1, row[j] + 1, before + (if a[i] == b[j]: 0 else: 1)])
+            before = now
+    return row[b.length]
+
+# The names that are closest to what was typed, as the end of a message.
+fn did_you_mean(typed, names):
+    let small = typed.lower().replace("_", "")
+    var best = nothing
+    var least = 3
+    for name in names:
+        let n = name.lower().replace("_", "")
+        let steps = if n == small: 0 else if math.abs(n.length - small.length) > 2: 9 else: steps_between(n, small)
+        if steps < least:
+            least = steps
+            best = name
+    return if best == nothing: "" else: ". Did you mean \"{best}\"?"
+
+fn names_from(thing, method):
+    gd_put_kept(thing.at)
+    if gd_call(method, 0) != 0:
+        gd_drop(1)
+        return []
+    return map(filter(take_top(), fn(p) = p.get("usage", 2) % 8 >= 2), fn(p) = p["name"])
+
+# ---- Kinds of node ----
+
+# A number in the inspector with a slider: godot.slider(5, 0, 20).
+type Slider:
+    start: number
+    low: number
+    high: number
+
+# One of a few words in the inspector: godot.choice(["easy", "hard"]).
+type Choice:
+    words: list
+
+fn slider(start, low, high) = Slider(start, low, high)
+
+fn choice(words) = Choice(words)
+
+# Make a kind of node. `name` is what Godot's list of nodes calls it, and
+# `base` the Godot kind it builds on, like "Node3D" or "CharacterBody2D".
+# ready(me) runs when the node and everything in it is there, frame(me, dt)
+# every picture and physics(me, dt) 60 times a second. The others get what
+# Godot gives them. `inspector` are values to change in the editor, each
+# with what it is at first. `methods` are functions of yours for GDScript
+# or C# in the same game: {"hit": hit} is called as node.hit(3).
+fn node(name: text, base: text = "Node", ready: function or nothing = nothing, frame: function or nothing = nothing, physics: function or nothing = nothing, input: function or nothing = nothing, unhandled_input: function or nothing = nothing, draw: function or nothing = nothing, enter: function or nothing = nothing, leave: function or nothing = nothing, gui_input: function or nothing = nothing, forces: function or nothing = nothing, inspector: dict = {}, signals: list = [], methods: dict = {}):
+    let does = [ready, frame, physics, input, unhandled_input, draw, enter, leave, gui_input, forces]
+    var bits = 0
+    for i in 0...does.length - 1:
+        if does[i] != nothing:
+            bits += math.pow(2, i)
+    let number = gd_class(name, base, bits)
+    kinds.add(does)
+    for key in inspector.keys():
+        let first = inspector[key]
+        let what = kind(first)
+        if what == "Slider":
+            gd_put_number(first.start)
+            gd_class_setting(number, key, 1, "{first.low},{first.high},0.001")
+        else if what == "Choice":
+            put(first.words[0])
+            gd_class_setting(number, key, 2, join(first.words) <with: ",">)
+        else if what == "number":
+            gd_put_number(first)
+            gd_class_setting(number, key, 0, "")
+        else if ["text", "bool", "list", "dict"].contains(what):
+            put(first)
+            gd_class_setting(number, key, 0, "")
+        else:
+            stop("the inspector can't show {what} values, so {name} can't have \"{key}\" there. Use a number, text, true or false, or a list")
+    for s in signals:
+        gd_class_signal(number, s)
+    for key in methods.keys():
+        own_methods.add(methods[key])
+        gd_class_method(number, key)
+
+# Everything that happens in Godot comes in here. godot.h calls it.
+fn event(what, slot, which, n, wanted):
+    if what < METHOD:
+        gd_take_me()
+        var me = hand
+        let f = kinds[which][what]
+        if n == 0:
+            f(me)
+        else:
+            f(me, take_top())
+        return
+    if what == GONE:
+        mine.remove(slot)
+        return
+    if what == FORGET:
+        calls.remove(slot)
+        return
+    var given = []
+    for i in 1...n:
+        given = [take_top()] + given
+    var result = nothing
+    if what == METHOD:
+        gd_take_me()
+        result = with_values(own_methods[which], [hand] + given)
+    else:
+        result = with_values(calls[which], given)
+    if wanted:
+        put(result)
+
+let heard = event
+
+fn with_values(f, v):
+    if v.length == 0:
+        return f()
+    if v.length == 1:
+        return f(v[0])
+    if v.length == 2:
+        return f(v[0], v[1])
+    if v.length == 3:
+        return f(v[0], v[1], v[2])
+    if v.length == 4:
+        return f(v[0], v[1], v[2], v[3])
+    if v.length == 5:
+        return f(v[0], v[1], v[2], v[3], v[4])
+    if v.length == 6:
+        return f(v[0], v[1], v[2], v[3], v[4], v[5])
+    stop("a function called from Godot can take up to 6 values, and this one got {v.length}")
+
+# ---- Reading and changing what Godot has ----
+
+# A property, by the name Godot's documentation has for it:
+# godot.get(me, "position") is [x, y, z] in 3D and [x, y] in 2D.
+fn get(thing: Thing, name: text):
+    gd_put_kept(thing.at)
+    if gd_get(name):
+        return take_top()
+    only_in_godot()
+    gd_drop(1)
+    must_be_there(thing, "this reads \"{name}\" of a node")
+    stop("{about(thing)} has no property \"{name}\"{did_you_mean(name, names_from(thing, "get_property_list"))}")
+
+# Change a property: godot.set(me, "position", [0, 2, 0]).
+fn set(thing: Thing, name: text, value):
+    gd_put_kept(thing.at)
+    put(value)
+    if gd_set(name):
+        if not gd_is_object():
+            thing.at = gd_keep()
+        else:
+            gd_drop(1)
+        return
+    only_in_godot()
+    let wanted = gd_wanted()
+    gd_drop(1)
+    must_be_there(thing, "this changes \"{name}\" of a node")
+    gd_put_kept(thing.at)
+    let there = gd_get(name)
+    gd_drop(1)
+    if there:
+        stop("{about(thing)} can't have {shown(value)} as its \"{name}\": that's {wanted}")
+    stop("{about(thing)} has no property \"{name}\"{did_you_mean(name, names_from(thing, "get_property_list"))}")
+
+# Call a method, by the name Godot's documentation has for it, with what it
+# takes in a list: godot.call(me, "rotate_y", [0.1]).
+fn call(thing: Thing, method: text, values: list = []):
+    gd_put_kept(thing.at)
+    for v in values:
+        put(v)
+    let wrong = gd_call(method, values.length)
+    if wrong == 0:
+        return take_top()
+    only_in_godot()
+    let which = gd_which()
+    let wanted = gd_wanted()
+    gd_drop(1)
+    must_be_there(thing, "this calls \"{method}\" of a node")
+    if wrong == 1:
+        stop("{about(thing)} has no method \"{method}\"{did_you_mean(method, names_from(thing, "get_method_list"))}")
+    if wrong == 2 and which <= values.length:
+        stop("\"{method}\" takes {wanted} as its value {which}, but it got {shown(values[which - 1])}")
+    if wrong == 3 or wrong == 4:
+        stop("\"{method}\" takes {if wrong == 3: "fewer" else: "more"} values than the {values.length} it got")
+    stop("\"{method}\" was called on {about(thing)}")
+
+fn shown(v) = if kind(v) == "Thing": about(v) else if kind(v) == "text": "the text \"{v}\"" else: text(v)
+
+# ---- The scene ----
+
+# A node in the scene, from where `from` is: "Camera3D", "../Player",
+# "/root/Main/Score".
+fn find(from: Thing, path: text):
+    let found = call(from, "get_node_or_null", [path])
+    if found == nothing:
+        let names = map(call(from, "get_children"), fn(n) = text(get(n, "name")))
+        stop("there's no node \"{path}\" from {about(from)}{if names.length > 0: ". In it there are: " + join(names) <with: ", "> else: ", which has no nodes in it"}")
+    return found
+
+# Something new: a kind of Godot's or yours, or a saved scene. Give its
+# properties with it: godot.make("OmniLight3D", {"light_energy": 3}),
+# godot.make("res://enemy.tscn"). A node shows once it's added.
+fn make(kind: text, with: dict = {}):
+    only_in_godot()
+    var made = nothing
+    if kind.contains("/"):
+        made = call(load(kind), "instantiate")
+    else:
+        let classes = the("ClassDB")
+        if call(classes, "can_instantiate", [kind]):
+            made = call(classes, "instantiate", [kind])
+        else:
+            stop("Godot can't make \"{kind}\"{did_you_mean(kind, call(classes, "get_class_list"))}")
+    for name in with.keys():
+        set(made, name, with[name])
+    return made
+
+# Put a node inside another, and give it back. While a scene is starting, a
+# node above this one isn't ready for that: then it's done a moment later.
+fn add(parent: Thing, child: Thing):
+    if call(parent, "is_inside_tree") and not call(parent, "is_node_ready"):
+        call(parent, "call_deferred", ["add_child", child])
+    else:
+        call(parent, "add_child", [child])
+    return child
+
+# Take a node out of the game, at the end of this frame.
+fn remove(thing: Thing):
+    call(thing, "queue_free")
+
+# Call a function when a signal is sent, with what the signal carries:
+# godot.on(button, "pressed", fn() = start()).
+fn on(thing: Thing, signal: text, f: function):
+    only_in_godot()
+    if not call(thing, "has_signal", [signal]):
+        stop("{about(thing)} has no signal \"{signal}\"{did_you_mean(signal, names_from(thing, "get_signal_list"))}")
+    next_call += 1
+    let number = next_call
+    calls[number] = f
+    gd_put_kept(thing.at)
+    put(signal)
+    gd_put_call(number, thing.at)
+    gd_call("connect", 2)
+    gd_drop(1)
+
+# Send a signal of a node, with what it carries: godot.send(me, "taken", [5]).
+fn send(thing: Thing, signal: text, values: list = []):
+    call(thing, "emit_signal", [signal] + values)
+
+# Call a function in so many seconds, if the node is still there then.
+fn after(me: Thing, seconds: number, f: function):
+    let timer = add(me, make("Timer", {"one_shot": true, "wait_time": max([seconds, 0.001])}))
+    on(timer, "timeout", fn() = ring(timer, f))
+    call(timer, "start")
+
+fn ring(timer, f):
+    remove(timer)
+    f()
+
+# A file of the project: a scene, a picture, a sound, a material.
+fn load(path: text):
+    let found = if call(the("ResourceLoader"), "exists", [path]): call(the("ResourceLoader"), "load", [path]) else: nothing
+    if found == nothing:
+        stop("Godot couldn't load \"{path}\". Paths in the project start with res://")
+    return found
+
+# Are these two the same thing of Godot's?
+fn same(a: Thing, b: Thing) = call(a, "get_instance_id") == call(b, "get_instance_id")
+
+# ---- The rest of Godot ----
+
+var known = {}
+
+# One of the things Godot has only one of: "Input", "Engine", "OS", "AudioServer".
+fn the(name: text):
+    if not known.contains(name):
+        only_in_godot()
+        if not gd_the(name):
+            stop("Godot has nothing called \"{name}\" to ask for. It has \"Input\", \"Engine\", \"OS\", \"Time\" and more")
+        known[name] = take_top()
+    return known[name]
+
+# A method that belongs to a kind, not to one thing:
+# godot.class_call("FileAccess", "open", ["user://save.txt", 1]).
+fn class_call(kind: text, method: text, values: list = []) = call(the("ClassDB"), "class_call_static", [kind, method] + values)
+
+# A number Godot has a name for: godot.constant("Mesh", "PRIMITIVE_LINES").
+fn constant(kind: text, name: text) = call(the("ClassDB"), "class_get_integer_constant", [kind, name])
+
+# A value of a kind Godot has, to call its methods or to say which kind you
+# mean: godot.value("Transform3D"), godot.value("Quaternion", [[0, 1, 0], 0.5]).
+fn value(kind: text, parts: list = []):
+    only_in_godot()
+    for p in parts:
+        put(p)
+    if not gd_build(kind, parts.length):
+        stop("Godot has no {kind} made from {if parts.length == 0: "nothing" else: text(parts)}")
+    return Thing(gd_keep())
+
+# ---- What the player does ----
+
+# Is an action of the project's input map held down? Just now? Every project
+# has "ui_left", "ui_right", "ui_up", "ui_down" and "ui_accept".
+fn held(action: text) = call(the("Input"), "is_action_pressed", [action])
+
+fn pressed(action: text) = call(the("Input"), "is_action_just_pressed", [action])
+
+# From -1 to 1, from two actions: keys or a stick.
+fn axis(less: text, more: text) = call(the("Input"), "get_axis", [less, more])
+
+# [x, y] from four actions, never longer than 1.
+fn stick(left: text, right: text, up: text, down: text) = call(the("Input"), "get_vector", [left, right, up, down])
+
+var key_codes = {}
+
+# Is a key held down? "W", "Space", "Shift", "Left".
+fn key(name: text):
+    if not key_codes.contains(name):
+        let code = call(the("OS"), "find_keycode_from_string", [name])
+        if code == 0:
+            stop("there's no key called \"{name}\"")
+        key_codes[name] = code
+    return call(the("Input"), "is_key_pressed", [key_codes[name]])

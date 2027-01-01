@@ -341,6 +341,8 @@ pub struct Found {
     pub notes: Vec<RoveError>,
     /// The functions and tests that hold for every whole number.
     pub proved: Vec<Proof>,
+    /// The functions with promises it can't tell about, either way.
+    pub unproved: Vec<String>,
     /// Numbers that go wrong, with the name of what they're given to: the
     /// ones in the notes, for `rove test` to try.
     pub examples: Vec<(String, Vec<i64>)>,
@@ -376,6 +378,21 @@ fn proved_line(proved: &[Proof]) -> Option<String> {
         format!("{} and {last}", rest.join(", "))
     };
     Some(format!("{list} keep their promises, whatever {given} they're given."))
+}
+
+/// The functions whose promises it can't tell about: silence would read as
+/// if they held.
+pub fn unproved_line(names: &[String]) -> Option<String> {
+    const SHOWN: usize = 6;
+    if names.is_empty() {
+        return None;
+    }
+    let (list, them) = if names.len() > SHOWN {
+        (format!("{} and {} more", names[..SHOWN - 1].join(", "), names.len() - SHOWN + 1), "them")
+    } else {
+        (names.join(", "), if names.len() == 1 { "it" } else { "them" })
+    };
+    Some(format!("Not proved, and not shown to break: {list}. rove test tries {them} with made-up values."))
 }
 
 /// The same for tests for any values.
@@ -604,14 +621,18 @@ pub fn find_proofs(statements: &[Stmt], info: &Checked) -> Found {
     }
     prover.telling = true;
     let mut proved = Vec::new();
+    let mut unproved = Vec::new();
     for f in &says {
         let rule = f.is_rule();
+        let told = prover.notes.len();
         if if rule { prover.always_passes(f) } else { prover.keeps_promises(f) } {
             let lists = prover.takes(f).contains(&Takes::List);
             proved.push(Proof { name: f.name.text.clone(), lists, rule });
+        } else if !rule && makes_promises(f) && prover.notes.len() == told {
+            unproved.push(f.name.text.clone());
         }
     }
-    Found { notes: prover.notes, proved, examples: prover.examples }
+    Found { notes: prover.notes, proved, unproved, examples: prover.examples }
 }
 
 /// A whole number written out, like `12` or `-3`.

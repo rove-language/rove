@@ -252,3 +252,50 @@ fn a_zero_byte_is_sent_like_any_other() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+const HUNG_UP: &str = r#"use net
+use time
+
+let server = net.listen("localhost", 0)
+let one = net.connect("localhost", net.port(server), 5)
+let other = net.accept(server, 5)
+
+# Another task hangs it up while this one waits to hear from it.
+fn hang_up():
+    time.sleep(0.05)
+    net.close(other)
+let hanging = spawn hang_up()
+print(net.ready([server, other], 0.5))
+await hanging
+"#;
+
+#[test]
+fn a_connection_closed_while_waiting_stops_nothing() {
+    assert_eq!(printed("hung-up", HUNG_UP), "[]\n");
+}
+
+/// Text from an old Windows file isn't UTF-8: an é in it is one byte, which
+/// must not take the letters after it along.
+const OLD_LETTERS: &str = r#"use net
+use http
+let server = net.listen("localhost", 0)
+let one = net.connect("localhost", net.port(server), 5)
+let other = net.accept(server, 5)
+net.send(one, "Jos" + http.decode("%E9") + " Ortega, GR\u{DC}N")
+let heard = net.receive(other, 5)
+print(heard.upper().ends_with(" ORTEGA, GRÜN"), heard.lower().contains("ortega"), heard.lower().length == heard.length)
+"#;
+
+#[test]
+fn letters_beside_a_byte_that_is_not_text_are_kept() {
+    assert_eq!(printed("old-letters", OLD_LETTERS), "true true true\n");
+}
+
+fn printed(name: &str, program: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("rove-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.rv"), program).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rove")).args(["run", "main.rv"]).current_dir(&dir).output().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+}

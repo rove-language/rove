@@ -1,0 +1,69 @@
+[gd_scene load_steps=12 format=3]
+
+[sub_resource type="ProceduralSkyMaterial" id="sky_look"]
+sky_horizon_color = Color(0.75, 0.8, 0.85, 1)
+ground_horizon_color = Color(0.75, 0.8, 0.85, 1)
+
+[sub_resource type="Sky" id="sky"]
+sky_material = SubResource("sky_look")
+
+[sub_resource type="Environment" id="air"]
+background_mode = 2
+sky = SubResource("sky")
+tonemap_mode = 2
+
+[sub_resource type="StandardMaterial3D" id="grass"]
+albedo_color = Color(0.13, 0.3, 0.12, 1)
+
+[sub_resource type="BoxMesh" id="floor"]
+material = SubResource("grass")
+size = Vector3(24, 1, 24)
+
+[sub_resource type="BoxShape3D" id="floor_shape"]
+size = Vector3(24, 1, 24)
+
+[sub_resource type="StandardMaterial3D" id="red"]
+albedo_color = Color(0.7, 0.06, 0.05, 1)
+roughness = 0.35
+
+[sub_resource type="SphereMesh" id="ball"]
+material = SubResource("red")
+
+[sub_resource type="SphereShape3D" id="ball_shape"]
+
+[node name="Main" type="Node3D"]
+
+[node name="Air" type="WorldEnvironment" parent="."]
+environment = SubResource("air")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.8, -0.35, 0.49, 0, 0.81, 0.58, -0.6, -0.47, 0.65, 0, 8, 0)
+shadow_enabled = true
+
+[node name="Floor" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+
+[node name="Look" type="MeshInstance3D" parent="Floor"]
+mesh = SubResource("floor")
+
+[node name="Shape" type="CollisionShape3D" parent="Floor"]
+shape = SubResource("floor_shape")
+
+[node name="Ball" type="Ball" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 0)
+linear_damp = 0.6
+
+[node name="Look" type="MeshInstance3D" parent="Ball"]
+mesh = SubResource("ball")
+
+[node name="Shape" type="CollisionShape3D" parent="Ball"]
+shape = SubResource("ball_shape")
+
+[node name="Camera" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.8, 0.6, 0, -0.6, 0.8, 0, 7, 9)
+
+[node name="Score" type="Label" parent="."]
+offset_left = 24.0
+offset_top = 16.0
+theme_override_font_sizes/font_size = 32
+text = "0"

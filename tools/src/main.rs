@@ -24,6 +24,7 @@ mod lsp;
 mod new;
 mod page_part;
 mod files;
+mod godot;
 mod fix;
 mod pieces;
 mod project;
@@ -49,6 +50,7 @@ const USAGE: &str = "Rove
       --target KIND          for another kind of computer, like aarch64-linux-musl (needs zig)
       --web                  for web browsers: a folder with the page, to put on any web host
       --wasm                 the same, with the program as WebAssembly instead of JavaScript
+      --godot                a part of a game made in Godot: node kinds, for the project it is in
       --board NAME           for a microcontroller board, like esp32 or pico: an Arduino sketch
                              (--board list shows them; --upload PORT also puts it on the board)
   rove web FILE.rv             try a program in the browser: serves it, and reloads it when you save
@@ -348,6 +350,7 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
     let mut how = compile::BuildFor::default();
     let mut for_web = false;
     let mut wasm = false;
+    let mut for_godot = false;
     let mut board: Option<String> = None;
     let mut upload: Option<String> = None;
     let mut i = 0;
@@ -386,6 +389,10 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
                 board = Some(name.clone());
                 i += 2;
             }
+            "--godot" => {
+                for_godot = true;
+                i += 1;
+            }
             "--upload" => {
                 let Some(port) = args.get(i + 1) else {
                     return Err(Failure::Other(
@@ -410,7 +417,7 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
             }
             other if other.starts_with("--") => {
                 return Err(Failure::Other(format!(
-                    "Error: rove build has no option called {other}. It has -o, --static, --web, --wasm, --target, --board and --upload."
+                    "Error: rove build has no option called {other}. It has -o, --static, --web, --wasm, --godot, --target, --board and --upload."
                 )));
             }
             other => {
@@ -424,6 +431,9 @@ fn build(args: &[String]) -> Result<ExitCode, Failure> {
     };
     if for_web {
         return web::build(&file, output, wasm);
+    }
+    if for_godot {
+        return godot::build(&file, output, how.target);
     }
     if let Some(board) = board {
         return board::build(&board::Request { file, board, output, upload });

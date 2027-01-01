@@ -351,6 +351,14 @@ fn sign(request):
     return messages
 ```
 
+### `harbor.choices(request: Request, name: text)`
+
+Everything chosen in a field that can be sent several times, like boxes to tick that share a name: always a list, and [] if none was. It looks in the form, and in the address (?tag=red&tag=blue) if the form has no such field:
+
+```text
+fn order(request) = "With {join(harbor.choices(request, "topping")) <with: ", ">}"
+```
+
 ### `harbor.set_cookie(request: Request, name: text, value, days = 0)`
 
 Ask the browser to keep a cookie, sent back with each later request. days is how long to keep it (0: until the browser closes).

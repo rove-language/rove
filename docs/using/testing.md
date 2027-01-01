@@ -241,6 +241,18 @@ shows the exact values that break one.
 `NAME.out` next to `NAME.rv` makes `rove test` run the program and check
 that it prints exactly what the `.out` file holds.
 
+## Keep tests and a running program apart
+
+`rove test FILE.rv` runs the lines at the top level of the file first, as the
+tests may use the names made there. So a file that sends an invoice, or starts
+a server, does that when it's tested too. Put the functions and their tests in
+one file, and `use` it from a short file that does the sending:
+
+```text
+invoices.rv     functions, and their tests
+main.rv         use invoices, and send them
+```
+
 ## Running tests
 
 | Command | Runs |

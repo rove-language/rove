@@ -246,7 +246,7 @@ $ rove add harbor
 | **Data**: keeping it, reading it, checking it and drawing it | [cellar](packages/cellar), [data](packages/data), [shape](packages/shape), [chart](packages/chart) |
 | **Business**: accounts, money, dates and email | [login](packages/login), [secrets](packages/secrets), [pay](packages/pay), [money](packages/money), [calendar](packages/calendar), [mail](packages/mail) |
 | **AI**: asking models, testing them and training them | [talk](packages/talk), [evals](packages/evals), [grade](packages/grade), [tensor](packages/tensor), [llm](packages/llm) |
-| **Games**: 3D games, in the browser and as apps | [game](packages/game) |
+| **Games**: 3D games, in the browser and as apps | [game](packages/game), [godot](packages/godot) |
 | **Automation**: jobs that run by themselves | [clockwork](packages/clockwork) |
 | **Robots**: robot programs, and a place to try them | [robot](packages/robot), [robot_sim](packages/robot_sim) |
 

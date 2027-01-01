@@ -382,7 +382,8 @@ back more items than it was given, and shows when `xs[i]` can be past the end
 of a list.
 
 It can't work everything out. Text, decimals and what's in a list are beyond
-it, and so is some arithmetic. When it isn't sure it says nothing, and `rove test`
+it, and so is some arithmetic. When it isn't sure it says which
+functions it couldn't prove, and `rove test`
 tries values as before. A few more things to know:
 
 - Made-up values are whole numbers, text, `true` or `false`, and lists of
