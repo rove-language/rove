@@ -35,6 +35,11 @@ pub fn fix(text: &str, mistakes_in: impl Fn(&str) -> Vec<RoveError>) -> Option<S
         let mut tried = Vec::new();
         for (row, col, mistake) in places.into_iter().rev() {
             let Some(line) = file.lines.get(row) else { continue };
+            // Changed already, by what was meant on another line: the next round
+            // looks at it again.
+            if before.lines.get(row) != Some(line) {
+                continue;
+            }
             let key = (string(line), mistake.message.clone(), col);
             if left_alone.contains(&key) {
                 continue;

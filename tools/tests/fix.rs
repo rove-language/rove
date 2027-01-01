@@ -204,3 +204,15 @@ fn programs_from_memory_work() {
         assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stdout));
     }
 }
+
+/// `use math` goes to the top and moves every line, while a mistake above it is
+/// still to be looked at.
+#[test]
+fn a_line_that_moved_is_looked_at_again() {
+    let path = file("moved", "fn both(a, b):\n    return a & b\n\nfn whole(a, b):\n    return a // b\n\nprint(both(true, false), whole(7, 2))\n");
+    let out = rove(&["check", "--fix"], &path);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!said.contains("panicked"), "{said}");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("use math\n") && text.contains("return math.floor(a / b)"), "{text}");
+}
