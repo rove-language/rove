@@ -485,18 +485,19 @@ pub fn compile_c_for(code: &str, output: &Path, speed: Speed, how: &BuildFor) ->
         }
         fs::write(&c_path, c_code)
             .map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", c_path.display())))?;
-        let result = Command::new(&cc)
-            .args(&words)
-            .args([opt, "-w", "-std=gnu11", "-ffp-contract=off"])
-            .args(&extra)
-            .args(&folders)
-            .arg("-o")
-            .arg(output)
-            .arg(&c_path)
-            .args(&links)
-            .args(["-lm", "-lpthread"])
-            .output()
-            .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
+        let result = pieces::run_compiler(
+            Command::new(&cc)
+                .args(&words)
+                .args([opt, "-w", "-std=gnu11", "-ffp-contract=off"])
+                .args(&extra)
+                .args(&folders)
+                .arg("-o")
+                .arg(output)
+                .arg(&c_path)
+                .args(&links)
+                .args(["-lm", "-lpthread"]),
+        )
+        .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
         return compiled(&result, c_code, &c_path);
     };
 
@@ -520,16 +521,17 @@ pub fn compile_c_for(code: &str, output: &Path, speed: Speed, how: &BuildFor) ->
     let cpp_object = output.with_extension("bridge.o");
     fs::write(&cpp_path, bridge)
         .map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", cpp_path.display())))?;
-    let result = Command::new(&cc)
-        .args(&words)
-        .args([opt, "-w", "-std=gnu11", "-ffp-contract=off", "-c"])
-        .args(&objects)
-        .args(&folders)
-        .arg("-o")
-        .arg(&c_object)
-        .arg(&c_path)
-        .output()
-        .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
+    let result = pieces::run_compiler(
+        Command::new(&cc)
+            .args(&words)
+            .args([opt, "-w", "-std=gnu11", "-ffp-contract=off", "-c"])
+            .args(&objects)
+            .args(&folders)
+            .arg("-o")
+            .arg(&c_object)
+            .arg(&c_path),
+    )
+    .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
     compiled(&result, c_code, &c_path)?;
     let result = Command::new(&cxx)
         .args(&cxx_words)

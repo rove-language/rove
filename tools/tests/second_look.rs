@@ -85,6 +85,30 @@ print("aab".matches("(a+)+b"), "abab".find_all("(ab)+"), "aaa".find_all("(a|aa)+
     );
 }
 
+/// clang, the C compiler on a Mac, allows only 256 brackets inside each other
+/// unless it's asked for more.
+#[test]
+fn a_long_sum_builds_with_clang() {
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let sum = vec!["one"; 999].join(" + ");
+    let folder = Folder::with("long-sum", &format!("var one = 1\nprint({sum})\n"));
+    let rove = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rove"));
+        command.args(args).current_dir(&folder.0).env("ROVE_CC", "clang").env("ROVE_CACHE", folder.0.join("cache"));
+        said(&command.output().unwrap())
+    };
+    assert_eq!(rove(&["run", "main.rv"]), "999\n");
+    // The kept pieces still work: later programs don't get slower to start.
+    for made in std::fs::read_dir(folder.0.join("cache")).unwrap() {
+        assert!(!made.unwrap().path().join("compile-whole").exists());
+    }
+    let built = rove(&["build", "main.rv", "-o", "sum"]);
+    let ran = Command::new(folder.0.join("sum")).output().expect(&built);
+    assert_eq!(said(&ran), "999\n");
+}
+
 #[test]
 fn growing_and_shrinking_is_quick() {
     runs(

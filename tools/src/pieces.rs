@@ -23,7 +23,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::fs;
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
@@ -200,7 +200,31 @@ fn make(with: &With, folder: &Path) -> Option<()> {
 }
 
 pub fn quietly(command: &mut Command) -> bool {
-    command.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    run_compiler(command).is_ok_and(|o| o.status.success())
+}
+
+/// Run a C compiler. clang allows only 256 brackets inside each other unless
+/// it's asked for more, and a sum of 300 parts has more in C. gcc has no
+/// limit and refuses the flag, so it's only added once clang asks for it.
+/// A chain in Rove has at most 1000 parts.
+pub fn run_compiler(command: &mut Command) -> std::io::Result<Output> {
+    command.stdin(Stdio::null());
+    let first = command.output()?;
+    if first.status.success() || !String::from_utf8_lossy(&first.stderr).contains("-fbracket-depth") {
+        return Ok(first);
+    }
+    command.arg("-fbracket-depth=8192");
+    if !cfg!(unix) {
+        return command.output();
+    }
+    // That deep, clang also needs a bigger stack than the usual 8 MB.
+    // 65520 KB is the most a Mac gives.
+    Command::new("sh")
+        .args(["-c", "ulimit -s 65520 2>/dev/null; exec \"$0\" \"$@\""])
+        .arg(command.get_program())
+        .args(command.get_args())
+        .stdin(Stdio::null())
+        .output()
 }
 
 /// Some C as a header for whatever uses it, and as a file of its own.

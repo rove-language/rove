@@ -62,7 +62,13 @@ fn calls_c(code) = code.contains("\n/* rove-calls-c */\n")
 
 # Run a compiler, or stop with the report for when it fails.
 fn run_compiler(command, code, c_path):
-    let result = system.run(command, {})
+    var result = system.run(command, {})
+    # clang allows only 256 brackets inside each other unless it's asked for
+    # more, and gcc refuses the flag: it's only added once clang asks for it.
+    if result["code"] != 0 and result["errors"].contains("-fbracket-depth"):
+        # That deep, it also needs a bigger stack: 65520 KB is the most a Mac gives.
+        let roomy = ["sh", "-c", "ulimit -s 65520 2>/dev/null; exec \"$0\" \"$@\""]
+        result = system.run(roomy + command + ["-fbracket-depth=8192"], {})
     if result["code"] == 0:
         return
     let said = result["errors"]

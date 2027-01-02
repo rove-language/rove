@@ -155,8 +155,8 @@ fn compile_wasm(c_code: &str, wasm: &Path) -> Result<(), Failure> {
     // Room for deep recursion, and the stack pointer for the page to put
     // back after a stop unwinds Rove code.
     command.args(["-Wl,-z,stack-size=8388608", "-Wl,--export=__stack_pointer", "-Wl,--strip-all"]);
-    let result =
-        command.output().map_err(|e| Failure::Other(format!("Error: couldn't start {}: {e}", tools.cc)))?;
+    let result = crate::pieces::run_compiler(&mut command)
+        .map_err(|e| Failure::Other(format!("Error: couldn't start {}: {e}", tools.cc)))?;
     if !result.status.success() {
         let said = String::from_utf8_lossy(&result.stderr);
         let fix = if said.contains("wasm-ld") || said.contains("unable to execute command") {

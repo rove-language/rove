@@ -20,6 +20,6 @@ body:
     id: version
     attributes:
       label: Rove version (or commit) and your computer
-      placeholder: 0.7.0, Ubuntu 24.04
+      placeholder: 0.8.0, Ubuntu 24.04
     validations:
       required: true

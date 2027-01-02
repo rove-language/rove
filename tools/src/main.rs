@@ -73,7 +73,7 @@ const USAGE: &str = "Rove
                              rove cheats answers.jsonl python3 score.py (rove cheats on its own says more)
   rove add NAME or FOLDER      add a package to this project (--update to replace it; rove add on its own lists them)
   rove lsp                     help for code editors, like VS Code: mistakes as you type, hover, completion
-  rove version                 which Rove this is, like: rove 0.7.0
+  rove version                 which Rove this is, like: rove 0.8.0
 
   rove FILE.rv                 the same as rove run FILE.rv
 ";

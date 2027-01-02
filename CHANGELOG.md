@@ -6,6 +6,8 @@ change the language.
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-02
+
 ### Added
 - **`rove check` follows what functions give back.** What each function gives back
   is worked out from its own lines, so adding 1 to a function that gives text, a
@@ -144,13 +146,12 @@ change the language.
   Rove's answers and messages the same.
 
 ### Breaking
+Most of these gave a wrong answer without a word, or a different one in C and
+in JavaScript.
 - **`rove test` does nothing for real outside your tests.** It runs a file's other lines
   too, so testing a file could send its invoice or start its server. A line outside a
   test that writes, moves or deletes a file, runs a program or opens a connection now
   stops the run and says so. Put it under `if not system.is_testing():`.
-
-Most of these gave a wrong answer without a word, or a different one in C and
-in JavaScript.
 - **`rove check` fails on what's sure to go wrong.** A line that can only stop the
   program (`days[2]` in a list of 2, text given to a function that does sums with
   it), a promise that can be broken and a test for any values that can fail were
@@ -196,6 +197,8 @@ in JavaScript.
   like `.env` (but for `.well-known`).
 
 ### Fixed
+- **A sum or text of more than about 250 parts didn't build on a Mac**, or anywhere
+  with clang as the C compiler: "bracket nesting level exceeded".
 - A value held in one processor register alone could be taken for garbage, on 64-bit Intel
   and AMD processors. A new check, `tests/collector_check.sh`, found it.
 - **A `harbor` server could stop answering forms for good** when several arrived at
