@@ -729,6 +729,13 @@ pub static SYSTEM: &[Builtin] = &[
         "true if what the program prints goes to a terminal, not a file or pipe",
     ),
     tool(
+        "is_testing",
+        &[],
+        Returns::Bool,
+        "true while rove test runs this program for its tests: put what should only happen for real, like \
+         starting a server, under if not system.is_testing():",
+    ),
+    tool(
         "input_ended",
         &[],
         Returns::Bool,

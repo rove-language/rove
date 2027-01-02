@@ -2610,6 +2610,12 @@ fn builtin_call(b, args, call_key, at, w):
     let here = in_place
     in_place = false
     var parts = []
+    # min([a, b]) needs no list, only its items.
+    if ["min", "max"].contains(b.name) and args.length == 1 and kind(args[0]) == "ListValue" and args[0].items.length > 0 and args[0].items.length < LONG_LIST:
+        for item in args[0].items:
+            parts.add(part(item, false))
+        let o = in_order(parts)
+        return done(o, "rv_{b.name}_of({parts.length}, (RV[])\{{joined(o[0])}\}, {w})")
     for a in args:
         parts.add(expr(a))
     let n = parts.length

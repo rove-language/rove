@@ -1691,15 +1691,14 @@ fn csv_table(source, separator, header, numbers, who):
         stop("data.{who} needs a separator of one character, not \"{separator}\".")
     # Excel marks a file as UTF-8 with a character nobody sees, which
     # would end up in the first column's name.
-    let lines = csv_rows(if source.starts_with("\u{FEFF}"): source.slice(1, source.length) else: source, separator, who)
+    # var, as a let would copy every row.
+    var lines = csv_rows(if source.starts_with("\u{FEFF}"): source.slice(1, source.length) else: source, separator, who)
     if lines.length == 0:
         return Table([], {})
     var names = []
-    var start = 0
     if header:
         for name in lines[0]:
             names.add(name.trim())
-        start = 1
     else:
         for x in lines[0]:
             names.add("column {names.length + 1}")
@@ -1708,49 +1707,59 @@ fn csv_table(source, separator, header, numbers, who):
         if cols.contains(name):
             stop("data.{who}: the column name \"{name}\" comes twice in the first line.")
         cols[name] = []
-    var i = start
-    while i < lines.length:
-        let line = lines[i]
+    var number_of_line = 0
+    for line in lines:
+        number_of_line += 1
         if line.length > names.length:
-            stop("data.{who}: row {i + 1} has {line.length} values, but there are only {names.length} columns.")
-        var j = 0
-        for name in names:
-            if j < line.length:
-                cols[name].add(line[j])
-            else:
-                cols[name].add("")
-            j += 1
-        i += 1
+            stop("data.{who}: row {number_of_line} has {line.length} values, but there are only {names.length} columns.")
+    if header:
+        lines = lines.slice(1)
+    var j = 0
     for name in names:
-        let as_numbers = numbers and not has_codes(cols[name])
-        cols[name] = map(cols[name], fn(raw) = csv_value(raw, as_numbers))
+        let at = j
+        let raws = map(lines, fn(line) = if at < line.length: line[at] else: "")
+        let values = if numbers: csv_numbers(raws) else: nothing
+        cols[name] = if values == nothing: map(raws, fn(raw) = if raw.trim() == "": nothing else: raw) else: values
+        j += 1
     return Table(names, cols)
-
-# Is this a column of codes that only look like numbers? As a number, the
-# zip code 01234 would be 1234, and a phone or account number would lose
-# its + or its last digits. One like that keeps the whole column as text.
-fn has_codes(column):
-    for raw in column:
-        let t = raw.trim()
-        if t.starts_with("0") and t.matches("0[0-9]+"):
-            return true
-        if t.length > 8 and t.matches("[+][0-9]+") or t.length > 15 and t.matches("[-+]?[0-9]+"):
-            return true
-    return false
 
 let NUMBER_SHAPE = "[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?"
 
-fn csv_value(raw, numbers):
-    let t = raw.trim()
-    if t == "":
-        return nothing
-    if numbers and t.matches(NUMBER_SHAPE):
-        if t.length < 16 and not t.lower().contains("e"):
-            return number(t)
-        match attempt(fn() = number(t)):
-            ok(n) => return n
-            err(_) => return raw
-    return raw
+# The values of a column, with numbers as numbers and nothing for an empty
+# one. Or only nothing, for a column of codes that only look like numbers: as
+# a number, the zip code 01234 would be 1234, and a phone or account number
+# would lose its + or its last digits. One like that keeps the whole column
+# as text.
+fn csv_numbers(raws):
+    var out = []
+    for raw in raws:
+        let t = raw.trim()
+        if t == "":
+            out.add(nothing)
+            continue
+        # Most words are told from a number by their first letter, and most
+        # numbers are only digits, which is quicker to see.
+        let first = t[0]
+        if not "0123456789-+.".contains(first) or not is_number(t):
+            out.add(raw)
+            continue
+        if (first == "0" or first == "+" or t.length > 15) and is_code(t):
+            return nothing
+        out.add(if t.length < 16 and not t.contains("e") and not t.contains("E"): number(t) else: long_number(t, raw))
+    return out
+
+fn is_code(t) = t.matches("0[0-9]+") or t.length > 8 and t.matches("[+][0-9]+") or t.length > 15 and t.matches("[-+]?[0-9]+")
+
+fn is_number(t):
+    if t.matches("[-+]?[0-9.]+"):
+        return not t.contains(".") or t.matches(NUMBER_SHAPE)
+    return (t.contains("e") or t.contains("E")) and t.matches(NUMBER_SHAPE)
+
+# A number that may be too big to keep stays as it was written.
+fn long_number(t, raw):
+    match attempt(fn() = number(t)):
+        ok(n) => return n
+        err(_) => return raw
 
 # Split CSV text into rows of values, minding quotes: inside "...", a
 # separator or a new line is part of the value, and "" is one quote.

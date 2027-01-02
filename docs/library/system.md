@@ -32,6 +32,10 @@ End the program now; 0 means it went fine.
 
 True if what the program prints goes to a terminal, not a file or pipe.
 
+### `system.is_testing()`
+
+True while rove test runs this program for its tests: put what should only happen for real, like starting a server, under if not system.is_testing():.
+
 ### `system.input_ended()`
 
 True once input() has met the end of the input (Ctrl-D, or the end of a file piped in), to tell that apart from an empty line.

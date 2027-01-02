@@ -227,7 +227,10 @@ no time limit there.
 ## Tests, and stand-ins with pretend
 
 Tests sit next to the code, and `rove test FILE.rv` runs them. A test
-without an `expect` is a checker mistake:
+without an `expect` is a checker mistake. Lines outside the tests run too, but
+`rove test` stops at one that does something for real (writes a file, runs a
+program, opens a connection, starts a server): put it under
+`if not system.is_testing():`.
 
 ```rove
 fn add(a, b) = a + b

@@ -4645,7 +4645,15 @@ function rv_files_read(path, w) {
 
 const rv_files_lines = (path, w) => rv_lines_of(rv_files_read(path, w));
 
+// See rv_only_for_real in rove.c.
+function rv_only_for_real(what, w) {
+    if (!rv_testing || rv_in_test) return;
+    rv_stop(w, "put it under  if not system.is_testing():  or in a file of its own that uses this one.",
+        `${what} is outside the tests here, so rove test would have done it for real.`);
+}
+
 function rv_file_put(path, text, fn, append, w) {
+    rv_only_for_real(`files.${fn}`, w);
     const p = rv_path(path, fn, w);
     if (typeof text !== "string")
         rv_stop(w, "turn it into text first, like text(x).", `files.${fn} needs text to write, but got ${rv_type_name(text)}.`);
@@ -4672,6 +4680,7 @@ function rv_stat_of(p) {
 const rv_files_exists = (path, w) => rv_stat_of(rv_path(path, "exists", w)) !== null;
 
 function rv_files_delete(path, w) {
+    rv_only_for_real("files.delete", w);
     const p = rv_path(path, "delete", w);
     try {
         const info = rv_fs.lstatSync(p);
@@ -4768,6 +4777,7 @@ function rv_copy_tree(from, to, w) {
 }
 
 function rv_files_copy(from, to, w) {
+    rv_only_for_real("files.copy", w);
     const a = rv_path(from, "copy", w),
         b = rv_path(to, "copy", w);
     let x;
@@ -4789,6 +4799,7 @@ function rv_files_copy(from, to, w) {
 }
 
 function rv_files_move(from, to, w) {
+    rv_only_for_real("files.move", w);
     const a = rv_path(from, "move", w),
         b = rv_path(to, "move", w);
     try {
@@ -4851,6 +4862,7 @@ function rv_files_temp_folder(w) {
 }
 
 function rv_files_delete_folder(path, w) {
+    rv_only_for_real("files.delete_folder", w);
     const p = rv_path(path, "delete_folder", w);
     let real = null;
     try {
@@ -5162,6 +5174,7 @@ function rv_system_exit(code, w) {
     throw new RvExit(Number(code));
 }
 
+const rv_system_is_testing = (w) => rv_testing;
 const rv_system_is_terminal = (w) => rv_node && !!process.stdout.isTTY;
 
 const RV_RUN_OPTIONS = ["input", "seconds", "folder", "env", "memory", "most_output", "keep_input_open", "terminal", "passthrough"];
@@ -5294,11 +5307,13 @@ function rv_run_job(job) {
 }
 
 function rv_system_run(command, options, w) {
+    rv_only_for_real("system.run", w);
     if (!rv_node) rv_stop(w, null, "system.run doesn't work in a web browser yet.");
     return rv_run_job(rv_job_setup(command, options, w));
 }
 
 function rv_system_run_all(jobs, at_once, w) {
+    rv_only_for_real("system.run_all", w);
     if (!rv_node) rv_stop(w, null, "system.run_all doesn't work in a web browser yet.");
     if (!(jobs instanceof RvList))
         rv_stop(w, 'like system.run_all([{"command": "ls"}, {"command": ["echo", "hi"]}], 0)', `system.run_all needs a list of jobs, but got ${rv_brief(jobs)}.`);
@@ -5493,6 +5508,7 @@ function rv_program_found(name, wiring) {
 const RV_PIPELINE_OPTIONS = ["from", "to", "append", "errors_to", "capture", "folder", "env"];
 
 function rv_system_pipeline(commands, options, w) {
+    rv_only_for_real("system.pipeline", w);
     rv_system_needs_node("system.pipeline", w);
     if (!(commands instanceof RvList) || commands.items.length === 0)
         rv_stop(w, 'like system.pipeline([["ls"], ["grep", "txt"]], {})', `system.pipeline needs a list of commands, but got ${rv_brief(commands)}.`);
@@ -5559,6 +5575,7 @@ const rv_background = [];
 const RV_START_OPTIONS = ["from", "to", "append", "errors_to", "folder", "env"];
 
 function rv_system_start(command, options, w) {
+    rv_only_for_real("system.start", w);
     rv_system_needs_node("system.start", w);
     const piped = command instanceof RvList && command.items.length > 0 && command.items[0] instanceof RvList;
     const words = (piped ? command.items : [command]).map((c) => rv_command_words(c, w));

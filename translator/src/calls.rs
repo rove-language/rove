@@ -2,6 +2,7 @@
 //! functions, actions on values, and C functions.
 
 use super::*;
+use super::expressions::LONG_LIST;
 
 /// The `a` and `b` in `math.floor(a / b)` or `math.ceil(a / b)`, which are
 /// exact for whole numbers however big they are.
@@ -302,6 +303,14 @@ impl<'a> Gen<'a> {
         let b = rove_library::builtin(name).unwrap();
         let chosen = self.resolved.call(call).to_vec();
         let in_place = std::mem::take(&mut self.in_place);
+        // min([a, b]) needs no list, only its items.
+        if let ("min" | "max", [Expr { kind: ExprKind::List(items), .. }]) = (name, args) {
+            if (1..LONG_LIST).contains(&items.len()) {
+                let parts: Vec<CExpr> = items.iter().map(|item| self.part(item, false)).collect();
+                let n = parts.len();
+                return self.in_order(parts, |c| format!("rv_{name}_of({n}, (RV[]){{{}}}, {w})", c.join(", ")));
+            }
+        }
         let mut parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
         let n = parts.len();
         // Settings are worked out after the values, as written.

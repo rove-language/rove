@@ -24,6 +24,7 @@ mod dicts;
 mod expressions;
 mod info;
 mod keys;
+mod kinds;
 mod missing;
 mod proofs;
 mod records;
@@ -157,7 +158,9 @@ pub fn check_all(program: &Program, imports: &Imports, library: bool) -> Result<
     }
     let stops = if understood { 
         let followed = |f: &Key| !checker.library && !checker.passed_around.contains(f);
-        certain::find_certain(&program.statements, &checker.info, followed)
+        let mut stops = certain::find_certain(&program.statements, &checker.info, followed);
+        stops.extend(kinds::find_kinds(&program.statements, &checker.info));
+        stops
     } else { Vec::new() };
     let found = std::mem::take(&mut checker.notes);
     checker.info.notes.extend(found.into_iter().chain(changed).chain(stops));

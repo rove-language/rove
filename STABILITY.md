@@ -116,6 +116,7 @@ published.
 | `rove test` on the book and docs | every Rove example on every page runs and prints what the page shows |
 | `tests/three_ways.js` | every program runs as C, as JavaScript and as WebAssembly, and all three must print the same |
 | `tests/memory_check.sh` | every program runs under memory checkers, which stop it on any out-of-bounds read, use of freed memory, or C the standard leaves open |
+| `tests/collector_check.sh` | programs clean up their memory all the time, and stop if the cleaner was about to take something they still hold |
 | `tests/fuzz.js` | thousands of random programs run as C and JavaScript and must agree; thousands of broken programs must get an error report, never a crash |
 | `selfhost/compare.rv` | a second compiler, written in Rove, must read, check and translate every program exactly as the Rust compiler does, byte for byte |
 | `tests/editor/run.sh` | Neovim starts `rove lsp` and must show the mistake, hover, completion and go to definition |

@@ -244,14 +244,36 @@ that it prints exactly what the `.out` file holds.
 ## Keep tests and a running program apart
 
 `rove test FILE.rv` runs the lines at the top level of the file first, as the
-tests may use the names made there. So a file that sends an invoice, or starts
-a server, does that when it's tested too. Put the functions and their tests in
-one file, and `use` it from a short file that does the sending:
+tests may use the names made there. Those lines can't do anything for real
+while it does: writing, moving or deleting a file, starting a program or opening
+a connection outside a test stops the run, and says which line it was. Nothing
+is sent twice because a file was tested, and a server doesn't start.
+
+Put such lines under `if not system.is_testing():`
+
+```rove test
+use system
+
+fn total(prices) = sum(prices)
+
+test "adds up the prices":
+    expect total([3, 4]) == 7
+
+if not system.is_testing():
+    let sent = system.run(["echo", "Invoice sent"], {})
+    print(sent.output)
+```
+
+Or keep the functions and their tests in one file, and `use` it from a short
+file that does the sending:
 
 ```text
 invoices.rv     functions, and their tests
 main.rv         use invoices, and send them
 ```
+
+What a test itself does is up to the test. Use [`pretend`](#pretend)
+there for what shouldn't happen for real.
 
 ## Running tests
 

@@ -80,7 +80,7 @@ fn gives_failure(statements: &[Stmt], info: &Checked, held: &mut HashSet<String>
 /// A function with a `promises` line gives its value to the function that
 /// checks them, which hands back what it got (see the reader's
 /// promises.rs). This is the value itself.
-fn before_promises(value: &Expr) -> &Expr {
+pub(super) fn before_promises(value: &Expr) -> &Expr {
     match &value.kind {
         ExprKind::Call { func, args } if matches!(&func.kind, ExprKind::Name(name) if name.contains('\'')) => {
             args.first().unwrap_or(value)

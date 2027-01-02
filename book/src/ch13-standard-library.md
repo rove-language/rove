@@ -246,6 +246,8 @@ hi 0
   dictionary can hold `"input"`, `"seconds"` (a time limit), `"folder"`
   and more.
 - `system.exit(code)` ends the program now.
+- `system.is_testing()` is `true` while `rove test` runs the program for its
+  tests.
 - `system.is_terminal()` is `true` when output goes to a screen, not a
   file or pipe.
 

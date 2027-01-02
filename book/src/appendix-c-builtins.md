@@ -225,6 +225,7 @@ one. A `for` loop over a dictionary goes through its keys.
   system.env(name)                an environment variable's text, or nothing if it isn't set
   system.exit(code)               end the program now; 0 means it went fine
   system.is_terminal()            true if what the program prints goes to a terminal, not a file or pipe
+  system.is_testing()             true while rove test runs this program for its tests: put what should only happen for real, like starting a server, under if not system.is_testing():
   system.input_ended()            true once input() has met the end of the input (Ctrl-D, or the end of a file piped in), to tell that apart from an empty line
   system.folder()                 the folder the program is in now, as a full path
   system.change_folder(path)      go into another folder, like a shell's cd: files and programs run after it start from there

@@ -1,0 +1,65 @@
+# What functions give back, worked out from their lines.
+type Item:
+    name: text
+    price: number
+
+type Shop:
+    items: list of Item
+    owner: text
+
+fn label(i: Item) = "{i.name}: {i.price}"
+
+fn cheapest(items: list of Item):
+    var best = items[0]
+    for item in items:
+        if item.price < best.price:
+            best = item
+    return best
+
+fn twice_label(i: Item):
+    let one = label(i)
+    return one
+
+fn first_of(shop: Shop) = shop.items[0]
+
+fn prices(items: list of Item) = map(items, fn(i) = i.price)
+
+fn apply(change: function, xs: list) = map(xs, change)
+
+fn both(join_them: function):
+    return join_them(1, 2)
+
+fn price(name: text):
+    if name == "tea":
+        return 3
+    return nothing
+
+fn needs_number(n: number) = n
+
+fn sign(n):
+    if n < 0:
+        return -1
+    else if n == 0:
+        return 0
+    return sign(n - 1)
+
+let shop = Shop([Item("tea", 3)], "Bo")
+let tea = shop.items[0]
+print(label(tea) + 1)
+print(twice_label(tea) - 1)
+print(cheapest(shop.items).cost)
+print(first_of(shop).nme)
+print(prices(shop.items)[0].upper())
+print(apply(fn(a, b) = a + b, [1]))
+print(apply(needs_number, [1]))
+print(both(needs_number))
+print(both(fn(a, b) = a * b))
+print(price("milk") + 1)
+print(price("milk").whole)
+print(price("tea") or else 0)
+print(needs_number(label(tea)))
+print(Item(label(tea), label(tea)))
+print(sign(4) < label(tea))
+print(sign(4)[0])
+for p in prices(shop.items):
+    print(p.total)

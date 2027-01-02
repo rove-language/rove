@@ -71,6 +71,11 @@ write an ordinary comparison, and `rove test` explains it.
 `rove test` ends with exit code 1 when any test fails, so it works in
 scripts and continuous integration servers.
 
+The lines around your tests run too, since tests may use the names made there.
+But they can't do anything for real: `rove test` stops at a line outside a test
+that writes a file, runs a program or starts a server. Put those under
+`if not system.is_testing():`, and they only happen with `rove run`.
+
 ## What goes in a test
 
 A test body is ordinary Rove code. It can make names, call functions, loop

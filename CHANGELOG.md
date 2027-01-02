@@ -7,6 +7,12 @@ change the language.
 ## [Unreleased]
 
 ### Added
+- **`rove check` follows what functions give back.** What each function gives back
+  is worked out from its own lines, so adding 1 to a function that gives text, a
+  field that the record it gives back doesn't have, and a function with the wrong number
+  of values handed on to `map` are mistakes before anything runs. A call that can
+  give back nothing, used at once as if it couldn't, gets a note.
+- **`system.is_testing()`**: true while `rove test` runs a program for its tests.
 - **`rove cheats answers.jsonl python3 score.py`** tries known cheats on a grader
   you already have, in any language: answers that are right and wrong at once, every
   number, code to run, odd files. It says which ones got a high score. Nothing to
@@ -108,6 +114,10 @@ change the language.
   send something big. `harbor` and `http.read_request` answer them by themselves.
 
 ### Changed
+- **Reading text letter by letter, `min([a, b, c])` and lists kept with `let` are faster.**
+  Edit distance between two words takes a third of the time it did.
+- **`data.csv` reads a big file three times as fast.** Only a column that holds codes,
+  like zip codes with a 0 in front, stays text; the others are looked at one by one.
 - **The first run of a program with a big package that uses C is much quicker.** Such a
   package is compiled in parts, as many at once as the computer has processors: a first
   run with `game` took 43 seconds on four, and takes 16. `rove build` went from 54 to 17.
@@ -134,6 +144,11 @@ change the language.
   Rove's answers and messages the same.
 
 ### Breaking
+- **`rove test` does nothing for real outside your tests.** It runs a file's other lines
+  too, so testing a file could send its invoice or start its server. A line outside a
+  test that writes, moves or deletes a file, runs a program or opens a connection now
+  stops the run and says so. Put it under `if not system.is_testing():`.
+
 Most of these gave a wrong answer without a word, or a different one in C and
 in JavaScript.
 - **`rove check` fails on what's sure to go wrong.** A line that can only stop the
@@ -181,6 +196,8 @@ in JavaScript.
   like `.env` (but for `.well-known`).
 
 ### Fixed
+- A value held in one processor register alone could be taken for garbage, on 64-bit Intel
+  and AMD processors. A new check, `tests/collector_check.sh`, found it.
 - **A `harbor` server could stop answering forms for good** when several arrived at
   once and a visitor hung up meanwhile. `net.ready` no longer stops when another
   task closes one of its connections.

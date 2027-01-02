@@ -131,8 +131,9 @@ harbor.serve(notes.routes(db)) <port: 8000>
 - **Values go into SQL through `?`,** in a list. Never build SQL with `{...}`.
 - `harbor.page` and `page` pieces escape visitors' words. With `harbor.html`,
   call `harbor.escape(words)` yourself.
-- Don't run `rove test server.rv`: it would start the server. Test `notes.rv`,
-  with `cellar.open(":memory:")`.
+- `rove test` stops at a line outside a test that does something for real, like
+  `harbor.serve(app)`. Keep it in `server.rv`, and test `notes.rv` with
+  `cellar.open(":memory:")`, or write it under `if not system.is_testing():`.
 - On Linux, cellar needs SQLite: `sudo apt install libsqlite3-dev`.
 - Online, put a proxy that does HTTPS in front (Caddy, nginx), and serve with
   `<mode: production, proxy: https>`.

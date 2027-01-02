@@ -20,6 +20,7 @@
 # All of these are notes. They keep quiet wherever something is unclear.
 
 use certain
+use kinds
 use proofs
 use checker
 use database
@@ -45,7 +46,7 @@ fn all_notes(loaded):
     unproved = proofs_found[2]
     var out = []
     # One place, one note: the first is the more certain one.
-    for one in checker.in_order(main.checked.notes + certain.find_certain(main.program, main.checked) + proofs_found[0] + notes(loaded)):
+    for one in checker.in_order(main.checked.notes + certain.find_certain(main.program, main.checked) + kinds.find_kinds(main.program, main.checked) + proofs_found[0] + notes(loaded)):
         if out.length == 0 or checker.key(out[-1].span) != checker.key(one.span):
             out.add(one)
     return out

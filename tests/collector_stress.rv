@@ -1,0 +1,53 @@
+# Builds, changes and drops lists, records, dictionaries and texts, big and
+# small, and checks them all. tests/collector_check.sh runs it.
+use random
+type Node:
+    id: number
+    name: text
+    next
+    kids: list
+random.seed(5)
+var keep = []
+var dict = {}
+var long = []
+fn make(i):
+    var n = Node(i, "node {i}", nothing, [])
+    for k in 1...random.whole(0, 5):
+        n.kids.add("kid {i} {k}")
+    return n
+for i in 1...400000:
+    var n = make(i)
+    if i % 3 == 0:
+        keep.add(n)
+    if keep.length > 20000:
+        let at = random.whole(0, keep.length - 1)
+        keep[at] = n
+        if i % 7 == 0:
+            n.next = keep[random.whole(0, keep.length - 1)]
+        if i % 50000 == 0:
+            keep = keep.slice(0, 15000)
+    dict["k{i % 30000}"] = [i, "v{i}"]
+    if i % 40 == 0:
+        var xs = []
+        for k in 1...random.whole(3000, 5000):
+            xs.add(i)
+        long.add(xs)
+        if long.length > 60:
+            long = long.slice(20, 59)
+    if i % 11 == 0:
+        dict.remove("k{i % 30000}")
+for n in keep:
+    if n.name != "node {n.id}":
+        stop("lost {n.id}")
+    for k in 0...n.kids.length - 1:
+        if n.kids[k] != "kid {n.id} {k + 1}":
+            stop("lost a kid of {n.id}")
+    if n.next != nothing and n.next.name != "node {n.next.id}":
+        stop("lost next")
+for k in dict:
+    if dict[k][1] != "v{dict[k][0]}":
+        stop("lost {k}")
+for xs in long:
+    if xs[0] != xs[-1]:
+        stop("lost a long list")
+print(keep.length, dict.length)

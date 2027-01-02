@@ -195,6 +195,7 @@ let MODULES = [
         Builtin("env", ["name"], "an environment variable's text, or nothing if it isn't set", [], "unknown", nothing, "system"),
         Builtin("exit", ["code"], "end the program now; 0 means it went fine", [], "nothing", nothing, "system"),
         Builtin("is_terminal", [], "true if what the program prints goes to a terminal, not a file or pipe", [], "bool", nothing, "system"),
+        Builtin("is_testing", [], "true while rove test runs this program for its tests: put what should only happen for real, like starting a server, under if not system.is_testing():", [], "bool", nothing, "system"),
         Builtin("input_ended", [], "true once input() has met the end of the input (Ctrl-D, or the end of a file piped in), to tell that apart from an empty line", [], "bool", nothing, "system"),
         Builtin("folder", [], "the folder the program is in now, as a full path", [], "text", nothing, "system"),
         Builtin("change_folder", ["path"], "go into another folder, like a shell's cd: files and programs run after it start from there", [], "nothing", nothing, "system"),

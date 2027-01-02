@@ -3,7 +3,7 @@
 
 use super::*;
 
-const LONG_LIST: usize = 200;
+pub(super) const LONG_LIST: usize = 200;
 
 /// Nothing but numbers, text and the like, so it can be made anywhere.
 fn written_out(expr: &Expr) -> bool {

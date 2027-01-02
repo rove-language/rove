@@ -63,6 +63,15 @@ UndefinedBehaviorSanitizer. Reading past the end of something, using
 memory after it was handed back, or C the standard leaves open stops
 the program, so it shows up as a failure.
 
+## The memory cleaner
+
+    tests/collector_check.sh [FOLDER...]
+
+runs every example, and the tests of any packages given, so that memory is
+cleaned up all the time while the program goes on. Before anything is
+taken, the program looks for it in everything it still holds, and stops if
+it's there.
+
 ## In a real editor
 
     tests/editor/run.sh

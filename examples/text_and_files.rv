@@ -2,6 +2,7 @@
 
 use files
 use random
+use system
 
 # ---- Text ----
 let row = "  Mia, 91 , Lisbon  "
@@ -18,24 +19,26 @@ queue.remove("a")
 print(last, queue, ["x", "y"].find("y"))
 
 # ---- Files ----
-files.make_folder("scratch")
-files.write("scratch/scores.csv", "name,score\n")
-for line in ["Mia,91", "Zed,78"]:
-    files.append("scratch/scores.csv", "{line}\n")
+# Only in a real run: rove test never changes files outside its tests.
+if not system.is_testing():
+    files.make_folder("scratch")
+    files.write("scratch/scores.csv", "name,score\n")
+    for line in ["Mia,91", "Zed,78"]:
+        files.append("scratch/scores.csv", "{line}\n")
 
-var total = 0
-for line in files.lines("scratch/scores.csv") |> take(10):
-    let parts = line.split(",")
-    if parts[0] != "name":
-        total += number(parts[1])
-print("total: {total}")
-print(files.list("scratch"), files.exists("scratch/scores.csv"))
-files.make_folder("scratch/old")
-files.write("scratch/old/2025.csv", "")
-print(files.list("scratch"))                # the names in this folder only
-print(files.list("scratch") <deep: yes>)    # every file, in the folders inside it too
-files.delete_folder("scratch")
-print(files.exists("scratch"))
+    var total = 0
+    for line in files.lines("scratch/scores.csv") |> take(10):
+        let parts = line.split(",")
+        if parts[0] != "name":
+            total += number(parts[1])
+    print("total: {total}")
+    print(files.list("scratch"), files.exists("scratch/scores.csv"))
+    files.make_folder("scratch/old")
+    files.write("scratch/old/2025.csv", "")
+    print(files.list("scratch"))                # the names in this folder only
+    print(files.list("scratch") <deep: yes>)    # every file, in the folders inside it too
+    files.delete_folder("scratch")
+    print(files.exists("scratch"))
 
 # ---- Random ----
 random.seed(7)
