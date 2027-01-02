@@ -37,6 +37,7 @@ c fn rp_car(body: int, across: double, low: double, front: double, back: double)
 c fn rp_drive(car: int, gas: double, wheel: double, braking: int, top: double, power: double, hold: double)
 c fn rp_car_at(car: int, field: int) -> double
 c fn rp_hold(body: int)
+c fn rp_upright(body: int)
 c fn rp_join(what: int, a: int, b: int, x: double, y: double, z: double, ax: double, ay: double, az: double) -> int
 c fn rp_unjoin(joint: int)
 c fn rp_spring_end(joint: int, x: double, y: double, z: double)
@@ -135,9 +136,11 @@ type Shape:
     points: list = []
     trim: list = []     # a second colour, where a shape has one
 
+# A box of w by h by d metres.
 fn box(w, h, d, x = 0, y = 0, z = 0) <look: plain | metal | glass | brick | wood | stone | lawn | sand | road | leaves | windows | paint | tiles | land | rock | concrete | snow | cloth | marble | rust | chrome | gravel | bark | leather | ice | lava = plain, color: text = "white", glow: number = 0, turn: number = 0, tilt: number = 0, roll: number = 0, round: number = 0.03, solid: yes | no = yes>:
     return Shape("box", w, h, d, x, y, z, settings.turn, settings.tilt, settings.roll, look_number(settings.look), color(settings.color), settings.glow, settings.round, settings.solid == "yes")
 
+# A ball, or an egg with `tall`.
 fn ball(r, x = 0, y = 0, z = 0) <look: plain | metal | glass | leaves | paint | rock | snow | cloth | stone | marble | rust | chrome | gravel | bark | leather | ice | lava = plain, color: text = "white", glow: number = 0, tall: number = 1, solid: yes | no = yes>:
     return Shape("ball", r, settings.tall, 0, x, y, z, 0, 0, 0, look_number(settings.look), color(settings.color), settings.glow, 0, settings.solid == "yes")
 
@@ -230,8 +233,9 @@ type Part:
     side: number = 1
 
 # A part that moves by itself: "spin" turns round, "sail" turns like a
-# windmill, "flap" beats like a wing. `speed` below 0 goes the other way. Add it to a model: m.parts.add(...).
-fn part(model, x = 0, y = 0, z = 0) <moves: spin | sail | flap | none = none, speed: number = 1, turn: number = 0> = Part(model, x, y, z, settings.turn, settings.moves, settings.speed)
+# windmill, "flap" beats like a wing. A "leg" or an "arm" swings with the steps of
+# whoever has it, hung at x, y, z: side 1 and -1 swing against each other. `speed` below 0 goes the other way. Add it to a model: m.parts.add(...).
+fn part(model, x = 0, y = 0, z = 0) <moves: spin | sail | flap | leg | arm | none = none, speed: number = 1, turn: number = 0, side: number = 1> = Part(model, x, y, z, settings.turn, settings.moves, if settings.moves == "leg" or settings.moves == "arm": settings.side else: settings.speed)
 
 type Model:
     id: number
@@ -2507,6 +2511,7 @@ fn built():
         out.add(key + ":" + (join(map(changed[key].keys(), fn(at) = "{at}={changed[key][at]}")) <with: ",">))
     return join(out) <with: ";">
 
+# Puts back what game.built() gave, in a world with the same seed.
 fn build_again(saved):
     if saved == "":
         return nothing
@@ -2661,6 +2666,7 @@ type Thing:
     last: list = []          # where the physics left it
     dips: list = []          # how far each wheel is pushed up
     held: bool = false       # goes only where it's put, and carries or pushes the others
+    slides: bool = false     # never turns or tips over: a crate to push straight
     limp: bool = false       # a person whose body hangs loose
     limbs: list = []         # then: the bodies of their parts
     up_in: number = 0        # seconds until they get up, below 0 never
@@ -2678,7 +2684,7 @@ var last_id = 0
 
 # Something that can move. It stands on the ground unless y is given. With a
 # weight in kilos it falls, tumbles, floats and gets knocked about by itself.
-fn add(model, x, z) <name: text = "", y: number = -1000, turn: number = 0, tilt: number = 0, size: number = 1, solid: yes | no = yes, weight: number = 0, bounce: number = 0, grip: number = 0.6, breaks: number = -1, held: yes | no = no>:
+fn add(model, x, z) <name: text = "", y: number = -1000, turn: number = 0, tilt: number = 0, size: number = 1, solid: yes | no = yes, weight: number = 0, bounce: number = 0, grip: number = 0.6, breaks: number = -1, held: yes | no = no, slides: yes | no = no>:
     check_model(model, "game.add")
     let y = if settings.y < -999: floor_at(x, 100, z, 0) else: settings.y
     var made = Thing(model, x * 1.0, y * 1.0, z * 1.0, name: settings.name, turn: settings.turn, tilt: settings.tilt, size: settings.size, solid: settings.solid == "yes", r: clamp(model.reach * settings.size, 0.2, 6))
@@ -2686,6 +2692,7 @@ fn add(model, x, z) <name: text = "", y: number = -1000, turn: number = 0, tilt:
     last_id += 1
     made.id = last_id
     made.held = settings.held == "yes"
+    made.slides = settings.slides == "yes"
     made.weight = if made.held: 0 else: if settings.weight > 0: settings.weight else: if made.solid: model.weight * settings.size else: 0
     made.bounce = settings.bounce
     made.grip = settings.grip
@@ -2777,6 +2784,7 @@ fn bones_of(t):
 
 var slots = 0
 
+# Takes a thing away for good.
 fn remove(thing):
     for t in things:
         if t.id == thing.id:
@@ -2863,7 +2871,9 @@ var held_keys = {}
 var fresh_keys = {}
 var pretend = false
 
+# True as long as the key is down: game.held("shift"). In a test: what game.hold named.
 fn held(key) = if pretend: held_keys.contains(key) else: screen.down(key)
+# True in the one frame in which the key goes down.
 fn pressed(key) = if pretend: fresh_keys.contains(key) else: screen.pressed(key)
 
 # The stick: {x: -1 left to 1 right, y: -1 back to 1 ahead}, from the arrow
@@ -2896,6 +2906,7 @@ fn moved_axis(n) = if step_again: 0 else: screen.axis(n)
 # A round button for thumbs, which presses `key`. Only shown on a touch screen. "" takes it away.
 fn button(key, label) = screen.button(key, label)
 
+# True on a phone or a tablet.
 fn on_touch() = screen.axis(11) > 0
 
 # ---- Moving ----
@@ -2904,13 +2915,22 @@ var view_turn = 0.0
 var view_tilt = 0.24
 
 # Walks a thing with the stick, the way the camera looks. Shift runs, space jumps.
-fn walk(thing, dt) <speed: number = 3.4, run: number = 7, jump: number = 5.2>:
+fn walk(thing, dt) <speed: number = 3.4, run: number = 7, jump: number = 5.2, swim: yes | no = yes>:
     let s = stick()
     let fast = if held("shift"): settings.run else: settings.speed
     let sn = math.sin(view_turn)
     let cs = math.cos(view_turn)
-    let wx = (s["y"] * sn - s["x"] * cs) * fast
-    let wz = (s["y"] * cs + s["x"] * sn) * fast
+    var wx = (s["y"] * sn - s["x"] * cs) * fast
+    var wz = (s["y"] * cs + s["x"] * sn) * fast
+    if settings.swim == "no":
+        # No further than knee-deep: along the shore instead.
+        let deepest = max([depth(thing.x, thing.z), 0.45])
+        if depth(thing.x + wx * 0.15, thing.z) > deepest:
+            wx = 0
+            thing.vx = 0
+        if depth(thing.x + wx * 0.15, thing.z + wz * 0.15) > deepest:
+            wz = 0
+            thing.vz = 0
     if settings.jump > 0 and pressed("space") and thing.on_ground and not thing.limp:
         thing.vy = settings.jump
         thing.on_ground = false
@@ -3117,6 +3137,8 @@ fn give_body(t):
         rp_hold(t.body)
         place_body(t)
         return nothing
+    if t.slides:
+        rp_upright(t.body)
     if m.wheels.length > 0:
         let w = m.wheels
         t.wheels = rp_car(t.body, w[0] * k, 0 - middle(m, 1) * k, (w[2] - middle(m, 2)) * k, (w[3] - middle(m, 2)) * k)
@@ -3352,6 +3374,7 @@ fn mark_model() = once("skid mark", fn() = model([box(1, 0.004, 1) <color: "#171
 # pieces fall, bounce and go away by themselves after some seconds.
 var to_break = []
 var bits = []
+# Breaks a thing into pieces at once.
 fn shatter(thing):
     if thing.hidden:
         return nothing
@@ -3421,6 +3444,7 @@ fn clear_bits():
 # comes back by itself after that many real seconds.
 var slow_share = 1.0
 var slow_left = 0.0
+# Slows time for a moment: 0.25 is a quarter of the speed.
 fn slow(share = 0.25) <seconds: number = 1.2>:
     slow_share = clamp(share, 0.02, 1)
     slow_left = settings.seconds
@@ -3562,6 +3586,7 @@ fn spring(a, b) <long: number = 0, stiff: number = 0, damp: number = 0.2>:
     joints.add(made)
     return made
 
+# Takes a joint away.
 fn unjoin(j):
     if not j.broken:
         rp_unjoin(j.number)
@@ -3786,6 +3811,7 @@ fn end_of(t, other):
     let z = clamp(dx * sn + dz * cs, m.low[2] * k, m.high[2] * k)
     return [t.x + x * cs + z * sn, t.y + y, t.z + z * cs - x * sn]
 
+# Takes a rope away.
 fn untie(rope):
     rp_untie(rope.number)
     ropes = filter(ropes, fn(r) = r.number != rope.number)
@@ -4030,8 +4056,10 @@ fn depth(x, z) = if world["on"]: max([water_at(x, ground(x, z) + 0.1, z) - groun
 # How high the water stands at a place, or -1000 where there's none.
 fn water_at(x, y, z) = if world["on"]: max([rb_wet(x, y + 0.1, z), rb_wet(x, y + 0.9, z)]) else: sea_height()
 
+# How high the sea is, or -1000 without one.
 fn sea_height() = if sea_now["on"]: sea_now["high"] else: -1000
 
+# True when it is dark.
 fn is_night() = sky_now["night"] > 0.5
 
 var lamps = []
@@ -4150,7 +4178,9 @@ fn move_puffs(dt):
 fn place_x(x, align) = if align == "right": screen.wide() - x else: if align == "center": screen.wide() / 2 + x else: x
 fn place_y(y) = if y < 0: screen.high() + y else: y
 
+# How wide the screen is, in the same dots as game.words.
 fn wide() = screen.wide()
+# How high the screen is, in the same dots as game.words.
 fn high() = screen.high()
 
 # With <start: yes> centred or right-hand words begin at x, not end or centre on it.
@@ -4165,6 +4195,7 @@ fn plain_color(name) = map(color(name), fn(v) = math.pow(v, 0.4545))
 
 fn words_wide(what) <size: number = 18> = screen.words_width(text(what), settings.size, true)
 
+# A dark see-through box on the screen, to put words on.
 fn panel(x, y, w, h) <color: text = "#10151f", seen: number = 0.55, round: number = 12, align: left | center | right = left>:
     let left = if settings.align == "right": screen.wide() - x - w else: if settings.align == "center": screen.wide() / 2 + x - w / 2 else: x
     screen.rect(left, place_y(y), w, h, settings.round, plain_color(settings.color), settings.seen)
@@ -4182,6 +4213,7 @@ fn ring(x, y, r, share) <color: text = "gold", thick: number = 6, align: left | 
     if share > 0.004:
         screen.disc(mx, place_y(y), r, -1.5708, -1.5708 + 6.2832 * clamp(share, 0, 1), settings.thick, plain_color(settings.color), 1)
 
+# A round dot on the screen.
 fn dot(x, y, r) <color: text = "white", seen: number = 1, align: left | center | right = left>:
     screen.disc(place_x(x, settings.align), place_y(y), r, 0, 6.2832, 0, plain_color(settings.color), settings.seen)
 
@@ -4307,6 +4339,7 @@ fn draw_said(dt):
 
 let WAVES = {"soft": 0, "warm": 1, "sharp": 2, "hard": 3, "noise": 4}
 
+# A tone of this pitch (440 is an A), made by the computer.
 fn tone(pitch) <seconds: number = 0.2, loud: number = 0.2, slide: number = 0, shape: soft | warm | sharp | hard | noise = warm, wait: number = 0>:
     screen.tone(pitch, settings.slide, settings.seconds, settings.loud, WAVES[settings.shape], settings.wait)
 
@@ -4446,7 +4479,10 @@ fn play(frame) <title: text = "Rove game">:
                 sea_now["edge"] = world["view"]
         let ask = screen.setting("level")
         if ask != nothing:
-            screen.set_quality(1.0, number(ask))
+            screen.set_quality(1.0, clamp(number(ask), 0, 3))
+        else if screen.axis(13) > 0:
+            screen.set_quality(0.6, 0)
+            js.call("console.info", ["This browser has no graphics card, so the game draws plainer pictures. Add ?level=3 to the address to see what players see, at about one picture a second."])
         js.call("rove.page.every_frame", [fn() = one_picture(frame)])
         return nothing
     let film = screen.setting("FILM")
@@ -4740,13 +4776,18 @@ fn seen() <far: number = 120>:
         lines.add("words: {w}")
     return lines
 
+# All words on the screen now, for tests.
 fn words_shown() = shown
+# All that game.say said so far, for tests.
 fn things_said() = told
+# The names of the sounds played so far, for tests.
 fn sounds_heard() = heard
 
 # ---- Kept for the next visit ----
 
+# Keeps a value under a name, for the next time the game is played.
 fn save(name, value) = screen.keep(name, text(value))
+# What game.save kept, or nothing.
 fn load(name, default = ""):
     let kept = screen.kept(name)
     return if kept == nothing: default else: kept
@@ -4759,6 +4800,7 @@ fn once(name, make):
         made_before[name] = make()
     return made_before[name]
 
+# A tree as a model: round, pine, birch, bush or palm. `which` picks one of several shapes.
 fn tree(sort_of: round | pine | birch | bush | palm = "round", which = 1):
     return once("tree {sort_of} {which}", fn() = grown(sort_of))
 
@@ -4810,6 +4852,7 @@ fn grown(sort_of):
     parts.add(crown(spots, if birch: 0.24 else: 0.3, if birch: 420 else: 330, random.pick(greens)))
     return model(parts)
 
+# A rock as a model. `which` picks one of several shapes.
 fn rock(which = 1):
     return once("rock {which}", fn() = model([blob(0.8, 0, -0.35, 0) <look: rock, color: "stone", tall: 0.7, rough: 0.34, solid: yes>, blob(0.45, 0.6, -0.2, 0.3) <look: rock, color: "stone", tall: 0.8, rough: 0.34>]))
 
@@ -4875,6 +4918,7 @@ fn windows_of(w, d, floors, shutter, shop = false):
                         piece(0.48, 1.5, 0.06, at + 0.84 * k, y, 0.03, color(shutter), 4)
     return parts
 
+# A house as a model, with its door on +z: `floors` high, solid, with windows lit at night. `shop` puts a shop with its name on the ground floor.
 fn house(w = 7.6, d = 7.6, floors = 2) <color: text = "cream", roof: text = "terracotta", shutters: text = "", door: text = "#5b2f22", wall: windows | brick | wood | stone = windows, top: gable | flat = gable, shop: text = "", sign: text = "#ff2f6e">:
     let up = floors * 2.8
     # Tall blocks have their windows painted on: far cheaper.
@@ -5112,6 +5156,7 @@ fn park(x, z, wide):
                 put(tree(random.pick(["round", "birch"]), random.whole(1, 3)), x + half * spot[0] * a, z + half * spot[1] * b) <turn: random.number(0, 6), y: 0>
             put(bench(), x + 5.4 * a, z + 3.1 * b) <turn: math.atan2(0 - a, 0 - b), y: 0.1>
 
+# A bench as a model, for parks and stations.
 fn bench():
     return once("bench", fn() = model([
         box(1.7, 0.06, 0.44, 0, 0.44, 0) <look: wood, color: "tan">,
@@ -5139,6 +5184,7 @@ fn fence_of(long, c):
     made.solid_boxes = [[0, 0, long / 2, 0.08, 0, 0, 0.95, 0]]
     return made
 
+# A hedge as a model, along x.
 fn hedge(long = 5, h = 1.3) = once("hedge {long} {h}", fn() = hedge_of(long, h))
 
 fn hedge_of(long, h):
@@ -5150,6 +5196,7 @@ fn hedge_of(long, h):
         spots.add([x, h * 0.68, 0, h * 0.35])
     return model([box(long - 0.2, h * 0.86, h * 0.5) <look: leaves, color: "#24381a">, crown(spots, 0.17, 520, "#5f8d42")])
 
+# A street lamp as a model, lit at night. game.light_road puts a row of them.
 fn lamp_post():
     return once("lamp", fn() = model([
         tube(0.16, 0.5) <look: metal, color: "charcoal">,
@@ -5315,6 +5362,7 @@ fn crate_of(size, c):
     made.breaks = 12
     return made
 
+# A barrel as a model, to knock about.
 fn barrel() <color: text = "red">:
     let c = settings.color
     return once("barrel {c}", fn() = barrel_of(c))
@@ -5330,6 +5378,7 @@ fn barrel_of(c):
     made.weight = 35
     return made
 
+# A traffic cone as a model, to knock about.
 fn cone() = once("cone", cone_of)
 
 fn cone_of():

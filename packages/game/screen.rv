@@ -92,6 +92,7 @@ var ready = false
 var programs = {}
 var targets = {}
 var quality = 1.0       # share of the screen's dots that are worked out
+var bare = false        # no graphics card: plainest of all, and only with level 1
 var level = 3           # 3 everything, 2 no water mirror, 1 no soft corners too
 var made_for = [0, 0, 0]
 var pictures = 0        # drawn since the size last changed
@@ -294,9 +295,9 @@ fn sea_sheet():
 fn fit():
     let w = math.floor(max([rg_width() * quality, 64]))
     let h = math.floor(max([rg_height() * quality, 64]))
-    if made_for == [w, h, level]:
+    if made_for == [w, h, level, bare]:
         return nothing
-    made_for = [w, h, level]
+    made_for = [w, h, level, bare]
     pictures = 0
     for name in ["many", "world", "wet", "corners", "before", "soft0", "soft1", "soft", "air0", "air"]:
         if targets.contains(name):
@@ -304,7 +305,7 @@ fn fit():
     for i in 0...5:
         if targets.contains("glow{i}"):
             rg_drop_target(targets["glow{i}"])
-    targets["many"] = rg_target(w, h, 1, if level > 1: 4 else: 2)
+    targets["many"] = rg_target(w, h, 1, if level > 1: 4 else: if bare: 1 else: 2)
     targets["world"] = rg_target(w, h, 1, 1)
     targets["wet"] = rg_target(w, h, 1, 1)
     targets["corners"] = rg_target(math.ceil(w / 2), math.ceil(h / 2), 3, 1)
@@ -470,16 +471,17 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
     rg_rules(true, true, 0, 0)
     rg_clear(0, 0, 0)
     let drawn_by = things_program(full)
+    let reach = if bare: 0.6 else: 1
     rg_use(drawn_by)
     for d in draws:
         if d.length > 6:
             rg_wear(drawn_by, d[6])
         if d[4] > 0:
-            let split = d[5] * (if level > 1: 1 else: 0.6)
+            let split = d[5] * (if level > 1: 1 else: if bare: 0.35 else: 0.6)
             rg_draw(d[0], d[1], 2, eye.x, eye.z, 0, split)
-            rg_draw(d[4], d[1], 2, eye.x, eye.z, split, d[2])
+            rg_draw(d[4], d[1], 2, eye.x, eye.z, split, d[2] * reach)
         else:
-            rg_draw(d[0], d[1], 2, eye.x, eye.z, 0, d[2])
+            rg_draw(d[0], d[1], 2, eye.x, eye.z, 0, if d[2] < 100: d[2] * reach else: d[2])
     rg_rules(true, false, 0, 0)
     rg_use(programs["sky"])
     rg_screen()
@@ -574,9 +576,9 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
 
 # The big shader, in two kinds: with mirrors and bounced light, or without.
 fn things_program(full):
-    let name = if full: "things" else: "light things"
+    let name = if full: "things" else: if bare: "bare things" else: "light things"
     if not programs.contains(name):
-        programs[name] = rg_program(shaders.thing_vert, (if full: "" else: "#define LITE\n") + shaders.thing_frag)
+        programs[name] = rg_program(shaders.thing_vert, (if full: "" else: if bare: "#define LITE\n#define BARE\n" else: "#define LITE\n") + shaders.thing_frag)
         if not rg_built(programs[name]):
             stop("the {name} shader didn't build: {rg_problem()}")
     return programs[name]
@@ -656,14 +658,17 @@ fn keep_smooth(seconds):
         else if level > 1:
             level -= 1
             most = level
-        else if quality > 0.5:
-            quality = max([quality - (if seconds > 0.15: 0.3 else: 0.1), 0.4])
-    else if quick > 300 and level < most:
+        else if seconds > 0.07 and not bare:
+            bare = true
+        else if quality > 0.55:
+            quality = max([quality - (if seconds > 0.15: 0.3 else: 0.1), 0.5])
+    else if quick > 300 and level < most and not bare:
         quick = 0
         level += 1
 
 fn set_quality(q, l):
     quality = q
-    level = l
+    level = max([l, 1])
+    bare = l < 1
 
 fn count_triangles() = if ready: rg_triangles() else: 0

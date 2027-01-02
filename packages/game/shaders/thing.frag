@@ -400,6 +400,9 @@ void blocky(int look, vec3 p, vec3 n, inout vec3 c, inout float rough, inout flo
 }
 
 vec3 bumpy(vec3 n, vec3 at) {
+#ifdef BARE
+    return n;
+#endif
     vec3 px = dFdx(at), py = dFdy(at);
     float hx = dFdx(g_high), hy = dFdy(g_high);
     vec3 a = cross(py, n), b = cross(n, px);
@@ -407,6 +410,14 @@ vec3 bumpy(vec3 n, vec3 at) {
     vec3 slope = sign(det) * (hx * a + hy * b);
     return normalize(max(abs(det), 1e-9) * n - slope);
 }
+
+#ifdef BARE // without a graphics card
+#define far_off air
+#define LIGHTS 6
+#else
+#define far_off heaven
+#define LIGHTS 16
+#endif
 
 // How light bounces off: the usual GGX, with cheap visibility.
 float shine(vec3 n, vec3 v, vec3 l, float rough) {
@@ -517,6 +528,9 @@ void main() {
     if (block) lit *= smoothstep(.05, .6, v_sky); // past where shadows are drawn, caves are dark too
     float open = near_by.a * (block ? max(v_sky * v_sky, .012) : 1.);
     vec3 sum = matte * u_sunlight.rgb * nl * lit;
+#ifdef BARE
+    if (rough < .6)
+#endif
     sum += u_sunlight.rgb * nl * lit * shine(n, v, u_sun.xyz, max(rough, .12)) * f0;
     if (clear > 0.) sum += u_sunlight.rgb * nl * lit * shine(coat, v, u_sun.xyz, max(coat_rough, .07)) * .04 * clear;
     if (leafy) { // light comes through
@@ -530,7 +544,7 @@ void main() {
     float edge = pow(1. - max(dot(n, v), 0.), 5.);
     float smooth_ = 1. - rough;
     vec3 r = reflect(-v, n);
-    vec3 mirror = mix(u_ground.rgb, heaven(r), .1 + .9 * smoothstep(-.25, .15, r.y)) * mix(1., open, .8);
+    vec3 mirror = mix(u_ground.rgb, far_off(r), .1 + .9 * smoothstep(-.25, .15, r.y)) * mix(1., open, .8);
     vec3 share = (f0 + (max(vec3(smooth_), f0) - f0) * edge) * smooth_ * smooth_ * (metal > .5 ? 1.6 : 1.);
 #ifndef LITE
     if (clear < .1 && max(share.r, max(share.g, share.b)) > .04) mirror = mirrored(v_at, flat_n, r, rough, far, mirror);
@@ -540,14 +554,14 @@ void main() {
         float rim = .03 + .97 * pow(1. - max(dot(coat, v), 0.), 5.);
         r = reflect(-v, coat);
         if (dot(r, flat_n) < 0.) r = reflect(r, flat_n);
-        vec3 over = mix(u_ground.rgb, heaven(r), smoothstep(-.15, .1, r.y)) * mix(1., open, .8);
+        vec3 over = mix(u_ground.rgb, far_off(r), smoothstep(-.15, .1, r.y)) * mix(1., open, .8);
 #ifndef LITE
         if (rim * clear > .012) over = mirrored(v_at, flat_n, r, coat_rough, far, over);
 #endif
         sum = mix(sum, over, rim * clear);
     }
     int count = int(u_counts.x);
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < LIGHTS; i++) {
         if (i >= count) break;
         vec3 to = u_lights[i].xyz - v_at;
         float d2 = dot(to, to), reach = u_lights[i].w;

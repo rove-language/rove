@@ -46,7 +46,8 @@ This project is written in Rove. The program is `main.rv`.
    from Python and lists every other mistake with its fix.
 
 - This page is enough for a plain program, so write it first. For something that
-  isn't here, `rove settings NAME` explains a built-in or a library, and
+  isn't here, `rove settings NAME` explains a built-in, a library, a package
+  or `PACKAGE.FUNCTION`, and
   `rove guide WORD` has pages: types, failures, tasks, tests (with stand-ins), C.
 - Don't silence a failure to get past the checker.
 - `rove add` lists packages (web, data, AI, games...). `rove add NAME` also puts

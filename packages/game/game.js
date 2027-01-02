@@ -20,7 +20,8 @@ function rg_open(title, wide, high) {
   G.float = !!gl.getExtension("EXT_color_buffer_float");
   if (!G.float) G.half = !!gl.getExtension("EXT_color_buffer_half_float");
   gl.getExtension("OES_texture_float_linear");
-  Object.assign(G, { gl, canvas, over, pen: over.getContext("2d"), empty: gl.createVertexArray() });
+  const who = gl.getExtension("WEBGL_debug_renderer_info"), by_hand = /swiftshader|llvmpipe|softpipe|basic render|software/i.test(who ? gl.getParameter(who.UNMASKED_RENDERER_WEBGL) : "");
+  Object.assign(G, { by_hand, gl, canvas, over, pen: over.getContext("2d"), empty: gl.createVertexArray() });
   fit();
   addEventListener("resize", fit);
   listen(box);
@@ -108,7 +109,7 @@ function pads() {
 }
 function rg_down(name) { return K.down.has(name); }
 function rg_pressed(name) { return K.pressed.has(name); }
-function rg_axis(i) { if (i === 5) K.sticky = 4; return i < 2 ? K.mouse[i] : i < 5 ? (K.moved || [0, 0, 0])[i - 2] : i < 7 ? K.stick[i - 5] || (K.pad || [0, 0, 0, 0])[i - 5] : i < 9 ? (K.turned || [0, 0])[i - 7] : i < 11 ? (K.pad || [0, 0, 0, 0])[i - 7] : i === 12 ? (matchMedia("(pointer: coarse)").matches ? 1 : 0) : K.touchy || matchMedia("(pointer: coarse)").matches ? 1 : 0; }
+function rg_axis(i) { if (i === 5) K.sticky = 4; return i < 2 ? K.mouse[i] : i < 5 ? (K.moved || [0, 0, 0])[i - 2] : i < 7 ? K.stick[i - 5] || (K.pad || [0, 0, 0, 0])[i - 5] : i < 9 ? (K.turned || [0, 0])[i - 7] : i < 11 ? (K.pad || [0, 0, 0, 0])[i - 7] : i === 13 ? (G.by_hand ? 1 : 0) : i === 12 ? (matchMedia("(pointer: coarse)").matches ? 1 : 0) : K.touchy || matchMedia("(pointer: coarse)").matches ? 1 : 0; }
 function rg_button(key, label) { if (!K.buttons.some((b) => b.key === key)) K.buttons.push({ key, label }); else K.buttons.find((b) => b.key === key).label = label; }
 function rg_grab(on) {
   // Given up for a moment, for a list to click in, and wanted again: no new click is needed.

@@ -161,6 +161,22 @@ fn show_one(name: Option<&str>) -> ExitCode {
         }
     }
 
+    // A package, or one thing in it, like game.walk: this project's, or else
+    // the one the installer brought, which can be read before it's added.
+    let (package, part) = name.split_once('.').map_or((name, None), |(package, part)| (package, Some(part)));
+    if rove_library::builtin(name).is_none() && actions(name).is_empty() {
+        let here = crate::load::find(package, std::path::Path::new("main.rv"));
+        let added = here.is_some();
+        let kept = || crate::load::packages_folder().map(|folder| folder.join(package).join(format!("{package}.rv")));
+        if let Some(source) = here.or_else(kept).and_then(|file| std::fs::read_to_string(file).ok()) {
+            let code = show_package(package, part, &source);
+            if !added {
+                println!("\n{package} isn't in this project yet: rove add {package}");
+            }
+            return code;
+        }
+    }
+
     let found = actions(name);
     for line in &found {
         println!("{line}");
@@ -194,6 +210,115 @@ fn show_one(name: Option<&str>) -> ExitCode {
     };
 
     show_settings(settings, tip)
+}
+
+/// Something in a package for others to use: how to call it, and the
+/// comment above it.
+struct Part {
+    name: String,
+    call: String,
+    about: String,
+    helper: bool,
+}
+
+/// The functions and the types, each with its fields. A function without a
+/// comment above it is mostly a helper, so it's only shown when asked for.
+fn parts_of(source: &str) -> Vec<Part> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut parts = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let (kind, rest) = match line.split_once(' ') {
+            Some((kind @ ("fn" | "type"), rest)) => (kind, rest),
+            _ => continue,
+        };
+        let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        let mut about: Vec<&str> = lines[..i]
+            .iter()
+            .rev()
+            .take_while(|l| l.starts_with('#') && !l.starts_with("# ---"))
+            .map(|l| l.trim_start_matches('#').trim())
+            .collect();
+        about.reverse();
+        let call = if kind == "fn" {
+            header(rest).to_string()
+        } else {
+            let fields: Vec<&str> = lines[i + 1..].iter().take_while(|l| l.starts_with("    ") || l.is_empty()).copied().collect();
+            format!("{}\n{}", rest.trim_end_matches(':'), fields.join("\n").trim_end())
+        };
+        parts.push(Part { name, call, helper: kind == "fn" && about.is_empty(), about: about.join(" ") });
+    }
+    parts
+}
+
+/// `walk(thing, dt) <speed: number = 3>` from `walk(thing, dt) <speed: number = 3>:`
+/// or from a function that is one line.
+fn header(line: &str) -> &str {
+    let (mut deep, mut quoted, mut last) = (0i32, false, ' ');
+    for (at, c) in line.char_indices() {
+        match c {
+            '"' if last != '\\' => quoted = !quoted,
+            _ if quoted => {}
+            '(' | '[' | '{' | '<' => deep += 1,
+            ')' | ']' | '}' | '>' => {
+                deep -= 1;
+                if deep == 0 && !line[at + 1..].starts_with(" <") {
+                    return &line[..=at];
+                }
+            }
+            _ => {}
+        }
+        last = c;
+    }
+    line.trim_end_matches(':')
+}
+
+fn show_package(package: &str, part: Option<&str>, source: &str) -> ExitCode {
+    let parts = parts_of(source);
+    let brief = |p: &Part| {
+        let first = p.about.split_once(". ").map_or(p.about.as_str(), |(first, _)| first).trim_end_matches('.');
+        let call = p.call.lines().next().unwrap_or_default();
+        // Only the names of the settings: one line for each.
+        let call = match call.split_once(" <") {
+            Some((call, settings)) => format!("{call} <{}>", setting_names(settings).join(", ")),
+            None => call.to_string(),
+        };
+        println!("  {package}.{call}{}", if first.is_empty() { String::new() } else { format!("   {first}") });
+    };
+    let Some(part) = part else {
+        println!("The {package} package. All about one of these: rove settings {package}.NAME\n\n  use {package}\n");
+        parts.iter().filter(|p| !p.helper).for_each(brief);
+        return ExitCode::SUCCESS;
+    };
+    if let Some(p) = parts.iter().find(|p| p.name == part) {
+        println!("{package}.{}", p.call);
+        if !p.about.is_empty() {
+            println!("  {}", p.about);
+        }
+        return ExitCode::SUCCESS;
+    }
+    let word = part.to_lowercase();
+    let near: Vec<&Part> = parts.iter().filter(|p| p.name.contains(&word) && !p.helper || p.about.to_lowercase().contains(&word)).collect();
+    if near.is_empty() {
+        let hint = did_you_mean(part, parts.iter().map(|p| p.name.as_str())).map(|g| format!(" Did you mean \"{package}.{g}\"?")).unwrap_or_default();
+        eprintln!("Error: {package} has nothing called \"{part}\", and nothing about it.{hint}\n\n  Fix: rove settings {package} lists what it has.");
+        return ExitCode::FAILURE;
+    }
+    println!("{package} has nothing called \"{part}\", but these are about it:\n");
+    near.into_iter().for_each(brief);
+    ExitCode::SUCCESS
+}
+
+/// `speed` and `run` from `speed: number = 3, run: yes | no = no>`.
+fn setting_names(settings: &str) -> Vec<&str> {
+    let (mut names, mut start, mut quoted) = (Vec::new(), 0, false);
+    for (at, c) in settings.char_indices() {
+        quoted ^= c == '"';
+        if !quoted && (c == ',' || c == '>') {
+            names.push(settings[start..at].split(':').next().unwrap_or_default().trim());
+            start = at + 1;
+        }
+    }
+    names
 }
 
 fn show_settings(settings: &[SettingSpec], tip: Option<&str>) -> ExitCode {

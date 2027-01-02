@@ -11,7 +11,7 @@ Python and JavaScript, because that is where generated Rove goes wrong.
 `rove check` lists every mistake in a project at once, each with what to
 change, and `rove check --fix` rewrites habits from Python and JavaScript by
 itself (`None`, `elif`, `len(x)`, `x in xs`, `[f(x) for x in xs]`, `'text'`,
-`a && b`). `rove settings NAME NAME` explains built-ins, actions and libraries.
+`a && b`). `rove settings NAME NAME` explains built-ins, actions, libraries and packages.
 
 ## Rules that trip people up
 

@@ -7,6 +7,10 @@ what the rules are. Lengths are metres. y is up. Turn 0 faces +z, and grows
 to the left: ahead is `x + math.sin(turn), z + math.cos(turn)`. So for a camera
 looking along +z the right of the screen is **-x**: on a map with north at +z, east is -x.
 
+More about one function, with every setting: `rove settings game.NAME`. A word instead of a
+name finds what's about it.
+All of them: `rove settings game`. There's never a need to read game.rv, which is very long.
+
 ```rove check
 use game
 
@@ -52,7 +56,7 @@ Order: sky, sea, roads, `level`, `bare`, land, then things, then `play` last.
 - Your own: `model([shapes])`. Shapes: `box(w, h, d, x, y, z)`, `ball(r, x, y, z) <tall>`, `tube(r, h, x, y, z) <top: r2>`, `roof(w, h, d, x, y, z)`, `blob(r, x, y, z) <rough>`, `outline([[z, y], …], w, x, y, z)`, `lathe([[r, y], …], x, y, z) <flat>` (smooth turned things: vases, limbs), `hull([[z, half width, bottom, top], …], x, y, z) <boxy, axle, trim>` (smooth bodies: cars, boats, planes). A shape's y is its underside. `neon("OPEN", x, y, z) <size: 1, color, up: yes>` words in glass tubes, facing +z. All take `<look, color, glow, turn, tilt, roll, solid: no>`
 - Looks: plain metal glass brick wood stone concrete paint tiles cloth leaves rock snow sand road lawn windows marble rust chrome gravel bark leather ice lava. `glow: 3` is neon, and lights the fog and wet ground
 - Colours: `"#c9a676"` or a name: red orange yellow gold green lime forest teal sky blue navy purple pink rose tan brown sand stone slate grey silver charcoal black white cream ivory terracotta…
-- Moving parts: `m.parts.add(part(model, x, y, z) <moves: spin | sail | flap, speed>)`; `m` made with `var`
+- Moving parts: `m.parts.add(part(model, x, y, z) <moves: spin | sail | flap | leg | arm, speed, side>)`; `m` made with `var`. A `leg` swings as its thing walks; give the other one `side: -1`
 - `put(model, x, z) <turn, size, y, tint, solid: no>`: never moves, costs almost nothing. Use it for scenery
 - `scatter(model or [models], count, fn(x, z) = where) <apart, size, vary, area, x, z, solid: no>`
 - `add(model, x, z) <name, turn, y, solid: no>`: can move. Fields to read and set: `x y z turn tilt roll size vx vy vz speed on_ground bump skid hidden lights tint glow r data` (`data` is a dict of your own). `remove(thing)`. Keep it in a `var`: a `let` is a locked copy
@@ -93,6 +97,7 @@ cones and cars have a weight already. Everything `put` is solid, sloped boxes to
 - `push(thing, x, y, z)` adds speed. `blast(x, y, z) <power: 14, reach: 9>` throws everything near, with fire, smoke and sound
 - `let rope = tie(a, b)` or `tie(a, [x, y, z]) <long>`; `untie(rope)`. Ropes are drawn by themselves
 - People push light things, stand on them, and are thrown aside by cars. Setting `x y z turn` moves a thing at once
+- `add(crate(), x, z) <slides: yes>` never turns or tips over: pushed by someone it goes dead straight, for puzzles with plates and gates. Put the plate with `solid: no`, or its edge stops the crate
 - `add(...) <held: yes>` moves only as you set it, and carries who and what stands on it: lifts, ferries, platforms
 - `var j = joint(a, b, x, y, z) <axis: y>` joins two things at a place (`b` nothing: to the world). `kind: hinge | ball | fixed | slide`, `motor` (speed, rad/s or m/s) with `power`, `low` and `high` ends, `breaks` (force). Read `j.angle j.force j.broken`, set `j.motor j.low j.high`. `unjoin(j)`
 - `spring(a, b or [x, y, z]) <long, stiff, damp: 0.2>`: `stiff` is how many kilos pull it a metre longer
@@ -102,7 +107,7 @@ cones and cars have a weight already. Everything `put` is solid, sloped boxes to
 - Things at rest cost nothing; a few hundred at once is fine
 
 ## Moving
-- `walk(thing, dt) <speed, run, jump>` and `drive(car, dt) <speed, power, grip>` from keys, touch stick or gamepad. After `drive`: `car.bump` is how hard it hit, `car.skid` how much it slides
+- `walk(thing, dt) <speed, run, jump, swim: no>` (`no`: stays out of deep water) and `drive(car, dt) <speed, power, grip>` from keys, touch stick or gamepad. After `drive`: `car.bump` is how hard it hit, `car.skid` how much it slides
 - By themselves: `go(thing, x, z, dt) <speed>` and `drive_to(car, x, z, dt) <speed>`, true once there; `move(thing, wx, wz, dt)`; `drive_by(car, gas, wheel, dt)`
 - `hunt(wolf, hero, dt) <speed: 4.5, sees: 12, loses: 20, roams: 10, rest: 2>` an enemy: wanders where it was added, chases, goes round things, keeps out of water. True when it catches them, then nobody does for `rest` seconds. `creature("wolf" | "fox" | "deer" | "sheep" | "pig" | "chicken" | "slime" | "ghoul")` is a model that walks with its own legs
 - `far(a, b)`, `touching(a, b, room)`
@@ -170,7 +175,7 @@ test "walking ahead reaches the coin":
 - `clear()` takes away all that was added (not what was `put`): for another go, and first in each test
 - `hold("up shift")`, `press("e")`, `try_out(frame, seconds, until)` plays much faster than real time
 - `seen()` what the camera sees, in words; `words_shown()`, `things_said()`, `sounds_heard()`
-- A picture, when you need one: `SHOT=a.png@3 HOLD="up" SIZE=960x600 rove run main.rv` plays 3 s, saves a.png and prints `seen()`. Look at one picture after building the world, then rely on tests. In a browser without a graphics card (a cloud computer) a picture takes up to a second: `?level=1` after the address is lighter, `?level=3` is what players with a graphics card see. The game keeps its own speed either way, in steps of at most 0.05 s
+- A picture, when you need one: `SHOT=a.png@3 HOLD="up" SIZE=960x600 rove run main.rv` plays 3 s, saves a.png and prints `seen()`. Look at one picture after building the world, then rely on tests. In a browser without a graphics card (a cloud computer) the game draws plainer pictures by itself, about 8 a second: judge the rules there, and the looks with SHOT or with `?level=3` after the address, which is what players see. The game keeps its own speed either way, in steps of at most 0.05 s
 - A film: `FILM=folder@2@6` saves 60 pictures a second, from second 2 to 6
 - `random.seed(1)` first in a test makes it the same every run
 

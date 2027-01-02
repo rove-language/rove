@@ -189,6 +189,7 @@ static int rp_add(num weight, num hw, num hh, num hd, num ball, num bounce, num 
     return i;
 }
 /* One that goes only where it's put, and carries or pushes the others: a lift, a moving bridge. */
+static void rp_upright(int i) { int b = i * NB; B[b + LA] = B[b + LB] = B[b + LC] = 0; face(b); } /* it slides and falls, but never turns */
 static void rp_hold(int i) { int b = i * NB; B[b + HELD] = 1; B[b + ASLEEP] = 1; B[b + LIGHT] = B[b + LA] = B[b + LB] = B[b + LC] = 0; B[b + WEIGHT] = 0; face(b); }
 static void rp_drop(int i) {
     int b = i * NB;

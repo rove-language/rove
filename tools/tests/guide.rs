@@ -70,3 +70,41 @@ fn settings_explains_several_things_at_once() {
     let (fine, text) = said(&["nope", "round"]);
     assert!(!fine && text.contains("round(x) <digits>"), "{text}");
 }
+
+#[test]
+fn settings_explain_a_package() {
+    let dir = std::env::temp_dir().join(format!("rove-settings-{}", std::process::id()));
+    let package = dir.join("rove_packages/boat");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(
+        package.join("boat.rv"),
+        "# ---- Going ----\n\n# Sails a boat to a place. Call it once.\nfn sail(to, far = \") <\") <speed: number = 3, flag: yes | no = no>:\n    return to\n\nfn helper(x) = x\n\ntype Boat:\n    name: text\n    size: number = 1\n\n# How deep the water is.\nfn depth() = 4\n",
+    )
+    .unwrap();
+    let ask = |name: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rove")).args(["settings", name]).current_dir(&dir).output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap())
+    };
+    let (_, all) = ask("boat");
+    assert!(all.contains("boat.depth()   How deep the water is") && all.contains("boat.Boat") && !all.contains("helper"), "{all}");
+    let (_, one) = ask("boat.sail");
+    assert_eq!(one, "boat.sail(to, far = \") <\") <speed: number = 3, flag: yes | no = no>\n  Sails a boat to a place. Call it once.\n");
+    assert_eq!(ask("boat.helper").1, "boat.helper(x)\n");
+    assert!(ask("boat.Boat").1.contains("    size: number = 1"));
+    assert!(ask("boat.water").1.contains("boat.depth()   How deep the water is"));
+    let (fine, wrong) = ask("boat.zork");
+    assert!(!fine && wrong.contains("rove settings boat lists what it has"), "{wrong}");
+
+    // One that isn't added yet is read from the packages the installer brought.
+    let kept = dir.join("packages/kite");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join("kite.rv"), "# Lets it fly.\nfn fly() = 1\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rove"))
+        .args(["settings", "kite.fly"])
+        .env("ROVE_HOME", &dir)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "kite.fly()\n  Lets it fly.\n\nkite isn't in this project yet: rove add kite\n");
+    fs::remove_dir_all(&dir).ok();
+}

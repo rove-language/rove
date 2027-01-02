@@ -134,3 +134,22 @@ test "a low sun stands where the sky's west says":
     game.sky(17.5) <west: 3.14>
     expect game.sky_now["sun"][2] < -0.8
     game.sky(12)
+
+test "a crate that slides goes straight, wherever it's pushed":
+    for off in [0, 0.2, 0.45]:
+        var who = game.add(game.person(), 20 + off, 20)
+        var box = game.add(game.crate(), 20, 23) <slides: yes>
+        fn frame(dt) = game.walk(who, dt) <speed: 6>
+        game.face(0)
+        let took = game.try_out(frame, 5, fn() = box.z > 28) <hold: "up">
+        expect took < 3 and math.abs(box.x - 20) < 0.01 and box.turn == 0
+        game.remove(who)
+        game.remove(box)
+
+test "someone who won't swim stays on the shore":
+    var who = game.add(game.person(), 0, 20)
+    fn frame(dt) = game.walk(who, dt) <speed: 6, swim: no>
+    game.face(0)
+    let _ = game.try_out(frame, 8) <hold: "up">
+    expect game.depth(who.x, who.z) < 0.8 and who.z > 22
+    game.remove(who)

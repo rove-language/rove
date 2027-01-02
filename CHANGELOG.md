@@ -37,11 +37,18 @@ change the language.
   park to drive round. `game.neon("OPEN")` bends words out of glass tubes, and a
   house can have a shop: `<shop: "RAMEN">`. `route` shares its work, so twenty
   cars after the same goal cost as much as one. Cars that hang on an edge get free.
+- **`rove settings` knows packages.** `rove settings game` lists a package's functions,
+  `rove settings game.walk` explains one with all its settings, and
+  `rove settings game.camera` finds what's about a word. No need to read its source, or
+  to add the package first.
+- **`game` without a graphics card.** In such a browser it draws plainer pictures from
+  the start, about six times as many a second as before.
 - **Evenings and hunters in `game`.** A low sun lights the clouds and the land in
   gold, and `sky(17.3) <west: 0.2>` says where it goes down. `game.hunt(wolf, hero, dt)`
   is an enemy that wanders, chases and gives up; `game.creature("wolf")` is a wolf.
   `follow(hero) <style: fixed>` is a camera that never turns and sees through what
-  stands before the hero. Apps can write ♥ and ★. A slow computer gets lighter
+  stands before the hero. `add(crate, x, z) <slides: yes>` can be pushed dead straight,
+  and `walk(hero, dt) <swim: no>` keeps out of the sea. Apps can write ♥ and ★. A slow computer gets lighter
   pictures within seconds, and the game keeps its own speed there.
 - **More physics in `game`.** Hinges, sliders and ball joints with motors, ends and a
   breaking force (`joint`), springs, platforms that carry people and things

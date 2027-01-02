@@ -808,6 +808,7 @@ function rp_add(weight, hw, hh, hd, ball, bounce, rub) {
     return i;
 }
 /* One that goes only where it's put, and carries or pushes the others: a lift, a moving bridge. */
+function rp_upright(i) { let b = i * NB; B[b + LA] = B[b + LB] = B[b + LC] = 0; face(b); } /* it slides and falls, but never turns */
 function rp_hold(i) { let b = i * NB; B[b + HELD] = 1; B[b + ASLEEP] = 1; B[b + LIGHT] = B[b + LA] = B[b + LB] = B[b + LC] = 0; B[b + WEIGHT] = 0; face(b); }
 function rp_drop(i) {
     let b = i * NB;

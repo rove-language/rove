@@ -291,6 +291,11 @@ It explains built-ins, actions and libraries, as many as you name.
 shows one, and `rove settings process` lists a standard library's functions
 with their descriptions.
 
+It knows the packages of your project too: `rove settings game` lists what
+the package has, `rove settings game.walk` shows one function with all its
+settings, and a word that isn't a name, as in `rove settings game.camera`,
+finds what's about it.
+
 ## `rove add`
 
 See [Packages](../packages/index.md).

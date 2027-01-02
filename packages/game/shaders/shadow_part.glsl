@@ -3,10 +3,14 @@ uniform mat4 u_to_near, u_to_far;
 uniform vec4 u_shade; // 1 / size, near reach, far reach, on
 const vec2 SPOTS[8] = vec2[8](vec2(-.33, -.9), vec2(.7, -.65), vec2(-.92, -.2), vec2(.25, -.15), vec2(.95, .2), vec2(-.4, .4), vec2(.4, .75), vec2(-.65, .95));
 float shade_of(highp sampler2DShadow map, vec3 at, float soft) {
+#ifdef BARE
+    return texture(map, at);
+#else
     float turn = hash1(gl_FragCoord.xy) * 6.283, s = sin(turn), c = cos(turn), sum = 0.;
     mat2 spin = mat2(c, s, -s, c);
     for (int i = 0; i < 8; i++) sum += texture(map, vec3(at.xy + spin * SPOTS[i] * u_shade.x * soft, at.z));
     return sum / 8.;
+#endif
 }
 // 1 in the sun, 0 in shadow.
 float sunny(vec3 at, vec3 n) {
