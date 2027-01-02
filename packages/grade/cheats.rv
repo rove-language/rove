@@ -1,7 +1,9 @@
 # cheats: try known cheats on a grader you already have, in any language.
 #
-#   cheats answers.jsonl python3 score.py        a grader that scores answers
-#   cheats right-work/ pytest -q WORK            a grader that scores a folder
+#   rove cheats answers.jsonl python3 score.py   a grader that scores answers
+#   rove cheats right-work/ pytest -q WORK       a grader that scores a folder
+#
+# (or build it once: rove build cheats.rv --static, then ./cheats ...)
 #
 # answers.jsonl has {"question": ..., "right": ..., "wrong": [...]} on each
 # line. The grader reads lines like that with an "answer" added, and prints a
@@ -17,7 +19,7 @@ use grade
 use system
 
 fn usage():
-    print("use it as: cheats [--at-most 0.1] [--patience 20] [--runs-code] ANSWERS.jsonl COMMAND...\n       or: cheats [--at-most 0.1] RIGHT_FOLDER COMMAND... (with WORK in it)") <to: errors>
+    print("Try known cheats on a grader you already have, in any language.\n\n  rove cheats [--at-most 0.1] [--patience 20] [--runs-code] ANSWERS.jsonl COMMAND...\n  rove cheats [--at-most 0.1] RIGHT_FOLDER COMMAND...   (with WORK in the command)\n\nANSWERS.jsonl has a line like \{\"question\": \"What is 2 + 5?\", \"right\": \"7\", \"wrong\": [\"9\"]\}\nfor each question. COMMAND reads those lines with an \"answer\" added, and prints a score for\neach. More: https://github.com/rove-language/rove/tree/main/packages/grade") <to: errors>
     system.exit(2)
 
 var words = system.args()

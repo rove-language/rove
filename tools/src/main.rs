@@ -69,6 +69,8 @@ const USAGE: &str = "Rove
   rove js FILE.rv              show the JavaScript Rove turns a program into
   rove run --js FILE.rv        run a program as JavaScript, with node
   rove time FILE.rv            run, then show how long each named section like <setup> took
+  rove cheats ROWS.jsonl CMD   try known cheats on a grader you already have, in any language, like:
+                             rove cheats answers.jsonl python3 score.py (rove cheats on its own says more)
   rove add NAME or FOLDER      add a package to this project (--update to replace it; rove add on its own lists them)
   rove lsp                     help for code editors, like VS Code: mistakes as you type, hover, completion
   rove version                 which Rove this is, like: rove 0.7.0
@@ -220,6 +222,7 @@ fn rove() -> ExitCode {
         "js" => need_file(rest, "js").and_then(|file| show_js(&file)),
         "new" => new::new(rest),
         "add" => add::add(rest),
+        "cheats" => cheats(rest),
         "lsp" => lsp::serve(rest),
         "settings" => Ok(settings::show(rest)),
         "guide" => new::guide(rest),
@@ -240,6 +243,26 @@ fn need_file(args: &[String], command: &str) -> Result<PathBuf, Failure> {
         Some(file) => Ok(PathBuf::from(file)),
         None => Err(Failure::Other(format!("Error: tell me which file, like: rove {command} hello.rv"))),
     }
+}
+
+/// `rove cheats`: the grade package's cheats.rv, from this project's
+/// rove_packages if it has grade, or else from the packages the installer
+/// brought. It needs nothing but Rove.
+fn cheats(args: &[String]) -> Result<ExitCode, Failure> {
+    let here = Path::new("rove_packages").join("grade").join("cheats.rv");
+    let path = if here.is_file() {
+        here
+    } else {
+        load::packages_folder()
+            .map(|folder| folder.join("grade").join("cheats.rv"))
+            .filter(|path| path.is_file())
+            .ok_or_else(|| {
+                Failure::Other(
+                    "Error: rove cheats is part of the grade package, and it isn't here.\n\n  Fix: run Rove's installer again, which brings every package, or run rove add grade in this folder.".into(),
+                )
+            })?
+    };
+    run(&path, args)
 }
 
 fn run(path: &Path, program_args: &[String]) -> Result<ExitCode, Failure> {

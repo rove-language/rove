@@ -23,7 +23,7 @@
 #   grader FOLDER RESULTS   and write reward.txt and report.json in RESULTS
 #
 # For a grader you already have, in any language, see grade.try_answers and
-# grade.try_folder (or run cheats.rv, which needs no Rove). To compare two
+# grade.try_folder, or run: rove cheats answers.jsonl python3 score.py. To compare two
 # models by their scores, see grade.versus. To score answers for a training
 # run in Python, see grade.serve and python/rove_grade.py.
 #
@@ -941,7 +941,7 @@ fn margin(values):
 # scorer can't be taken for a score.
 #
 # These are the lines `cheats` sends too, so a built scorer can be tried
-# with: cheats answers.jsonl ./scorer
+# with: rove cheats answers.jsonl ./scorer
 fn serve(score):
     if not grade_own_output():
         stop("grade.serve couldn't set its output apart.")

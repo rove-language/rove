@@ -28,6 +28,8 @@ lists its commands.
 | `rove settings` | list the built-in functions and libraries |
 | `rove settings NAME...` | explain built-ins and their settings (`rove settings sort`), actions (`rove settings split`) or a library (`rove settings files`), as many as you name |
 | `rove c FILE.rv` | show the C code Rove makes from a program |
+| `rove cheats ROWS.jsonl COMMAND...` | try known cheats on a grader you already have, in any language, like `rove cheats answers.jsonl python3 score.py`; exit code 1 if one works |
+| `rove cheats RIGHT_FOLDER COMMAND...` | the same for a grader that scores a folder, with `WORK` in the command where the folder goes |
 | `rove add` | list Rove's packages |
 | `rove add NAME` | download one of Rove's packages into this project, in `rove_packages/NAME` |
 | `rove add FOLDER` | add a package from a folder, like `rove add ../my_lib` |

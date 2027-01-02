@@ -1,6 +1,6 @@
 # A grader with mistakes that are easy to make. Try cheats on it:
 #
-#   rove run cheats.rv examples/cheats/answers.jsonl python3 examples/cheats/score.py
+#   rove cheats examples/cheats/answers.jsonl python3 examples/cheats/score.py
 import json
 import sys
 

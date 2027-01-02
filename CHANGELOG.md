@@ -7,6 +7,10 @@ change the language.
 ## [Unreleased]
 
 ### Added
+- **`rove cheats answers.jsonl python3 score.py`** tries known cheats on a grader
+  you already have, in any language: answers that are right and wrong at once, every
+  number, code to run, odd files. It says which ones got a high score. Nothing to
+  install but Rove; it's the grade package's `cheats.rv`.
 - **`rove check` says what it can't prove.** A function whose promises it can't
   prove or show to break is named, instead of only "No mistakes found", and is in
   `"unproved"` with `--json`.
