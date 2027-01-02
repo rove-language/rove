@@ -42,6 +42,6 @@ Examples of things we want to hear about:
   shouldn't;
 - problems in the `harbor`, `http` or `net` libraries, such as a request that
   can crash a server;
-- release files that don't match their published signatures.
+- release files that don't match the SHA-256 checksums published next to them.
 
 Code inside `c fn` blocks is plain C, and its safety is up to its author.

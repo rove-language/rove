@@ -1,38 +1,29 @@
-<p align="center">
-  <img src="logo/rove-logo.svg" alt="Rove" width="120">
-</p>
-
-<h1 align="center">Rove</h1>
-
-<p align="center">
-  <strong>Reads like Python. Compiles to C. Tune any one thing, right where you use it.</strong>
-</p>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="logo/rove-wordmark-dark.svg">
+    <img src="logo/rove-wordmark.svg" alt="Rove" height="72">
+  </picture>
+</h1>
 
 <p align="center">
-  <a href="https://github.com/rove-language/rove/releases/latest"><img alt="version" src="https://img.shields.io/github/v/release/rove-language/rove?label=version&color=orange"></a>
-  <a href="https://github.com/rove-language/rove/actions/workflows/checks.yml"><img alt="checks" src="https://github.com/rove-language/rove/actions/workflows/checks.yml/badge.svg"></a>
-  <img alt="license" src="https://img.shields.io/badge/license-Apache--2.0-blue">
-  <img alt="platforms" src="https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS-lightgrey">
+  <strong>Reads like Python. Compiles to C.</strong><br>
+  A programming language for apps, games and websites that checks your code before it runs.
 </p>
 
 <p align="center">
-  <strong><a href="https://rove.conorg.live/playground/">Try it in your browser</a></strong> ·
-  <strong><a href="https://rove.conorg.live">See what's made with it</a></strong> ·
-  <a href="#install">Install</a> ·
-  <a href="book/src/SUMMARY.md">The Rove Book</a> ·
-  <a href="examples">Examples</a> ·
-  <a href="docs/index.md">Docs</a> ·
-  <a href="CHANGELOG.md">What's new</a> ·
-  <a href="ROADMAP.md">Roadmap</a>
+  <a href="https://rove.conorg.live/playground/"><strong>Try it in your browser</strong></a> ·
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="book/src/SUMMARY.md"><strong>The Rove Book</strong></a> ·
+  <a href="docs/index.md"><strong>Docs</strong></a> ·
+  <a href="https://rove.conorg.live/#games"><strong>Games and apps made with it</strong></a>
 </p>
 
 <p align="center">
-  <a href="https://rove.conorg.live/smash/"><img src="packages/game/smash.jpg" width="46%" alt="Smash: a red car bursting through a stack of crates and an exploding barrel"></a>
-  <a href="https://rove.conorg.live/midnight/"><img src="packages/game/midnight.jpg" width="52%" alt="Midnight: a sports car on a rainy street at night, with neon signs mirrored in the road"></a>
+  <a href="https://github.com/rove-language/rove/releases/latest"><img alt="version" src="https://img.shields.io/github/v/release/rove-language/rove?label=version&color=b4531f"></a>
+  <a href="https://github.com/rove-language/rove/actions/workflows/checks.yml"><img alt="checks" src="https://github.com/rove-language/rove/actions/workflows/checks.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE-APACHE"><img alt="license: Apache 2.0" src="https://img.shields.io/badge/license-Apache--2.0-1b1e22"></a>
+  <img alt="runs on Linux and macOS" src="https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS-1b1e22">
 </p>
-<p align="center"><em>Two games written in Rove. Click one to play it.</em></p>
-
----
 
 > **Rove is v0.x and not stable yet.** It works, it's tested, and you can
 > build real programs with it today, but the language can still change
@@ -115,6 +106,17 @@ pages keeps its promises, whatever whole numbers it's given.
 Today Rove can prove this about whole numbers and the length of lists. For
 anything else, `rove test` tries each promise with values it makes up, and the
 program checks it as it runs.
+
+## What Rove stops, and what it doesn't
+
+When an agent or a colleague writes the code, these can't slip by: a failure
+nobody looked at, a promise that isn't true, a number that got too big, a
+position that isn't in the list. Each is found before the program runs, or
+stops it with the line to look at.
+
+Rove isn't a sandbox. A Rove program can read files and use the network with
+the same rights as you, so let an agent run code in a container, whatever the
+language. [The whole list, both ways](https://rove.conorg.live/safety/).
 
 ## Why Rove
 
@@ -258,7 +260,13 @@ A package of your own is a folder with a `.rv` file of the same name:
 
 ## Games
 
-[Smash](packages/game/examples/smash.rv), at the top of this page, is about 50
+<p align="center">
+  <a href="https://rove.conorg.live/smash/"><img src="packages/game/smash.jpg" width="46%" alt="Smash: a red car bursting through a stack of crates and an exploding barrel"></a>
+  <a href="https://rove.conorg.live/midnight/"><img src="packages/game/midnight.jpg" width="52%" alt="Midnight: a sports car on a rainy street at night, with neon signs mirrored in the road"></a>
+</p>
+<p align="center"><em>Smash and Midnight, two games written in Rove. Click one to play it.</em></p>
+
+[Smash](packages/game/examples/smash.rv), on the left, is about 50
 lines of Rove, with everything drawn from numbers, no image files. The same file is
 an app and a web page: [play it](https://rove.conorg.live/smash). Cars ride on
 springs, crates tumble, stack and break, things float, hang on ropes and blow
@@ -298,7 +306,8 @@ day's post round between islands that the tide cuts off.
   and **[in your editor](docs/editors.md)**.
 - **[How the compiler works](docs/compiler.md)** and **[why Rove is the way it
   is](docs/design.md)**.
-- **[What's settled and what may change](STABILITY.md)**.
+- **[What's new](CHANGELOG.md)**, **[what's next](ROADMAP.md)**, and **[what's
+  settled and what may change](STABILITY.md)**.
 
 ## Get involved
 
