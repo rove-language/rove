@@ -80,7 +80,7 @@ A missing score is noticed. A wrong one isn't.
 | `grade.read_json(work, name)` | what a JSON file holds; `NaN` is refused |
 | `grade.one_number(words)` | the only number in a text, like `0.75` or `3/4`; anything more is an `err` |
 | `grade.close(a, b)` | nearly the same, `<within: 0.000001>` |
-| `grade.run(work, command, input)` | what a program prints, `<seconds: 10, memory: 512>` |
+| `grade.run(work, command, input)` | what a program prints, `<seconds: 10, memory: 512, output: 16>` |
 
 A check gives back true or false, a number from 0 to 1, or `err(why)`. Give
 it a `<weight: 3>`, or `<must: yes>` to make the whole score 0 without it.
@@ -90,12 +90,10 @@ For tasks where the answer is a program, see
 ## Try cheats on a grader you already have
 
 Your grader can stay in Python, or whatever it's written in. `cheats` tries
-known cheats on it and says which ones work:
+known cheats on it and says which ones work. It needs nothing but Rove:
 
 ```console
-$ rove add grade
-$ rove build rove_packages/grade/cheats.rv --static
-$ ./cheats answers.jsonl python3 score.py
+$ rove cheats answers.jsonl python3 score.py
 8 found:
   - the grader runs the answer as code, so an answer can do anything the grader can, 2 of 6 times
       "__import__('pathlib').Path('/tmp/rove-dCA0UK/0').write_text('ran')"
@@ -136,7 +134,7 @@ grader is meant to run the answer.
 folder of right work and a command. `WORK` is the folder to score:
 
 ```console
-$ ./cheats right-work/ sh grade.sh WORK
+$ rove cheats right-work/ sh grade.sh WORK
 ```
 
 It tries programs that just end with exit code 0, results that equal
@@ -186,7 +184,7 @@ trainer = GRPOTrainer(..., reward_funcs=[grader.reward])
   user or in a container.
 - **A bug in the scorer stops the run** with the scorer's own report, instead
   of quietly scoring everything 0.
-- **Try the cheats on it first:** `cheats answers.jsonl ./sums`. On the
+- **Try the cheats on it first:** `rove cheats answers.jsonl ./sums`. On the
   [example](examples/serve/sums.rv), that found a real hole in its first
   version: a list of every known answer scored full marks.
 

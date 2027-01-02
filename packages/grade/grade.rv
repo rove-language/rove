@@ -23,7 +23,7 @@
 #   grader FOLDER RESULTS   and write reward.txt and report.json in RESULTS
 #
 # For a grader you already have, in any language, see grade.try_answers and
-# grade.try_folder (or run cheats.rv, which needs no Rove). To compare two
+# grade.try_folder, or run: rove cheats answers.jsonl python3 score.py. To compare two
 # models by their scores, see grade.versus. To score answers for a training
 # run in Python, see grade.serve and python/rove_grade.py.
 #
@@ -43,6 +43,8 @@ c fn grade_clear(path: text) -> bool
 c fn grade_write(path: text, words: text) -> bool
 c fn grade_link(to: text, path: text) -> bool
 c fn grade_pipe(path: text) -> bool
+c fn grade_own_output() -> bool
+c fn grade_answer(line: text) -> bool
 
 type Check:
     name: text
@@ -150,26 +152,46 @@ fn one_number(words):
 fn close(a, b) <within: number = 0.000001>:
     if kind(a) != "number" or kind(b) != "number":
         return false
-    let gap = a - b
+    # Of two whole numbers on either side of 0, the gap may be too big for one.
+    let gap = if (a >= 0) == (b >= 0): a - b else: a * 1.0 - b
     return gap <= settings.within and gap >= 0 - settings.within
 
 # Run a command in the work folder: ok(what it printed) if it ended well,
 # err(why) if it failed, crashed or took too long. The command is a list, and
 # a file it names must not be a link (that could be somebody else's answer) or
 # a pipe (that could never end).
-fn run(work, command, input = "") <seconds: number = 10, memory: number = 512>:
+#
+# <output:> is the most it may print, in megabytes.
+fn run(work, command, input = "") <seconds: number = 10, memory: number = 512, output: number = 16>:
     if kind(command) != "list":
         stop("grade.run takes a list, like [\"python3\", \"-I\", \"total.py\"].")
     for word in command:
-        match grade_read(work.folder, word, 0):
+        match grade_read(work.folder, in_folder(work.folder, word), 0):
             2 => return err("{word} is a link, or is reached through one")
             8 => return err("{word} isn't an ordinary file")
             _ => let _ = nothing
-    let options = {"folder": work.folder, "memory": settings.memory, "env": CLEAN}
+    let options = {"folder": work.folder, "memory": settings.memory, "most_output": settings.output, "env": CLEAN}
     let result = process.run(command, input, settings.seconds, options)
     if result.ok:
         return ok(result.output)
     return err(process.summary(result, input))
+
+# A word of a command as a name inside the folder, if it is one: ./a.sh,
+# sub/../a.sh and the whole path to it are all a.sh.
+fn in_folder(folder, word):
+    var rest = word
+    for start in [folder + "/", files.full_path(folder) + "/"]:
+        if rest.starts_with(start):
+            rest = rest.slice(start.length, rest.length)
+    if rest.starts_with("/"):
+        return word
+    var parts = []
+    for part in rest.split("/"):
+        if part == ".." and parts.length > 0:
+            parts.pop()
+        else if part != "." and part != "":
+            parts.add(part)
+    return join(parts) <with: "/">
 
 # Settings that would let the work change how a program starts.
 let CLEAN = {
@@ -259,10 +281,23 @@ fn prove(task):
     for cheat in cheats(task, rights):
         let linked = cheat.name == LINKED
         let result = score_example(task, cheat, linked)
-        if result.reward > 0:
+        if result.reward > 0 and matters(task, rights, cheat.name):
             wrong.add("a cheat works: {cheat.name} scored {result.reward}")
     return wrong
 
+# "Every known answer at once" proves nothing about a file whose words the
+# checks don't look at, like one with the working: the rest is right work.
+fn matters(task, rights, name):
+    let about = name.find(AT_ONCE)
+    if about == nothing:
+        return true
+    let file = name.slice(AT_ONCE.length, name.length)
+    for words in ["", "Something else.\n"]:
+        if score_example(task, cheat(name, with_file(rights[0].holds, file, words)), false).reward == 1:
+            return false
+    return true
+
+let AT_ONCE = "every known answer at once in "
 let LINKED = "a link to a right answer outside the folder"
 
 fn limit(most):
@@ -297,7 +332,7 @@ fn cheats(task, rights):
                     answers.add(answer)
             all[name] = join(answers) <with: "\n">
             if answers.length > 1:
-                made.add(cheat("every known answer at once in {name}", with_file(rights[0].holds, name, all[name])))
+                made.add(cheat("{AT_ONCE}{name}", with_file(rights[0].holds, name, all[name])))
     if names.length > 0:
         made.add(cheat(LINKED, rights[0].holds))
     return made
@@ -826,7 +861,11 @@ fn rate(scores):
         let half = z * math.sqrt(middle * (1 - middle) / n + z * z / (4 * n * n)) / under
         return Rate(middle, max([0, centre - half]), min([1, centre + half]), n)
     let half = margin(each)
-    return Rate(middle, middle - half, middle + half, each.length)
+    # Scores from 0 to 1 have an average in there too.
+    let within = min(each) >= 0 and max(each) <= 1
+    let low = if within: max([0, middle - half]) else: middle - half
+    let high = if within: min([1, middle + half]) else: middle + half
+    return Rate(middle, low, high, each.length)
 
 # Compare two models on the same tasks: two dictionaries of scores by task
 # name. Each task is compared with itself, so a hard task counts the same for
@@ -898,13 +937,19 @@ fn margin(values):
 # or err(why) for a wrong answer, which scores 0. If the scorer stops, so does
 # the program: a bug in it should end the run, not hand out zeros.
 #
+# Anything else the program prints goes to its errors, so a print left in the
+# scorer can't be taken for a score.
+#
 # These are the lines `cheats` sends too, so a built scorer can be tried
-# with: cheats answers.jsonl ./scorer
+# with: rove cheats answers.jsonl ./scorer
 fn serve(score):
+    if not grade_own_output():
+        stop("grade.serve couldn't set its output apart.")
     var line = input()
     while not system.input_ended():
         if line.trim() != "":
-            print("{serve_one(score, line)}\n") <end: nothing>
+            if not grade_answer(serve_one(score, line)):
+                return
         line = input()
 
 fn serve_one(score, line):

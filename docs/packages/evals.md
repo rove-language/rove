@@ -71,7 +71,7 @@ Ask the model every row's "prompt" (text, or a list of messages) and score the a
 
 ### `evals.claude(name, options = {}) <url: text = "https://api.anthropic.com", price: text = "">`
 
-A Claude model, with the key in ANTHROPIC_API_KEY. `options` goes in every request, like {"output_config": {"effort": "high"}}. <price:> is dollars for a million tokens in and out, like "4 20", to show what a run cost.
+A Claude model, with the key in ANTHROPIC_API_KEY. `options` goes in every request, like {"output_config": {"effort": "high"}}. <price:> is dollars for a million tokens in and out, like "4 20", to show what a run cost. A third number is the price of tokens read from a cache, and a fourth of those written to it.
 
 ### `evals.chat(name, options = {}) <url: text = "https://api.openai.com/v1", key: text = "OPENAI_API_KEY", price: text = "">`
 
@@ -103,7 +103,7 @@ Scores by row id, a list for each. This is what grade.versus takes.
 
 ### `evals.cost(run)`
 
-What a run cost in dollars, or nothing if the model has no price.
+What a run cost in dollars, or nothing if the model has no price. Tokens read from a cache, or written to it, count at their own price if <price:> has one, and otherwise as much as any token in.
 
 
 ---

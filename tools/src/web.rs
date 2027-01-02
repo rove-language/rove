@@ -131,7 +131,7 @@ fn compile_wasm(c_code: &str, wasm: &Path) -> Result<(), Failure> {
         ));
     }
     let tools = find_toolchain()?;
-    let c_path = wasm.with_extension("c");
+    let c_path = wasm.with_file_name(format!(".rove-build-{}.c", compile::own_id()));
     fs::write(&c_path, c_code)
         .map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", c_path.display())))?;
     let mut command = Command::new(&tools.cc);
@@ -155,8 +155,8 @@ fn compile_wasm(c_code: &str, wasm: &Path) -> Result<(), Failure> {
     // Room for deep recursion, and the stack pointer for the page to put
     // back after a stop unwinds Rove code.
     command.args(["-Wl,-z,stack-size=8388608", "-Wl,--export=__stack_pointer", "-Wl,--strip-all"]);
-    let result =
-        command.output().map_err(|e| Failure::Other(format!("Error: couldn't start {}: {e}", tools.cc)))?;
+    let result = crate::pieces::run_compiler(&mut command)
+        .map_err(|e| Failure::Other(format!("Error: couldn't start {}: {e}", tools.cc)))?;
     if !result.status.success() {
         let said = String::from_utf8_lossy(&result.stderr);
         let fix = if said.contains("wasm-ld") || said.contains("unable to execute command") {
@@ -222,6 +222,13 @@ fn build_into(file: &Path, folder: &Path, live: bool, wasm: bool) -> Result<Stri
     let stem = compile::stem(file);
     let program = format!("{stem}.{}", if wasm { "wasm" } else { "js" });
     // Build beside, then move into place, so a page never loads half a file.
+    // rove-web.js says that the folder is from an earlier build.
+    if folder.join("index.html").exists() && !folder.join("rove-web.js").exists() {
+        return Err(Failure::Other(format!(
+            "Error: {0} has an index.html of its own, which this would overwrite.\n\n  Fix: build into another folder, or take that index.html out of {0} first. For a page of your own, save it as {stem}.html beside the program.",
+            folder.display()
+        )));
+    }
     let partial = folder.join(format!(".{stem}.partial"));
     if wasm {
         let c_code = compile::to_c_for_page(&source)?;
@@ -262,6 +269,14 @@ pub fn build(file: &Path, output: Option<PathBuf>, wasm: bool) -> Result<ExitCod
     let size = fs::metadata(folder.join(&program)).map(|m| m.len()).unwrap_or(0);
     let kind = if wasm { "WebAssembly" } else { "JavaScript" };
     println!("Built {} ({} KB of {kind})", folder.display(), size / 1024);
+    if !wasm {
+        let js = fs::read_to_string(folder.join(&program)).unwrap_or_default();
+        let top = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let copied = copy_assets(&js, top, top, &folder, 0)?;
+        if copied > 0 {
+            println!("  With {copied} of its files (models, sounds, pictures)");
+        }
+    }
     println!("  Put the folder on any web host, or try it here with: rove web {}", file.display());
     Ok(ExitCode::SUCCESS)
 }
@@ -334,8 +349,47 @@ pub fn serve(args: &[String]) -> Result<ExitCode, Failure> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Models, sounds and pictures, which other tools make and a program reads.
+fn is_asset(path: &Path) -> bool {
+    let kind = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    ["glb", "wav", "mp3", "ogg", "png", "jpg", "jpeg", "webp", "gif", "svg"].contains(&kind.as_str())
+}
+
+/// Copies the models, sounds and pictures the program names, like
+/// "models/fox.glb", beside the page, so the folder is all a web host needs.
+fn copy_assets(program: &str, top: &Path, inside: &Path, folder: &Path, depth: usize) -> Result<usize, Failure> {
+    let Ok(entries) = fs::read_dir(inside) else { return Ok(0) };
+    let mut copied = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name.ends_with("-web") || name == "target" || name == "node_modules" || path == folder {
+            continue;
+        }
+        if path.is_dir() {
+            if depth < 4 {
+                copied += copy_assets(program, top, &path, folder, depth + 1)?;
+            }
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(top) else { continue };
+        let named = relative.to_string_lossy().replace('\\', "/");
+        if !is_asset(&path) || !(program.contains(&format!("\"{named}\"")) || program.contains(&format!("\"./{named}\""))) {
+            continue;
+        }
+        let to = folder.join(relative);
+        if let Some(parent) = to.parent() {
+            make_folder(parent)?;
+        }
+        fs::copy(&path, &to)
+            .map_err(|e| Failure::Other(format!("Error: couldn't copy {named} into {}: {e}", folder.display())))?;
+        copied += 1;
+    }
+    Ok(copied)
+}
+
 /// The newest change among the files a program is made from: Rove files,
-/// and the pages, styles and scripts beside it.
+/// the pages beside it, and the models, sounds and pictures it may read.
 fn newest_change(folder: &Path, depth: usize) -> SystemTime {
     let mut newest = SystemTime::UNIX_EPOCH;
     let Ok(entries) = fs::read_dir(folder) else { return newest };
@@ -352,7 +406,7 @@ fn newest_change(folder: &Path, depth: usize) -> SystemTime {
             continue;
         }
         let watched = ["rv", "rove", "html"].iter().any(|ext| path.extension().is_some_and(|e| e == *ext));
-        if watched {
+        if watched || is_asset(&path) {
             if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
                 newest = newest.max(modified);
             }

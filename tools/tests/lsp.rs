@@ -290,10 +290,10 @@ print(larger(1, 2), half_off(10), discount(20))
     );
     editor.tell("textDocument/didOpen", &open);
 
-    // A broken promise is a warning, not a mistake.
+    // A broken promise is a mistake, though the program can run.
     let notes = editor.mistakes();
-    assert_eq!(notes.matches(r#""severity":2"#).count(), 1, "{notes}");
-    assert!(!notes.contains(r#""severity":1"#), "{notes}");
+    assert_eq!(notes.matches(r#""severity":1"#).count(), 1, "{notes}");
+    assert!(!notes.contains(r#""severity":2"#), "{notes}");
     assert!(notes.contains("discount") && notes.contains(r#""line":10"#), "{notes}");
     assert!(!notes.contains("Note: "), "{notes}");
 
@@ -305,7 +305,7 @@ print(larger(1, 2), half_off(10), discount(20))
     assert!(discount.contains("promises result >= 0"), "{discount}");
     assert!(!discount.contains("It keeps its promises"), "{discount}");
 
-    // Once it's fixed, the warning goes away.
+    // Once it's fixed, the mistake goes away.
     let fixed = program.replace("return price - 5", "return if price > 5: price - 5 else: 0");
     editor.tell(
         "textDocument/didChange",

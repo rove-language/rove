@@ -138,7 +138,7 @@ impl<'a> Gen<'a> {
             .and_then(|(list, at)| self.look(list, Some(at)))
             .map(|look| look.kept.clone());
         let view = self.view_of(target).map(str::to_string);
-        let parts = vec![self.expr(target), self.expr(index)];
+        let parts = vec![self.looked_into(target), self.expr(index)];
         let w = self.rw(expr.span);
         let read = self.in_order(parts, |c| match &view {
             Some(view) => format!("rv_look({view}, {}, {}, {w})", c[0], c[1]),

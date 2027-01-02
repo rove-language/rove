@@ -1,0 +1,4 @@
+let strict = true
+match 404:
+    404 if strict => print("not found, and strict")
+    _ => print("other")

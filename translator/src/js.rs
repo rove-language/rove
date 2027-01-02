@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use rove_checker::{key, Callee, Checked, Key, Kind, SettingInfo, TypeInfo};
-use rove_library::catalog::{DICT_METHODS, LIST_METHODS, TEXT_METHODS, TO_THE_END};
+use rove_library::catalog::TO_THE_END;
 use rove_library::{SettingKind, SettingSpec, FORMAT_SETTINGS};
 use rove_reader::ast::*;
 use rove_reader::Span;
@@ -27,7 +27,8 @@ use crate::c::{ident, Code};
 use crate::captures::{self, settings_decl, Captures, DeclId};
 use crate::likely::{self, Place};
 use crate::numbers::{self, Holds};
-use crate::{lock_for, stand_ins, Tests, Unit};
+use crate::expressions::numbers_only;
+use crate::{called, changes_in_place, lock_for, unlock_for, stand_ins, Tests, Unit};
 
 /// Something in the program that can't be built as JavaScript.
 #[derive(Debug, Clone)]
@@ -106,9 +107,10 @@ pub fn translate_all_js_mapped(units: &[Unit], file: &str, tests: Tests, small: 
             types: Vec::new(),
             type_kinds: Vec::new(),
             keeps: HashMap::new(),
+            in_place: false,
             scopes: Vec::new(),
             bindings: HashMap::new(),
-            contexts: vec![Context { section: None, passes_up: false, tasks: false }],
+            contexts: vec![Context { section: None, passes_up: false, tasks: false, promises: None }],
             counter: 0,
             problem: None,
             likely: likely::find(units, &tags, file_id),
@@ -184,6 +186,8 @@ struct Context {
     passes_up: bool,
     /// It starts tasks, so it waits for them before it ends.
     tasks: bool,
+    /// Its name and parameters, when it makes promises.
+    promises: Option<(String, Vec<String>)>,
 }
 
 /// The JavaScript that ends a function.
@@ -218,6 +222,8 @@ pub(crate) struct Gen<'a> {
     type_kinds: Vec<String>,
     /// The kinds of the names that say what they hold, as code.
     pub(crate) keeps: HashMap<DeclId, String>,
+    /// The next call is a line of its own that changes its list.
+    in_place: bool,
     pub(crate) scopes: Vec<HashMap<String, DeclId>>,
     bindings: HashMap<DeclId, Binding>,
     contexts: Vec<Context>,
@@ -348,12 +354,29 @@ impl<'a> Gen<'a> {
             Storage::TopFn { .. } => false,
             _ => binding.depth < self.depth(),
         };
-        if may_be_unset {
+        let read = if may_be_unset {
             let w = self.rw(span);
             format!("rv_read({place}, {}, {w})", js_string(name))
         } else {
             place
+        };
+        if self.captures.collected.contains(&decl) {
+            // What grows in place must not grow under anyone else.
+            format!("rv_shared({read})")
+        } else {
+            read
         }
+    }
+
+    /// The code for a value that's only looked into, like `xs` in `xs.length`
+    /// and `xs[0]`: nobody else gets hold of it.
+    fn looked_into(&mut self, expr: &Expr) -> String {
+        let read = self.expr(expr);
+        let alone = match expr.kind {
+            ExprKind::Name(_) => read.strip_prefix("rv_shared(").and_then(|c| c.strip_suffix(')')),
+            _ => None,
+        };
+        alone.map_or_else(|| read.clone(), str::to_string)
     }
 
     fn builtin_value(&mut self, name: &str) -> String {
@@ -583,18 +606,15 @@ impl<'a> Gen<'a> {
         self.mark(stmt.span, out);
         match &stmt.kind {
             StmtKind::Let { name, value, can_change, kind, maybe } => {
-                let shared = !certainly_new(value);
                 let literal = matches!(value.kind, ExprKind::List(_) | ExprKind::Dict(_));
                 let mut code = if literal { self.container(value, !*can_change) } else { self.expr(value) };
-                if *can_change && literal {
-                    code = format!("rv_unlock_parts({code})");
-                } else if !*can_change && literal {
+                if *can_change {
+                    code = called(unlock_for(value, self.checked()), code);
+                } else if literal {
                     code = format!("rv_lock({code})");
-                } else if !*can_change {
+                } else {
                     let lock = lock_for(value, self.checked().operators);
                     code = format!("{lock}({code})");
-                } else if shared {
-                    code = format!("rv_unlocked({code})");
                 }
                 let decl = key(name.span);
                 if let Some(kind) = kind.as_ref().filter(|kind| kind.text != "any") {
@@ -655,6 +675,9 @@ impl<'a> Gen<'a> {
                 out.open(format!("if (rv_testing && rv_test_begin({})) {{", js_string(name)));
                 out.open("try {");
                 self.block(body, out, |_, _| {});
+                if let Some(at) = crate::functions::first_expect(body) {
+                    out.line(format!("rv_test_expected({});", self.rw_len(at, 6)));
+                }
                 out.line("rv_test_pass();");
                 out.indent -= 1;
                 out.open("} catch (e) {");
@@ -715,10 +738,14 @@ impl<'a> Gen<'a> {
             StmtKind::Expr(expr) => {
                 let unseen = self.checked().result_unseen(expr);
                 let waits = crate::blocks::waits(expr);
+                let maps = self.checked().maps(expr);
                 let w = self.rw(expr.span);
+                self.in_place = changes_in_place(expr, self.checked());
                 let expr = self.expr(expr);
                 if waits {
                     out.line(format!("rv_await_line({expr}, {w});"));
+                } else if maps {
+                    out.line(format!("rv_heard_each({expr}, {w});"));
                 } else if unseen {
                     out.line(format!("rv_heard({expr}, {w});"));
                 } else {
@@ -729,6 +756,7 @@ impl<'a> Gen<'a> {
     }
 
     fn assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, out: &mut Code) {
+        let unlock = if op == AssignOp::Set { unlock_for(value, self.checked()) } else { "" };
         let value = self.expr(value);
         let w = self.rw(target.span);
         let combine = |place: &str, value: &str| match op {
@@ -743,6 +771,7 @@ impl<'a> Gen<'a> {
                 let decl = self.lookup(name).expect("the checker makes sure assigned names exist");
                 let place = self.place(decl);
                 if op == AssignOp::Set {
+                    let value = called(unlock, value);
                     let new = match self.keeps.get(&decl) {
                         Some(kind) => format!("rv_keeps_kind({value}, {kind}, {w})"),
                         None => value,
@@ -751,7 +780,11 @@ impl<'a> Gen<'a> {
                 } else {
                     out.open("{");
                     out.line(format!("const _v = {value};"));
-                    out.line(format!("{place} = {};", combine(&place, "_v")));
+                    if op == AssignOp::Add && self.captures.collected.contains(&decl) {
+                        out.line(format!("{place} = rv_add_to({place}, _v, {w});"));
+                    } else {
+                        out.line(format!("{place} = {};", combine(&place, "_v")));
+                    }
                     out.close("}");
                 }
                 if let Some(kind) = self.keeps.get(&decl).filter(|_| op != AssignOp::Set) {
@@ -941,7 +974,7 @@ impl<'a> Gen<'a> {
             record
         });
         let tasks = rove_checker::starts_tasks(&function.body);
-        self.contexts.push(Context { section: section.clone(), passes_up: false, tasks });
+        self.contexts.push(Context { section: section.clone(), passes_up: false, tasks, promises: crate::promises_of(function) });
         self.scopes.push(HashMap::new());
         let mut body = Code { indent: out.indent + 2, ..Code::default() };
         let w = self.rw(function.name.span);
@@ -1041,6 +1074,7 @@ impl<'a> Gen<'a> {
 
     fn expect(&mut self, condition: &Expr, span: Span, out: &mut Code) {
         let w = self.rw_len(span, 6);
+        out.line("rv_expects++;");
         self.condition(condition, ("rv_expect_compare_failed", "rv_expect_check"), "", &w, out);
     }
 
@@ -1126,7 +1160,7 @@ impl<'a> Gen<'a> {
     }
 
     fn lambda(&mut self, params: &[Param], body: &Expr, span: Span) -> String {
-        self.contexts.push(Context { section: None, passes_up: false, tasks: false });
+        self.contexts.push(Context { section: None, passes_up: false, tasks: false, promises: None });
         self.scopes.push(HashMap::new());
         let mut out = Code { indent: 2, ..Code::default() };
         let w = self.rw_len(span, 2);
@@ -1205,7 +1239,15 @@ impl<'a> Gen<'a> {
                     return format!("rv_try_top({value}, {w})");
                 }
                 self.contexts.last_mut().unwrap().passes_up = true;
-                format!("rv_try({value})")
+                match self.contexts.last().unwrap().promises.clone() {
+                    // Handing back nothing has to keep the promises too.
+                    Some((name, params)) => {
+                        let checks = self.read_name(&name, expr.span);
+                        let values: Vec<String> = params.iter().map(|p| self.read_name(p, expr.span)).collect();
+                        format!("rv_try_kept({value}, () => rv_call_with({checks}, [null, {}], null, {w}))", values.join(", "))
+                    }
+                    None => format!("rv_try({value})"),
+                }
             }
             ExprKind::Unary { op, operand } => {
                 match op {
@@ -1236,7 +1278,7 @@ impl<'a> Gen<'a> {
                 _ => self.expr(inner),
             },
             ExprKind::Index { target, index } => {
-                let target = self.expr(target);
+                let target = self.looked_into(target);
                 let index = self.expr(index);
                 let w = self.rw(expr.span);
                 format!("rv_index({target}, {index}, {w})")
@@ -1380,11 +1422,11 @@ impl<'a> Gen<'a> {
                 }
             }
         }
-        let target = self.expr(target);
         let w = self.rw(name.span);
         if name.text == "length" {
-            return format!("rv_length({target}, {w})");
+            return format!("rv_length({}, {w})", self.looked_into(target));
         }
+        let target = self.expr(target);
         self.read_field(&target, name, &w)
     }
 
@@ -1412,8 +1454,8 @@ impl<'a> Gen<'a> {
                         let settings = self.settings_args(&chosen, FORMAT_SETTINGS, expr.span);
                         let w = self.rw(expr.span);
                         pieces.push(format!(
-                            "rv_slot({value}, {}, {}, {}, {}, {w})",
-                            settings[0], settings[1], settings[2], settings[3]
+                            "rv_slot({value}, {}, {}, {}, {}, {}, {w})",
+                            settings[0], settings[1], settings[2], settings[3], numbers_only(&chosen)
                         ));
                     }
                 }
@@ -1429,8 +1471,11 @@ impl<'a> Gen<'a> {
                 let chosen = chosen.iter().find(|c| c.name == spec.name);
                 match spec.kind {
                     SettingKind::Choice(choices) => {
-                        let word = chosen.and_then(Chosen::word).or(spec.default).unwrap();
-                        choices.iter().position(|c| *c == word).expect("the checker checks choices").to_string()
+                        let at = |word: &str| choices.iter().position(|c| *c == word).expect("the checker checks choices").to_string();
+                        if let Some(picks) = chosen.and_then(Chosen::picks) {
+                            return self.picked(picks, &at);
+                        }
+                        at(chosen.and_then(Chosen::word).or(spec.default).unwrap())
                     }
                     _ => match chosen.map(|c| &c.value) {
                         Some(Value::Word(name)) => self.read_name(name, span),
@@ -1445,8 +1490,19 @@ impl<'a> Gen<'a> {
             .collect()
     }
 
+    /// An `if` that picks a choice word, with the code for each word.
+    fn picked(&mut self, value: &Expr, code: &dyn Fn(&str) -> String) -> String {
+        match &value.kind {
+            ExprKind::IfValue { condition, yes, no } => {
+                format!("({} ? {} : {})", self.yes_or_no(condition), self.picked(yes, code), self.picked(no, code))
+            }
+            _ => code(rove_settings::choice_word(value)),
+        }
+    }
+
     fn user_setting(&mut self, setting: &SettingInfo, chosen: &Chosen, span: Span) -> String {
         match (&setting.kind, &chosen.value) {
+            (Kind::Choice(_), _) if chosen.picks().is_some() => self.picked(chosen.picks().unwrap(), &js_string),
             (Kind::Choice(_), _) => js_string(chosen.word().expect("choice settings are words")),
             (_, Value::Word(name)) => self.read_name(name, span),
             (_, Value::Expr(expr)) => self.expr(expr),
@@ -1492,7 +1548,11 @@ impl<'a> Gen<'a> {
                         let (left, right) = (self.expr(left), self.expr(right));
                         return format!("rv_math_{}_of({left}, {right}, {at}, {w})", b.name);
                     }
+                    let in_place = std::mem::take(&mut self.in_place);
                     let mut values: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
+                    if in_place {
+                        values[0] = format!("rv_in_place({}, \"random.shuffle\", \"shuffled\", {w})", values[0]);
+                    }
                     let chosen = self.unit.resolved.call(key(call.span)).to_vec();
                     values.extend(self.settings_args(&chosen, b.settings, func.span));
                     let given = values[..args.len()].join(", ");
@@ -1606,7 +1666,7 @@ impl<'a> Gen<'a> {
         let values: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
         let w = self.rw(name.span);
         let method = name.text.as_str();
-        let known = LIST_METHODS.iter().chain(TEXT_METHODS).chain(DICT_METHODS).any(|m| m.name == method);
+        let known = rove_library::catalog::is_action(method, args.len());
         if known {
             let mut all = vec![target];
             all.extend(values);
@@ -1614,14 +1674,19 @@ impl<'a> Gen<'a> {
             let to_the_end = if TO_THE_END.contains(&method) && args.len() == 1 { "_from" } else { "" };
             format!("rv_m_{method}{to_the_end}({})", all.join(", "))
         } else {
-            format!("rv_call(rv_get_field({target}, {}, {w}), [{}], {w})", js_string(method), values.join(", "))
+            let get = if rove_library::catalog::is_action_name(method) { "rv_action_field" } else { "rv_get_field" };
+            format!("rv_call({get}({target}, {}, {w}), [{}], {w})", js_string(method), values.join(", "))
         }
     }
 
     fn builtin_call(&mut self, name: &str, args: &[Expr], call: Key, span: Span, w: &str) -> String {
         let b = rove_library::builtin(name).unwrap();
         let chosen = self.unit.resolved.call(call).to_vec();
-        let a: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
+        let in_place = std::mem::take(&mut self.in_place);
+        let mut a: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
+        if in_place {
+            a[0] = format!("rv_in_place({}, \"sort\", \"sorted\", {w})", a[0]);
+        }
         let n = a.len();
         let s = self.settings_args(&chosen, b.settings, span);
         match name {
@@ -2037,25 +2102,6 @@ fn js_number(n: f64) -> String {
     } else {
         format!("{n:?}")
     }
-}
-
-fn certainly_new(expr: &Expr) -> bool {
-    // These give back one of their two values, which may be held elsewhere.
-    if let ExprKind::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::OrElse, .. } = expr.kind {
-        return false;
-    }
-    matches!(
-        expr.kind,
-        ExprKind::Whole(_)
-            | ExprKind::Decimal(_)
-            | ExprKind::Text(_)
-            | ExprKind::TextWithSlots(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Nothing
-            | ExprKind::Binary { .. }
-            | ExprKind::Unary { .. }
-            | ExprKind::Lambda { .. }
-    )
 }
 
 fn default_value(spec: &SettingSpec, default: &str) -> String {

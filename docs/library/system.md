@@ -10,7 +10,7 @@ use system
 
 ### `system.run(command, options)`
 
-Run a program and wait. command is text for the shell, or a list like ["ls", "-l"]; options is a dictionary of "input", "seconds" (a time limit), "folder", "env", "memory" (megabytes), "keep_input_open", "terminal" and "passthrough". Gives back a dictionary: output, errors, code, timed_out, signal, seconds, cpu_seconds, memory (peak megabytes), input_used and stopped_while.
+Run a program and wait. command is text for the shell, or a list like ["ls", "-l"]; options is a dictionary of "input", "seconds" (a time limit), "folder", "env", "memory" and "most_output" (megabytes), "keep_input_open", "terminal" and "passthrough". Gives back a dictionary: output, errors, code, timed_out, output_cut, signal, seconds, cpu_seconds, memory (peak megabytes), input_used and stopped_while.
 
 ### `system.run_all(jobs, at_once)`
 
@@ -31,6 +31,10 @@ End the program now; 0 means it went fine.
 ### `system.is_terminal()`
 
 True if what the program prints goes to a terminal, not a file or pipe.
+
+### `system.is_testing()`
+
+True while rove test runs this program for its tests: put what should only happen for real, like starting a server, under if not system.is_testing():.
 
 ### `system.input_ended()`
 

@@ -439,9 +439,9 @@ fn makes(name, value, held):
             makes(name, value.no, held)
         "Var" =>
             for one in held.get(value.name, []):
-                # Only one step: `a = b` and `b = a` would go round.
-                if kind(one) != "Var":
-                    makes(name, one, held)
+                # Only one step: `a = b` and `b = a` would go round, and so
+                # would `best = if x > best: x else: best`.
+                makes(name, one, {})
         _ => nothing
 
 fn looks_for(name, value):

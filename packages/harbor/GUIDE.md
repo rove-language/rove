@@ -178,6 +178,21 @@ without the spaces around them, and an `err` that says which one is
 missing. It reads JSON sent to the route too, so the same function can
 answer a form and a program.
 
+Boxes to tick that share a name send it once for each. `request.form` has
+only the last of those; `harbor.choices` gives a list of them all, and `[]`
+when none was ticked:
+
+```html
+<input type="checkbox" name="topping" value="ham"> Ham
+<input type="checkbox" name="topping" value="olives"> Olives
+```
+
+```
+let toppings = harbor.choices(request, "topping")   # ["ham", "olives"]
+```
+
+It reads an address like `/find?tag=red&tag=blue` too.
+
 ### Files
 
 A form can send files too, if it says so with `enctype`:

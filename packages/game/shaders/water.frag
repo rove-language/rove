@@ -41,7 +41,7 @@ void main() {
     // The mirror: the scene where the screen has it, or else the sky.
     vec3 r = reflect(d, normalize(vec3(n.x * .6, 1., n.z * .6)));
     r.y = abs(r.y);
-    vec3 mirror = air(r);
+    vec3 mirror = heaven(r);
     if (u_sea_color.a > .5) {
         float step_ = .35 + far * .012, gone = 0.;
         vec3 q = v_at;
@@ -77,5 +77,5 @@ void main() {
     foam = max(foam, smoothstep(.10, .0, down) * .7);
     foam = max(foam, smoothstep(.95, 1.35, h) * u_sea.y * smoothstep(.45, .7, lace) * .7);
     c = mix(c, light * .62, foam);
-    o_color = vec4(misty(c, v_at), 1.);
+    o_color = vec4(edge_of_view(misty(c, v_at), v_at), 1.);
 }

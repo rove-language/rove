@@ -303,7 +303,7 @@ When you write `list() <growth: fixed, size: 1000>`, Rove knows at build time ex
 
 Memory is where a program keeps its data. Rove lets each value choose how its memory is handled, through the `memory` setting:
 
-1. **auto** (default): Rove cleans up automatically, without the pauses that slow down languages like Java. Fine for nearly everything.
+1. **auto** (default): Rove cleans up automatically. Fine for nearly everything. It stops the program while it looks, longer the more it holds: about 0.05 seconds with 2 million records, and 0.2 with 8 million.
 2. **owned**: each value has exactly one owner and is freed the instant it is no longer needed, like Rust. Zero overhead, and Rove checks it is safe.
 3. **manual**: you decide when memory is freed, like C. Only allowed inside a function marked `<memory: manual>`, so it is easy to find and review.
 

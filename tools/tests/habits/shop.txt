@@ -1,0 +1,50 @@
+import json
+import files
+
+class Item:
+    name: str
+    price: float
+    tags: list[str]
+
+TAX = 0.2
+
+def load_items(path: str) -> list:
+    """Read the items."""
+    rows = json.parse(files.read(path))
+    items = []
+    for i, row in enumerate(rows):
+        if row is None or 'name' not in row:
+            continue
+        items.append(Item(name=row["name"].strip(), price=float(row["price"]), tags=[]))
+    return items
+
+def total(items: list) -> float:
+    sum_all = 0
+    for item in items:
+        sum_all += item.price
+    return sum_all * (1 + TAX)
+
+def describe(item: Item) -> str:
+    label = "cheap" if item.price < 10 else "dear"
+    return f"{item.name}: {item.price:.2f} ({label})"
+
+def by_first_letter(items):
+    groups = {}
+    for item in items:
+        key = item.name[0:1].toUpperCase()
+        if key not in groups:
+            groups[key] = []
+        groups[key].append(item)
+    return groups
+
+test "adds tax":
+    items = [Item(name="pen", price=10, tags=[])]
+    assert total(items) == 12
+    assert len(items) == 1
+    assert describe(items[0]) == 'pen: 10.00 (dear)'
+
+test "groups":
+    groups = by_first_letter([Item(name="pen", price=1, tags=[])])
+    for k, v in groups.items():
+        assert k == "P" && len(v) == 1
+        print(f"{k:>3}", v[0].name, end="")

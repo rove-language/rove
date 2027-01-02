@@ -42,6 +42,7 @@ c fn rg_drop_target(i: int)
 c fn rg_color_of(i: int) -> int
 c fn rg_depth_of(i: int) -> int
 c fn rg_into(i: int)
+c fn rg_strip(i: int, from: double, to: double)
 c fn rg_copy(a: int, b: int, color: bool, depth: bool)
 c fn rg_clear(r: double, g: double, b: double)
 c fn rg_rules(test: bool, write: bool, blend: int, side: int)
@@ -53,6 +54,13 @@ c fn rg_paint(r: double, g: double, b: double, glow: double, look: double)
 c fn rg_corner(x: double, y: double, z: double, nx: double, ny: double, nz: double) -> int
 c fn rg_three(a: int, b: int, c: int)
 c fn rg_mesh() -> int
+c fn rg_mesh_blocks(old: int, reach: double) -> int
+c fn rg_mesh_model(model: int, reach: double) -> int
+c fn rg_pile(size: int, many: int) -> int
+c fn rg_pile_picture(pile: int, size: int, spot: int, file: int, at: int, n: int) -> bool
+c fn rg_pile_done(pile: int)
+c fn rg_wear(i: int, pile: int)
+c fn rg_poses(t: int, bones: int) -> int
 c fn rg_batch() -> int
 c fn rg_batch_clear(i: int)
 c fn rg_put(i: int, x: double, y: double, z: double, turn: double, tilt: double, roll: double, sx: double, sy: double, sz: double, r: double, g: double, b: double, glow: double)
@@ -71,6 +79,9 @@ c fn rg_wedge(x: double, y: double, x2: double, y2: double, x3: double, y3: doub
 c fn rg_tone(pitch: double, slide: double, seconds: double, loud: double, shape: int, wait: double)
 c fn rg_hum(id: int, pitch: double, loud: double, shape: int)
 c fn rg_loud(v: double)
+c fn rg_clip(path: text) -> int
+c fn rg_play(clip: int, loud: double, pitch: double, again: bool) -> int
+c fn rg_stop(voice: int)
 c fn rg_keep(name: text, words: text)
 c fn rg_kept(name: text) -> text
 c fn rg_picture(path: text) -> bool
@@ -81,12 +92,17 @@ var ready = false
 var programs = {}
 var targets = {}
 var quality = 1.0       # share of the screen's dots that are worked out
+var bare = false        # no graphics card: plainest of all, and only with level 1
 var level = 3           # 3 everything, 2 no water mirror, 1 no soft corners too
 var made_for = [0, 0, 0]
+var pictures = 0        # drawn since the size last changed
 var puff_shape = 0
 var puff_batch = 0
 var sea_shape = 0
 let SHADE = 2048
+let DOME = 640          # the round picture of the clouds
+let STRIPS = 20         # a part of it is drawn anew in each picture
+var strip = -1
 
 # ---- What game.rv asks for, passed on ----
 
@@ -134,6 +150,22 @@ fn tone(pitch, slide, seconds, loud, shape, wait):
 fn hum(id, pitch, loud, shape):
     if ready:
         rg_hum(id, pitch, loud, shape)
+# A sound from a file, loaded the first time it's asked for. Gives back what stops it.
+var clips = {}
+fn sound_file(path, loud, pitch, again):
+    if not ready:
+        return 0
+    if not clips.contains(path):
+        let made = rg_clip(path)
+        if made == -1:
+            stop("the sound {path} isn't there. Its path starts from the folder the game runs in")
+        if made == -2:
+            stop("the sound {path} isn't a plain .wav, the only kind a game on a computer plays. ffmpeg makes one: ffmpeg -i {path} sound.wav")
+        clips[path] = made
+    return rg_play(clips[path], loud, pitch, again)
+fn stop_sound(voice):
+    if ready:
+        rg_stop(voice)
 fn loud(v):
     if ready:
         rg_loud(v)
@@ -158,6 +190,31 @@ fn four(a, b, c, d):
         rg_three(a, b, c)
         rg_three(a, c, d)
 fn mesh() = if ready: rg_mesh() else: 0
+# The mesh of the blocks that rb_mesh in game.rv just worked out: `old` is filled again, 0 makes one.
+fn block_mesh(old, reach) = if ready: rg_mesh_blocks(old, reach) else: 0
+# A model from a file, as rm_ in game.rv read it.
+fn model_mesh(model, reach) = if ready: rg_mesh_model(model, reach) else: 0
+# Its pictures, [[file, at, length], ...], in one pile.
+fn pile(pictures, size):
+    if pictures.length == 0:
+        return empty_pile
+    # Each picture becomes a square of 2, 4, 8... dots: 1024 at most, less on a phone or when there are many.
+    let most = if level < 2: 512 else: if pictures.length > 24: 512 else: 1024
+    var wide = 1
+    while wide < size and wide < most:
+        wide *= 2
+    let made = rg_pile(wide, pictures.length)
+    for i in 0...pictures.length - 1:
+        let p = pictures[i]
+        if not rg_pile_picture(made, wide, i, p[0], p[1], p[2]):
+            stop("picture {i + 1} in {p[3]} can't be read. Save it as a plain PNG or JPEG, and the model again")
+    rg_pile_done(made)
+    return made
+fn show_poses(bones):
+    if ready:
+        poses = rg_poses(poses, bones)
+var empty_pile = 0
+var poses = 0
 fn batch() = if ready: rg_batch() else: 0
 fn batch_clear(b):
     if ready:
@@ -184,8 +241,10 @@ fn open(title, w, h):
     if not rg_open(title, w, h):
         return err(rg_problem())
     let pairs = {
-        "things": [shaders.thing_vert, shaders.thing_frag], "shade": [shaders.thing_vert, shaders.shade_frag],
-        "sky": [shaders.screen_vert, shaders.sky_frag], "water": [shaders.water_vert, shaders.water_frag],
+        "shade": [shaders.thing_vert, shaders.shade_frag], "shade cut": [shaders.thing_vert, shaders.shade_cut_frag],
+        "clouds": [shaders.screen_vert, shaders.clouds_frag], "sky": [shaders.screen_vert, shaders.sky_frag], "water": [shaders.water_vert, shaders.water_frag],
+        "soft": [shaders.screen_vert, shaders.soft_frag], "calm": [shaders.screen_vert, shaders.calm_frag],
+        "haze": [shaders.screen_vert, shaders.haze_frag], "add": [shaders.screen_vert, shaders.add_frag],
         "puffs": [shaders.puff_vert, shaders.puff_frag], "corners": [shaders.screen_vert, shaders.corners_frag],
         "settle": [shaders.screen_vert, shaders.settle_frag], "down": [shaders.screen_vert, shaders.down_frag],
         "up": [shaders.screen_vert, shaders.up_frag], "final": [shaders.screen_vert, shaders.final_frag],
@@ -199,7 +258,12 @@ fn open(title, w, h):
     ready = true
     targets["near"] = rg_target(SHADE, SHADE, 2, 1)
     targets["far"] = rg_target(SHADE, SHADE, 2, 1)
+    targets["dome"] = rg_target(DOME, DOME, 0, 1)
     puff_batch = rg_batch()
+    empty_pile = rg_pile(1, 1)
+    poses = rg_poses(0, 0)
+    rg_share_texture("u_pile", empty_pile)
+    rg_share_texture("u_poses", poses)
     rg_shape()
     rg_place(0, 0, 0, 0, 0, 0, 1, 1, 1)
     let a = rg_corner(-1, -1, 0, 0, 0, 1)
@@ -231,19 +295,26 @@ fn sea_sheet():
 fn fit():
     let w = math.floor(max([rg_width() * quality, 64]))
     let h = math.floor(max([rg_height() * quality, 64]))
-    if made_for == [w, h, level]:
+    if made_for == [w, h, level, bare]:
         return nothing
-    made_for = [w, h, level]
-    for name in ["many", "world", "wet", "corners"]:
+    made_for = [w, h, level, bare]
+    pictures = 0
+    for name in ["many", "world", "wet", "corners", "before", "soft0", "soft1", "soft", "air0", "air"]:
         if targets.contains(name):
             rg_drop_target(targets[name])
     for i in 0...5:
         if targets.contains("glow{i}"):
             rg_drop_target(targets["glow{i}"])
-    targets["many"] = rg_target(w, h, 1, if level > 1: 4 else: 2)
+    targets["many"] = rg_target(w, h, 1, if level > 1: 4 else: if bare: 1 else: 2)
     targets["world"] = rg_target(w, h, 1, 1)
     targets["wet"] = rg_target(w, h, 1, 1)
     targets["corners"] = rg_target(math.ceil(w / 2), math.ceil(h / 2), 3, 1)
+    let hw = math.ceil(w / 2)
+    let hh = math.ceil(h / 2)
+    # The last picture is kept, with what was worked out from it, for mirrors and bounced light.
+    targets["before"] = rg_target(if level > 2: w else: 2, if level > 2: h else: 2, 1, 1)
+    for name in ["soft0", "soft1", "soft", "air0", "air"]:
+        targets[name] = rg_target(if level > 2: hw else: 2, if level > 2: hh else: 2, 0, 1)
     var gw = w
     var gh = h
     for i in 0...5:
@@ -265,6 +336,9 @@ type Eye:
     fz: number = -1
     fov: number = 60
     shift: number = 0
+    rush: list = [0, 0, 0]   # how fast it moves
+    hero: list = [0, 0, 0, 0] # whom nothing may hide, and how wide around them
+    lens: list = [0, 0, 0]   # sharp at this many metres, how soft the rest, which film
 
 fn share(name, c, last):
     rg_share(name, c[0], c[1], c[2], last)
@@ -316,8 +390,14 @@ fn shade_box(slot, sky, eye, half, ahead):
 # `sky` is the light of this moment, `lights` a list of [x, y, z, reach,
 # colour, way or nothing, width], and `draws` a list of [mesh, batch, how
 # far off it's still drawn, whether it throws a shadow, moves].
-fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
+fn draw(eye, sky, sea, lights, draws, seconds, puff_count, ponds = []):
     fit()
+    # Slot 9 keeps what 2 was for the last picture.
+    if pictures > 0:
+        rg_times(9, 2, 10)
+    else:
+        rg_flat(10, 1, 1, 1, -1)
+        rg_flat(9, 1, 1, 1, -1)
     aim(eye)
     let w = made_for[0]
     let h = made_for[1]
@@ -325,11 +405,12 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
     share("u_sun", sky["sun"], if sky["day"]: 1 else: 0)
     share("u_sunlight", sky["sunlight"], sky["cloud"])
     share("u_zenith", sky["zenith"], sky["stars"])
+    share("u_hero", eye.hero, eye.hero[3])
     share("u_horizon", sky["horizon"], sky["mist"])
     share("u_ground", sky["ground"], sky["low"])
     share("u_glare", sky["glare"], sky["wind"])
     rg_share("u_size", w, h, 1 / w, 1 / h)
-    rg_share("u_shore", sea["shore"], 0, 0, 0)
+    rg_share("u_shore", sea["shore"], sea.get("edge", 0), 0, 0)
     rg_share("u_counts", lights.length, sea["high"], if sea["on"]: 1 else: 0, sky["night"])
     for i in 0...lights.length - 1:
         let l = lights[i]
@@ -339,6 +420,16 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
         rg_share_list("u_light_colors", i, c[0], c[1], c[2], if way == nothing: 0 else: 1)
         if way != nothing:
             rg_share_list("u_light_ways", i, way[0], way[1], way[2], l[6])
+
+    draw_clouds(sky, seconds)
+    let full = level > 2
+    let seen = if full and pictures > 0: 1 else: 0
+    rg_share("u_weather", sky["rain"], sky["wet"], pictures, sky["thick"])
+    rg_share("u_seen", seen, seen, seen, 0)
+    rg_share_matrix("u_was", 9)
+    rg_share_texture("u_last", rg_color_of(targets["before"]))
+    rg_share_texture("u_last_deep", rg_depth_of(targets["before"]))
+    rg_share_texture("u_soft", rg_color_of(targets["soft"]))
 
     # The sun's view, twice: sharp near the camera, rough far off.
     let shaded = level > 0
@@ -353,9 +444,20 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
             rg_push_back(true)
             rg_share_matrix("u_view", box[1])
             rg_use(programs["shade"])
+            var cut = false
             for d in draws:
                 if d[3]:
-                    rg_draw(if d[4] > 0 and box[1] == 8: d[4] else: d[0], d[1], box[1], eye.x, eye.z, 0, min([d[2], box[2]]))
+                    # What has holes in its picture goes last, with a shader that looks for them.
+                    if d.length > 6 and d[7]:
+                        cut = true
+                        continue
+                    rg_draw(if d[4] > 0 and (box[1] == 8 or level < 2): d[4] else: d[0], d[1], box[1], eye.x, eye.z, 0, min([d[2], box[2]]))
+            if cut:
+                rg_use(programs["shade cut"])
+                for d in draws:
+                    if d[3] and d.length > 6 and d[7]:
+                        rg_wear(programs["shade cut"], d[6])
+                        rg_draw(d[0], d[1], box[1], eye.x, eye.z, 0, min([d[2], box[2]]))
             rg_push_back(false)
     rg_share_texture("u_shade_near", rg_depth_of(targets["near"]))
     rg_share_texture("u_shade_far", rg_depth_of(targets["far"]))
@@ -368,14 +470,18 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
     rg_into(targets["many"])
     rg_rules(true, true, 0, 0)
     rg_clear(0, 0, 0)
-    rg_use(programs["things"])
+    let drawn_by = things_program(full)
+    let reach = if bare: 0.6 else: 1
+    rg_use(drawn_by)
     for d in draws:
+        if d.length > 6:
+            rg_wear(drawn_by, d[6])
         if d[4] > 0:
-            let split = d[5] * (if level > 1: 1 else: 0.6)
+            let split = d[5] * (if level > 1: 1 else: if bare: 0.35 else: 0.6)
             rg_draw(d[0], d[1], 2, eye.x, eye.z, 0, split)
-            rg_draw(d[4], d[1], 2, eye.x, eye.z, split, d[2])
+            rg_draw(d[4], d[1], 2, eye.x, eye.z, split, d[2] * reach)
         else:
-            rg_draw(d[0], d[1], 2, eye.x, eye.z, 0, d[2])
+            rg_draw(d[0], d[1], 2, eye.x, eye.z, 0, if d[2] < 100: d[2] * reach else: d[2])
     rg_rules(true, false, 0, 0)
     rg_use(programs["sky"])
     rg_screen()
@@ -393,7 +499,7 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
     rg_into(targets["wet"])
     rg_share_texture("u_scene", rg_color_of(targets["world"]))
     rg_share_texture("u_corners", rg_color_of(targets["corners"]))
-    rg_share("u_corner_size", 2 / w, 2 / h, if level > 1: 0.85 else: 0, 0)
+    rg_share("u_corner_size", 2 / w, 2 / h, if full: 0.25 else: if level > 1: 0.85 else: 0, 0)
     rg_use(programs["settle"])
     rg_screen()
 
@@ -404,6 +510,13 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
         rg_rules(true, true, 0, 0)
         rg_use(programs["water"])
         rg_draw_one(sea_shape)
+    if ponds.length > 0:
+        rg_share("u_sea", 0, 0.05, 0, 0)
+        share("u_sea_color", sea["color"], if level > 2: 1 else: 0)
+        rg_rules(true, true, 0, 0)
+        rg_use(programs["water"])
+        for d in ponds:
+            rg_draw(d[0], d[1], 2, eye.x, eye.z, 0, d[2])
     if puff_count > 0:
         rg_share("u_right", rg_matrix(1, 0), rg_matrix(1, 4), rg_matrix(1, 8), 0)
         rg_share("u_up", rg_matrix(1, 1), rg_matrix(1, 5), rg_matrix(1, 9), 0)
@@ -411,6 +524,8 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
         rg_use(programs["puffs"])
         rg_draw(puff_shape, puff_batch, -1, 0, 0, 0, 0)
 
+    if full:
+        half_work()
     # Glow: what's bright, smaller and smaller, then added back up.
     rg_rules(false, false, 0, 0)
     var from = "wet"
@@ -443,6 +558,14 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
     if there != nothing and sky["day"]:
         strong = sky["rays"]
     rg_share("u_rays", if there == nothing: 0 else: there[0] / rg_wide(), if there == nothing: 0 else: 1 - there[1] / rg_high(), strong, w / h)
+    # Going fast smears what rushes past, as a film camera does.
+    let quick = math.hypot(math.hypot(eye.rush[0], eye.rush[1]), eye.rush[2])
+    let goal = if quick > 8 and quick < 90 and level > 1: on_screen(eye.x + eye.rush[0] * 9, eye.y + eye.rush[1] * 9, eye.z + eye.rush[2] * 9) else: nothing
+    if goal == nothing:
+        rg_share("u_rush", 0, 0, 0, 0)
+    else:
+        rg_share("u_rush", goal[0] / rg_wide(), 1 - goal[1] / rg_high(), (quick - 8) / 100, 0)
+    rg_share("u_lens", eye.lens[0], if level > 1: eye.lens[1] else: 0, eye.lens[2], if level > 1: 1 else: 0)
     rg_share("u_film", sky["film"], 0.10, 0.55, sky["warm"])
     rg_rules(false, false, 0, 0)
     rg_into(0)
@@ -451,28 +574,101 @@ fn draw(eye, sky, sea, lights, draws, seconds, puff_count):
     rg_use(programs["final"])
     rg_screen()
 
+# The big shader, in two kinds: with mirrors and bounced light, or without.
+fn things_program(full):
+    let name = if full: "things" else: if bare: "bare things" else: "light things"
+    if not programs.contains(name):
+        programs[name] = rg_program(shaders.thing_vert, (if full: "" else: if bare: "#define LITE\n#define BARE\n" else: "#define LITE\n") + shaders.thing_frag)
+        if not rg_built(programs[name]):
+            stop("the {name} shader didn't build: {rg_problem()}")
+    return programs[name]
+
+fn draw_clouds(sky, seconds):
+    let all = strip < 0
+    strip = (strip + 1) % STRIPS
+    let windy = seconds * (4 + sky["wind"] * 14)
+    rg_share("u_strip", 0, 0, windy, windy * 0.4)
+    rg_share_texture("u_dome", 0)
+    rg_into(targets["dome"])
+    rg_rules(false, false, 0, 0)
+    rg_use(programs["clouds"])
+    if not all:
+        rg_strip(targets["dome"], strip / STRIPS, (strip + 1) / STRIPS)
+    rg_screen()
+    rg_strip(targets["dome"], 0, 1)
+    rg_share_texture("u_dome", rg_color_of(targets["dome"]))
+
+# Worked out at half size: bounced light for the next picture, and air that glows.
+fn half_work():
+    let w = made_for[0]
+    let h = made_for[1]
+    let now = pictures % 2
+    let px = 1 / math.ceil(w / 2)
+    let py = 1 / math.ceil(h / 2)
+    rg_rules(false, false, 0, 0)
+    rg_share_matrix("u_view", 2)
+    rg_share_matrix("u_back", 3)
+    rg_share_texture("u_deep", rg_depth_of(targets["world"]))
+    rg_share_texture("u_scene", rg_color_of(targets["wet"]))
+    rg_share_texture("u_before", rg_color_of(targets["soft{1 - now}"]))
+    rg_into(targets["soft{now}"])
+    rg_use(programs["soft"])
+    rg_screen()
+    rg_into(targets["soft"])
+    rg_share_texture("u_from", rg_color_of(targets["soft{now}"]))
+    rg_share("u_from_size", px, py, 1.5, 0)
+    rg_use(programs["calm"])
+    rg_screen()
+    rg_into(targets["air0"])
+    rg_use(programs["haze"])
+    rg_screen()
+    rg_into(targets["air"])
+    rg_share_texture("u_from", rg_color_of(targets["air0"]))
+    rg_share("u_from_size", px, py, 1, 0)
+    rg_use(programs["calm"])
+    rg_screen()
+    # Mirrors see the picture from before the air's glow.
+    rg_copy(targets["wet"], targets["before"], true, false)
+    rg_copy(targets["world"], targets["before"], false, true)
+    rg_into(targets["wet"])
+    rg_rules(false, false, 1, 0)
+    rg_share_texture("u_from", rg_color_of(targets["air"]))
+    rg_use(programs["add"])
+    rg_screen()
+    pictures += 1
+
 # Called with how long pictures take: a slow computer works out fewer dots,
-# then leaves out the costly parts, so the game stays smooth.
+# then leaves out the costly parts, so the game stays smooth. One that started
+# low and is never late gets more, until that turns out to be too much.
 var slow = 0
 var quick = 0
+var most = 3
 fn keep_smooth(seconds):
     if seconds > 0.024:
-        slow += 1
+        # The slower it is, the sooner something has to go.
+        slow += max([min([seconds / 0.024, 12]), 1])
         quick = 0
     else if seconds < 0.0175:
         quick += 1
         slow = max([slow - 1, 0])
     if slow > 40:
         slow = 0
-        if quality > 0.75:
+        if level == 3 and quality > 0.9:
             quality -= 0.15
         else if level > 1:
             level -= 1
-        else if quality > 0.5:
-            quality -= 0.1
+            most = level
+        else if seconds > 0.07 and not bare:
+            bare = true
+        else if quality > 0.55:
+            quality = max([quality - (if seconds > 0.15: 0.3 else: 0.1), 0.5])
+    else if quick > 300 and level < most and not bare:
+        quick = 0
+        level += 1
 
 fn set_quality(q, l):
     quality = q
-    level = l
+    level = max([l, 1])
+    bare = l < 1
 
 fn count_triangles() = if ready: rg_triangles() else: 0

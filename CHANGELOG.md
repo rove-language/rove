@@ -6,17 +6,127 @@ change the language.
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-02
+
 ### Added
+- **`rove check` follows what functions give back.** What each function gives back
+  is worked out from its own lines, so adding 1 to a function that gives text, a
+  field that the record it gives back doesn't have, and a function with the wrong number
+  of values handed on to `map` are mistakes before anything runs. A call that can
+  give back nothing, used at once as if it couldn't, gets a note.
+- **`system.is_testing()`**: true while `rove test` runs a program for its tests.
+- **`rove cheats answers.jsonl python3 score.py`** tries known cheats on a grader
+  you already have, in any language: answers that are right and wrong at once, every
+  number, code to run, odd files. It says which ones got a high score. Nothing to
+  install but Rove; it's the grade package's `cheats.rv`.
+- **`rove check` says what it can't prove.** A function whose promises it can't
+  prove or show to break is named, instead of only "No mistakes found", and is in
+  `"unproved"` with `--json`.
+- **`harbor.choices(request, "topping")`**: every value of a field sent several
+  times, like boxes to tick. `request.form` has only the last one.
+- **`rove guide`** shows one part of the guide for AI tools, like `rove guide tasks`.
+  The `AGENTS.md` that `rove new` writes is now one short page, with the rest a
+  command away.
+- **Packages in groups.** `rove add` lists them by what you're making: web, data,
+  business, AI, games, automation or robots. The docs have the same groups, and
+  [`packages/README.md`](packages/README.md) says where a new one goes. No package
+  moved or changed its name.
 - **Games: the [`game`](packages/game) package.** 3D games from one file, for
   the browser and as an app. Roads, land, houses, trees, people, cars, sky, sea,
   weather, sound and touch controls are one line each, and so is physics: crates
-  tumble and stack, cars ride on springs and jump ramps, things float, hang on
+  tumble, stack and break into planks, cars ride on springs and jump ramps, things float, hang on
   ropes and blow up. Tests play the game with no screen. `rove add game`, and
-  [examples/smash.rv](packages/game/examples/smash.rv) is a whole game in 50 lines.
+  [examples/smash.rv](packages/game/examples/smash.rv) is a whole game in about 50 lines.
+- **Better pictures in `game`.** Rain and wet streets that mirror what's above them
+  (`sky(22) <rain: 0.6>`), light that bounces, lamps that glow in fog, clouds with
+  depth, rooms behind windows, eight new looks (marble, rust, chrome, ice, lava…)
+  and a film camera (`lens`). Slower computers leave out the costly parts by themselves.
+- **Cities in `game`.** `game.city(3, 3)` is streets with lights, shops, towers and a
+  park to drive round. `game.neon("OPEN")` bends words out of glass tubes, and a
+  house can have a shop: `<shop: "RAMEN">`. `route` shares its work, so twenty
+  cars after the same goal cost as much as one. Cars that hang on an edge get free.
+- **`rove settings` knows packages.** `rove settings game` lists a package's functions,
+  `rove settings game.walk` explains one with all its settings, and
+  `rove settings game.camera` finds what's about a word. No need to read its source, or
+  to add the package first.
+- **`game` without a graphics card.** In such a browser it draws plainer pictures from
+  the start, about six times as many a second as before.
+- **Evenings and hunters in `game`.** A low sun lights the clouds and the land in
+  gold, and `sky(17.3) <west: 0.2>` says where it goes down. `game.hunt(wolf, hero, dt)`
+  is an enemy that wanders, chases and gives up; `game.creature("wolf")` is a wolf.
+  `follow(hero) <style: fixed>` is a camera that never turns and sees through what
+  stands before the hero. `add(crate, x, z) <slides: yes>` can be pushed dead straight,
+  and `walk(hero, dt) <swim: no>` keeps out of the sea. Apps can write ♥ and ★. A slow computer gets lighter
+  pictures within seconds, and the game keeps its own speed there.
+- **More physics in `game`.** Hinges, sliders and ball joints with motors, ends and a
+  breaking force (`joint`), springs, platforms that carry people and things
+  (`held: yes`), people who go limp when hit and get up again, and `ray`.
+  [examples/night.rv](packages/game/examples/night.rv) is a city to smash up with the police
+  after you, and [plays in the browser](https://rove.conorg.live/midnight).
+- **Models and sounds from files in `game`.** `game.model("fox.glb") <tall: 0.9>`
+  reads a 3D model as Blender saves it, with its pictures, bones and movements.
+  Standing, walking and running play by themselves as it moves, `game.act` plays
+  the others, and `game.sound_file` and `game.music` play sound files.
+- **Whole levels from Blender in `game`.** `game.scene("level.glb", ["coin", "door"])`
+  puts a scene there as it was laid out, with its lights, and gives everything in it by
+  name. Custom properties come along, and what's solid is as it looks, arches and hills too.
+- **`rove build --web` takes along the models, sounds and pictures a program names**, and
+  `rove web` reloads the page when another tool saves one.
+- **Rove inside Godot: the [`godot`](packages/godot) package and `rove build --godot`.**
+  Keep the editor, the scenes and the rest of your project, and write the code in
+  Rove: `godot.node("Coin", "Area3D", ready: ready, frame: frame)` is a kind of node in
+  Godot's list, with its settings in the inspector, signals, and functions that
+  GDScript can call. The editor loads a new build by itself. Mistakes say which
+  name you meant, and are shown with their file and line. Godot 4.4 or newer.
+- **Block worlds in `game`.** `game.blocks(10)` is a world of blocks with hills,
+  woods, lakes and caves that goes on as far as you walk, and `game.mine` gives
+  the player hands to dig and build with. Torches light caves, water runs into
+  what you dig, and explosions leave holes. [examples/blocks.rv](packages/game/examples/blocks.rv)
+  is a whole game with it in under a hundred lines: tools to make,
+  animals, things that hunt in the dark, goals and an ending, from
+  `game.craft`, `game.wild`, `game.goals`, `game.nature` and `game.remember`.
+- **`rove check --fix` writes what was meant.** Code written from memory of
+  Python or JavaScript has the same mistakes again and again: `None`, `elif`,
+  `len(x)`, `x in xs`, `[f(x) for x in xs]`, `'text'`, `a && b`, `x => x + 1`.
+  Rove now puts about 60 of them right by itself, and shows the lines it changed.
+  What could mean two things is told, and left to you. `number(t) or else 0`
+  becomes `attempt(fn() = number(t)) or else 0`.
+- **`system.run` and `process.run` take `"most_output"`**, in megabytes: a program
+  that prints more is stopped, and `output_cut` says so.
+- **Messages that say what was meant** for `&`, `"x".join(list)`, `return a, b`, a
+  dictionary given to `files.write`, a function inside a type and `Optional[...]`.
+  `rove build` and `rove test` refuse options they don't know.
+- **`rove check` finds more**: `attempt(number(x))`, which hands over a number
+  instead of a function to run, and a `match` case like `circle =>` where the
+  word `"circle"` was meant.
+- **`rove settings` explains more, and several things at once.** `rove settings
+  number split math.floor` says how to call each, what it gives back and when it
+  stops. It had nothing to say about `number`, and didn't know actions.
 - **[`benchmarks/loop`](benchmarks/loop)** times changing a line, checking and
   testing in Rove, Rust, Go, Python and TypeScript.
+- **`rove check` tells every mistake in how a program is written at once**, not only the
+  first one.
+- **More is noticed before running**: comparing text with a number (`guess == 7`, which
+  is never true), adding text to a `list of number`, a `using` whose setting means
+  something else where a call is, and a function with `using` settings that's handed to
+  `map`. `del`, `global`, `with`, `from ... import` and `sorted` say what to write.
+- **evals**: `<price: "4 20 0.4 5">` also has the prices of tokens read from a cache and
+  written to it.
+- `http.waits_to_send` and `http.GO_AHEAD`, for a server whose visitors ask before they
+  send something big. `harbor` and `http.read_request` answer them by themselves.
 
 ### Changed
+- **Reading text letter by letter, `min([a, b, c])` and lists kept with `let` are faster.**
+  Edit distance between two words takes a third of the time it did.
+- **`data.csv` reads a big file three times as fast.** Only a column that holds codes,
+  like zip codes with a 0 in front, stays text; the others are looked at one by one.
+- **The first run of a program with a big package that uses C is much quicker.** Such a
+  package is compiled in parts, as many at once as the computer has processors: a first
+  run with `game` took 43 seconds on four, and takes 16. `rove build` went from 54 to 17.
+- **The guide for AI tools is shorter.** `AGENTS.md`, which `rove new` writes,
+  starts with the language alone, and `rove add page` puts page's part in it.
+  It asks for promises and tests for any values first, and has the settings that
+  were looked up most. For a package without a part, it says which page to read.
 - **`rove test` is much quicker in a real project, and says less.** Packages in
   `rove_packages` are tested by the people who make them, so they're left out
   unless you name one. In a folder, a file whose tests all pass takes one line,
@@ -27,16 +137,149 @@ change the language.
 - **A mistake made in several places is told once**, with the lines of the
   others, instead of with the same words each time. `--json` has them in `also`.
 - **`rove check` takes about a third of the time it did on a whole project.**
+- The docs and the book say which patterns can hang a browser, like
+  `([a-z]+)*`, and what to write instead.
 - **secrets** (and so login): inside a `test` block, new passwords get a light
   hash. Everywhere else they get the full one, as before.
 - **Number work in the browser is about 5 times faster.** Lines that only do
   sums become plain JavaScript numbers, with a quick check in front that keeps
   Rove's answers and messages the same.
 
+### Breaking
+Most of these gave a wrong answer without a word, or a different one in C and
+in JavaScript.
+- **`rove test` does nothing for real outside your tests.** It runs a file's other lines
+  too, so testing a file could send its invoice or start its server. A line outside a
+  test that writes, moves or deletes a file, runs a program or opens a connection now
+  stops the run and says so. Put it under `if not system.is_testing():`.
+- **`rove check` fails on what's sure to go wrong.** A line that can only stop the
+  program (`days[2]` in a list of 2, text given to a function that does sums with
+  it), a promise that can be broken and a test for any values that can fail were
+  notes, above "No mistakes found". They're mistakes now: it ends with 1 and
+  `--json` says `"ok": false`. `rove run` and `rove build` still take such a
+  program. For a line that should stop, write `attempt(fn() = days[2])`.
+- **Patterns follow the same rules everywhere.** `.` stops at the end of a line,
+  `a|b` takes the first choice that fits, `\x7f` and `\f` work, and a backslash
+  before a letter without a meaning is refused instead of ignored.
+- **A whole number too big to keep exactly stops the program**, in `json.parse`
+  and `number(...)`. It was rounded, so two ids could become one. Ask for it as text.
+- **A whole number and a decimal are compared exactly**, also past 2^53, in `==`,
+  `sort` and dictionary keys, and `round` leaves whole numbers as they are.
+- **Output that can't be written ends the program with exit code 1**, like when
+  the disk is full.
+- **http**: an answer that broke off, or took longer than `<seconds>` in all, is an
+  `err` instead of half a page. An address with a space or a new line is refused.
+- **Failures in a list are heard**: `await map(jobs, ...)` and `map(rows, save)` on a
+  line of their own stop if one of them failed.
+- **Promises hold when `?` hands back `nothing`**, and are checked after the tasks
+  the function started have ended.
+- `files.list(...) <deep: yes>` doesn't follow links that lead back to a folder it's in.
+- **rove_grade.py** refuses a dataset column called `answer`, which the completion
+  replaced: rename it. **evals** refuses `<at_once: 0>` and `<tries: 0>`.
+- **A test whose `expect` lines never ran fails**, as in a loop over an empty list: it
+  tested nothing. So does `rove test` when no test has the name it was given, and a
+  program that leaves before its tests under `--js`.
+- **`sort(xs)` and `random.shuffle(xs)` on a line of their own stop for a `let` list**
+  that reached them through a function. They did nothing there, without a word.
+- **`a == b == c` is refused**, like `a < b < c`: it compared `true` with `c`. Write
+  `a == b and b == c`.
+- `b = xs`, and a record made straight into a `var`, can change even if `xs` was made
+  with `let`: it's a copy then, as with `var b = xs`.
+- `take(xs, 1.5)` stops, `settings.n = 2` inside a function is a mistake (it crashed the
+  compiler), and a `dict` can't have a key called `length`, which was read as how many keys it has.
+- Text with a zero character in it isn't cut off there when it's given to the system or
+  to C: the program stops. `"a.txt\u{0}.png"` wrote to `a.txt`. A C function that's told
+  the text's size, in a value named `size` or `length` after it, still gets all of it.
+- `math.floor` and `math.ceil` give a whole number up to 9 quintillion, not only to 9
+  quadrillion.
+- `rove build` doesn't overwrite an `index.html` that isn't its own.
+- **harbor**: `harbor.folder` leaves out files and folders whose names start with a dot,
+  like `.env` (but for `.well-known`).
+
 ### Fixed
+- **A sum or text of more than about 250 parts didn't build on a Mac**, or anywhere
+  with clang as the C compiler: "bracket nesting level exceeded".
+- A value held in one processor register alone could be taken for garbage, on 64-bit Intel
+  and AMD processors. A new check, `tests/collector_check.sh`, found it.
+- **A `harbor` server could stop answering forms for good** when several arrived at
+  once and a visitor hung up meanwhile. `net.ready` no longer stops when another
+  task closes one of its connections.
+- **`.upper()` and `.lower()` lost letters** beside a byte that isn't UTF-8, like the
+  é in a file from an old Windows program.
+- **Tasks that lost a race end.** `await first(...)` left the thread and connection
+  of each loser behind, and a long-running server ran out.
+- **Going through a text by position** takes as long as the text, not its length
+  times itself, and turning decimals into text is several times quicker.
+- **http** puts joined pieces together, keeps bytes that aren't text whole, and
+  sends the port in `Host`.
+- **Proofs**: `rove check` no longer calls a promise proved that `?` or `nothing` can
+  break, and no longer warns about writing a new key.
+- A pipeline step can be used above where it's written, and can use itself; `if`
+  works after any pattern in `match`; settings are worked out after the values.
+- `files.move` works from one disk to another, and a program started with its
+  output closed no longer prints into its own files.
+- **Nothing is left running.** A program that's ended with Ctrl-C or `kill` takes
+  the programs it's waiting for along, and `kill` on `rove run` ends the program.
+- **clockwork**: a job's limit ends the programs it waits for too. A full disk or a
+  clock that's set back no longer stops the jobs, and a day that starts at 1:00,
+  like in Cairo in April, isn't skipped.
+- **data** keeps small numbers, like 0.0000006, instead of making them 0.
+  `data.power` takes powers below 0, two columns never get the same name in
+  `combine` and `group`, and a row of empty values in a tab-separated file stays.
+- **money** takes large amounts times long decimals, like a third of ₹10 crore.
+- **tensor**: totals, means and gradients over many thousands of numbers are added up in
+  64 bits (the mean of 20 million ones along a dimension was 0.84), and `relu`
+  keeps what isn't a number.
+- **llm.write** reads a long start whole. It used only the last half of what a
+  Llama or Qwen model can remember.
+- **A big table written in a program compiles in seconds**: 4,000 rows took 34 s and
+  now take 3.
+- With many `rove`s at work at once, a program that was just built could be cleaned
+  away before it started.
+- `cli.table` shows `nothing` and `true`, `process.shown` puts quotes around what needs
+  them, and an empty WebSocket message no longer hangs up.
+- `random.number(low, high)` never gives `high`, for big numbers too.
+- **cellar**: changes that tasks make at the same time no longer undo each
+  other: each `cellar.together` has its turn. Text keeps its zero bytes.
+- **grade**: `grade.run` sees links however they're named, stops a program that prints
+  without end, and big numbers no longer stop `grade.close`. `grade.prove` accepts
+  right graders that also read a file of working. A `print` left in a scorer isn't
+  taken for a score. Half an emoji in an answer no longer hangs training.
+- **evals**: answers of one server aren't used for another, and a program's answers
+  are saved one by one, so a long run that's cut short loses nothing.
 - **evals** no longer waits forever after a busy or failing server when curl is
   8.18, which Ubuntu 26.04 has. It now goes back for missing answers up to 5
   times instead of 3.
+- **Patterns can't hang.** One like `(a+)+` on a text that almost fits took time that
+  doubled with each letter in JavaScript, and could in C. Both now take time in step
+  with the text's length.
+- **Mathematics gives the same last digit everywhere**: `math.sin`, `exp`, `pow`, `log`
+  and the others are Rove's own now, the same in C, in JavaScript and on every computer.
+- `xs += [x]` in a loop no longer copies the list each time, and taking the oldest key out of
+  a big dictionary is quick.
+- **`rove build app.rv` leaves your `app.c` alone.** It wrote over it and then deleted it.
+  `-o` with the program's own file is refused.
+- `rove check` no longer runs out of memory on `best = if x > best: x else: best`.
+- **Proofs**: a promise isn't called proved when a kind (`let t: text = v`), a list that
+  can't change, or a record's field could stop the program.
+- A record's field that has the name of an action, like `get` or `add`, can be called with any
+  number of values.
+- `-9223372036854775808` can be written, and a setting's choice can be picked with `if`.
+- `using text <digits: 2>` leaves text in slots as it is, where it stopped the program.
+- `rove check --fix`: a name set in a function inside a function stays its own, as in
+  Python; `x = 5` then `x = 6` gets one `var`; `a if x else b if y else c` comes out right;
+  and `{name!r}`, `max(xs, key=len)` and names first set inside an `if` are left to you.
+- A function that calls itself without end is named, not a small one it calls. In
+  JavaScript it stops in seconds, and running out of memory is told.
+- Killing `rove run` ends its program too, also with `kill -9` on Linux.
+- Files whose names aren't text can be read, copied and deleted in JavaScript.
+- A failed `expect` shows all the digits when two numbers look the same, "skipped" says what
+  stopped, and sorting `true` and `false` says that they have no order.
+- `json.parse` reads text that starts with a byte order mark.
+- **harbor**: pages no longer wait for a whole line of slow requests that change
+  something, only for the one that's going on. A socket message that isn't text closes
+  that visitor's socket, and nobody else's.
+- **data.rolling** takes the same time whatever the size, and no longer loses digits.
 
 ## [0.7.0] - 2026-12-31
 

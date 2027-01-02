@@ -2,6 +2,7 @@
 //! functions, actions on values, and C functions.
 
 use super::*;
+use super::expressions::LONG_LIST;
 
 /// The `a` and `b` in `math.floor(a / b)` or `math.ceil(a / b)`, which are
 /// exact for whole numbers however big they are.
@@ -71,17 +72,21 @@ impl<'a> Gen<'a> {
                         return self
                             .in_order(parts, |c| format!("rv_math_{name}_of({}, {}, {at}, {w})", c[0], c[1]));
                     }
-                    let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+                    let in_place = std::mem::take(&mut self.in_place);
+                    let mut parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+                    let n = parts.len();
                     let function = format!("rv_{}_{}", m.name, b.name);
                     // Its settings, if it has any, come after the values: rv_files_list(path, deep, w).
                     let chosen = self.resolved.call(key(call.span)).to_vec();
-                    let settings = self.settings_args(&chosen, b.settings, func.span);
+                    parts.extend(self.settings_args(&chosen, b.settings, func.span));
                     let slot = stand_ins::of_builtin(&self.stand_ins, b);
                     return self.in_order(parts, |c| {
                         let mut values = c.to_vec();
-                        values.extend(settings.iter().cloned());
+                        if in_place {
+                            values[0] = format!("rv_in_place({}, \"random.shuffle\", \"shuffled\", {w})", c[0]);
+                        }
                         values.push(w.clone());
-                        may_pretend(slot, b, c, &w, format!("{function}({})", values.join(", ")))
+                        may_pretend(slot, b, &c[..n], &w, format!("{function}({})", values.join(", ")))
                     });
                 }
                 self.builtin_call(b.name, args, key(call.span), func.span, &w)
@@ -104,10 +109,14 @@ impl<'a> Gen<'a> {
                         .iter()
                         .zip(&info.params)
                         .zip(&wheres)
-                        .map(|((value, (param, c_type)), w)| {
+                        .enumerate()
+                        .map(|(i, ((value, (param, c_type)), w))| {
                             let what = c::string(&format!("{param} in {}", info.rove_name));
                             if gives_up {
                                 return format!("rv_c_give_up({value}, {what}, {w})");
+                            }
+                            if c_type == "text" && info.params.get(i + 1).is_some_and(|(name, _)| is_size(name)) {
+                                return format!("rv_c_sized_text({value}, {what}, {w})");
                             }
                             format!("rv_c_{c_type}({value}, {what}, {w})")
                         })
@@ -136,18 +145,6 @@ impl<'a> Gen<'a> {
             }
             Some(callee @ (Callee::User(_) | Callee::Module { .. })) => {
                 let info = self.checked.function(&callee);
-                let settings = if info.settings.is_empty() {
-                    "NULL".to_string()
-                } else {
-                    let chosen = self.resolved.call(key(call.span)).to_vec();
-                    let values: Vec<String> = info
-                        .settings
-                        .iter()
-                        .zip(&chosen)
-                        .map(|(setting, c)| self.user_setting(setting, c, call.span))
-                        .collect();
-                    format!("(RV[]){{{}}}", values.join(", "))
-                };
                 // Functions at the top of a file are called straight away;
                 // others through the value that holds them.
                 let (direct, target) = match &callee {
@@ -163,7 +160,14 @@ impl<'a> Gen<'a> {
                         (direct, self.read_name(&shown, func.span).code)
                     }
                 };
-                let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+                let mut parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+                // What a function promises is about how things are once the
+                // tasks it started are done.
+                let context = self.contexts.last().unwrap();
+                if context.tasks && context.promises.as_ref().is_some_and(|(checks, _)| *checks == shown) {
+                    let given = &parts[0].code;
+                    parts[0] = CExpr::complex(format!("({{ RV _given = {given}; rv_tasks_end(_tasks); _given; }})"));
+                }
                 // Values given by name go where the function has them; one
                 // left out before another is filled in by the function.
                 let slots = self.checked.slots(&callee, args);
@@ -182,6 +186,12 @@ impl<'a> Gen<'a> {
                         plain.gives.as_value(&format!("{name}({})", values.join(", ")))
                     });
                 }
+                // Settings are worked out after the values, as written.
+                let given = parts.len();
+                let chosen = self.resolved.call(key(call.span)).to_vec();
+                for (setting, c) in info.settings.iter().zip(&chosen) {
+                    parts.push(self.user_setting(setting, c, call.span));
+                }
                 let into_library = matches!(callee, Callee::Module { .. });
                 let needs = info.needs;
                 // Or only when it's about to refuse one of them: looking
@@ -197,6 +207,12 @@ impl<'a> Gen<'a> {
                     .collect();
                 let refused = refused.join(" || ");
                 self.in_order(parts, |c| {
+                    let (c, chosen) = c.split_at(given);
+                    let settings = if chosen.is_empty() {
+                        "NULL".to_string()
+                    } else {
+                        format!("(RV[]){{{}}}", chosen.join(", "))
+                    };
                     let mut values = vec!["rv_unset()".to_string(); n];
                     for (value, slot) in c.iter().zip(&slots) {
                         values[*slot] = value.clone();
@@ -248,7 +264,7 @@ impl<'a> Gen<'a> {
         parts.extend(args.iter().map(|a| self.expr(a)));
         let w = self.rw(name.span);
         let method = name.text.clone();
-        let known = LIST_METHODS.iter().chain(TEXT_METHODS).chain(DICT_METHODS).any(|m| m.name == method);
+        let known = rove_library::catalog::is_action(&method, args.len());
         self.in_order(parts, |c| match method.as_str() {
             // `xs.add(5)` is `rv_m_add(xs, 5, where)` in the runtime.
             _ if known => {
@@ -264,8 +280,10 @@ impl<'a> Gen<'a> {
                 } else {
                     format!("(RV[]){{{}}}", c[1..].join(", "))
                 };
+                let any = rove_library::catalog::is_action_name(field);
+                let get = if any { "rv_action_field" } else { "rv_field_get" };
                 format!(
-                    "rv_call(rv_field_get({}, {}, {w}), {}, {argv}, {w})",
+                    "rv_call({get}({}, {}, {w}), {}, {argv}, {w})",
                     c[0],
                     c::string(field),
                     c.len() - 1
@@ -284,43 +302,58 @@ impl<'a> Gen<'a> {
     ) -> CExpr {
         let b = rove_library::builtin(name).unwrap();
         let chosen = self.resolved.call(call).to_vec();
-        let parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
+        let in_place = std::mem::take(&mut self.in_place);
+        // min([a, b]) needs no list, only its items.
+        if let ("min" | "max", [Expr { kind: ExprKind::List(items), .. }]) = (name, args) {
+            if (1..LONG_LIST).contains(&items.len()) {
+                let parts: Vec<CExpr> = items.iter().map(|item| self.part(item, false)).collect();
+                let n = parts.len();
+                return self.in_order(parts, |c| format!("rv_{name}_of({n}, (RV[]){{{}}}, {w})", c.join(", ")));
+            }
+        }
+        let mut parts: Vec<CExpr> = args.iter().map(|a| self.expr(a)).collect();
         let n = parts.len();
         // Settings are worked out after the values, as written.
-        let settings = self.settings_args(&chosen, b.settings, span);
-        let s = settings;
+        parts.extend(self.settings_args(&chosen, b.settings, span));
         let slot = stand_ins::of_builtin(&self.stand_ins, b);
-        self.in_order(parts, |a| match name {
-            "print" => {
-                let argv = if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", a.join(", ")) };
-                format!("rv_print({n}, {argv}, {}, {})", s[0], s[1])
+        self.in_order(parts, |c| {
+            let (a, s) = c.split_at(n);
+            match name {
+                "print" => {
+                    let argv = if n == 0 { "NULL".to_string() } else { format!("(RV[]){{{}}}", a.join(", ")) };
+                    format!("rv_print({n}, {argv}, {}, {})", s[0], s[1])
+                }
+                "sort" if in_place => format!(
+                    "rv_sort(rv_in_place({}, \"sort\", \"sorted\", {w}), {}, {}, {}, {}, {w})",
+                    a[0], s[0], s[1], s[2], s[3]
+                ),
+                "sort" => format!("rv_sort({}, {}, {}, {}, {}, {w})", a[0], s[0], s[1], s[2], s[3]),
+                "average" => format!("rv_average({}, {w})", a[0]),
+                "sum" => format!("rv_sum({}, {w})", a[0]),
+                "min" => format!("rv_min({}, {w})", a[0]),
+                "max" => format!("rv_max({}, {w})", a[0]),
+                "round" => format!("rv_round({}, {}, {w})", a[0], s[0]),
+                "filter" => format!("rv_filter({}, {}, {w})", a[0], a[1]),
+                "map" => format!("rv_map({}, {}, {w})", a[0], a[1]),
+                "take" => format!("rv_take({}, {}, {}, {w})", a[0], a[1], s[0]),
+                "join" => format!("rv_join({}, {}, {w})", a[0], s[0]),
+                "text" => format!("rv_to_text({})", a[0]),
+                "kind" => format!("rv_kind({})", a[0]),
+                "number" => format!("rv_to_number({}, {w})", a[0]),
+                "character" => format!("rv_character({}, {w})", a[0]),
+                "ok" => format!("rv_ok({})", a[0]),
+                "err" => format!("rv_err({})", a[0]),
+                "attempt" => format!("rv_attempt({}, {}, {w})", a[0], s[0]),
+                "spawn" => format!("rv_spawn({}, {w})", a[0]),
+                "await" => format!("rv_await({}, {w})", a[0]),
+                "await first" => format!("rv_await_first({}, {w})", a[0]),
+                "stop" => format!("rv_stop_with({}, {w})", a[0]),
+                "input" => {
+                    let prompt = a.first().cloned().unwrap_or_else(|| "rv_nothing()".into());
+                    may_pretend(slot, b, a, w, format!("rv_input({n}, {prompt})"))
+                }
+                other => unreachable!("no translation for the built-in {other}"),
             }
-            "sort" => format!("rv_sort({}, {}, {}, {}, {}, {w})", a[0], s[0], s[1], s[2], s[3]),
-            "average" => format!("rv_average({}, {w})", a[0]),
-            "sum" => format!("rv_sum({}, {w})", a[0]),
-            "min" => format!("rv_min({}, {w})", a[0]),
-            "max" => format!("rv_max({}, {w})", a[0]),
-            "round" => format!("rv_round({}, {}, {w})", a[0], s[0]),
-            "filter" => format!("rv_filter({}, {}, {w})", a[0], a[1]),
-            "map" => format!("rv_map({}, {}, {w})", a[0], a[1]),
-            "take" => format!("rv_take({}, {}, {}, {w})", a[0], a[1], s[0]),
-            "join" => format!("rv_join({}, {}, {w})", a[0], s[0]),
-            "text" => format!("rv_to_text({})", a[0]),
-            "kind" => format!("rv_kind({})", a[0]),
-            "number" => format!("rv_to_number({}, {w})", a[0]),
-            "character" => format!("rv_character({}, {w})", a[0]),
-            "ok" => format!("rv_ok({})", a[0]),
-            "err" => format!("rv_err({})", a[0]),
-            "attempt" => format!("rv_attempt({}, {}, {w})", a[0], s[0]),
-            "spawn" => format!("rv_spawn({}, {w})", a[0]),
-            "await" => format!("rv_await({}, {w})", a[0]),
-            "await first" => format!("rv_await_first({}, {w})", a[0]),
-            "stop" => format!("rv_stop_with({}, {w})", a[0]),
-            "input" => {
-                let prompt = a.first().cloned().unwrap_or_else(|| "rv_nothing()".into());
-                may_pretend(slot, b, a, w, format!("rv_input({n}, {prompt})"))
-            }
-            other => unreachable!("no translation for the built-in {other}"),
         })
     }
 
@@ -344,4 +377,9 @@ impl<'a> Gen<'a> {
             format!("rv_c_fn_{name}")
         }
     }
+}
+
+/// Is this what a C function calls the size of the text before it?
+fn is_size(name: &str) -> bool {
+    ["size", "length", "len", "bytes"].iter().any(|word| name == *word || name.ends_with(&format!("_{word}")))
 }

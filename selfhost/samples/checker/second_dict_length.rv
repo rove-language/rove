@@ -1,0 +1,4 @@
+dict Box:
+    length: number
+let b: Box = {"length": 5}
+print(b.length)

@@ -874,7 +874,10 @@ fn write(model, start) <length: number = 200, heat: number = 0.8, best_of: numbe
             # token is one step, not the whole text again.
             if done + 1 > memory or kept.length == 0:
                 kept = []
-                let recent = ids.slice(max([0, ids.length - max([1, math.floor(memory / 2)])]), ids.length)
+                # All it can remember of the start. Later, when that's full,
+                # half of it, so there's room to go on.
+                let most = if written.length == 0: memory else: max([1, math.floor(memory / 2)])
+                let recent = ids.slice(max([0, ids.length - most]), ids.length)
                 done = 0
                 chances = tensor.fixed(fn() = chances_from(llama_go(model, tensor.from([recent]), kept, 0), heat))
                 done = recent.length
@@ -1203,3 +1206,18 @@ test "clear messages":
     var spoiled = model
     spoiled.weights["ln_f.bias"] = tensor.filled([64], 0) + zero / zero
     expect why(fn() = write(spoiled, "abc")).contains("aren't numbers any more")
+
+test "a long start is read whole":
+    random.seed(5)
+    let folder = files.temp_folder()
+    tiny_folder(folder, "llama")
+    let model = open(folder)
+    for size in [20, 33, 60, 64]:
+        for n in 1...8:
+            var start = ""
+            for i in 1...size:
+                start += character(random.whole(33, 90))
+            let ids = encode(model.tokenizer, start)
+            let after = tensor.to_list(scores(model, tensor.from([ids])))[0][ids.length - 1]
+            expect write(model, start) <length: 1, heat: 0> == start + decode(model.tokenizer, [after.find(max(after))])
+    files.delete_folder(folder)

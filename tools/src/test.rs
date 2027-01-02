@@ -39,6 +39,10 @@ pub fn run_tests(args: &[String]) -> ExitCode {
     let args = &args[..];
     let (paths, filters): (Vec<&String>, Vec<&String>) =
         args.iter().partition(|a| Path::new(a.as_str()).exists());
+    if let Some(option) = filters.iter().find(|f| f.starts_with("--")) {
+        eprintln!("Error: rove test has no option called {option}. It has --all, --fix and --js.");
+        return ExitCode::FAILURE;
+    }
     // A missing file is a mistake to report, not a name to look for.
     if let Some(missing) = filters.iter().find(|f| f.ends_with(".rv") || f.contains('/')) {
         eprintln!("Error: I can't find {missing}");
@@ -127,6 +131,10 @@ pub fn run_tests(args: &[String]) -> ExitCode {
         }
     }
     println!("\n{passed} passed, {failed} failed");
+    if let (Some(only), 0) = (only, passed + failed) {
+        eprintln!("Error: no test has \"{only}\" in its name.");
+        return ExitCode::FAILURE;
+    }
     if failed == 0 {
         ExitCode::SUCCESS
     } else {
@@ -250,7 +258,7 @@ fn test_blocks(file: &Path, ready: &Ready, only: Option<&str>, has_out: bool, sh
             if p + f == 0 && !has_test_blocks(file) && !has_promises(file) {
                 println!("  (no tests in this file)");
             } else if p + f == 0 {
-                println!("  (no tests matched)");
+                println!("{}", if only.is_some() { "  (no tests matched)" } else { "  (no tests ran)" });
             }
             (p, f)
         }
@@ -274,7 +282,7 @@ fn collect_pages(dir: &Path, pages: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {
-            if !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.') || n == "target" || n == "rove_packages") {
+            if !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.') || n == "target" || n == "rove_packages") && !crate::check::goes_round(&path) {
                 collect_pages(&path, pages)?;
             }
         } else if is_page(&path) {
@@ -288,7 +296,7 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {
-            if !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.') || n == "target" || n == "rove_packages") {
+            if !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.') || n == "target" || n == "rove_packages") && !crate::check::goes_round(&path) {
                 collect(&path, files)?;
             }
         } else if crate::compile::is_rove_file(&path) {

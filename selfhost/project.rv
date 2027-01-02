@@ -20,6 +20,7 @@
 # All of these are notes. They keep quiet wherever something is unclear.
 
 use certain
+use kinds
 use proofs
 use checker
 use database
@@ -42,15 +43,19 @@ fn all_notes(loaded):
     let main = loaded[-1]
     let proofs_found = proofs.find_proofs(main.program, main.checked)
     proved = proofs_found[1]
+    unproved = proofs_found[2]
     var out = []
     # One place, one note: the first is the more certain one.
-    for one in checker.in_order(main.checked.notes + certain.find_certain(main.program, main.checked) + proofs_found[0] + notes(loaded)):
+    for one in checker.in_order(main.checked.notes + certain.find_certain(main.program, main.checked) + kinds.find_kinds(main.program, main.checked) + proofs_found[0] + notes(loaded)):
         if out.length == 0 or checker.key(out[-1].span) != checker.key(one.span):
             out.add(one)
     return out
 
 # The functions sure to keep their promises, in the file looked at last.
 var proved = []
+
+# Those with promises it can't tell about, either way.
+var unproved = []
 
 # Which folder the program before this one was in.
 var last_folder = nothing

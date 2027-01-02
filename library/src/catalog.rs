@@ -134,6 +134,20 @@ pub const LIST_METHODS: &[Method] = &[
     Method { name: "slice", args: 2, returns: Returns::List },
 ];
 
+/// Is this one of the actions values have, with that many values? If not, but
+/// the name is, it's a function in a field of that name, like `cart.add(a, b)`.
+pub fn is_action(name: &str, args: usize) -> bool {
+    LIST_METHODS
+        .iter()
+        .chain(TEXT_METHODS)
+        .chain(DICT_METHODS)
+        .any(|m| m.name == name && (m.args == args || (TO_THE_END.contains(&name) && m.args == args + 1)))
+}
+
+pub fn is_action_name(name: &str) -> bool {
+    LIST_METHODS.iter().chain(TEXT_METHODS).chain(DICT_METHODS).any(|m| m.name == name)
+}
+
 /// Methods on a dictionary, like `ages.get("Mia", 0)`.
 pub const DICT_METHODS: &[Method] = &[
     Method { name: "contains", args: 1, returns: Returns::Bool },
@@ -387,7 +401,7 @@ pub static BUILTINS: &[Builtin] = &[
         about: "turn text like \"42\" into a number",
         settings: &[],
         returns: Returns::Number,
-        tip: None,
+        tip: Some("attempt(fn() = number(t)) or else 0 goes on with 0 when t isn't a number."),
     },
     Builtin {
         name: "ok",
@@ -690,8 +704,8 @@ pub static SYSTEM: &[Builtin] = &[
         Returns::Dict,
         "run a program and wait. command is text for the shell, or a list like [\"ls\", \"-l\"]; \
          options is a dictionary of \"input\", \"seconds\" (a time limit), \"folder\", \"env\", \"memory\" \
-         (megabytes), \"keep_input_open\", \"terminal\" and \"passthrough\". Gives back a dictionary: output, errors, code, timed_out, \
-         signal, seconds, cpu_seconds, memory (peak megabytes), input_used and stopped_while",
+         and \"most_output\" (megabytes), \"keep_input_open\", \"terminal\" and \"passthrough\". Gives back a dictionary: output, errors, code, timed_out, \
+         output_cut, signal, seconds, cpu_seconds, memory (peak megabytes), input_used and stopped_while",
     ),
     tool(
         "run_all",
@@ -713,6 +727,13 @@ pub static SYSTEM: &[Builtin] = &[
         &[],
         Returns::Bool,
         "true if what the program prints goes to a terminal, not a file or pipe",
+    ),
+    tool(
+        "is_testing",
+        &[],
+        Returns::Bool,
+        "true while rove test runs this program for its tests: put what should only happen for real, like \
+         starting a server, under if not system.is_testing():",
     ),
     tool(
         "input_ended",

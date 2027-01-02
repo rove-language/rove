@@ -506,7 +506,16 @@ fn habit_from_elsewhere():
         return "a function as a value is written fn(x) = x * 2."
     if name_before == "try" and tokens.is_symbol(here, ":"):
         return "to catch a stop, write attempt(fn() = work()). It gives ok(value) or err(why)."
-    if ["class", "struct", "interface", "enum"].contains(name_before) and here.kind == "name":
+    if ["except", "catch"].contains(name_before) and (tokens.is_symbol(here, ":") or here.kind == "name"):
+        return "to catch a stop, write attempt(fn() = work()). It gives ok(value) or err(why)."
+    if here.kind == "name":
+        match name_before:
+            "del" => return "to take something out, write ages.remove(\"Leo\"). A name can't be taken away: make it nothing."
+            "global" | "nonlocal" => return "take this line out: a function can change a var from outside it as it is."
+            "with" => return "take the with out: Rove closes files by itself, like: let all = files.read(\"notes.txt\")"
+            "from" => return "to use a library, write use math at the top, and then math.floor(x)."
+            _ => ""
+    if ["class", "struct", "interface", "enum", "record"].contains(name_before) and here.kind == "name":
         return "to make a type, write type Player: with a field on each line under it, like name: text"
     if name_before == "raise" or name_before == "throw":
         return "to stop the program, write stop(\"why\"). To let the caller decide, write return err(\"why\")."
@@ -748,6 +757,8 @@ fn end_of_statement():
     let p = error_here("I didn't expect {tokens.describe(peek())} here.")
     if p.fix != nothing:
         fail(p)
+    if is_sym(","):
+        fail(problems.with_fix(p, "for several values together, make a list: [a, b]"))
     fail(problems.with_fix(p, "each statement goes on its own line."))
 
 # The statements of a block, up to its dedent.
@@ -850,6 +861,8 @@ fn type_statement(is_dict):
             operators.add(operator)
             continue
         let what = if is_dict: "key" else: "field"
+        if not is_dict and is_kw("fn"):
+            fail(problems.with_fix(error_here("a type only lists its fields, so a function can't go inside it."), "write it below the type, and give it the record: fn speak(dog):"))
         let field = if is_dict: key_name() else: expect_name("for a field, like:  name: text")
         for f in fields:
             if f.name.text == field.text:
@@ -1004,7 +1017,8 @@ fn one_pattern():
                 break
         expect_sym("]", "to close the list pattern")
         return PList(items, has_rest, rest, at)
-    let value = expression()
+    # An `if` after the value is the case's own question.
+    let value = if is_kw("if"): expression() else: deeper(fn() = or_else())
     if kind(value) == "Range" and is_literal(value.start) and is_literal(value.end):
         return PRange(value.start, value.end, at)
     if is_literal(value):
@@ -1322,7 +1336,7 @@ fn or_nothing(word):
     if is_sym("?"):
         fail(problems.with_fix(error_here("a value that may be missing isn't written with a ? here."), "write it like this: {word.text} or nothing"))
     if is_sym("[") or is_sym("<"):
-        fail(problems.with_fix(error_here("{word.text} can't say what kind of values are inside it this way."), "for a list, write it like this: list of number"))
+        fail(problems.with_fix(error_here("{word.text} can't say what kind of values are inside it this way."), if word.text == "Optional": "if it may be missing, write the kind and or nothing: text or nothing" else: "for a list, write it like this: list of number"))
     if not is_kw("or"):
         return false
     advance()
@@ -1588,6 +1602,7 @@ fn not_expr():
 
 fn comparison():
     var left = range_expr()
+    var before = nothing
     while true:
         let op = binary_op(COMPARISONS)
         if op == nothing:
@@ -1599,6 +1614,11 @@ fn comparison():
         if at_settings_tag():
             break
         let op_token = advance()
+        # a == b == c would compare c with true or false. (The checker says
+        # so for 1 < x < 10, where the kinds don't fit.)
+        if before != nothing and (["==", "!="].contains(before) or ["==", "!="].contains(op)):
+            fail_with_fix("I can only compare two values at a time.", op_token.span, "use and for the rest, like: a == b and b == c")
+        before = op
         let right = range_expr()
         left = binary(op, op_token.span, left, right)
     return left
@@ -2082,7 +2102,8 @@ fn slot(inner, line, col):
                 slot_tokens.add(tokens.Token(t.kind, t.value, s, t.written))
 
     # Read the slot's tokens as a little program of their own.
-    let saved = [toks, pos, in_tag, in_text_slot, depth]
+    # (`var`, so the tokens don't have to be copied to keep them.)
+    var saved = [toks, pos, in_tag, in_text_slot, depth]
     toks = slot_tokens
     pos = 0
     in_tag = 0

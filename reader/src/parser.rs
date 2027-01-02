@@ -150,7 +150,22 @@ impl Parser {
             "try" if here.is_symbol(":") => {
                 Some("to catch a stop, write attempt(fn() = work()). It gives ok(value) or err(why).")
             }
-            "class" | "struct" | "interface" | "enum" if here.is_name() => {
+            "except" | "catch" if self.is_sym(":") || self.peek().is_name() => {
+                Some("to catch a stop, write attempt(fn() = work()). It gives ok(value) or err(why).")
+            }
+            "del" if self.peek().is_name() => {
+                Some("to take something out, write ages.remove(\"Leo\"). A name can't be taken away: make it nothing.")
+            }
+            "global" | "nonlocal" if self.peek().is_name() => {
+                Some("take this line out: a function can change a var from outside it as it is.")
+            }
+            "with" if self.peek().is_name() => {
+                Some("take the with out: Rove closes files by itself, like: let all = files.read(\"notes.txt\")")
+            }
+            "from" if self.peek().is_name() => {
+                Some("to use a library, write use math at the top, and then math.floor(x).")
+            }
+            "class" | "struct" | "interface" | "enum" | "record" if here.is_name() => {
                 Some("to make a type, write type Player: with a field on each line under it, like name: text")
             }
             "raise" | "throw" => {

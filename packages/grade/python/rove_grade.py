@@ -52,8 +52,12 @@ class _Worker:
             try:
                 self.process.stdin.write("".join(lines))
                 self.process.stdin.flush()
-            except (BrokenPipeError, OSError) as e:
+            except (BrokenPipeError, OSError):
+                pass  # it ended; its errors say why
+            except Exception as e:
+                # Half a line went out, so nothing more can come back.
                 failed.append(e)
+                self.process.kill()
 
         writer = threading.Thread(target=write, daemon=True)
         writer.start()
@@ -65,6 +69,8 @@ class _Worker:
             out = out.strip()
             scores.append(None if out == "null" else float(out))
         writer.join()
+        if failed:
+            raise failed[0]
         if len(scores) < len(lines):
             self.process.wait(timeout=5)
             raise GraderStopped("\n".join(self.said) or "the scorer ended without saying why")
@@ -104,7 +110,10 @@ class Grader:
         for row in rows:
             if not isinstance(row.get("answer"), str):
                 raise TypeError("each row needs an \"answer\" that is text")
-            lines.append(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+            line = json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n"
+            # An answer cut off in the middle of an emoji holds half of one,
+            # which isn't text: it becomes a ?.
+            lines.append(line.encode("utf-8", "replace").decode("utf-8"))
         if not lines:
             return []
         with self._lock:
@@ -134,7 +143,12 @@ class Grader:
     def reward(self, completions, **columns):
         """A reward function for TRL: the answer is the completion's text
         (the last message's, in a conversation), and every column of the
-        dataset that is plain data goes along with it."""
+        dataset that is plain data goes along with it. The scorer calls the
+        completion "answer", so a column can't have that name too."""
+        if "answer" in columns:
+            raise ValueError(
+                "the dataset has a column called \"answer\", and that's what the scorer calls the "
+                "completion. Give the column another name: dataset.rename_column(\"answer\", \"right\")")
         rows = []
         for i, completion in enumerate(completions):
             if isinstance(completion, list):

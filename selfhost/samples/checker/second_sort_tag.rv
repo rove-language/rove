@@ -1,0 +1,2 @@
+let xs = [3, 1]
+sort(xs) <order: high_first>

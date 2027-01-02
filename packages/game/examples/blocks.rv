@@ -1,0 +1,92 @@
+# Deepwood: a world of blocks with no edge. Cut trees, make tools, dig for
+# eight crystals, and light the beacon. Mind the dark: things live in it.
+# Run it with: rove run blocks.rv
+use game
+
+game.blocks(59)
+game.block("beacon") <look: "crystal", color: "#bfeaff", light: 15>
+# Driftwood on the beach, to begin with.
+for x in -1...3:
+    let _ = game.place(x, game.ground(x, 5), 5, "birch")
+var me = game.add(game.person(), 0.5, 0.5) <name: "you">
+var shaft = game.add(game.model(game.tube(0.28, 90) <color: "#9fdcff", glow: 5>) <shadow: no>, 0, 0) <solid: no>
+game.face(5.89)
+game.say("Deepwood", "Eight crystals sleep under these hills.") <seconds: 5>
+
+let RECIPES = {
+    "4 planks": "1 log or birch",
+    "wood pickaxe": "4 planks",
+    "wood sword": "3 planks",
+    "stone pickaxe": "4 cobble, 2 planks",
+    "stone sword": "3 cobble, 1 planks",
+    "4 torch": "1 coal, 1 planks",
+    "iron pickaxe": "3 iron, 2 planks",
+    "diamond sword": "2 diamond, 1 planks",
+    "3 glass": "3 sand",
+    "4 stone bricks": "4 cobble",
+    "2 lamp": "1 gold, 1 glass",
+    "beacon": "8 crystal",
+}
+let GOALS = [
+    ["Take the driftwood: aim at it and hold", fn() = game.has("log or birch") > 2],
+    ["Make planks, then a wood pickaxe (E)", fn() = game.has("wood pickaxe") > 0],
+    ["Dig through the sand for 6 cobble", fn() = game.has("cobble") > 5],
+    ["Make a stone pickaxe", fn() = game.has("stone pickaxe") > 0],
+    ["Find coal and make torches", fn() = game.has("torch") > 0],
+    ["Dig your way to the blue mark", fn() = game.has("crystal") > 0],
+    ["Bring home eight crystals", fn() = game.has("crystal") > 7],
+    ["Make the beacon, and put it up high", fn() = game.nearest_block("beacon", 20) != nothing],
+]
+
+var hour = 8.0
+var life = 10.0
+
+fn frame(dt):
+    game.remember("deepwood", me)
+    hour += dt / 25
+    game.sky(hour) <mist: 0.12>
+    game.nature(dt)
+    game.walk(me, dt)
+    game.follow(me) <style: first>
+
+    # Sheep, pigs and deer by day. Slimes and ghouls wherever it's dark.
+    for kind in ["sheep", "pig", "deer", "chicken"]:
+        let _ = game.wild(kind, 3, me, dt)
+    let _ = game.wild("slime", 3, me, dt)
+    let _ = game.wild("ghoul", if hour > 24: 2 else: 0, me, dt)
+    life = min([life + dt * 0.08, 10]) - game.bites()
+
+    let did = game.mine(me, dt)
+    if did != nothing and did["did"] == "used" and did["name"] == "meat" and game.spend("meat"):
+        life = min([life + 4, 10])
+        game.sound("power")
+    if did != nothing and did["did"] == "dug" and did["name"] == "crystal":
+        game.puff(did["x"], did["y"], did["z"]) <what: glow, count: 14, color: "#7fd0ff">
+        game.sound("win")
+    let _ = game.craft(RECIPES)
+
+    # The nearest crystal calls, and the beacon shines up into the sky.
+    let done = game.goals(GOALS)
+    let gem = game.nearest_block("crystal")
+    if (done == 5 or done == 6) and gem != nothing:
+        game.marker("crystal", gem["x"] + 0.5, gem["y"] + 0.5, gem["z"] + 0.5) <color: "#7fd0ff">
+    let beacon = game.nearest_block("beacon", 90)
+    shaft.hidden = beacon == nothing
+    if beacon != nothing:
+        if done == 7 and shaft.x == 0:
+            game.sound("win")
+            game.say("Deepwood is alight", "The beacon is yours. So is the rest of the world.") <seconds: 7>
+        shaft.x = beacon["x"] + 0.5
+        shaft.y = beacon["y"] + 1
+        shaft.z = beacon["z"] + 0.5
+
+    if life <= 0:
+        game.sound("lose")
+        game.say("You wake up where you began.")
+        me.x = 0.5
+        me.z = 0.5
+        me.y = game.ground(0.5, 0.5)
+        life = 10.0
+    game.bar(24, 30, 150, life / 10) <color: "red">
+
+game.play(frame) <title: "Deepwood">

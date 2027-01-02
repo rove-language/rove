@@ -1,0 +1,4 @@
+fn f() <n: number = 1>:
+    settings.n += 1
+    return settings.n
+print(f())

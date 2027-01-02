@@ -34,6 +34,8 @@ type Run:
     code: any
     # True if it ran past its time limit and was stopped.
     timed_out: bool
+    # True if it printed more than "most_output" allows, and was stopped.
+    output_cut: bool
     # True if it ended by itself with exit code 0.
     ok: bool
     # How long it ran, in seconds, and how much of that the processor
@@ -59,6 +61,7 @@ type Run:
 #   "env"      environment variables to set, like {"LANG": "C"};
 #              nothing as a value takes one away
 #   "memory"   the most memory it may use, in megabytes
+#   "most_output"  the most it may print, in megabytes, errors included
 #   "keep_input_open"  true leaves its input open after `input`, so a
 #              program that wants more waits instead of seeing it end
 #   "terminal" true runs it on a terminal instead of pipes, as if a
@@ -95,6 +98,7 @@ fn made(command, got) = Run(
     got["errors"],
     got["code"],
     got["timed_out"],
+    got["output_cut"],
     got["code"] == 0,
     got["seconds"],
     got["cpu_seconds"],
@@ -115,6 +119,8 @@ fn summary(result, input = ""):
             "running" => return "{limit} while it was still busy, maybe in a loop that never ends."
             "waiting" => return "{limit} while it was waiting for something other than input."
             _ => return "{limit}."
+    if result.output_cut:
+        return "it was stopped for printing too much."
     if result.signal != nothing:
         return "it crashed ({result.signal}{crash_name(result.signal)})."
     if result.code == 0:
@@ -145,8 +151,14 @@ fn output(command, input = ""):
 # True if the program ran and ended with exit code 0.
 fn succeeds(command, input = "") = run(command, input).ok
 
-# A command as it would be typed.
+# A command as it would be typed, with quotes around what needs them.
 fn shown(command):
     match command:
-        [..._] => return join(command) <with: " ">
+        [..._] => return join(map(command, shown_word)) <with: " ">
         _ => return command
+
+fn shown_word(word):
+    let w = text(word)
+    if w.matches("[A-Za-z0-9_@%+=:,./-]+"):
+        return w
+    return "'" + w.replace("'", "'\\''") + "'"

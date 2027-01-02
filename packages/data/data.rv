@@ -25,6 +25,7 @@ use math
 use random
 use files
 use json
+use time
 
 # ---- Making lists of numbers ----
 
@@ -95,10 +96,10 @@ fn random_numbers(count) <low: number = 0, high: number = 1, whole: no | yes = n
 #   data.plus([1, 2, 3], [10, 20, 30]) [11, 22, 33]
 
 # a + b, item by item: data.plus([1, 2], [10, 20]) is [11, 22].
-fn plus(a, b) = each_pair(a, b, "plus", fn(x, y) = x + y)
+fn plus(a, b) = each_pair(a, b, "plus", fn(x, y) = tidy(x + y, math.abs(x)))
 
 # a - b, item by item: data.minus([5, 7], 1) is [4, 6].
-fn minus(a, b) = each_pair(a, b, "minus", fn(x, y) = x - y)
+fn minus(a, b) = each_pair(a, b, "minus", fn(x, y) = tidy(x - y, math.abs(x)))
 
 # a * b, item by item: data.times([1, 2, 3], 10) is [10, 20, 30].
 fn times(a, b) = each_pair(a, b, "times", fn(x, y) = x * y)
@@ -139,7 +140,7 @@ fn cumulative(xs):
     var total = 0
     for x in xs:
         if x != nothing:
-            total = tidy(total + x)
+            total = tidy(total + x, math.abs(x))
         out.add(total)
     return out
 
@@ -152,7 +153,7 @@ fn changes(xs):
         if xs[i] == nothing or xs[i - 1] == nothing:
             out.add(nothing)
         else:
-            out.add(tidy(xs[i] - xs[i - 1]))
+            out.add(tidy(xs[i] - xs[i - 1], math.abs(xs[i])))
         i += 1
     return out
 
@@ -207,24 +208,82 @@ fn scaled(xs) <to: zero_to_one | standard = zero_to_one>:
 # many as there are, so the list keeps its length for a chart;
 # <start: empty> puts nothing (a missing value) there instead.
 fn rolling(xs, size) <how: mean | sum | min | max | median = mean, start: shrink | empty = shrink>:
-    if size < 1:
+    if size < 1 or size != math.floor(size):
         stop("data.rolling needs a size of 1 or more, not {size}.")
+    let _ = numbers_in(xs, "skip", "rolling")
+    let counts = windows(map(xs, fn(x) = if x == nothing: 0 else: 1), size, "sum")
+    var values = []
+    var sizes = []
+    if settings.how == "median":
+        values = rolling_median(xs, size)
+    else:
+        values = windows(xs, size, if settings.how == "mean": "sum" else: settings.how)
+        sizes = windows(map(xs, fn(x) = if x == nothing: nothing else: math.abs(x)), size, "max")
     var out = []
-    var i = 0
-    while i < xs.length:
-        if i + 1 < size and settings.start == "empty":
+    for i in 0...xs.length - 1:
+        if (i + 1 < size and settings.start == "empty") or counts[i] == 0:
             out.add(nothing)
+        else if settings.how == "sum":
+            out.add(tidy(values[i], sizes[i]))
+        else if settings.how == "mean":
+            out.add(tidy(values[i] / counts[i], sizes[i]))
         else:
-            var from = i - size + 1
-            if from < 0:
-                from = 0
-            let part = numbers_in(xs.slice(from, i + 1), "skip", "rolling")
-            if part.length == 0:
-                out.add(nothing)
-            else:
-                out.add(summarize(part, settings.how))
-        i += 1
+            out.add(values[i])
     return out
+
+# The sum, min or max of each item and the `size - 1` before it, without
+# going through all of those each time. The list is cut in blocks of `size`:
+# every window is the end of one block and the start of the next.
+fn windows(xs, size, how):
+    let n = xs.length
+    var starts = []
+    for i in 0...n - 1:
+        starts.add(if i % size == 0: xs[i] else: both(starts[i - 1], xs[i], how))
+    var ends = xs.slice(0, n)
+    for back in 1...n:
+        let i = n - back
+        if i % size < size - 1 and i < n - 1:
+            ends[i] = both(xs[i], ends[i + 1], how)
+    var out = []
+    for i in 0...n - 1:
+        let from = i - size + 1
+        out.add(if from <= 0 or from % size == 0: starts[i] else: both(ends[from], starts[i], how))
+    return out
+
+fn both(a, b, how):
+    if a == nothing:
+        return b
+    if b == nothing:
+        return a
+    match how:
+        "sum" => return a + b
+        "min" => return if b < a: b else: a
+        _ => return if b > a: b else: a
+
+fn rolling_median(xs, size):
+    var sorted = [] # what's in the window, low to high
+    var out = []
+    for i in 0...xs.length - 1:
+        if i >= size and xs[i - size] != nothing:
+            let at = place_in(sorted, xs[i - size])
+            sorted = sorted.slice(0, at) + sorted.slice(at + 1)
+        if xs[i] != nothing:
+            let at = place_in(sorted, xs[i])
+            sorted = sorted.slice(0, at) + [xs[i]] + sorted.slice(at)
+        out.add(if sorted.length == 0: nothing else: percentile_sorted(sorted, 50))
+    return out
+
+# The first place in a sorted list where nothing before it is as big as x.
+fn place_in(sorted, x):
+    var low = 0
+    var high = sorted.length
+    while low < high:
+        let middle = math.floor((low + high) / 2)
+        if sorted[middle] < x:
+            low = middle + 1
+        else:
+            high = middle
+    return low
 
 # The position of the biggest item (the first, if several tie):
 # data.position_of_max([3, 9, 2]) is 1.
@@ -249,7 +308,7 @@ fn mean(xs) <missing: skip | stop = skip>:
     var total = 0
     for x in ns:
         total += x
-    return tidy(total / ns.length)
+    return tidy(total / ns.length, biggest(ns))
 
 # The middle value once they're sorted (the mean of the middle two, for
 # an even count). Unlike the mean, one wild value hardly moves it.
@@ -508,7 +567,7 @@ fn fit_line(xs, ys):
     if bottom == 0:
         stop("data.fit_line needs at least two different x values.")
     let slope = tidy(top / bottom)
-    let start = tidy(mb - slope * ma)
+    let start = tidy(mb - slope * ma, math.abs(mb))
     var missed = 0
     var total = 0
     i = 0
@@ -819,8 +878,9 @@ fn group(t, by, columns = []) <how: sum | mean | median | min | max | count = su
                 c.add(nothing)
             else:
                 c.add(summarize(numbers_in(part, "skip", "group"), how))
-        names.add(name)
-        cols[name] = c
+        let called = free_name(name, names, list)
+        names.add(called)
+        cols[called] = c
     return Table(names, cols)
 
 # Put two tables side by side, matching rows that have the same value in
@@ -831,7 +891,7 @@ fn group(t, by, columns = []) <how: sum | mean | median | min | max | count = su
 # <keep: matching> (the usual) keeps only rows of `a` that have a match
 # in `b`; <keep: all> keeps every row of `a`, with nothing in b's columns
 # where there's no match. If both tables have another column with the
-# same name, b's is called NAME_2.
+# same name, b's is called NAME_2 (or NAME_3, if that's taken too).
 fn combine(a, b, on) <keep: matching | all = matching>:
     check_name(a, on, "combine")
     check_name(b, on, "combine")
@@ -847,10 +907,7 @@ fn combine(a, b, on) <keep: matching | all = matching>:
     for name in b.names:
         if name != on:
             b_names.add(name)
-            if out_names.contains(name):
-                out_names.add("{name}_2")
-            else:
-                out_names.add(name)
+            out_names.add(free_name(name, out_names, b.names))
     var cols = {}
     for name in out_names:
         cols[name] = []
@@ -871,6 +928,16 @@ fn combine(a, b, on) <keep: matching | all = matching>:
                 j += 1
         i += 1
     return Table(out_names, cols)
+
+# name, or name_2 and so on if it's taken. A made-up one isn't one of
+# `others` either, which still get their turn.
+fn free_name(name, taken, others = []):
+    var made = name
+    var n = 1
+    while taken.contains(made) or (n > 1 and others.contains(made)):
+        n += 1
+        made = "{name}_{n}"
+    return made
 
 # The rows of b under the rows of a. Columns only one of them has are
 # kept, with nothing in the other's rows.
@@ -1367,14 +1434,27 @@ fn two_to(k):
 # ---- Helpers ----
 
 # Tidy away the tiny leftovers of decimal maths, like 0.30000000000000004,
-# so answers print the way you'd write them.
-fn tidy(x):
+# so answers print the way you'd write them. size is how big the numbers it
+# was made from are: adding up 0.1, 0.2 and -0.3 leaves a little of them.
+fn tidy(x, size = 0):
     if kind(x) != "number":
         return x
+    # Only what's tiny next to x is a leftover: 0.000001 is a number too.
     let r = round(x) <digits: 9>
-    if math.abs(r - x) < 0.000000000001 * (1 + math.abs(x)):
+    if r == 0:
+        return if math.abs(x) < 0.000000000000001 * size: 0 else: x
+    if math.abs(r - x) < 0.000000000001 * math.abs(x):
         return r
     return x
+
+fn biggest(ns):
+    var most = 0
+    for n in ns:
+        if n > most:
+            most = n
+        else if 0 - n > most:
+            most = 0 - n
+    return most
 
 fn raise(x, y):
     if y == math.floor(y) and y >= 0:
@@ -1384,9 +1464,15 @@ fn raise(x, y):
             out *= x
             i += 1
         return out
+    if y == math.floor(y):
+        if x == 0:
+            stop("data.power: 0 to the power {y} would be dividing by 0.")
+        return tidy(1 / raise(x, 0 - y))
     if x < 0:
         stop("data.power: {x} to the power {y} isn't a real number.")
     if x == 0:
+        if y < 0:
+            stop("data.power: 0 to the power {y} would be dividing by 0.")
         return 0
     return tidy(exp(y * log(x)))
 
@@ -1482,7 +1568,7 @@ fn percentile_sorted(s, p):
 
 fn summarize(ns, how):
     match how:
-        "sum" => return tidy(sum(ns))
+        "sum" => return tidy(sum(ns), biggest(ns))
         "min" => return min(ns)
         "max" => return max(ns)
         "median" => return median(ns)
@@ -1605,15 +1691,14 @@ fn csv_table(source, separator, header, numbers, who):
         stop("data.{who} needs a separator of one character, not \"{separator}\".")
     # Excel marks a file as UTF-8 with a character nobody sees, which
     # would end up in the first column's name.
-    let lines = csv_rows(if source.starts_with("\u{FEFF}"): source.slice(1, source.length) else: source, separator, who)
+    # var, as a let would copy every row.
+    var lines = csv_rows(if source.starts_with("\u{FEFF}"): source.slice(1, source.length) else: source, separator, who)
     if lines.length == 0:
         return Table([], {})
     var names = []
-    var start = 0
     if header:
         for name in lines[0]:
             names.add(name.trim())
-        start = 1
     else:
         for x in lines[0]:
             names.add("column {names.length + 1}")
@@ -1622,49 +1707,59 @@ fn csv_table(source, separator, header, numbers, who):
         if cols.contains(name):
             stop("data.{who}: the column name \"{name}\" comes twice in the first line.")
         cols[name] = []
-    var i = start
-    while i < lines.length:
-        let line = lines[i]
+    var number_of_line = 0
+    for line in lines:
+        number_of_line += 1
         if line.length > names.length:
-            stop("data.{who}: row {i + 1} has {line.length} values, but there are only {names.length} columns.")
-        var j = 0
-        for name in names:
-            if j < line.length:
-                cols[name].add(line[j])
-            else:
-                cols[name].add("")
-            j += 1
-        i += 1
+            stop("data.{who}: row {number_of_line} has {line.length} values, but there are only {names.length} columns.")
+    if header:
+        lines = lines.slice(1)
+    var j = 0
     for name in names:
-        let as_numbers = numbers and not has_codes(cols[name])
-        cols[name] = map(cols[name], fn(raw) = csv_value(raw, as_numbers))
+        let at = j
+        let raws = map(lines, fn(line) = if at < line.length: line[at] else: "")
+        let values = if numbers: csv_numbers(raws) else: nothing
+        cols[name] = if values == nothing: map(raws, fn(raw) = if raw.trim() == "": nothing else: raw) else: values
+        j += 1
     return Table(names, cols)
-
-# Is this a column of codes that only look like numbers? As a number, the
-# zip code 01234 would be 1234, and a phone or account number would lose
-# its + or its last digits. One like that keeps the whole column as text.
-fn has_codes(column):
-    for raw in column:
-        let t = raw.trim()
-        if t.starts_with("0") and t.matches("0[0-9]+"):
-            return true
-        if t.length > 8 and t.matches("[+][0-9]+") or t.length > 15 and t.matches("[-+]?[0-9]+"):
-            return true
-    return false
 
 let NUMBER_SHAPE = "[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?"
 
-fn csv_value(raw, numbers):
-    let t = raw.trim()
-    if t == "":
-        return nothing
-    if numbers and t.matches(NUMBER_SHAPE):
-        if t.length < 16 and not t.lower().contains("e"):
-            return number(t)
-        match attempt(fn() = number(t)):
-            ok(n) => return n
-            err(_) => return raw
-    return raw
+# The values of a column, with numbers as numbers and nothing for an empty
+# one. Or only nothing, for a column of codes that only look like numbers: as
+# a number, the zip code 01234 would be 1234, and a phone or account number
+# would lose its + or its last digits. One like that keeps the whole column
+# as text.
+fn csv_numbers(raws):
+    var out = []
+    for raw in raws:
+        let t = raw.trim()
+        if t == "":
+            out.add(nothing)
+            continue
+        # Most words are told from a number by their first letter, and most
+        # numbers are only digits, which is quicker to see.
+        let first = t[0]
+        if not "0123456789-+.".contains(first) or not is_number(t):
+            out.add(raw)
+            continue
+        if (first == "0" or first == "+" or t.length > 15) and is_code(t):
+            return nothing
+        out.add(if t.length < 16 and not t.contains("e") and not t.contains("E"): number(t) else: long_number(t, raw))
+    return out
+
+fn is_code(t) = t.matches("0[0-9]+") or t.length > 8 and t.matches("[+][0-9]+") or t.length > 15 and t.matches("[-+]?[0-9]+")
+
+fn is_number(t):
+    if t.matches("[-+]?[0-9.]+"):
+        return not t.contains(".") or t.matches(NUMBER_SHAPE)
+    return (t.contains("e") or t.contains("E")) and t.matches(NUMBER_SHAPE)
+
+# A number that may be too big to keep stays as it was written.
+fn long_number(t, raw):
+    match attempt(fn() = number(t)):
+        ok(n) => return n
+        err(_) => return raw
 
 # Split CSV text into rows of values, minding quotes: inside "...", a
 # separator or a new line is part of the value, and "" is one quote.
@@ -1681,7 +1776,8 @@ fn csv_rows(source, separator, who):
     for line in clean.split("\n"):
         line_number += 1
         if not quoted and not line.contains("\""):
-            if line.trim() != "":
+            # A line of nothing but tabs is a row of empty values, like ,, is.
+            if line.trim() != "" or (separator == "\t" and line.contains("\t")):
                 out.add(line.split(separator))
             continue
         if quoted:
@@ -1970,3 +2066,61 @@ test "CSV files don't lose anything without a word":
     # Written and read again, it's the same.
     let t = table({"n": [1.0 / 3, nothing, 0.1]})
     expect parse_csv(csv(t)) == t
+
+test "small numbers stay what they are":
+    expect mean([0.0000000000001, 0.0000000000003]) == 0.0000000000002
+    expect math.abs(spread([0.0000010, 0.0000015, 0.0000020, 0.0000025]) - 0.00000064549722) < 0.00000000000001
+    expect dot([0.0000001], [0.0000001]) > 0 and exp(-30) > 0
+    # And the leftovers of decimals are still tidied away.
+    expect minus(plus([0.1], [0.2]), [0.3]) == [0]
+    expect mean([0.1, 0.2, -0.3]) == 0
+    expect plus([0.1], [0.2]) == [0.3]
+
+test "powers below 0":
+    expect power([2, -2, 10], -1) == [0.5, -0.5, 0.1]
+    expect power([-2], -2) == [0.25]
+    match attempt(fn() = power([0], -1)):
+        ok(_) => expect false
+        err(why) => expect why.contains("dividing by 0")
+
+test "columns never end up with the same name":
+    let a = table({"id": [1, 2], "score": [10, 20], "score_2": [11, 21]})
+    let b = table({"id": [1, 2], "score": [90, 80]})
+    let both = combine(a, b, "id")
+    expect both.names == ["id", "score", "score_2", "score_3"]
+    expect column(both, "score_2") == [11, 21] and column(both, "score_3") == [90, 80]
+    let c = table({"id": [1], "score": [5], "score_2": [6]})
+    expect combine(b, c, "id").names == ["id", "score", "score_3", "score_2"]
+    let n = group(table({"n": [1, 1, 2]}), "n", "n")
+    expect n.names == ["n", "n_2"] and column(n, "n_2") == [2, 2]
+
+test "big whole numbers add up exactly in a group":
+    let t = table({"run": ["a", "a"], "n": [9007199254740993, 1000000000000000000]})
+    expect column(group(t, "run", "n"), "n") == [1009007199254740993]
+
+test "a row of empty values is a row, with tabs too":
+    expect row_count(parse_csv("a\tb\n1\t2\n\t\n4\t5") <separator: "\t">) == 3
+    expect row_count(parse_csv("a,b\n1,2\n,\n4,5\n\n")) == 3
+
+test "rolling values, the same as working each one out":
+    var xs = []
+    for i in 0...59:
+        xs.add(if i % 7 == 3: nothing else: (i * 37) % 23 - 9)
+    for size in [1, 2, 5, 8, 60, 100]:
+        for i in [0, 1, 4, 9, 33, 59]:
+            let seen = filter(xs.slice(if i < size: 0 else: i - size + 1, i + 1), fn(x) = x != nothing)
+            if seen.length == 0:
+                expect rolling(xs, size)[i] == nothing
+                continue
+            expect round(rolling(xs, size)[i]) <digits: 9> == round(average(seen)) <digits: 9>
+            expect rolling(xs, size) <how: sum>[i] == sum(seen)
+            expect rolling(xs, size) <how: min>[i] == min(seen)
+            expect rolling(xs, size) <how: max>[i] == max(seen)
+            expect rolling(xs, size) <how: median>[i] == median(seen)
+
+test "rolling values over a long list are quick":
+    let start = time.now()
+    let xs = map(1...50000, fn(i) = i % 100)
+    expect rolling(xs, 7000) <how: max>[49999] == 99
+    expect rolling(xs, 7000)[49999] == 49.5
+    expect time.now() - start < 5

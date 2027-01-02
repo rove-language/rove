@@ -77,6 +77,8 @@ Do several changes as one: either all of them happen, or none do. They are undon
 cellar.together(db, fn() = move_money(db, from, to, 10))?
 ```
 
+Tasks take turns: while one is inside together, the others wait for their turn with the database, 10 seconds at most.
+
 together can be used inside together: if the inner one fails, only its own changes are undone. (SQLite calls each one a savepoint.)
 
 When two programs share a database, like a website and its nightly jobs, the second waits for its turn before changes() reads anything. So it's safe to look first and then change: "is this seat free?", then book it.

@@ -73,11 +73,11 @@ Send a value as JSON, and read the answer's JSON: ok(value) or err(why).
 
 ### `http.request(method, url, body = "", headers = {}) <seconds: number = 30>`
 
-Ask a server for something. method is "GET", "POST" and so on; headers is a dictionary like {"Accept": "application/json"}. <seconds: 10> sets the most to wait (30 unless you say). Gives back ok(response), or err(why) if no answer came. Any status, 404 included, is an answer: check response.status.
+Ask a server for something. method is "GET", "POST" and so on; headers is a dictionary like {"Accept": "application/json"}. <seconds: 10> sets the most to wait (30 unless you say). Gives back ok(response), or err(why) if no answer came. The seconds are for the whole answer, and one that breaks off is an err. Any status, 404 included, is an answer: check response.status.
 
 ### `http.get(url, headers = {}) <seconds: number = 30>`
 
-Fetch an address: `ok(response)` or `err(why)`. `<seconds: 30>` is the most to wait.
+Fetch an address: `ok(response)` or `err(why)`. `<seconds: 30>` is the most to wait. When the server says the page moved (a status like 301 or 302), that is the answer: the new address is in response.headers["location"].
 
 ### `http.post(url, body, headers = {}) <seconds: number = 30>`
 
@@ -143,6 +143,10 @@ Read one request from a connection. Gives back ok(request), err(why) if what arr
 Read a request from the text that has arrived so far. bytes is that text's size in bytes (kept by the caller, so it isn't counted again for each new piece). Gives back nothing if more is still to come, ok(request) once it's all here, or err(why) if it isn't a request this can read.
 
 A body sent in pieces (Transfer-Encoding: chunked) isn't read: the request comes back with an empty body and that header, and a server should answer 501 Not Implemented. Browsers don't send bodies that way.
+
+### `http.waits_to_send(got)`
+
+Is a request whose body hasn't arrived yet waiting to be told to send it? got is the text that has arrived so far. Some programs, like curl, ask first before they send a big body. A server answers with `net.send(connection, http.GO_AHEAD)`, once, and then reads on. `http.read_request` and harbor do this for you.
 
 ### `http.response_head(response, body_size)`
 

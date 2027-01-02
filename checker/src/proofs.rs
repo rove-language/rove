@@ -341,9 +341,68 @@ pub struct Found {
     pub notes: Vec<RoveError>,
     /// The functions and tests that hold for every whole number.
     pub proved: Vec<Proof>,
+    /// The functions with promises it can't tell about, either way.
+    pub unproved: Vec<String>,
     /// Numbers that go wrong, with the name of what they're given to: the
     /// ones in the notes, for `rove test` to try.
     pub examples: Vec<(String, Vec<i64>)>,
+}
+
+/// What was proved, in words, a line for the functions and one for the tests.
+pub fn proved_lines(proved: &[Proof]) -> Vec<String> {
+    let (tests, functions): (Vec<_>, Vec<_>) = proved.iter().cloned().partition(|p| p.rule);
+    [proved_line(&functions), passes_line(&tests)].into_iter().flatten().collect()
+}
+
+/// What a proof is about.
+pub fn given_words(lists: bool) -> &'static str {
+    if lists {
+        "whole numbers and lists"
+    } else {
+        "whole numbers"
+    }
+}
+
+/// The functions whose promises need no trying out, the first few by name.
+fn proved_line(proved: &[Proof]) -> Option<String> {
+    const SHOWN: usize = 6;
+    let names: Vec<&str> = proved.iter().map(|p| p.name.as_str()).collect();
+    let given = given_words(proved.iter().any(|p| p.lists));
+    let (last, rest) = names.split_last()?;
+    if rest.is_empty() {
+        return Some(format!("{last} keeps its promises, whatever {given} it's given."));
+    }
+    let list = if names.len() > SHOWN {
+        format!("{} and {} more", names[..SHOWN - 1].join(", "), names.len() - SHOWN + 1)
+    } else {
+        format!("{} and {last}", rest.join(", "))
+    };
+    Some(format!("{list} keep their promises, whatever {given} they're given."))
+}
+
+/// The functions whose promises it can't tell about: silence would read as
+/// if they held.
+pub fn unproved_line(names: &[String]) -> Option<String> {
+    const SHOWN: usize = 6;
+    if names.is_empty() {
+        return None;
+    }
+    let (list, them) = if names.len() > SHOWN {
+        (format!("{} and {} more", names[..SHOWN - 1].join(", "), names.len() - SHOWN + 1), "them")
+    } else {
+        (names.join(", "), if names.len() == 1 { "it" } else { "them" })
+    };
+    Some(format!("Not proved, and not shown to break: {list}. rove test tries {them} with made-up values."))
+}
+
+/// The same for tests for any values.
+fn passes_line(tests: &[Proof]) -> Option<String> {
+    let given = given_words(tests.iter().any(|p| p.lists));
+    match tests {
+        [] => None,
+        [one] => Some(format!("The test {} passes, whatever {given} it's given.", one.name)),
+        _ => Some(format!("{} tests pass, whatever {given} they're given.", tests.len())),
+    }
 }
 
 /// One way through a function, as far as it has been followed.
@@ -465,6 +524,11 @@ struct Prover<'a> {
     rule: bool,
     /// The test can stop somewhere, or go on forever, or expect what isn't so.
     stuck: bool,
+    /// The names that were given a kind, like `let n: number`, and whether
+    /// they can be nothing.
+    kinds: HashMap<&'a str, (&'a str, bool)>,
+    /// What `?` handed straight back on the line being followed.
+    passed_up: Vec<(Way, Val)>,
     /// An expect in the test was reached.
     reached: bool,
     notes: Vec<RoveError>,
@@ -492,6 +556,8 @@ pub fn find_proofs(statements: &[Stmt], info: &Checked) -> Found {
         unshown: false,
         rule: false,
         stuck: false,
+        kinds: HashMap::new(),
+        passed_up: Vec::new(),
         reached: false,
         notes: Vec::new(),
         examples: Vec::new(),
@@ -555,14 +621,18 @@ pub fn find_proofs(statements: &[Stmt], info: &Checked) -> Found {
     }
     prover.telling = true;
     let mut proved = Vec::new();
+    let mut unproved = Vec::new();
     for f in &says {
         let rule = f.is_rule();
+        let told = prover.notes.len();
         if if rule { prover.always_passes(f) } else { prover.keeps_promises(f) } {
             let lists = prover.takes(f).contains(&Takes::List);
             proved.push(Proof { name: f.name.text.clone(), lists, rule });
+        } else if !rule && makes_promises(f) && prover.notes.len() == told {
+            unproved.push(f.name.text.clone());
         }
     }
-    Found { notes: prover.notes, proved, examples: prover.examples }
+    Found { notes: prover.notes, proved, unproved, examples: prover.examples }
 }
 
 /// A whole number written out, like `12` or `-3`.
@@ -681,6 +751,9 @@ impl<'a> Prover<'a> {
     fn takes(&self, f: &Function) -> Vec<Takes> {
         let checks = self.promises_of(f);
         let one = |param: &Param| {
+            if param.or_nothing() {
+                return Takes::Other;
+            }
             let as_list = |name: &str| {
                 let promised = checks.iter().any(|s| used_as_list(name, std::slice::from_ref(*s)));
                 self.lists && (promised || used_as_list(name, &f.body))
@@ -795,6 +868,25 @@ impl<'a> Prover<'a> {
         way
     }
 
+    /// `seen[id] = true` where `seen` could be a dictionary, which gets a
+    /// new key when it hasn't this one. None when it's a list for sure.
+    fn new_key(&mut self, list: &'a Expr, index: &'a Expr, way: &Way) -> Option<Vec<Way>> {
+        let mut out = Vec::new();
+        for (way, value) in self.value(list, way.clone()) {
+            match value {
+                Val::List(at) if !way.lists[at].sure => {
+                    for (mut way, _) in self.value(index, way) {
+                        let outside = way.lists[at].held == Held::Outside;
+                        self.loosen(&mut way, |with, held| with == at || (outside && held == Held::Outside));
+                        out.push(way);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
     /// A list got longer or shorter.
     fn resized(&mut self, way: &mut Way, at: usize, by: i64) {
         match way.lists[at].length.plus(by) {
@@ -836,6 +928,24 @@ impl<'a> Prover<'a> {
         }
     }
 
+    /// A value goes in a name that may say what kind it holds, which stops
+    /// for any other.
+    fn keeping_kind(&mut self, name: &str, value: &Val, way: Way) -> Way {
+        let Some((kind, maybe)) = self.kinds.get(name) else { return way };
+        let fits = match value {
+            Val::Whole(_) => *kind == "number",
+            Val::List(_) => *kind == "list",
+            Val::Bool(_) => *kind == "bool",
+            Val::Nothing => *maybe,
+            _ => false,
+        };
+        if fits {
+            return way;
+        }
+        self.stuck = true;
+        way.vaguely()
+    }
+
     /// The lists that a loop's lines may change.
     fn changed_lists(&self, body: &[Stmt], start: &Way) -> Vec<usize> {
         let mut own = HashSet::new();
@@ -869,6 +979,7 @@ impl<'a> Prover<'a> {
     fn ways(&mut self, f: &'a Function) -> Option<Vec<(Way, Val)>> {
         self.met = 0;
         self.steps = 0;
+        self.passed_up.clear();
         let mut way = Way { names: Vec::new(), lists: Vec::new(), facts: Vec::new(), products: Vec::new(), exact: true, sure: true };
         for (param, takes) in f.params.iter().zip(self.takes(f)) {
             let value = match takes {
@@ -931,7 +1042,7 @@ impl<'a> Prover<'a> {
                     let when = self.when(&numbers);
                     let when = if when.is_empty() { "always fails".to_string() } else { format!("fails{when}") };
                     self.example(&numbers);
-                    self.note(
+                    self.goes_wrong(
                         format!("this {when}."),
                         stmt.span,
                         "change the code it calls, or add a needs line that rules those values out.".to_string(),
@@ -1037,7 +1148,7 @@ impl<'a> Prover<'a> {
         };
         let when = self.when(numbers);
         self.example(numbers);
-        self.note(
+        self.goes_wrong(
             format!("{} doesn't keep this promise{when}: it gives back {gives}.", f.name.text),
             promise.span,
             "change what it gives back, or add a needs line that rules those values out.".to_string(),
@@ -1075,18 +1186,43 @@ impl<'a> Prover<'a> {
     }
 
     fn line(&mut self, stmt: &'a Stmt, way: Way) -> Ends {
+        let mut ends = self.line_itself(stmt, way);
+        ends.gives.append(&mut self.passed_up);
+        ends
+    }
+
+    fn line_itself(&mut self, stmt: &'a Stmt, way: Way) -> Ends {
         let mut ends = Ends::default();
         match &stmt.kind {
-            StmtKind::Let { name, value, can_change, .. } => {
-                for (mut way, value) in self.value(value, way) {
+            StmtKind::Let { name, value, can_change, kind, maybe } => {
+                let kind = kind.as_ref().map(|kind| kind.text.as_str()).filter(|kind| *kind != "any");
+                match kind {
+                    Some(kind) => self.kinds.insert(&name.text, (kind, *maybe)),
+                    None => self.kinds.remove(name.text.as_str()),
+                };
+                for (way, value) in self.value(value, way) {
+                    let mut way = self.keeping_kind(&name.text, &value, way);
                     let value = Self::named(&mut way, value, *can_change);
                     way.names.push((name.text.clone(), value));
                     ends.next.push(way);
                 }
             }
             StmtKind::Assign { target, op, value } => {
-                if let ExprKind::Index { .. } = &target.kind {
+                if let ExprKind::Index { target: list, index } = &target.kind {
                     for (way, _) in self.value(value, way) {
+                        if let ExprKind::Name(name) = &list.kind {
+                            let held = way.names.iter().rev().find(|(with, _)| with == name).map(|(_, value)| value);
+                            if matches!(held, Some(Val::List(at)) if way.lists[*at].held == Held::Locked) {
+                                self.stuck = true;
+                                continue;
+                            }
+                        }
+                        if *op == AssignOp::Set {
+                            if let Some(ways) = self.new_key(list, index, &way) {
+                                ends.next.extend(ways);
+                                continue;
+                            }
+                        }
                         // It has to be there to change, and that leaves the
                         // list as long as it was.
                         for (way, _) in self.value(target, way) {
@@ -1106,13 +1242,18 @@ impl<'a> Prover<'a> {
                     };
                     let old = way.names[at].1.clone();
                     let new = match op {
-                        AssignOp::Set => vec![(way, value)],
+                        AssignOp::Set => {
+                            let mut way = way;
+                            let value = Self::named(&mut way, value, true);
+                            vec![(way, value)]
+                        }
                         AssignOp::Add => self.worked_out(BinaryOp::Add, old, value, way),
                         AssignOp::Subtract => self.worked_out(BinaryOp::Subtract, old, value, way),
                         AssignOp::Multiply => self.worked_out(BinaryOp::Multiply, old, value, way),
                         AssignOp::Divide => self.worked_out(BinaryOp::Divide, old, value, way),
                     };
-                    for (mut way, value) in new {
+                    for (way, value) in new {
+                        let mut way = self.keeping_kind(name, &value, way);
                         way.names[at].1 = value;
                         ends.next.push(way);
                     }
@@ -1636,9 +1777,17 @@ impl<'a> Prover<'a> {
                 let mut out = Vec::new();
                 for (way, value) in self.value(inner, way) {
                     match value {
-                        Val::Err => self.stuck = true, // it goes straight back, held to nothing
+                        // These end the function here. In a test, they end that.
+                        Val::Err | Val::Nothing => {
+                            self.stuck |= value == Val::Err || self.inside.len() == 1;
+                            self.passed_up.push((way, value));
+                        }
                         Val::Ok(value) => out.push((way, *value)),
-                        Val::Unknown => out.push((way.vaguely(), Val::Unknown)),
+                        Val::Unknown => {
+                            let way = way.vaguely();
+                            self.passed_up.push((way.clone(), Val::Unknown));
+                            out.push((way, Val::Unknown));
+                        }
                         value => out.push((way, value)),
                     }
                 }
@@ -2148,6 +2297,8 @@ impl<'a> Prover<'a> {
             ways = met;
         }
         let mut out = Vec::new();
+        // What the caller's line passed up is the caller's.
+        let passed_up = std::mem::take(&mut self.passed_up);
         self.inside.push(f);
         let follow = self.trying || (self.rule && !around);
         if follow && (makes_promises(f) || around) && !deep {
@@ -2211,6 +2362,7 @@ impl<'a> Prover<'a> {
             }
         }
         self.inside.pop();
+        self.passed_up = passed_up;
         for (way, _) in &mut out {
             way.names = outside.clone();
         }
@@ -2256,6 +2408,12 @@ impl<'a> Prover<'a> {
         );
     }
 
+    /// Something that's wrong, with values that show it.
+    fn goes_wrong(&mut self, message: String, span: Span, fix: String) {
+        self.notes.push(RoveError::new(message, span).with_fix(fix));
+    }
+
+    /// Something that can go wrong, when a caller lets it.
     fn note(&mut self, message: String, span: Span, fix: String) {
         let mut note = RoveError::new(message, span).with_fix(fix);
         note.when = When::Note;
@@ -2312,6 +2470,30 @@ mod tests {
         let checked = crate::check(&program).unwrap();
         let super::Found { notes, proved, .. } = super::find_proofs(&program.statements, &checked);
         (notes.into_iter().map(|n| n.message).collect(), proved.into_iter().map(|p| p.name).collect())
+    }
+
+    #[test]
+    fn what_a_question_mark_hands_back() {
+        let room = "fn room(guest: number):\n    if guest > 1000:\n        return nothing\n    return guest\n\n";
+        let price = format!("{room}fn price(guest: number):\n    promises result == 50\n    let _room = room(guest)?\n    return 50\n");
+        assert_eq!(found(&price).0, ["price doesn't keep this promise when guest is 1001: it gives back nothing."]);
+        let rule = format!("{room}fn plain(guest: number):\n    let _room = room(guest)?\n    return 50\n\ntest \"it\" for any guest:\n    expect plain(guest) == 50\n");
+        assert_eq!(found(&rule).0, ["this fails when guest is 1001."]);
+        // Whether the text has an @ isn't known.
+        let at = "fn at(name: text):\n    promises result == 50\n    let _at = name.find(\"@\")?\n    return 50\n";
+        assert_eq!(found(at), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_number_or_nothing_may_be_nothing() {
+        let pages = "fn pages(size: number or nothing):\n    promises result > 0\n    if size == nothing:\n        return 0\n    return 1\n";
+        assert!(!found(pages).1.contains(&"pages".to_string()));
+    }
+
+    #[test]
+    fn a_new_key_may_be_written() {
+        let keep = "fn remember(seen, id: number):\n    needs id > 0\n    seen[id] = true\n    return seen.length\n";
+        assert_eq!(found(keep).0, Vec::<String>::new());
     }
 
     #[test]

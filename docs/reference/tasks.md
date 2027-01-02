@@ -103,4 +103,6 @@ other 6,250 deep instead of 100,000.
 In JavaScript (`rove run --js`), in the browser and on boards, a task runs
 from start to end where it's spawned. Programs give the same answers there,
 but take as long as all the tasks together, and `await first` gives the first
-task of the list. A task that never ends, like a server, needs the C version.
+task of the list. Only what a task changes shows the difference: read a list
+it adds to after you `await` it, as before that a task may have done all of its
+work or only the start. A task that never ends, like a server, needs the C version.

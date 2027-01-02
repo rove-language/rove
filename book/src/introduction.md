@@ -2,7 +2,7 @@
 
 Welcome to *The Rove Programming Language*, the official book about Rove.
 
-Rove reads like Python and runs like C. It has indentation instead of
+Rove reads like Python and compiles to C. It has indentation instead of
 curly braces, no semicolons, and a small set of keywords. Under the hood,
 the `rove` tool turns your program into C and hands it to a C compiler, so
 what you run is a real native program, not a script being read line by

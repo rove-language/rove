@@ -1,0 +1,10 @@
+# The docs' way to do several things at once loses every failure.
+fn save(n: number):
+    if n == 2:
+        return err("disk full")
+    return ok(n)
+
+await map([1, 2, 3], fn(n) = spawn save(n))
+map([1, 2, 3], save)
+[1, 2, 3] |> map(save)
+print("all saved")

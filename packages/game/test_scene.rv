@@ -1,0 +1,69 @@
+# A whole scene from Blender. testing/level.glb is made by tools/blender_level.py.
+use game
+use math
+
+fn near(a, b, off = 0.02) = math.abs(a - b) < off
+
+game.sky(12)
+var level = game.scene("testing/level.glb", ["coin", "door", "lid"])
+
+test "what's in it is found by name, copies together":
+    expect level["coin"].length == 4
+    expect level["crate"].length == 4
+    expect map(level["coin"], fn(c) = c.data["worth"]) == [10, 20, 30, 40]
+    expect near(level["door"][0].y, 3.6) and near(level["door"][0].z, -17)
+    let start = level["start"][0]
+    expect near(start.z, 10) and near(math.abs(start.turn), math.pi)
+
+test "what hangs from an empty one stands where it did in Blender":
+    let bench = level["bench"][0]
+    expect near(bench.x, 11) and near(bench.z, 4) and near(bench.y, 0.25)
+    expect near(level["lid"][0].x, 11) and near(level["lid"][0].y, 0.25 + 0.35)
+
+test "what's solid is as it looks: boxes, a ramp, and the hole in an arch":
+    expect near(game.floor_at(0, 9, -14), 2.5)
+    expect near(game.floor_at(0, 9, -8), 1 + 0.15 / math.cos(0.349))
+    expect near(game.floor_at(11, 9, 3.8), 0.5)
+    expect game.floor_at(-8, 9, -2) > 3.3
+    expect game.floor_at(-8, 1, -2) == 0
+    expect game.floor_at(6, 9, 8) == 0
+
+test "the same shape is one model, however many there are":
+    let crates = map(level["crate"], fn(c) = c.model.id)
+    expect crates == map(0...3, fn(_) = crates[0])
+
+test "a weight makes it fall and stack, and a ball rolls":
+    let _ = game.try_out(fn(dt) = nothing, 2)
+    expect near(level["crate"][0].y, 0.5, 0.05)
+    expect near(level["crate"][3].y, 3.5, 0.05)
+    expect level["ball"][0].model.round
+    expect near(level["ball"][0].y, 0.5, 0.05)
+
+test "a person walks up the ramp, and through the arch":
+    var me = game.add(game.person(), 0, 0)
+    let up = game.try_out(fn(dt) = game.go(me, 0, -14, dt), 20, fn() = me.z < -12.5)
+    expect up < 20 and near(me.y, 2.5)
+    var other = game.add(game.person(), -8, 4)
+    let through = game.try_out(fn(dt) = game.go(other, -8, -8, dt), 15, fn() = other.z < -5)
+    expect through < 15 and near(other.x, -8, 0.3)
+
+test "what's held carries":
+    var lift = level["lift"][0]
+    expect lift.held
+    var me = game.add(game.person(), 10, -10)
+    fn rise(dt):
+        lift.y += dt
+        game.move(me, 0, 0, dt)
+    let _ = game.try_out(rise, 2)
+    expect me.y > 2
+
+test "a name that isn't there says what is":
+    match attempt(fn() = game.scene("testing/level.glb", ["coins"])):
+        err(e) => expect text(e).contains("no shape called \"coins\"") and text(e).contains("coin, crate")
+        ok(_) => expect false
+
+test "bumpy ground is walked on as it is":
+    let _ = game.scene("testing/hills.glb")
+    # Blender's y goes the other way from z here.
+    for p in [[9, 5], [-13.3, 11.7], [0, -18]]:
+        expect near(game.ground(p[0], p[1]), 2 * math.sin(p[0] / 9) * math.cos(p[1] / 11), 0.05)

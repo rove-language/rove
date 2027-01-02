@@ -13,18 +13,23 @@ lists its commands.
 | `rove build FILE.rv --target KIND` | ...for another kind of computer, like `aarch64-linux-musl` (uses `zig cc`, or the compiler in `ROVE_CC`) |
 | `rove build FILE.rv --web` | ...for web browsers: a folder with the page, the program as JavaScript, and `rove-web.js` (Chapter 18) |
 | `rove build FILE.rv --web --wasm` | ...the same, with the program as WebAssembly, for heavy work (needs clang and lld) |
+| `rove build FILE.rv --godot` | ...as a part of a game made in Godot, put in the Godot project the file is in. With `--target` too, for other computers, like `x86_64-windows-gnu` (needs `zig`) |
 | `rove web FILE.rv [--port N] [--wasm]` | try a program in the browser: build it, serve it at `http://localhost:8000`, and build again when a file in its folder is saved |
-| `rove check FILE.rv` | look for mistakes without running anything: every mistake, then notes about values nothing uses and lines that would stop |
+| `rove check FILE.rv` | look for mistakes without running anything: every mistake, lines sure to stop the program and broken promises too, then notes, like values nothing uses |
 | `rove check` | ...the same for every Rove file in this folder and the ones inside it, without the packages |
+| `rove check --fix` | ...and put right what has only one meaning, like `None` for `nothing`, showing the lines it changed |
 | `rove check FILE.rv --json` | ...the same as JSON, for programs and AI tools |
 | `rove test` | run every test in the current folder and the folders inside it |
 | `rove test FOLDER` or `rove test FILE.rv` | run the tests in a folder or file: `test` blocks, and every `.rv` with a `.out` file next to it |
 | `rove test --all` | show every test, also those that pass in a folder's files |
 | `rove test FILE.rv NAME` | only the tests with `NAME` in their name, or in a section like `'<setup>'` |
 | `rove time FILE.rv` | run, then show how long each named section took |
+| `rove guide WORD...` | show the guide's pages with that word in their name, like `rove guide tasks`; alone, it lists them |
 | `rove settings` | list the built-in functions and libraries |
-| `rove settings NAME` | list the settings of a built-in (`rove settings sort`), or what's in a library (`rove settings files`) |
+| `rove settings NAME...` | explain built-ins and their settings (`rove settings sort`), actions (`rove settings split`) or a library (`rove settings files`), as many as you name |
 | `rove c FILE.rv` | show the C code Rove makes from a program |
+| `rove cheats ROWS.jsonl COMMAND...` | try known cheats on a grader you already have, in any language, like `rove cheats answers.jsonl python3 score.py`; exit code 1 if one works |
+| `rove cheats RIGHT_FOLDER COMMAND...` | the same for a grader that scores a folder, with `WORK` in the command where the folder goes |
 | `rove add` | list Rove's packages |
 | `rove add NAME` | download one of Rove's packages into this project, in `rove_packages/NAME` |
 | `rove add FOLDER` | add a package from a folder, like `rove add ../my_lib` |

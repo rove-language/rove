@@ -46,6 +46,16 @@ languages, for as little as possible, is refused: say what may come in
 between instead, like `"[^"]*"` for text in quotes. To look for a sign that
 means something in a pattern, put it in square brackets: `[)]`, `[*]`, `[\{]`.
 
+`.` is any character but the end of a line, so `.*` stops there; `[^\x00]` is
+any character at all. Of several choices, like `lo|loss`, the first that fits
+is taken, so put the longer one first. The `\s` class has the spaces of other
+writing too, like the one web pages put between a number and its unit. A
+backslash before a letter that has no meaning there is refused.
+
+A pattern can't be made to hang by the text it's tried on: one that repeats a
+repeat, like `(a+)+`, takes a time that grows with the text's length, and
+doesn't double with each letter.
+
 ```rove
 let t = "  Mia, 91 , Lisbon  "
 print(map(t.split(","), fn(p) = p.trim()), t.trim().length)

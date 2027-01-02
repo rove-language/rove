@@ -14,6 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "letters.h"
+#include "blocks.h"
+#include "models.h"
+#include "pictures.h"
 
 /* ---- The parts of SDL2 and OpenGL that are used ---- */
 typedef unsigned int GLuint, GLenum;
@@ -41,7 +44,7 @@ RG_SDL(X)
 #undef X
 
 #define RG_GL(X) \
-    X(void, Enable, (GLenum)) X(void, Disable, (GLenum)) X(void, DepthFunc, (GLenum)) X(void, DepthMask, (GLboolean)) X(void, BlendFunc, (GLenum, GLenum)) \
+    X(void, Scissor, (GLint, GLint, GLsizei, GLsizei)) X(void, Enable, (GLenum)) X(void, Disable, (GLenum)) X(void, DepthFunc, (GLenum)) X(void, DepthMask, (GLboolean)) X(void, BlendFunc, (GLenum, GLenum)) \
     X(void, CullFace, (GLenum)) X(void, PolygonOffset, (GLfloat, GLfloat)) X(void, Viewport, (GLint, GLint, GLsizei, GLsizei)) \
     X(void, ClearColor, (GLfloat, GLfloat, GLfloat, GLfloat)) X(void, Clear, (GLuint)) X(void, DrawArrays, (GLenum, GLint, GLsizei)) \
     X(void, DrawElements, (GLenum, GLsizei, GLenum, const void *)) X(void, DrawElementsInstanced, (GLenum, GLsizei, GLenum, const void *, GLsizei)) \
@@ -63,12 +66,15 @@ RG_SDL(X)
     X(void, BindVertexArray, (GLuint)) X(void, GenBuffers, (GLsizei, GLuint *)) X(void, BindBuffer, (GLenum, GLuint)) \
     X(void, BufferData, (GLenum, GLsizeiptr, const void *, GLenum)) X(void, BufferSubData, (GLenum, GLintptr, GLsizeiptr, const void *)) \
     X(void, EnableVertexAttribArray, (GLuint)) X(void, VertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *)) \
-    X(void, VertexAttribDivisor, (GLuint, GLuint))
+    X(void, VertexAttribDivisor, (GLuint, GLuint)) \
+    X(void, TexImage3D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \
+    X(void, TexSubImage3D, (GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
+    X(void, TexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) X(void, GenerateMipmap, (GLenum))
 #define X(back, name, takes) static back(*gl##name) takes;
 RG_GL(X)
 #undef X
 
-enum { RG_FLOAT = 0x1406, RG_UINT = 0x1405, RG_TEX = 0x0DE1, RG_ARRAY = 0x8892, RG_ELEMENTS = 0x8893, RG_FRAME = 0x8D40, RG_BUFFER = 0x8D41, RG_COLOR_AT = 0x8CE0, RG_DEPTH_AT = 0x8D00, RG_TRIANGLES = 4 };
+enum { RG_FLOAT = 0x1406, RG_UINT = 0x1405, RG_TEX = 0x0DE1, RG_PILE = 0x8C1A, RG_ARRAY = 0x8892, RG_ELEMENTS = 0x8893, RG_FRAME = 0x8D40, RG_BUFFER = 0x8D41, RG_COLOR_AT = 0x8CE0, RG_DEPTH_AT = 0x8D00, RG_TRIANGLES = 4 };
 
 /* A list that grows. */
 #define RG_LIST(type) struct { type *at; int n, room; }
@@ -77,10 +83,12 @@ enum { RG_FLOAT = 0x1406, RG_UINT = 0x1405, RG_TEX = 0x0DE1, RG_ARRAY = 0x8892, 
 typedef struct { int kind, unit, shared; GLint at; } RgPlace;
 typedef struct { GLuint p, shaders[2]; RG_LIST(RgPlace) places; } RgProgram;
 typedef struct { int w, h, color, depth; GLuint f, buffers[2]; } RgTarget;
-typedef struct { GLuint vao; int n; float r; } RgMesh;
+typedef struct { GLuint vao; int n; float r; GLuint at[2]; } RgMesh;
 typedef struct { RG_LIST(float) data; RG_LIST(float) shown; GLuint buffer; GLsizeiptr size; bool dirty; } RgBatch;
 typedef struct { char name[40]; float v[4]; int m, t; } RgShared;
 typedef struct { double freq, slide, at; double seconds, wait; float loud, low; int shape; bool on; } RgNote;
+typedef struct { float *at; int n; double rate; } RgClip;
+typedef struct { int clip; double at, pitch; float loud, want; bool loop, on; } RgVoice;
 typedef struct { double freq, want, at; float loud, want_loud, low, low2; int shape; bool on; } RgHum;
 
 static struct {
@@ -90,7 +98,7 @@ static struct {
     RG_LIST(float) corners; RG_LIST(unsigned) order; double place[12], size[3], paint[5]; float r; double base[12];
     RG_LIST(float) flat; GLuint flat_program, flat_vao, flat_buffer, letters;
     char down[64][16], fresh[64][16], pressed[64][16]; int downs, freshes, presses; double mouse[5], moved[3];
-    uint32_t audio; RgNote notes[48]; RgHum hums[16]; float loud, level; uint32_t seed; bool grabbed, wants;
+    uint32_t audio; RgNote notes[48]; RgHum hums[16]; RgVoice voices[32]; RG_LIST(RgClip) clips; float loud, level; uint32_t seed; bool grabbed, wants;
 } rg = {.loud = 1, .level = 1, .seed = 12345};
 
 static const char *rg_problem(void) { return rg.problem; }
@@ -139,6 +147,17 @@ static void rg_fill(void *data, uint8_t *out, int bytes) {
             if (h->shape < 4) v = h->low2 += (v - h->low2) * .12f;
             sum += v * h->loud;
         }
+        for (int k = 0; k < 32; k++) {
+            RgVoice *v = &rg.voices[k];
+            if (!v->on) continue;
+            RgClip *c = &rg.clips.at[v->clip];
+            v->loud += (v->want - v->loud) * .0008f;
+            int a = (int)v->at, b = a + 1;
+            if (a >= c->n) { if (!v->loop) { v->on = false; continue; } v->at = fmod(v->at, c->n); a = (int)v->at; b = a + 1; }
+            if (b >= c->n) b = v->loop ? 0 : a;
+            sum += (c->at[a] + (c->at[b] - c->at[a]) * (float)(v->at - a)) * v->loud;
+            v->at += v->pitch * c->rate * each;
+        }
         sum *= rg.loud;
         float over = fabsf(sum); /* quieter for a moment when it's all too loud */
         rg.level = over > rg.level ? over : fmaxf(1.f, rg.level * .99995f);
@@ -161,6 +180,59 @@ static void rg_hum(int id, double pitch, double loud, int shape) {
     h->want = pitch; h->want_loud = (float)loud; h->shape = shape;
     rg_SDL_UnlockAudioDevice(rg.audio);
 }
+/* Reads a .wav. Gives back its number, -1 when it isn't there, -2 when it isn't a plain .wav. */
+static int rg_clip(const char *path) {
+    int file = rm_open(path);
+    if (file < 0) return -1;
+    unsigned char *d = rm_files[file].at;
+    size_t size = (size_t)rm_files[file].n, at = 12;
+    int ways = 0, deep = 0, how = 0;
+    RgClip c = {0};
+    if (size > 44 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "WAVE", 4)) while (at + 8 <= size) {
+        uint32_t n, rate; uint16_t s;
+        memcpy(&n, d + at + 4, 4);
+        unsigned char *p = d + at + 8;
+        if (n > size - at - 8) n = (uint32_t)(size - at - 8);
+        if (!memcmp(d + at, "fmt ", 4) && n >= 16) {
+            memcpy(&s, p, 2); how = s; memcpy(&s, p + 2, 2); ways = s; memcpy(&rate, p + 4, 4); c.rate = rate; memcpy(&s, p + 14, 2); deep = s;
+            if (how == 0xFFFE && n >= 26) { memcpy(&s, p + 24, 2); how = s; }
+        } else if (!memcmp(d + at, "data", 4) && ways > 0 && c.rate > 0 && ((how == 1 && (deep == 8 || deep == 16 || deep == 24 || deep == 32)) || (how == 3 && deep == 32))) {
+            int each = deep / 8;
+            c.n = (int)(n / (uint32_t)(each * ways));
+            if (c.n < 1 || !(c.at = malloc(sizeof(float) * (size_t)c.n))) break;
+            for (int i = 0; i < c.n; i++) {
+                float sum = 0;
+                for (int k = 0; k < ways; k++) {
+                    unsigned char *q = p + (size_t)(i * ways + k) * (size_t)each;
+                    float v; int32_t w;
+                    if (how == 3) { memcpy(&v, q, 4); if (!isfinite(v)) v = 0; }
+                    else if (deep == 8) v = (float)(q[0] - 128) / 128.f;
+                    else { w = 0; memcpy((unsigned char *)&w + (4 - each), q, (size_t)each); v = (float)w / 2147483648.f; }
+                    sum += v;
+                }
+                c.at[i] = sum / (float)ways;
+            }
+            break;
+        }
+        at += 8 + (size_t)n + (n & 1);
+    }
+    rm_close(file);
+    if (!c.at) return -2;
+    if (rg.audio) rg_SDL_LockAudioDevice(rg.audio);
+    RG_ADD(rg.clips, c);
+    if (rg.audio) rg_SDL_UnlockAudioDevice(rg.audio);
+    return rg.clips.n - 1;
+}
+static int rg_play(int clip, double loud, double pitch, bool loop) {
+    if (!rg.audio) return 0;
+    rg_SDL_LockAudioDevice(rg.audio);
+    int spot = 0;
+    for (int k = 0; k < 32; k++) { if (!rg.voices[k].on) { spot = k; break; } if (!rg.voices[k].loop && (rg.voices[spot].loop || rg.voices[k].at > rg.voices[spot].at)) spot = k; }
+    rg.voices[spot] = (RgVoice){.clip = clip, .pitch = fmax(pitch, .01), .loud = loop ? 0 : (float)loud, .want = (float)loud, .loop = loop, .on = true};
+    rg_SDL_UnlockAudioDevice(rg.audio);
+    return spot;
+}
+static void rg_stop(int voice) { if (rg.audio) { rg_SDL_LockAudioDevice(rg.audio); rg.voices[voice].on = false; rg_SDL_UnlockAudioDevice(rg.audio); } }
 static void rg_loud(double v) { rg.loud = (float)v; }
 
 /* ---- The window ---- */
@@ -313,7 +385,7 @@ static bool rg_built(int i) {
         glGetActiveUniform(q->p, (GLuint)k, sizeof name, NULL, &size, &type, name);
         char *bracket = strchr(name, '[');
         if (bracket) *bracket = 0;
-        if (type == 0x8B5E || type == 0x8B62) { glUniform1i(glGetUniformLocation(q->p, name), unit); RG_ADD(q->places, ((RgPlace){.kind = 2, .unit = unit++, .shared = rg_find(name)})); }
+        if (type == 0x8B5E || type == 0x8B62 || type == 0x8DC1) { glUniform1i(glGetUniformLocation(q->p, name), unit); RG_ADD(q->places, ((RgPlace){.kind = type == 0x8DC1 ? 3 : 2, .unit = unit++, .shared = rg_find(name)})); }
         else if (type == 0x8B5C) RG_ADD(q->places, ((RgPlace){.kind = 1, .at = glGetUniformLocation(q->p, name), .shared = rg_find(name)}));
         else for (int j = 0; j < size; j++) { if (size > 1) snprintf(one, sizeof one, "%s[%d]", name, j); else snprintf(one, sizeof one, "%s", name); RG_ADD(q->places, ((RgPlace){.at = glGetUniformLocation(q->p, one), .shared = rg_find(one)})); }
     }
@@ -326,7 +398,7 @@ static void rg_use(int i) {
         RgPlace *u = &q->places.at[k]; RgShared *s = &rg.shared.at[u->shared];
         if (u->kind == 0) glUniform4fv(u->at, 1, s->v);
         else if (u->kind == 1) { if (s->m >= 0) glUniformMatrix4fv(u->at, 1, 0, rg.mats[s->m]); }
-        else { glActiveTexture(0x84C0 + (GLenum)u->unit); glBindTexture(RG_TEX, rg.textures.at[s->t]); }
+        else { glActiveTexture(0x84C0 + (GLenum)u->unit); glBindTexture(u->kind == 3 ? RG_PILE : RG_TEX, rg.textures.at[s->t]); }
     }
 }
 static void rg_share(const char *name, double a, double b, double c, double d) { float *v = rg.shared.at[rg_find(name)].v; v[0] = (float)a; v[1] = (float)b; v[2] = (float)c; v[3] = (float)d; }
@@ -405,6 +477,8 @@ static void rg_drop_target(int i) {
 static int rg_color_of(int i) { return rg.targets.at[i].color; }
 static int rg_depth_of(int i) { return rg.targets.at[i].depth; }
 static void rg_into(int i) { RgTarget *t = &rg.targets.at[i]; glBindFramebuffer(RG_FRAME, t->f); glViewport(0, 0, i ? t->w : rg.w, i ? t->h : rg.h); }
+/* Only the rows from `from` to `to` (shares of the height) are drawn, until rg_strip(i, 0, 1). */
+static void rg_strip(int i, double from, double to) { RgTarget *t = &rg.targets.at[i]; if (from <= 0 && to >= 1) { glDisable(0x0C11); return; } glEnable(0x0C11); int y = (int)(from * t->h); glScissor(0, y, t->w, (int)(to * t->h + 0.999) - y); }
 static void rg_copy(int a, int b, bool color, bool depth) {
     RgTarget *s = &rg.targets.at[a], *d = &rg.targets.at[b];
     glBindFramebuffer(0x8CA8, s->f); glBindFramebuffer(0x8CA9, d->f);
@@ -456,8 +530,84 @@ static int rg_mesh(void) {
     int parts[4][2] = {{3, 0}, {3, 12}, {4, 24}, {1, 40}};
     for (GLuint i = 0; i < 4; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, parts[i][0], RG_FLOAT, 0, 44, (void *)(intptr_t)parts[i][1]); }
     glBindBuffer(RG_ELEMENTS, b[1]); glBufferData(RG_ELEMENTS, rg.order.n * 4, rg.order.at, 0x88E4);
+    s.at[0] = b[0]; s.at[1] = b[1];
     RG_ADD(rg.meshes, s);
     return rg.meshes.n - 1;
+}
+/* ---- Models from files ---- */
+/* A model's corners, with what they wear and the bones they follow in a list of their own. */
+static int rg_mesh_model(int model, double reach) {
+    int first = rm_start(model, 3), n = rm_end(model, 3) - first, from = rm_start(model, 4), m = rm_end(model, 4) - from;
+    rg_shape();
+    for (int i = 0; i < n; i++) for (int k = 0; k < 11; k++) RG_ADD(rg.corners, MV[(first + i) * CORNER + k]);
+    for (int i = 0; i < m; i++) RG_ADD(rg.order, (unsigned)MI[from + i]);
+    rg.r = (float)reach;
+    int mesh = rg_mesh();
+    GLuint b;
+    glGenBuffers(1, &b); glBindBuffer(RG_ARRAY, b);
+    rg_shape();
+    for (int i = 0; i < n; i++) for (int k = 11; k < CORNER; k++) RG_ADD(rg.corners, MV[(first + i) * CORNER + k]);
+    glBufferData(RG_ARRAY, rg.corners.n * 4, rg.corners.at, 0x88E4);
+    for (GLuint i = 0; i < 4; i++) { glEnableVertexAttribArray(8 + i); glVertexAttribPointer(8 + i, 4, RG_FLOAT, 0, 64, (void *)(intptr_t)(i * 16)); }
+    return mesh;
+}
+/* A pile of pictures, all `size` by `size`. */
+static int rg_pile(int size, int many) {
+    GLuint x;
+    glGenTextures(1, &x); glActiveTexture(0x84C0); glBindTexture(RG_PILE, x);
+    int levels = 0;
+    for (int at = size; at; at /= 2) glTexImage3D(RG_PILE, levels++, 0x8058, at, at, many, 0, 0x1908, 0x1401, NULL);
+    glTexParameteri(RG_PILE, 0x2801, 0x2703); glTexParameteri(RG_PILE, 0x2800, 0x2601); glTexParameteri(RG_PILE, 0x813D, levels - 1);
+    GLint most = 0;
+    glGetIntegerv(0x84FF, &most);
+    if (most > 1) glTexParameteri(RG_PILE, 0x84FE, most < 8 ? most : 8);
+    RG_ADD(rg.textures, x);
+    return rg.textures.n - 1;
+}
+static void rg_pile_add(int pile, int size, int spot, const unsigned char *dots) { glActiveTexture(0x84C0); glBindTexture(RG_PILE, rg.textures.at[pile]); glPixelStorei(0x0CF5, 1); glTexSubImage3D(RG_PILE, 0, 0, 0, spot, size, size, 1, 0x1908, 0x1401, dots); }
+static bool rg_pile_picture(int pile, int size, int spot, int file, int at, int n) {
+    int w = 0, h = 0;
+    unsigned char *dots = pc_read(rm_files[file].at + at, (size_t)n, &w, &h);
+    if (!dots) return false;
+    unsigned char *sized = w == size && h == size ? dots : pc_sized(dots, w, h, size);
+    if (sized) rg_pile_add(pile, size, spot, sized);
+    if (sized != dots) free(sized);
+    free(dots);
+    return sized != NULL;
+}
+static void rg_pile_done(int pile) { glActiveTexture(0x84C0); glBindTexture(RG_PILE, rg.textures.at[pile]); glGenerateMipmap(RG_PILE); }
+/* Another pile for the shader that's in use. */
+static void rg_wear(int i, int pile) {
+    RgProgram *q = &rg.programs.at[i];
+    for (int k = 0; k < q->places.n; k++) if (q->places.at[k].kind == 3) { glActiveTexture(0x84C0 + (GLenum)q->places.at[k].unit); glBindTexture(RG_PILE, rg.textures.at[pile]); }
+}
+/* How everybody stands now: `bones` of them, three dots each, 1023 dots a row. */
+static int rg_poses(int t, int bones) {
+    static int rows = 0;
+    int need = bones / 341 + 1;
+    if (!t) {
+        t = rg_texture(0x8814, 1023, 1, 0x1908, RG_FLOAT, NULL, false, false);
+        rows = 1;
+    }
+    if (!bones) return t;
+    glActiveTexture(0x84C0); glBindTexture(RG_TEX, rg.textures.at[t]);
+    if (need > rows) { rows = need * 2; glTexImage2D(RG_TEX, 0, 0x8814, 1023, rows, 0, 0x1908, RG_FLOAT, NULL); }
+    if (need > 1) glTexSubImage2D(RG_TEX, 0, 0, 0, 1023, need - 1, 0x1908, RG_FLOAT, MP);
+    if (bones % 341) glTexSubImage2D(RG_TEX, 0, 0, need - 1, bones % 341 * 3, 1, 0x1908, RG_FLOAT, MP + (need - 1) * 341 * 12);
+    return t;
+}
+/* Puts the corners rb_mesh just made into mesh `i`, instead of what it was; 0 makes a new one. */
+static int rg_mesh_blocks(int i, double reach) {
+    if (i == 0) { rg_shape(); i = rg_mesh(); }
+    RgMesh *s = &rg.meshes.at[i];
+    rg.corners.n = rg.order.n = 0;
+    for (int k = 0; k < nv * 11; k++) RG_ADD(rg.corners, (float)BV[k]);
+    for (int k = 0; k < ni; k++) RG_ADD(rg.order, (unsigned)BI[k]);
+    s->n = ni; s->r = (float)reach;
+    glBindVertexArray(s->vao);
+    glBindBuffer(RG_ARRAY, s->at[0]); glBufferData(RG_ARRAY, rg.corners.n * 4, rg.corners.at, 0x88E4);
+    glBindBuffer(RG_ELEMENTS, s->at[1]); glBufferData(RG_ELEMENTS, rg.order.n * 4, rg.order.at, 0x88E4);
+    return i;
 }
 static int rg_batch(void) { RgBatch q = {.dirty = true}; glGenBuffers(1, &q.buffer); RG_ADD(rg.batches, q); return rg.batches.n - 1; }
 static void rg_batch_clear(int i) { rg.batches.at[i].data.n = 0; rg.batches.at[i].dirty = true; }
@@ -480,7 +630,7 @@ static int rg_draw(int mesh, int batch, int m, double ex, double ez, double leas
     RgMesh *s = &rg.meshes.at[mesh]; RgBatch *q = &rg.batches.at[batch];
     int all = q->data.n / 16, n = all;
     float *data = q->data.at;
-    if (!all) return 0;
+    if (!all || !s->n) return 0;
     if (m >= 0) {
         const float *v = rg.mats[m];
         float P[6][4];
@@ -561,7 +711,7 @@ static unsigned rg_letter(const char **at) { /* one letter of UTF-8 */
     *at = (const char *)p;
     return v;
 }
-static const float *rg_letter_of(unsigned code) { for (int i = 0; i < RG_LETTERS_N; i++) if ((unsigned)rg_letters[i][0] == code) return rg_letters[i]; return rg_letters['?' - 32]; }
+static const float *rg_letter_of(unsigned code) { if (code == 10084 || code == 9829) code = 9829; if (code == 11088) code = 9733; for (int i = 0; i < RG_LETTERS_N; i++) if ((unsigned)rg_letters[i][0] == code) return rg_letters[i]; return rg_letters['?' - 32]; }
 static double rg_words_width(const char *text, double size, bool bold) { double w = 0; (void)bold; while (*text) w += rg_letter_of(rg_letter(&text))[7]; return w * size / RG_LETTERS_SIZE; }
 static void rg_words(const char *text, double x, double y, double size, int align, bool bold, double r, double g, double b, double a) {
     double k = size / RG_LETTERS_SIZE, wide = align ? rg_words_width(text, size, bold) : 0;

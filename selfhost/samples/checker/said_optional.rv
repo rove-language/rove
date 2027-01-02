@@ -1,0 +1,4 @@
+fn greet(name: Optional[str]):
+    return name
+
+print(greet("Ana"))

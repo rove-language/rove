@@ -4,7 +4,15 @@
 
 ![Smash: a car bursting through crates and an exploding barrel](smash.jpg)
 
-[examples/smash.rv](examples/smash.rv) is the whole game in that picture, in 50 lines.
+[examples/smash.rv](examples/smash.rv) is the whole game in that picture, in about 50 lines.
+
+![Midnight: a red sports car on a rainy city street, with neon shop signs mirrored in the wet road](midnight.jpg)
+
+[examples/night.rv](examples/night.rv): a rainy city to smash up before the clock runs out, with traffic, chains of blasts, a boost and the police after you, in about 300 lines. [Play it](https://rove.conorg.live/midnight).
+
+![Deepwood: a beach by a lake with a deer, a pig and a sheep, and a pickaxe in your hand](deepwood.jpg)
+
+[examples/blocks.rv](examples/blocks.rv) is a world of blocks that never ends: make tools, dig for eight crystals, light the beacon, and mind what comes out at night. Under 100 lines. [Play it](https://rove.conorg.live/deepwood).
 
 This is a whole game world, with roads, houses, trees, a sea and someone to walk around as:
 
@@ -36,8 +44,10 @@ $ rove build walk.rv --web   # a folder for any web host
 
 ## What you get
 
-- **Good pictures without trying.** Trees with thousands of leaves, sun and shadows that move with the hour, clouds, stars, water that mirrors the shore, grass, mist, lit windows at night, glow. Everything is drawn from numbers: no image files.
-- **Things behave.** Give a thing a weight and it falls, tumbles, stacks, floats and gets knocked about. Cars ride on springs and jump ramps. Ropes, pushes and explosions are one call each. The same numbers come out on a computer and in a browser.
+- **Good pictures without trying.** Trees with thousands of leaves, sun and shadows that move with the hour, clouds, stars, water that mirrors the shore, grass, mist, lit windows with rooms behind them, glow. Light bounces, wet streets mirror what's above them, lamps glow in the fog, and clouds have depth. Everything is drawn from numbers: no image files.
+- **Things behave.** Give a thing a weight and it falls, tumbles, stacks, floats and gets knocked about. Hit it hard enough and it breaks to pieces. Cars ride on springs and jump ramps. Ropes, hinges, motors, springs, pushes and explosions are one call each, and people go limp when a car hits them. The same numbers come out on a computer and in a browser.
+- **Your own models and sounds.** `game.model("fox.glb") <tall: 0.9>` brings in what Blender and the free libraries save, with its pictures and bones. It stands, walks and runs by itself as it moves. `game.scene("level.glb")` brings in a whole level laid out in Blender, with everything findable by its name there.
+- **Worlds of blocks.** Hills, woods, lakes and caves from one number, as far as anyone walks. Digging, building, tools to make, torchlight, running water, animals, and monsters in the dark are there already.
 - **Little to write.** Walking, driving, cameras, collisions, touch controls, gamepads, sound and a map are one line each.
 - **Tests that play.** `game.try_out` holds the keys and plays your game much faster than real time, with no screen.
 - **Small.** The page above is about 1 MB, 250 KB compressed, with nothing else to download.
@@ -54,7 +64,7 @@ $ rove build walk.rv --web   # a folder for any web host
 
 ## Not there yet
 
-Your own image textures and 3D model files, playing together over the network, Windows, and app stores.
+Playing together over the network, Windows, and app stores.
 
 The letters in `letters.h` are made from Roboto Bold, Apache 2.0.
 

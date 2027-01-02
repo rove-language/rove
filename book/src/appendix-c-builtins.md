@@ -219,12 +219,13 @@ one. A `for` loop over a dictionary goes through its keys.
 ### `system`
 
 ```text
-  system.run(command, options)    run a program and wait. command is text for the shell, or a list like ["ls", "-l"]; options is a dictionary of "input", "seconds" (a time limit), "folder", "env", "memory" (megabytes), "keep_input_open", "terminal" and "passthrough". Gives back a dictionary: output, errors, code, timed_out, signal, seconds, cpu_seconds, memory (peak megabytes), input_used and stopped_while
+  system.run(command, options)    run a program and wait. command is text for the shell, or a list like ["ls", "-l"]; options is a dictionary of "input", "seconds" (a time limit), "folder", "env", "memory" and "most_output" (megabytes), "keep_input_open", "terminal" and "passthrough". Gives back a dictionary: output, errors, code, timed_out, output_cut, signal, seconds, cpu_seconds, memory (peak megabytes), input_used and stopped_while
   system.run_all(jobs, at_once)   run several programs at once: jobs is a list of commands, or dictionaries with a "command" and any of run's options; at_once 0 means one per processor. Gives back run's results (each with its "command"), in order
   system.args()                   the words typed after the program's name, like rove run app.rv these words
   system.env(name)                an environment variable's text, or nothing if it isn't set
   system.exit(code)               end the program now; 0 means it went fine
   system.is_terminal()            true if what the program prints goes to a terminal, not a file or pipe
+  system.is_testing()             true while rove test runs this program for its tests: put what should only happen for real, like starting a server, under if not system.is_testing():
   system.input_ended()            true once input() has met the end of the input (Ctrl-D, or the end of a file piped in), to tell that apart from an empty line
   system.folder()                 the folder the program is in now, as a full path
   system.change_folder(path)      go into another folder, like a shell's cd: files and programs run after it start from there

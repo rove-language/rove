@@ -78,7 +78,7 @@ pub fn check(doc: &Document) -> (Vec<Problem>, Vec<rove_checker::Proof>) {
     // A bug in a later stage must not stop the editor's help.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::compile::notes(&source)));
     match result {
-        Ok(Ok(found)) => (found.notes.iter().map(|m| read_report(&m.shown())).collect(), found.proved),
+        Ok(Ok(found)) => (found.mistakes.iter().chain(&found.notes).map(|m| read_report(&m.shown())).collect(), found.proved),
         Ok(Err(Failure::Rove(report))) => {
             (report.0.iter().map(|m| read_report(&m.shown())).collect(), Vec::new())
         }
@@ -254,7 +254,7 @@ fn describe_target(doc: &Document, index: &Index, target: &Target) -> Option<Str
             let mut shown = describe_def(index, def);
             let proof = doc.proved.iter().find(|proof| proof.name == def.name);
             if let Some(proof) = proof.filter(|_| def.top && matches!(def.kind, DefKind::Function { .. })) {
-                let given = crate::check::given_words(proof.lists);
+                let given = rove_checker::given_words(proof.lists);
                 shown.push_str(&format!("\n\nIt keeps its promises, whatever {given} it's given."));
             }
             Some(shown)

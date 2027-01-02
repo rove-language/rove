@@ -1,0 +1,5 @@
+<fact>:
+    let rest = if it <= 1: 1 else: (it - 1) |> <fact>
+    it * rest
+
+print(5 |> <fact>)

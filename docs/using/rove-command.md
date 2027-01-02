@@ -8,6 +8,7 @@ rove build FILE.rv [-o OUT]  make a fully optimized program file
     --static                 with everything it needs inside, for computers without Rove
     --target KIND            for another kind of computer, like aarch64-linux-musl
     --web                    for web browsers: a folder for any web host
+    --godot                  for a game made in Godot: node kinds, put in its project
 rove web FILE.rv             try a program in the browser, building again when you save
 rove check [FILE or FOLDER]  look for mistakes without running anything: in one file, or in the whole project
     --json                   the same as JSON, for programs and AI tools
@@ -15,7 +16,8 @@ rove test [FOLDER or FILE]   run test blocks, and every .rv with a .out next to 
 rove test FILE.rv NAME       only tests with NAME in their name, or in a section like '<setup>'
     --all                    show every test, also those that pass in a folder's files
 rove time FILE.rv            run, then show the time spent in each named section
-rove settings [NAME]         list the built-ins, or one built-in's settings, or a library's functions
+rove settings [NAME...]      list the built-ins, or explain some: a built-in, an action or a library
+rove guide [WORD...]         pages on the language and its packages, for AI tools, like: rove guide tasks
 rove c FILE.rv               show the C code Rove makes
 rove add [NAME or FOLDER]    list packages, or add one to this project (--update replaces it)
 ```
@@ -23,7 +25,7 @@ rove add [NAME or FOLDER]    list packages, or add one to this project (--update
 ## `rove new`
 
 `rove new my_app` makes a folder with a small program and its tests
-(`main.rv`), and Rove in one page for AI tools (`AGENTS.md`, which
+(`main.rv`), and the language in one page for AI tools (`AGENTS.md`, which
 `CLAUDE.md` points to). It never writes over anything: a folder with
 files in it is refused.
 
@@ -60,7 +62,7 @@ notes, so check the whole project before you say you're done.
 A line starting with `Note:` is worth a look but doesn't stop the program:
 a value that's made and never used, or given to a function that never uses
 it. Start its name with `_` to keep it anyway. There are more notes for
-mistakes that would stop the program later, or give a wrong answer:
+what could stop the program later, or give a wrong answer:
 
 - **a value that may be nothing**: a name holds what a lookup gave back,
   that lookup can give back `nothing`, and no line checks. Compare it with
@@ -90,10 +92,10 @@ mistakes that would stop the program later, or give a wrong answer:
 Which words are right can also be said: see
 [Lists of words](../reference/functions.md#lists-of-words).
 
-Notes also point at lines that would stop the program when they run. With
-this `days.rv`:
+A line that's sure to stop the program when it runs is a mistake. With this
+`days.rv`:
 
-```rove check file=days.rv
+```rove error file=days.rv
 let days = ["Mon", "Tue"]
 for i in 0...days.length:
     print(days[i])
@@ -101,7 +103,7 @@ for i in 0...days.length:
 
 ```console tested
 $ rove check days.rv
-Note: when this loop gets to its end, i is days.length, and days[i] is past the last item.
+Error: when this loop gets to its end, i is days.length, and days[i] is past the last item.
   --> days.rv, line 3
    |
  3 |     print(days[i])
@@ -109,20 +111,54 @@ Note: when this loop gets to its end, i is days.length, and days[i] is past the 
 
   Fix: positions start at 0, and a range includes its end, so stop earlier:
            for i in 0...days.length - 1:
-
-No mistakes found in days.rv.
 ```
 
 It does this for positions outside a list or text, dictionary keys that
 aren't there, dividing by something that is 0, the biggest, smallest or
-average of an empty list, and calls that break a `needs` line. It only says
-so when it's certain, from values written out in the file, so no note
-doesn't mean nothing can go wrong.
+average of an empty list, calls that break a `needs` line, and a value of the
+wrong kind, like text given to a function that does sums with it. It only says
+so when it's certain, from what's written in the file, so silence doesn't mean
+nothing can go wrong. `rove run` still runs such a program, because it may
+never get to that line. When a line should stop, as in a test, hand it over in
+a function with no name: `attempt(fn() = days[2])`.
+
+### `rove check --fix`
+
+Code that was written from memory of Python or JavaScript has the same few
+mistakes again and again, and what they mean is never in doubt. `--fix` puts
+those right in your files, shows the lines it changed, and then checks as
+usual:
+
+```console
+$ rove check --fix shop.rv
+Fixed in shop.rv:
+   1 | type Item:
+   2 |     name: text
+   6 | fn names(items: list):
+   7 |     return map(filter(items, fn(i) = i != nothing), fn(i) = i.name)
+
+No mistakes found in shop.rv.
+```
+
+That file had `class Item:`, `name: str`, `def names(items: list) -> list:` and
+`return [i.name for i in items if i is not None]`. It knows about 60 such habits:
+other words (`None`, `elif`, `const`, `def`, `raise`), other signs (`&&`, `!x`,
+`//`, `x ? a : b`), other calls (`len(x)`, `xs.append(x)`, `range(5)`,
+`", ".join(xs)`), `'text'`, `f"{x:.2f}"`, `xs[1:3]`, `lambda`, and a `let` with
+something new in it, like `[]`, that the program changes.
+
+A line without a mistake is never touched, and a mistake that could mean two
+things is told and left to you. `sorted(xs)` is one: it makes a copy, where
+Rove's `sort(xs)` can change `xs` itself. `a * b // c` is another: in Python
+it isn't `a * (b // c)`.
+
+### `rove check --json`
 
 `rove check main.rv --json` prints the same as JSON: `ok`, then `mistakes`
 and `notes`, each a list of `file`, `line`, `column`, `length`, `message`,
 `hint`, `fix` and `code` (the line of the program). A mistake that's made in
-several places is there once, with the other lines in `also`. It exits with 1 when
+several places is there once, with the other lines in `also`. `fixed` has the
+lines that `--fix` changed: their `file`, `line` and new `code`. It exits with 1 when
 there are mistakes.
 
 ### Proved promises
@@ -130,10 +166,10 @@ there are mistakes.
 For a function with [`needs` or `promises`](../reference/statements.md#needs-and-promises)
 lines, `rove check` follows every way through it with the values left open.
 The last line names the functions that keep their promises for every whole
-number. A note shows values that break a promise, or that make a call stop
-because of what the called function needs:
+number. A promise that can be broken is a mistake, shown with values that
+break it:
 
-```rove check file=bonus.rv
+```rove error file=bonus.rv
 fn bonus(points):
     promises result >= 0
     if points == 4096:
@@ -150,16 +186,20 @@ print(bonus(3), larger(2, 5))
 ```
 
 ```output
-Note: bonus doesn't keep this promise when points is 4096: it gives back -1.
+Error: bonus doesn't keep this promise when points is 4096: it gives back -1.
   --> bonus.rv, line 2
    |
  2 |     promises result >= 0
    |     ^^^^^^^^
 
   Fix: change what it gives back, or add a needs line that rules those values out.
+```
 
+Without the two lines about 4096:
+
+```text
 No mistakes found in bonus.rv.
-larger keeps its promises, whatever whole numbers it's given.
+bonus and larger keep their promises, whatever whole numbers they're given.
 ```
 
 Both are certain, about whole numbers and how long lists are. It follows `if`, `match`, loops and
@@ -181,7 +221,8 @@ fn page(items: list, size):
     return out
 ```
 
-In such a function it also shows when `xs[i]` can miss:
+In such a function a note shows when `xs[i]` can miss, and when a call can
+stop because of what the called function needs:
 
 ```rove check
 fn next(xs: list, i):
@@ -196,16 +237,21 @@ Note: there's no item at xs[i + 1] when xs has 1 item and i is 0, so this can st
 Write `xs: list` for this. Without a kind, `xs` could be a dictionary with
 that key, so then only an empty one is shown.
 
-An editor that uses `rove lsp` shows the same notes as
-warnings while you type. What's in a list, text, decimals and most products of two
-unknown numbers are beyond it: then it says nothing, and `rove test` tries
-values. The promises are still checked while the program runs. A proof is
+An editor that uses `rove lsp` shows the same mistakes and notes while you
+type. What's in a list, text, decimals and most products of two
+unknown numbers are beyond it. Then it says so, and `rove test` tries values:
+
+```text
+Not proved, and not shown to break: area. rove test tries it with made-up values.
+```
+
+The promises are still checked while the program runs. A proof is
 about what a function gives back, not about whether it ever finishes.
 
 A [test for any values](testing.md#tests-for-any-values) is proved the same
 way, and more strictly: nothing in it may stop, and it has to end.
 
-```rove check
+```rove error
 fn bigger(a, b):
     if a > b:
         return a
@@ -218,25 +264,37 @@ test "it's the first" for any a, b:
     expect bigger(a, b) == a
 ```
 
-```output
-Note: this fails when a is -1 and b is 0.
+```text
+Error: this fails when a is -1 and b is 0.
 ```
 
 With `--json`, the names are in `"proved"`, those of tests with quotes around
-them.
+them, and in `"unproved"`.
 
 ## `rove settings`
 
 ```console tested
-$ rove settings take
-Settings for take()
+$ rove settings take split
+take(list, n) <from>
+  The first n items (or all of them, if there are fewer). <from: end>
+  takes the last n. Given text, it takes letters: take("Rove", 2) is
+  "Ro".
   from   start | end   default: start
          take from the start or from the end
+
+t.split(sep): a list of the parts between each sep: "a,,b".split(",") is ["a", "", "b"]
 ```
 
+It explains built-ins, actions and libraries, as many as you name.
 `rove settings` alone lists all built-in functions and libraries;
-`rove settings files` lists a library's functions; `rove settings process`
-lists a standard library's functions with their descriptions.
+`rove settings files` lists a library's functions, `rove settings math.floor`
+shows one, and `rove settings process` lists a standard library's functions
+with their descriptions.
+
+It knows the packages of your project too: `rove settings game` lists what
+the package has, `rove settings game.walk` shows one function with all its
+settings, and a word that isn't a name, as in `rove settings game.camera`,
+finds what's about it.
 
 ## `rove add`
 

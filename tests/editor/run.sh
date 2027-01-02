@@ -26,7 +26,7 @@ hover on sort: sort(list) <order: low_first, method: auto, stable: yes, by: the 
 completion inside < >: by, method, order, stable
 go to definition of double: line 1
 after fixing the typo: no mistakes
-warning on line 6: less doesn't keep this promise when n is 0: it gives back -1.
+mistake on line 6: less doesn't keep this promise when n is 0: it gives back -1.
 WANT
 cd "$work"
 timeout 60 nvim --headless --clean \

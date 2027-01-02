@@ -7,6 +7,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
 
+use rove_reader::error::When;
 use rove_reader::RoveError;
 use rove_translator::Tests;
 
@@ -195,26 +196,32 @@ pub fn to_c(source: &Source) -> Result<String, Failure> {
     to_c_with(source, Tests::Keep)
 }
 
-/// What `rove check` has to say about a file with no mistakes.
+/// What `rove check` has to say about a file that can be built.
 pub struct Looked {
+    /// Lines sure to stop the program, and promises sure to be broken. The
+    /// program can still run, because it may never get there.
+    pub mistakes: Vec<Mistake>,
     pub notes: Vec<Mistake>,
     /// Functions sure to keep their promises for every whole number and list.
     pub proved: Vec<rove_checker::Proof>,
+    /// Functions with promises that can't be proved or shown to break.
+    pub unproved: Vec<String>,
 }
 
-/// Everything `rove check` does, giving back the notes on the program's
+/// Everything `rove check` does, giving back what it says about the program's
 /// own file. (A library's notes are for the people who write it.)
 pub fn notes(source: &Source) -> Result<Looked, Failure> {
     let mut loaded = crate::load::load_all(source.clone())?;
     let found = crate::project::notes(&loaded);
     let main = loaded.pop().expect("the program itself is last");
-    let rove_checker::Found { notes: broken, proved, .. } = rove_checker::find_proofs(&main.program.statements, &main.checked);
+    let rove_checker::Found { notes: broken, proved, unproved, .. } = rove_checker::find_proofs(&main.program.statements, &main.checked);
     let mut all: Vec<RoveError> = main.checked.notes.into_iter().chain(broken).chain(found).collect();
     all.sort_by_key(|n| n.span.map_or((0, 0), rove_checker::key));
     // One place, one note: the first is the more certain one.
     all.dedup_by_key(|n| n.span.map(rove_checker::key));
-    let notes = all.into_iter().map(|n| Mistake::new(n, &main.source)).collect();
-    Ok(Looked { notes, proved })
+    let (notes, mistakes) =
+        all.into_iter().map(|n| Mistake::new(n, &main.source)).partition(|m| m.error.when == When::Note);
+    Ok(Looked { mistakes, notes, proved, unproved })
 }
 
 /// What following a program found, for `rove test`: ROVE_PROVED has the
@@ -380,6 +387,9 @@ pub struct BuildFor {
     pub single_file: bool,
     /// Another kind of computer, like `aarch64-linux-musl` (`--target`).
     pub target: Option<String>,
+    /// For another program to load, like Godot (`--godot`), not to start:
+    /// with these flags for the C compiler.
+    pub loaded: Option<Vec<String>>,
 }
 
 /// Compile C into a program at `output`.
@@ -454,12 +464,19 @@ pub fn compile_c_for(code: &str, output: &Path, speed: Speed, how: &BuildFor) ->
     };
     let (folders, links) = c_marks(c_code);
     let mut extra: Vec<&str> = Vec::new();
+    let mut objects: Vec<&str> = Vec::new();
+    if let Some(flags) = &how.loaded {
+        objects.extend(["-DRV_LIBRARY", "-fPIC", "-fvisibility=hidden"]);
+        objects.extend(flags.iter().map(String::as_str));
+        extra.push("-shared");
+        extra.extend(&objects);
+    }
     if how.single_file {
         extra.push("-static");
     }
     let Some(bridge) = bridge else {
         // A big program is compiled a file at a time, several at once.
-        let here = how.target.is_none() && !how.single_file && matches!(speed, Speed::Full);
+        let here = how.target.is_none() && !how.single_file && how.loaded.is_none() && matches!(speed, Speed::Full);
         let cache = cache_dir();
         let with =
             pieces::With { cc: &cc, flags: &pieces::FULL, cache: &cache, folders: &folders, links: &links };
@@ -468,18 +485,19 @@ pub fn compile_c_for(code: &str, output: &Path, speed: Speed, how: &BuildFor) ->
         }
         fs::write(&c_path, c_code)
             .map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", c_path.display())))?;
-        let result = Command::new(&cc)
-            .args(&words)
-            .args([opt, "-w", "-std=gnu11", "-ffp-contract=off"])
-            .args(&extra)
-            .args(&folders)
-            .arg("-o")
-            .arg(output)
-            .arg(&c_path)
-            .args(&links)
-            .args(["-lm", "-lpthread"])
-            .output()
-            .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
+        let result = pieces::run_compiler(
+            Command::new(&cc)
+                .args(&words)
+                .args([opt, "-w", "-std=gnu11", "-ffp-contract=off"])
+                .args(&extra)
+                .args(&folders)
+                .arg("-o")
+                .arg(output)
+                .arg(&c_path)
+                .args(&links)
+                .args(["-lm", "-lpthread"]),
+        )
+        .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
         return compiled(&result, c_code, &c_path);
     };
 
@@ -503,19 +521,22 @@ pub fn compile_c_for(code: &str, output: &Path, speed: Speed, how: &BuildFor) ->
     let cpp_object = output.with_extension("bridge.o");
     fs::write(&cpp_path, bridge)
         .map_err(|e| Failure::Other(format!("Error: couldn't write {}: {e}", cpp_path.display())))?;
-    let result = Command::new(&cc)
-        .args(&words)
-        .args([opt, "-w", "-std=gnu11", "-ffp-contract=off", "-c"])
-        .args(&folders)
-        .arg("-o")
-        .arg(&c_object)
-        .arg(&c_path)
-        .output()
-        .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
+    let result = pieces::run_compiler(
+        Command::new(&cc)
+            .args(&words)
+            .args([opt, "-w", "-std=gnu11", "-ffp-contract=off", "-c"])
+            .args(&objects)
+            .args(&folders)
+            .arg("-o")
+            .arg(&c_object)
+            .arg(&c_path),
+    )
+    .map_err(|e| Failure::Other(format!("Error: couldn't start the C compiler ({cc}): {e}")))?;
     compiled(&result, c_code, &c_path)?;
     let result = Command::new(&cxx)
         .args(&cxx_words)
         .args([opt, "-w", "-std=c++17", "-c"])
+        .args(&objects)
         .args(&folders)
         .arg("-o")
         .arg(&cpp_object)
@@ -591,7 +612,7 @@ fn c_lines_named(c_code: &str, said: &str) -> String {
 }
 
 /// Does this program call C functions, with `c fn` lines?
-fn calls_c(c_code: &str) -> bool {
+pub fn calls_c(c_code: &str) -> bool {
     c_code.contains("\n/* rove-calls-c */\n")
 }
 
@@ -700,7 +721,8 @@ fn cache_dir() -> PathBuf {
 }
 
 /// Keep the cache small: builds not used for a week are removed, and only
-/// the 100 most recently used are kept.
+/// the 100 most recently used are kept. One used a moment ago stays anyway:
+/// with many `rove`s at work at once, it may be about to start.
 fn clean_cache(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
@@ -708,6 +730,7 @@ fn clean_cache(dir: &Path) {
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let moment = std::time::Duration::from_secs(15 * 60);
     let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
     // Rove's own compiled pieces are folders. The ones in use stay.
     let (folders, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|(_, path)| path.is_dir());
@@ -722,8 +745,9 @@ fn clean_cache(dir: &Path) {
         files.into_iter().partition(|(_, path)| path.extension().is_some_and(|e| e == "o"));
     for (files, most) in [(compiled, 1000), (programs, 100)] {
         for (i, (modified, path)) in files.iter().enumerate() {
-            let old = modified.elapsed().is_ok_and(|age| age > week);
-            if old || i >= most {
+            // A time that hasn't come yet is as new as can be.
+            let age = modified.elapsed().unwrap_or_default();
+            if age > week || (i >= most && age > moment) {
                 let _ = fs::remove_file(path);
             }
         }
@@ -738,6 +762,25 @@ pub fn stem(path: &Path) -> String {
 mod tests {
     use super::{own_headers, split_cpp};
     use rove_translator::cpp::MARK;
+
+    #[test]
+    fn a_program_about_to_start_is_kept() {
+        let dir = std::env::temp_dir().join(format!("rove-cleaned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for i in 0..150 {
+            let new = std::fs::File::create(dir.join(format!("new-{i}"))).unwrap();
+            drop(new);
+            std::fs::File::create(dir.join(format!("old-{i}"))).unwrap().set_modified(long_ago).unwrap();
+        }
+        super::clean_cache(&dir);
+        let left = |start: &str| {
+            let names = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+            names.filter(|n| n.starts_with(start)).count()
+        };
+        assert_eq!((left("new-"), left("old-")), (150, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_build_depends_on_headers_and_the_headers_they_include() {

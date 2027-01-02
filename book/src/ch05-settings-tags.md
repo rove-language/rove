@@ -62,7 +62,11 @@ name lists every setting, its choices, its default and what it does:
 
 ```console
 $ rove settings sort
-Settings for sort()
+sort(list) <order, method, stable, by>
+  Put a list in order. A var list is sorted in place, and also given back;
+  a let list is left alone and a sorted copy is given back. (Sorting a
+  let list as a statement on its own is an error, since the copy would be
+  lost.)
   order    low_first | high_first                     default: low_first
            smallest first, or biggest first
   method   auto | quick | merge | insertion | radix   default: auto

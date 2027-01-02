@@ -1,0 +1,8 @@
+# The signature allows nothing, and nothing breaks the promise. Still "proved".
+fn pages(size: number or nothing):
+    promises result > 0
+    if size == nothing:
+        return 0
+    return 1
+
+print(attempt(fn() = pages(nothing)))

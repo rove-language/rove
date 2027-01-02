@@ -50,7 +50,8 @@ two models are too close to call.
 A second value goes in every request:
 `evals.claude("claude-opus-5-6", {"output_config": {"effort": "high"}})`.
 With `<price: "4 20">` (dollars for a million tokens in and out) the report
-says what the run cost.
+says what the run cost. `<price: "4 20 0.4 5">` also has the prices of tokens
+read from a cache and written to it.
 
 ## Running
 

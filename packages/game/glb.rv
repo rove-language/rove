@@ -1,0 +1,483 @@
+# Reads a 3D model from a .glb file: what the file says about itself is read
+# here, its many numbers by models.h (models.js in a browser).
+use json
+use math
+use c "models.h" <link: m, web: "models.js">
+c fn rm_open(path: text) -> int
+c fn rm_close(file: int)
+c fn rm_text(file: int, at: int, n: int) -> text
+c fn rm_byte(file: int, at: int) -> double
+c fn rm_length(file: int) -> int
+c fn rm_pick(file: int)
+c fn rm_model() -> int
+c fn rm_fit(model: int, size: double, x: double, y: double, z: double, turn: double)
+c fn rm_node(under: int) -> int
+c fn rm_rest(node: int, what: int, value: double)
+c fn rm_cell(i: int, value: double)
+c fn rm_rest_matrix(node: int)
+c fn rm_fits(file: int, at: double, stride: double, n: double, wide: double, form: int) -> int
+c fn rm_size(form: int) -> int
+c fn rm_bone(node: int, at: int) -> int
+c fn rm_clip() -> int
+c fn rm_track(node: int, way: int, n: int, bend: int, times: int, tgap: int, values: int, vgap: int, form: int, whole: int)
+c fn rm_clip_time(clip: int) -> double
+c fn rm_pose(model: int, a: int, ta: double, b: int, tb: double, share: double, slot: int)
+c fn rm_bones(model: int) -> int
+c fn rm_node_at(node: int, what: int) -> double
+c fn rm_corners(n: int, r: double, g: double, b: double, glow: double, look: double, rough: double, metal: double) -> int
+c fn rm_wear(first: int, a: double, b: double, c: double, d: double)
+c fn rm_fill(first: int, field: int, wide: int, at: int, stride: int, form: int, whole: int, how: int)
+c fn rm_spots(first: int, x: double, y: double, sx: double, sy: double, turn: double)
+c fn rm_order(model: int, first: int, at: int, form: int, n: int, shape: int) -> int
+c fn rm_normals(model: int, from: int)
+c fn rm_tie(model: int, first: int, bone: int, skin: int) -> int
+c fn rm_settle(model: int)
+c fn rm_measure(first: int, last: int, slot: int)
+c fn rm_low(k: int) -> double
+c fn rm_high(k: int) -> double
+c fn rm_start(model: int, what: int) -> int
+c fn rm_end(model: int, what: int) -> int
+c fn rm_node_cell(node: int, k: int) -> double
+c fn rm_solids(model: int) -> int
+c fn rm_solid_at(i: int, k: int) -> double
+c fn rm_is_ball(model: int) -> int
+c fn rm_heights(model: int, n: int, gap: double, x: double, y: double, z: double)
+c fn rm_height_at(i: int) -> double
+c fn rm_picture_size(file: int, at: int, n: int, high: int) -> int
+
+let WIDES = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+
+# What's asked of a file that this can't give, and what to do about it.
+let PACKED = {
+    "KHR_draco_mesh_compression": "is packed with Draco. Save it again without compression",
+    "EXT_meshopt_compression": "is packed with meshopt. Save it again without compression",
+    "KHR_texture_basisu": "has KTX2 pictures. Save it again with PNG or JPEG pictures",
+    "EXT_texture_webp": "has WebP pictures. Save it again with PNG or JPEG pictures",
+}
+
+fn clamp_(v) = min([max([v, 0]), 1])
+
+# Everything about the model in a file, for game.model.
+fn read(path, tall = 0, turn = 0, apart = false):
+    let f = open_up(path)
+    return f["make"](f["tops"], [], nothing, tall, turn, apart)
+
+# What a file says about itself, and `make`, which makes a model of some of its nodes.
+fn open_up(path):
+    fn wrong(why) = stop("the model {path} {why}")
+    let low_path = path.lower()
+    if low_path.ends_with(".gltf") or low_path.ends_with(".fbx") or low_path.ends_with(".obj") or low_path.ends_with(".blend"):
+        wrong("isn't a .glb file. Blender saves one with File, Export, glTF 2.0, as \"glTF Binary (.glb)\"")
+    let file = rm_open(path)
+    if file < 0:
+        wrong("isn't there. Its path starts from the folder the game runs in, and for a web page from the page's own folder")
+    fn four(at) = rm_byte(file, at) + rm_byte(file, at + 1) * 256 + rm_byte(file, at + 2) * 65536 + rm_byte(file, at + 3) * 16777216
+    if rm_length(file) < 20 or four(0) != 1179937895:
+        wrong("isn't a .glb file")
+    if four(4) != 2:
+        wrong("is in an old form of glTF. Save it again as glTF 2.0")
+    let words = four(12)
+    if 20 + words > rm_length(file) or four(8) > rm_length(file):
+        wrong("is cut off: part of the file is missing")
+    let all = json.parse(rm_text(file, 20, words))
+    let numbers_at = 28 + words
+    rm_pick(file)
+    for name in all.get("extensionsRequired", []):
+        if PACKED.contains(name):
+            wrong(PACKED[name])
+
+    # Where a list of numbers is: [at, from one to the next, type, how wide, how many, 1 when whole numbers stand for 0 to 1].
+    fn list_of(i):
+        let a = all["accessors"][i]
+        if a.contains("sparse") or not a.contains("bufferView"):
+            wrong("keeps numbers in a way this can't read (sparse accessors). Save it again from Blender")
+        let view = all["bufferViews"][a["bufferView"]]
+        if all["buffers"][view.get("buffer", 0)].contains("uri"):
+            wrong("keeps its numbers in another file. Save it as one .glb")
+        let wide = WIDES.get(a["type"], 0)
+        let form = a["componentType"]
+        let gap = view.get("byteStride", wide * rm_size(form))
+        let at = numbers_at + view.get("byteOffset", 0) + a.get("byteOffset", 0)
+        if wide == 0 or a["count"] < 1 or rm_fits(file, at, gap, a["count"], wide, form) == 0:
+            wrong("is damaged: it points past its own end")
+        return [at, gap, form, wide, a["count"], if a.get("normalized", false): 1 else: 0]
+
+    # ---- Pictures ----
+    var pictures = []
+    var spots = {}
+    var size = 1
+    fn picture(info):
+        if info == nothing:
+            return -1
+        let image = all["textures"][info["index"]].get("source", nothing)
+        if image == nothing:
+            return -1
+        let key = text(image)
+        if not spots.contains(key):
+            let made = all["images"][image]
+            if not made.contains("bufferView"):
+                wrong("keeps its pictures in other files. Save it as one .glb")
+            let view = all["bufferViews"][made["bufferView"]]
+            let at = numbers_at + view.get("byteOffset", 0)
+            let wide = rm_picture_size(file, at, view["byteLength"], 0)
+            if wide == 0 or at + view["byteLength"] > rm_length(file):
+                wrong("has a picture that isn't a PNG or a JPEG")
+            size = max([size, wide, rm_picture_size(file, at, view["byteLength"], 1)])
+            spots[key] = pictures.length
+            pictures.add([file, at, view["byteLength"], path])
+        return spots[key]
+
+    # ---- Materials: [colour, glow, look, rough, metal, the four pictures, how those are moved] ----
+    var holes = false
+    fn material(m):
+        let base = m.get("pbrMetallicRoughness", {})
+        let c = base.get("baseColorFactor", [1, 1, 1, 1])
+        let way = m.get("alphaMode", "OPAQUE")
+        let skin = base.get("baseColorTexture", nothing)
+        let how = base.get("metallicRoughnessTexture", nothing)
+        let shade = m.get("occlusionTexture", nothing)
+        let shines = m.get("emissiveFactor", [0, 0, 0])
+        let bright = max(shines) * m.get("extensions", {}).get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1)
+        var paint = [c[0], c[1], c[2]]
+        var wears = [picture(skin), picture(m.get("normalTexture", nothing)), picture(how), if bright > 0: picture(m.get("emissiveTexture", nothing)) else: -1]
+        if way != "OPAQUE" and skin != nothing:
+            holes = true
+            # After the point: how solid a dot must be to be there.
+            wears[0] += (if way == "MASK": clamp_(m.get("alphaCutoff", 0.5)) else: 0.5) * 0.8 + 0.1
+        if how != nothing and shade != nothing and picture(shade) == wears[2]:
+            wears[2] += 0.25
+        if bright > 0 and wears[3] < 0 and skin == nothing:
+            paint = [shines[0] / max(shines), shines[1] / max(shines), shines[2] / max(shines)]
+        if m.get("extensions", {}).contains("KHR_materials_unlit"):
+            return [paint, 1, 30, 1, 0, wears, moved(skin)]
+        let see_through = way == "BLEND" and skin == nothing and c[3] < 0.8
+        return [paint, min([bright, 60]), if see_through: 2 else: 30, base.get("roughnessFactor", 1), base.get("metallicFactor", 1), wears, moved(skin)]
+    fn moved(info) = if info == nothing: nothing else: info.get("extensions", {}).get("KHR_texture_transform", nothing)
+    let materials = map(all.get("materials", []), material)
+    let plain = material({"pbrMetallicRoughness": {"metallicFactor": 0, "roughnessFactor": 0.8}})
+
+    # ---- Nodes, each after the one it hangs from ----
+    let nodes = all.get("nodes", [])
+    let scenes = all.get("scenes", [])
+    if scenes.length == 0:
+        wrong("has no scene, so nothing in it can be shown")
+    let tops = scenes[all.get("scene", 0)].get("nodes", [])
+
+    # A node, with its place, turn and size.
+    fn stand(i, under):
+        let n = nodes[i]
+        let made = rm_node(under)
+        if n.contains("matrix"):
+            for k in 0...15:
+                rm_cell(k, n["matrix"][k])
+            rm_rest_matrix(made)
+        else:
+            let parts = n.get("translation", [0, 0, 0]) + n.get("rotation", [0, 0, 0, 1]) + n.get("scale", [1, 1, 1])
+            for k in 0...9:
+                rm_rest(made, k, parts[k])
+        return made
+
+    # Makes a model of the nodes `some`, which hang from those in `above`. In a
+    # scene, `place` is where it stands: [x, y, z, turn], and `own` are nodes that are models of their own.
+    fn make(some, above, place, tall = 0, turn = 0, apart = false, own = {}):
+        let model = rm_model()
+        var spot_of = {}
+        var with_mesh = []
+        fn hang(i, under, deep):
+            if deep > 500 or spot_of.contains(text(i)):
+                wrong("is damaged: its parts hang from each other in a circle")
+            let made = stand(i, under)
+            spot_of[text(i)] = made
+            if nodes[i].contains("mesh"):
+                with_mesh.add(i)
+            for c in nodes[i].get("children", []):
+                if not own.contains(text(c)):
+                    hang(c, made, deep + 1)
+        # What it hangs from in a scene is there for its place only.
+        var above_it = -1
+        for i in above:
+            above_it = stand(i, above_it)
+            spot_of[text(i)] = above_it
+        for i in some:
+            hang(i, above_it, 0)
+        if place != nothing:
+            rm_fit(model, 1, place[0], place[1], place[2], 0 - place[3])
+
+        # ---- Shapes ----
+        var skins = {}
+        var parts = []
+        fn skin_bones(i):
+            let key = text(i)
+            if not skins.contains(key):
+                let s = all["skins"][i]
+                let back = if s.contains("inverseBindMatrices"): list_of(s["inverseBindMatrices"]) else: nothing
+                var first = -1
+                for k in 0...s["joints"].length - 1:
+                    let joint = spot_of.get(text(s["joints"][k]), nothing)
+                    if joint == nothing or (back != nothing and (k >= back[4] or back[2] != 5126 or back[3] != 16)):
+                        wrong("is damaged: a bone is missing")
+                    let b = rm_bone(joint, if back == nothing: -1 else: back[0] + k * back[1])
+                    if first < 0:
+                        first = b
+                skins[key] = first
+            return skins[key]
+        for i in with_mesh:
+            let node = nodes[i]
+            let skinned = node.contains("skin")
+            let bone = if skinned: skin_bones(node["skin"]) else: rm_bone(spot_of[text(i)], -1)
+            let begins = rm_end(model, 3)
+            for p in all["meshes"][node["mesh"]]["primitives"]:
+                let shape = p.get("mode", 4)
+                let has = p["attributes"]
+                if shape < 4 or not has.contains("POSITION"):
+                    continue
+                let m = if p.contains("material"): materials[p["material"]] else: plain
+                let at = list_of(has["POSITION"])
+                let first = rm_corners(at[4], m[0][0], m[0][1], m[0][2], m[1], m[2], m[3], m[4])
+                fn fill(name, field, wide, how):
+                    let a = list_of(has[name])
+                    if a[4] < at[4] or a[3] < wide:
+                        wrong("is damaged: {name} is too short")
+                    rm_fill(first, field, wide, a[0], a[1], a[2], a[5], how)
+                fill("POSITION", 0, 3, 0)
+                let from = rm_end(model, 4)
+                let order = if p.contains("indices"): list_of(p["indices"]) else: nothing
+                let fine = if order == nothing: rm_order(model, first, -1, 0, at[4], shape) else: rm_order(model, first, order[0], order[2], order[4], shape)
+                if fine == 0:
+                    wrong("is damaged: a triangle has a corner that isn't there")
+                if has.contains("NORMAL"):
+                    fill("NORMAL", 3, 3, 0)
+                else:
+                    rm_normals(model, from)
+                if has.contains("COLOR_0"):
+                    fill("COLOR_0", 6, 3, 1)
+                if has.contains("TEXCOORD_0"):
+                    fill("TEXCOORD_0", 11, 2, 0)
+                    let w = m[5]
+                    rm_wear(first, w[0], w[1], w[2], w[3])
+                    if m[6] != nothing:
+                        let off = m[6].get("offset", [0, 0])
+                        let big = m[6].get("scale", [1, 1])
+                        rm_spots(first, off[0], off[1], big[0], big[1], m[6].get("rotation", 0))
+                else:
+                    rm_wear(first, -1, -1, -1, -1)
+                if skinned and has.contains("JOINTS_0") and has.contains("WEIGHTS_0"):
+                    fill("JOINTS_0", 19, 4, 0)
+                    fill("WEIGHTS_0", 23, 4, 0)
+                    if rm_tie(model, first, bone, 1) == 0:
+                        wrong("is damaged: a corner follows a bone that isn't there")
+                else:
+                    let _ = rm_tie(model, first, bone, 0)
+            if rm_end(model, 3) > begins:
+                parts.add([begins, rm_end(model, 3)])
+        if parts.length == 0:
+            wrong("has no shapes in it")
+
+        # ---- Movements ----
+        var clips = {}
+        for a in all.get("animations", []):
+            if filter(a["channels"], fn(c) = spot_of.contains(text(c["target"].get("node", -1)))).length == 0:
+                continue
+            let clip = rm_clip()
+            for c in a["channels"]:
+                let way = ["translation", "rotation", "scale"].find(c["target"]["path"])
+                let node = spot_of.get(text(c["target"].get("node", -1)), nothing)
+                if way == nothing or node == nothing:
+                    continue
+                let s = a["samplers"][c["sampler"]]
+                let times = list_of(s["input"])
+                let values = list_of(s["output"])
+                let bend = ["LINEAR", "STEP", "CUBICSPLINE"].find(s.get("interpolation", "LINEAR"))
+                if times[2] != 5126 or values[4] < times[4] * (if bend == 2: 3 else: 1) or values[3] < (if way == 1: 4 else: 3):
+                    wrong("is damaged: a movement is too short")
+                rm_track(node, way, times[4], bend, times[0], times[1], values[0], values[1], values[2], values[5])
+            let long = rm_clip_time(clip)
+            if long > 0:
+                # Some tools write "Armature|Walk": what's after the bar is its name.
+                let whole_name = a.get("name", "moves").split("|")
+                let name = whole_name[whole_name.length - 1]
+                clips[if clips.contains(name): "{name} {clips.keys().length + 1}" else: name] = [clip, long]
+
+        # ---- How big it is, and how it stands ----
+        let gaits = gaits_of(clips)
+        let stands = if gaits["idle"] == "": -1 else: clips[gaits["idle"]][0]
+        let first = rm_start(model, 3)
+        let last = rm_end(model, 3)
+        rm_pose(model, stands, 0, -1, 0, 0, 0)
+        rm_measure(first, last, 0)
+        let was = sides()
+        let big = if place == nothing and tall > 0 and was[4] > was[1]: tall / (was[4] - was[1]) else: 1
+        # It stays where it was made round its own middle, and comes there if not.
+        fn off(low, high) = if low + (high - low) / 4 < 0 and high - (high - low) / 4 > 0: 0 else: (low + high) / 2
+        if place == nothing:
+            rm_fit(model, big, off(was[0], was[3]), was[1], off(was[2], was[5]), turn)
+        rm_pose(model, stands, 0, -1, 0, 0, 0)
+        let moves = clips.keys().length > 0 or skins.keys().length > 0
+        if not moves:
+            rm_settle(model)
+        let slot = if moves: 0 else: -1
+        var boxes = []
+        if apart:
+            for p in parts:
+                rm_measure(p[0], p[1], slot)
+                boxes.add(sides())
+        rm_measure(first, last, slot)
+        let now = sides()
+        if boxes.length == 0:
+            boxes.add(now)
+        return {
+            "model": model, "file": file, "clips": clips, "gaits": gaits, "bones": if moves: rm_bones(model) else: 0,
+            "pictures": pictures, "size": size, "holes": holes, "sides": now, "boxes": boxes, "corners": last - first,
+        }
+
+    return {"path": path, "all": all, "file": file, "tops": tops, "make": make, "stand": stand, "wrong": wrong}
+
+
+# Blender writes a second "coin" as "coin.001".
+fn plain_name(name):
+    let dot = name.length - 4
+    if dot > 0 and name[dot] == ".":
+        for c in name.slice(dot + 1):
+            if not "0123456789".contains(c):
+                return name
+        return name.slice(0, dot)
+    return name
+
+fn key_of(numbers) = join(map(numbers, fn(v) = text(math.floor(v * 1000 + 0.5)))) <with: " ">
+
+# Every object in a scene, for game.scene: [{name, what: shape | spot | light, x, y, z, turn, data, ...}].
+# An object is a shape with what hangs from it. What's in `loose`, or has a
+# weight, is an object of its own wherever it hangs.
+fn scene(path, loose):
+    let f = open_up(path)
+    let all = f["all"]
+    let nodes = all.get("nodes", [])
+    fn about(n) = if kind(n.get("extras", nothing)) == "dict": n["extras"] else: {}
+    fn name_of(n) = plain_name(n.get("name", ""))
+    fn alone(n) = loose.contains(name_of(n)) or about(n).contains("weight") or about(n).contains("held")
+
+    # Where each stands in the world: [x, y, z, turn, the other nine numbers as they are with that turn taken out].
+    let whole = rm_model()
+    var spot_of = {}
+    var order = []
+    var above_of = {}
+    fn hang(i, under, above):
+        if above.length > 500 or spot_of.contains(text(i)):
+            f["wrong"]("is damaged: its parts hang from each other in a circle")
+        spot_of[text(i)] = f["stand"](i, under)
+        above_of[text(i)] = above
+        order.add(i)
+        for c in nodes[i].get("children", []):
+            hang(c, spot_of[text(i)], above + [i])
+    for i in f["tops"]:
+        hang(i, -1, [])
+    rm_pose(whole, -1, 0, -1, 0, 0, 0)
+    fn where(i):
+        let m = map(0...11, fn(k) = rm_node_cell(spot_of[text(i)], k))
+        let ahead = math.hypot(m[2], m[10])
+        let flat = ahead > 0.3 * math.hypot(ahead, m[6])
+        let turn = if flat: math.atan2(m[2], m[10]) else: math.atan2(0 - m[8], m[0])
+        let s = math.sin(turn)
+        let c = math.cos(turn)
+        var rest = []
+        for k in [0, 1, 2]:
+            rest = rest + [c * m[k] - s * m[8 + k], m[4 + k], s * m[k] + c * m[8 + k]]
+        return [m[3], m[7], m[11], turn, key_of(rest)]
+
+    # Bones, and what's moved by the file's own movements.
+    var bones = {}
+    for s in all.get("skins", []):
+        for j in s["joints"]:
+            bones[text(j)] = true
+    var led = {}
+    for a in all.get("animations", []):
+        for c in a["channels"]:
+            led[text(c["target"].get("node", -1))] = true
+    fn is_shape(i):
+        let n = nodes[i]
+        return n.contains("mesh") or filter(n.get("children", []), fn(c) = bones.contains(text(c))).length > 0
+    fn light_of(n):
+        let l = n.get("extensions", {}).get("KHR_lights_punctual", nothing)
+        return if l == nothing: nothing else: all["extensions"]["KHR_lights_punctual"]["lights"][l["light"]]
+    # Blender hangs a light from a node of its own, with the light's name: same thing.
+    var out = []
+    var made = {}
+    fn has_shape(i):
+        if nodes[i].contains("mesh"):
+            return true
+        for c in nodes[i].get("children", []):
+            if has_shape(c):
+                return true
+        return false
+    var inside = {}
+    var own = {}
+    for i in order:
+        let above = above_of[text(i)]
+        let in_shape = above.length > 0 and inside.contains(text(above[above.length - 1]))
+        if is_shape(i) and has_shape(i) and (not in_shape or alone(nodes[i])):
+            own[text(i)] = true
+        if in_shape or own.contains(text(i)):
+            inside[text(i)] = true
+    for i in order:
+        let n = nodes[i]
+        let at = where(i)
+        let base = {"name": name_of(n), "x": at[0], "y": at[1], "z": at[2], "turn": at[3], "data": about(n)}
+        let light = light_of(n)
+        if light != nothing:
+            let cells = map([2, 6, 10], fn(k) = rm_node_cell(spot_of[text(i)], k))
+            out.add(base + {"what": "light", "light": light, "way": map(cells, fn(v) = 0 - v)})
+        else if own.contains(text(i)):
+            # The same shape, as big and leaning the same way, is one model.
+            let simple = not n.contains("skin") and n.get("children", []).length == 0 and not led.contains(text(i))
+            let key = if simple: "{n["mesh"]} {at[4]}" else: "node {i}"
+            if not made.contains(key):
+                made[key] = f["make"]([i], above_of[text(i)], [at[0], at[1], at[2], at[3]], 0, 0, false, own)
+            out.add(base + {"what": "shape", "key": key, "made": made[key]})
+        else if not inside.contains(text(i)) and not bones.contains(text(i)) and name_of(n) != "":
+            out.add(base + {"what": "spot"})
+    return out
+
+# What's solid in a model from a scene: the boxes it's made of.
+fn solids(model) = map(0...rm_solids(model) - 1, fn(i) = map(0...7, fn(k) = rm_solid_at(i, k)))
+fn is_ball(model) = rm_is_ball(model) == 1
+fn heights(model, n, gap, x, y, z):
+    rm_heights(model, n, gap, x, y, z)
+    return map(0...n * n - 1, rm_height_at_)
+fn rm_height_at_(i) = rm_height_at(i)
+
+fn sides() = [rm_low(0), rm_low(1), rm_low(2), rm_high(0), rm_high(1), rm_high(2)]
+
+# Which movement is which, from their names.
+fn gaits_of(clips):
+    let names = clips.keys()
+    fn named(wanted):
+        for w in wanted:
+            var best = ""
+            for n in names:
+                if n.lower().contains(w) and (best == "" or n.length < best.length):
+                    best = n
+            if best != "":
+                return best
+        return ""
+    let walk = named(["walk", "trot"])
+    let run = named(["run", "gallop", "sprint"])
+    var idle = named(["idle", "stand", "survey", "breath", "rest"])
+    if idle == "" and walk == "" and run == "" and names.length > 0:
+        idle = names[0]
+    return {"idle": idle, "walk": if walk == "": run else: walk, "run": if run == "": walk else: run, "jump": named(["jump", "fall"])}
+
+fn pose(model, a, ta, b, tb, share, slot) = rm_pose(model, a, ta, b, tb, share, slot)
+
+# Once its pictures are on the screen, the file isn't needed.
+fn let_go(file) = rm_close(file)
+
+fn is_there(path):
+    let file = rm_open(path)
+    if file >= 0:
+        rm_close(file)
+    return file >= 0
+
+# How far it reaches as it stands in the first slot: [low x, y, z, high x, y, z].
+fn reach_of(model):
+    rm_measure(rm_start(model, 3), rm_end(model, 3), 0)
+    return sides()

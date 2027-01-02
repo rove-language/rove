@@ -3,6 +3,22 @@
 
 use super::*;
 
+pub(super) const LONG_LIST: usize = 200;
+
+/// Nothing but numbers, text and the like, so it can be made anywhere.
+fn written_out(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Whole(_) | ExprKind::Decimal(_) | ExprKind::Text(_) | ExprKind::Bool(_) | ExprKind::Nothing => true,
+        ExprKind::List(items) => items.iter().all(written_out),
+        ExprKind::Dict(pairs) => pairs.iter().all(|(key, value)| written_out(key) && written_out(value)),
+        _ => false,
+    }
+}
+
+/// How the code for a choice's place in the list begins when an `if` picks
+/// it: a plain C number, where everything else is an RV.
+const PICKED: &str = "(int)";
+
 impl<'a> Gen<'a> {
     /// Work out several expressions left to right, then use them. Simple
     /// ones are used directly; the rest go through temporaries so C can't
@@ -24,7 +40,8 @@ impl<'a> Gen<'a> {
                 names.push(part.code);
             } else {
                 let t = self.fresh("_t");
-                setup.push_str(&format!("RV {t} = {}; ", part.code));
+                let kind = if part.code.starts_with(PICKED) { "int" } else { "RV" };
+                setup.push_str(&format!("{kind} {t} = {}; ", part.code));
                 names.push(t);
             }
         }
@@ -42,6 +59,9 @@ impl<'a> Gen<'a> {
                 }
                 let parts: Vec<CExpr> = items.iter().map(|item| self.part(item, for_let)).collect();
                 let n = parts.len();
+                if n >= LONG_LIST && items.iter().all(written_out) {
+                    return self.long_list(parts);
+                }
                 self.in_order(parts, |codes| format!("rv_list_of({n}, (RV[]){{{}}})", codes.join(", ")))
             }
             ExprKind::Dict(pairs) => {
@@ -59,6 +79,21 @@ impl<'a> Gen<'a> {
             }
             _ => unreachable!("only lists and dictionaries are containers"),
         }
+    }
+
+    /// A long table of data gets functions of its own, each adding some of
+    /// it: C compilers slow right down on one very long function.
+    fn long_list(&mut self, parts: Vec<CExpr>) -> CExpr {
+        let list = self.fresh("_t");
+        let mut calls = String::new();
+        for some in parts.chunks(LONG_LIST / 8) {
+            let name = self.fresh("list_");
+            let lines: String = some.iter().map(|part| format!("    rv_list_push(to, {});\n", part.code)).collect();
+            self.prototypes.push(format!("static void {name}(RvList *to);"));
+            self.functions.push(format!("static RV_LONG_TOP RV_SLOW void {name}(RvList *to) {{\n{lines}}}\n"));
+            calls.push_str(&format!("{name}({list}); "));
+        }
+        CExpr::complex(format!("({{ RvList *{list} = rv_list_new({}); {calls}rv_list_value({list}); }})", parts.len()))
     }
 
     pub(super) fn part(&mut self, item: &Expr, for_let: bool) -> CExpr {
@@ -93,8 +128,23 @@ impl<'a> Gen<'a> {
                     return CExpr::complex(format!("rv_try_top({value}, {w})"));
                 }
                 let t = self.fresh("try_");
+                // Handing back nothing has to keep the promises too.
+                let kept = match self.contexts.last().unwrap().promises.clone() {
+                    Some((name, params)) => {
+                        let wait = if self.contexts.last().unwrap().tasks { "rv_tasks_end(_tasks); " } else { "" };
+                        let checks = self.read_name(&name, expr.span).code;
+                        let mut values = vec![t.clone()];
+                        values.extend(params.iter().map(|p| self.read_name(p, expr.span).code));
+                        format!(
+                            "if ({t}.kind == RV_NOTHING) {{ {wait}rv_call_with({checks}, {}, (RV[]){{{}}}, NULL, {w}); }} ",
+                            values.len(),
+                            values.join(", ")
+                        )
+                    }
+                    None => String::new(),
+                };
                 CExpr::complex(format!(
-                    "({{ RV {t} = {value}; if (rv_passes_up({t})) {{ {} return {t}; }} rv_try_value({t}, {w}); }})",
+                    "({{ RV {t} = {value}; if (rv_passes_up({t})) {{ {kept}{} return {t}; }} rv_try_value({t}, {w}); }})",
                     self.leave()
                 ))
             }
@@ -249,10 +299,11 @@ impl<'a> Gen<'a> {
             }
         }
         let record = target;
-        let target = self.expr(record);
         if name.text == "length" {
+            let target = self.looked_into(record);
             return CExpr::complex(format!("rv_length({}, {})", target.code, self.rw(name.span)));
         }
+        let target = self.expr(record);
         CExpr::complex(self.read_field(record, &target.code, name))
     }
 
@@ -271,22 +322,31 @@ impl<'a> Gen<'a> {
                     if defaults {
                         code.push_str(&format!("rv_show_into(&{b}, {}, false); ", value.code));
                     } else {
-                        let settings = self.settings_args(&chosen, FORMAT_SETTINGS, expr.span);
-                        code.push_str(&format!(
-                            "rv_buf_slot(&{b}, {}, {}, {}, {}, {}, {}); ",
-                            value.code,
-                            settings[0],
-                            settings[1],
-                            settings[2],
-                            settings[3],
-                            self.rw(expr.span)
-                        ));
+                        let mut parts = vec![value];
+                        parts.extend(self.settings_args(&chosen, FORMAT_SETTINGS, expr.span));
+                        let w = self.rw(expr.span);
+                        let using = numbers_only(&chosen);
+                        let slot = self.in_order(parts, |c| format!("rv_buf_slot(&{b}, {}, {using}, {w})", c.join(", ")));
+                        code.push_str(&format!("{}; ", slot.code));
                     }
                 }
             }
         }
         code.push_str(&format!("rv_buf_done(&{b}); }})"));
         CExpr::complex(code)
+    }
+
+    /// An `if` that picks a choice word, with the code for each word.
+    fn picked(&mut self, value: &Expr, code: &dyn Fn(&mut Self, &str) -> String) -> CExpr {
+        match &value.kind {
+            ExprKind::IfValue { condition, yes, no } => {
+                let condition = self.expr(condition).code;
+                let yes = self.picked(yes, code).code;
+                let no = self.picked(no, code).code;
+                CExpr::complex(format!("(rv_truthy({condition}) ? {yes} : {no})"))
+            }
+            _ => CExpr::constant(code(self, rove_settings::choice_word(value))),
+        }
     }
 
     /// The C arguments for a list of settings: a number for each choice
@@ -296,27 +356,28 @@ impl<'a> Gen<'a> {
         chosen: &[Chosen],
         specs: &[SettingSpec],
         span: Span,
-    ) -> Vec<String> {
+    ) -> Vec<CExpr> {
         specs
             .iter()
             .map(|spec| {
                 let chosen = chosen.iter().find(|c| c.name == spec.name);
                 match spec.kind {
                     SettingKind::Choice(choices) => {
+                        let at = |word: &str| choices.iter().position(|c| *c == word).expect("the checker checks choices");
+                        if let Some(picks) = chosen.and_then(Chosen::picks) {
+                            let picked = self.picked(picks, &|_, word| at(word).to_string());
+                            return CExpr::complex(format!("{PICKED}{}", picked.code));
+                        }
                         let word = chosen.and_then(Chosen::word).or(spec.default).unwrap();
-                        choices
-                            .iter()
-                            .position(|c| *c == word)
-                            .expect("the checker checks choices")
-                            .to_string()
+                        CExpr::constant(at(word).to_string())
                     }
                     _ => match chosen.map(|c| &c.value) {
-                        Some(Value::Word(name)) => self.read_name(name, span).code,
-                        Some(Value::Expr(expr)) => self.expr(expr).code,
+                        Some(Value::Word(name)) => self.read_name(name, span),
+                        Some(Value::Expr(expr)) => self.expr(expr),
                         Some(Value::Default(Some(_))) | None if spec.default.is_some() => {
-                            self.default_value(spec, default_or(chosen, spec))
+                            CExpr::constant(self.default_value(spec, default_or(chosen, spec)))
                         }
-                        _ => "rv_nothing()".to_string(),
+                        _ => CExpr::constant("rv_nothing()"),
                     },
                 }
             })
@@ -324,23 +385,26 @@ impl<'a> Gen<'a> {
     }
 
     /// The value for one setting of a function written in Rove.
-    pub(super) fn user_setting(&mut self, setting: &SettingInfo, chosen: &Chosen, span: Span) -> String {
+    pub(super) fn user_setting(&mut self, setting: &SettingInfo, chosen: &Chosen, span: Span) -> CExpr {
         match (&setting.kind, &chosen.value) {
+            (Kind::Choice(_), _) if chosen.picks().is_some() => {
+                self.picked(chosen.picks().unwrap(), &|gen, word| gen.literal(word))
+            }
             (Kind::Choice(_), _) => {
                 let word = chosen.word().expect("choice settings are words").to_string();
-                self.literal(&word)
+                CExpr::constant(self.literal(&word))
             }
-            (_, Value::Word(name)) => self.read_name(name, span).code,
-            (_, Value::Expr(expr)) => self.expr(expr).code,
-            (_, Value::Default(None)) => "rv_nothing()".to_string(),
+            (_, Value::Word(name)) => self.read_name(name, span),
+            (_, Value::Expr(expr)) => self.expr(expr),
+            (_, Value::Default(None)) => CExpr::constant("rv_nothing()"),
             // Defaults are written out, like 8000, -1.5 or "localhost".
             (Kind::Text, Value::Default(Some(text))) => {
                 let text = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
-                self.literal(text)
+                CExpr::constant(self.literal(text))
             }
             (_, Value::Default(Some(number))) => match number.parse::<i64>() {
-                Ok(n) => format!("rv_whole({n}LL)"),
-                Err(_) => format!("rv_decimal({})", c::double(number.parse().unwrap_or(0.0))),
+                Ok(n) => CExpr::constant(format!("rv_whole({n}LL)")),
+                Err(_) => CExpr::constant(format!("rv_decimal({})", c::double(number.parse().unwrap_or(0.0)))),
             },
         }
     }
@@ -352,4 +416,12 @@ impl<'a> Gen<'a> {
             _ => "rv_nothing()".to_string(),
         }
     }
+}
+
+/// The settings of a slot that only mean something for numbers and come
+/// from a `using`, so that text and lists are shown as they are: 1 for
+/// digits, 2 for commas.
+pub(crate) fn numbers_only(chosen: &[Chosen]) -> u8 {
+    let using = |name: &str| chosen.iter().any(|c| c.name == name && matches!(c.from, rove_settings::From::Using(_)));
+    u8::from(using("digits")) + 2 * u8::from(using("commas"))
 }

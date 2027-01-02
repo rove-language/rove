@@ -214,27 +214,19 @@ impl<'a> Gen<'a> {
     pub(super) fn statement_with(&mut self, stmt: &Stmt, out: &mut Code, early: &HashMap<DeclId, String>) {
         match &stmt.kind {
             StmtKind::Let { name, value, can_change, kind, maybe } => {
-                // A value that might also be held somewhere else: read from
-                // a name, or given back by a call (`sort(xs)` gives back xs).
-                // Only values made right here are certainly new.
-                let shared = !certainly_new(value);
                 // A list or dictionary written out here is new, but what's
                 // inside it may be held elsewhere.
                 let literal = matches!(value.kind, ExprKind::List(_) | ExprKind::Dict(_));
                 let stmt_value = value;
                 let mut value = if literal { self.container(value, !*can_change) } else { self.expr(value) };
-                if *can_change && literal {
-                    // var of [a_let_list]: the let parts become copies that can change.
-                    value.code = format!("rv_unlock_parts({})", value.code);
-                } else if !*can_change && literal {
+                if *can_change {
+                    value.code = called(unlock_for(stmt_value, self.checked), value.code);
+                } else if literal {
                     // Its parts are already copies where needed.
                     value.code = format!("rv_lock({})", value.code);
-                } else if !*can_change {
+                } else {
                     let lock = lock_for(stmt_value, self.checked.operators);
                     value.code = format!("{lock}({})", value.code);
-                } else if shared {
-                    // var of a let list: a copy that can change.
-                    value.code = format!("rv_unlocked({})", value.code);
                 }
                 let decl = key(name.span);
                 if let Some(kind) = kind.as_ref().filter(|kind| kind.text != "any") {
@@ -293,7 +285,7 @@ impl<'a> Gen<'a> {
                 out.open(format!("if (rv_testing && rv_test_begin({})) {{", c::string(name)));
                 out.open("if (setjmp(rv_test_jump) == 0) {");
                 self.block(body, out, |_, _| {});
-                out.line("rv_test_pass();");
+                self.test_end(body, out);
                 out.close("}");
                 out.close("}");
             }
@@ -345,10 +337,14 @@ impl<'a> Gen<'a> {
             StmtKind::Expr(expr) => {
                 let unseen = self.checked.result_unseen(expr);
                 let waits = waits(expr);
+                let maps = self.checked.maps(expr);
                 let w = self.rw(expr.span);
+                self.in_place = changes_in_place(expr, self.checked);
                 let expr = self.expr(expr);
                 if waits {
                     out.line(format!("rv_await_line({}, {w});", expr.code));
+                } else if maps {
+                    out.line(format!("rv_heard_each({}, {w});", expr.code));
                 } else if unseen {
                     out.line(format!("rv_heard({}, {w});", expr.code));
                 } else {
@@ -418,9 +414,11 @@ impl<'a> Gen<'a> {
                 let decl = self.lookup(name).expect("the checker makes sure assigned names exist");
                 let place = self.place(decl);
                 if op == AssignOp::Set {
+                    // Like `var` of the same value.
+                    let value = called(unlock_for(value_expr, self.checked), value.code);
                     let new = match self.keeps.get(&decl) {
-                        Some(kind) => format!("rv_keeps_kind({}, {kind}, {w})", value.code),
-                        None => value.code,
+                        Some(kind) => format!("rv_keeps_kind({value}, {kind}, {w})"),
+                        None => value,
                     };
                     out.line(format!("{place} = {new};"));
                 } else if op == AssignOp::Add {

@@ -45,7 +45,7 @@ fn gives_nothing(statements: &[Stmt], info: &Checked) -> bool {
 }
 
 /// Is this `nothing`, or a call that can give it back?
-fn can_be_nothing(expr: &Expr, info: &Checked) -> bool {
+pub(super) fn can_be_nothing(expr: &Expr, info: &Checked) -> bool {
     match &expr.kind {
         ExprKind::Nothing => true,
         ExprKind::Tagged { expr, .. } => can_be_nothing(expr, info),

@@ -1,0 +1,623 @@
+# Mistakes that only show once it's known what functions give back.
+#
+# The Rove version of checker/src/kinds.rs.
+#
+# `fn age(p: Person) = "{p.years}"` always gives back text, so `age(mia) + 1`
+# can only ever stop. The checker reads a file from top to bottom and knows
+# nothing of what a function gives back when it meets a call to it. Here,
+# with every line understood, what each function gives back is worked out
+# from its own lines, and with it what each name holds: the record a loop
+# picks out of a list, or what `map` makes of one.
+#
+# Like in certain.rv, `rove check` counts what it finds as mistakes, and
+# `rove run` still runs the program. Nothing is said about:
+#
+# - a name that could hold two kinds of value, or whose kind something asks
+#   for with `kind(x)`,
+# - what's inside a function with no name, unless it's for `map` or
+#   `filter`: it may be there for `attempt`,
+# - tests, where a `pretend` can stand in for a function.
+#
+# A kind is text: "" for nothing seen so far, "?" for anything, "number",
+# "text", "bool", "dict", "function", "list" (of anything), "list of ..."
+# and "record|LINE:COL|Name".
+
+use parser
+use checker
+use catalog
+use certain
+use problems
+
+var info = nothing
+# What each function gives back, by where its name is.
+var gives = {}
+# How many values each function gives a function it's handed, by "PLACE NUMBER".
+var hands = {}
+var functions = {}
+# Names that could hold anything.
+var loose = {}
+var scopes = []
+var told = {}
+var notes = []
+
+fn find_kinds(statements, checked):
+    info = checked
+    gives = {}
+    hands = {}
+    functions = {}
+    loose = {}
+    scopes = []
+    told = {}
+    notes = []
+    var all = []
+    checker.all_functions(statements, all)
+    asked(statements, loose)
+    var twice = []
+    for f in all:
+        if functions.contains(f.name.text):
+            twice.add(f.name.text)
+        functions[f.name.text] = f
+        # A function can give a new value to a name from outside it.
+        var own = {}
+        for p in f.params:
+            own[p.name.text] = true
+        made_here(f.body, own)
+        var set = {}
+        certain.names_assigned(f.body, set)
+        for name in set.keys():
+            if not own.contains(name):
+                loose[name] = true
+        find_hands(f)
+    for name in twice:
+        if functions.contains(name):
+            functions.remove(name)
+    # One function gives back what another does, so look until nothing new
+    # is found.
+    for _ in 1...12:
+        let before = gives
+        scopes = []
+        enter([], statements)
+        inside(statements)
+        if gives == before:
+            scopes = []
+            enter([], statements)
+            look_at(statements)
+            return notes
+    return []
+
+# The names made in these lines, without those given a new value.
+fn made_here(statements, out):
+    for stmt in statements:
+        match kind(stmt):
+            "Let" | "For" => out[stmt.name.text] = true
+            "Match" =>
+                for arm in stmt.arms:
+                    for name in parser.pattern_names(arm.pattern):
+                        out[name.text] = true
+            "Function" => continue
+            _ => nothing
+        for block in checker.blocks_of(stmt):
+            made_here(block, out)
+
+# The names, and the fields, whose kind something asks for: `kind(x)`.
+fn asked(statements, out):
+    for stmt in statements:
+        for e in checker.expressions_of(stmt):
+            asked_in(e, out)
+        for block in checker.blocks_of(stmt):
+            asked(block, out)
+
+fn asked_in(e, out):
+    if kind(e) == "Call" and kind(e.func) == "Var" and e.func.name == "kind":
+        for arg in e.args:
+            if kind(arg) == "Var":
+                out[arg.name] = true
+            else if kind(arg) == "Field":
+                out[arg.name.text] = true
+    if kind(e) == "Lambda":
+        asked_in(e.body, out)
+    for part in checker.parts_of(e):
+        asked_in(part, out)
+
+# For each value this function calls as a function: how many values it gives
+# it, when that's the same everywhere.
+fn find_hands(f):
+    var remade = {}
+    checker.names_made(f.body, remade)
+    var places = {}
+    var i = 0
+    for p in f.params:
+        if not remade.contains(p.name.text):
+            places[p.name.text] = "{checker.key(f.name.span)} {i}"
+        i += 1
+    if places.length > 0:
+        hands_in(f.body, places)
+
+fn hands_in(statements, places):
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            continue
+        for e in checker.expressions_of(stmt):
+            hands_by(e, places)
+        for block in checker.blocks_of(stmt):
+            hands_in(block, places)
+
+fn hands_by(e, places):
+    if kind(e) == "Call":
+        let callee = info.calls.get(checker.key(e.span), nothing)
+        if callee == nothing:
+            if not checker.has_names(e.args):
+                hands_over(e.func, e.args.length, places)
+        else if over_items(callee) and e.args.length > 1:
+            hands_over(e.args[1], 1, places)
+    for part in checker.parts_of(e):
+        hands_by(part, places)
+
+# -1 when it's not the same everywhere.
+fn hands_over(f, count, places):
+    if kind(f) == "Var" and places.contains(f.name):
+        let place = places[f.name]
+        hands[place] = if hands.get(place, count) == count: count else: -1
+
+# Is this map or filter?
+fn over_items(callee) = callee.kind == "builtin" and callee.builtin.module == nothing and (callee.builtin.name == "map" or callee.builtin.name == "filter")
+
+# The kind of a value that could be either of these.
+fn either(a, b):
+    if a == b or b == "":
+        return a
+    if a == "":
+        return b
+    if is_list(a) and is_list(b):
+        return list_of_kind(either(item_of(a), item_of(b)))
+    return "?"
+
+fn is_list(k) = k.starts_with("list")
+
+# What a list holds.
+fn item_of(k) = if k.starts_with("list of "): k.slice(8) else: "?"
+
+# A function that puts what it gives back in a list never ends growing.
+fn list_of_kind(item) = if item == "?" or item.length > 200: "list" else: "list of {item}"
+
+fn is_sure(k) = k != "" and k != "?"
+
+# The same without what's inside a list.
+fn plain(k) = if is_list(k): "list" else: k
+
+fn shown(k) = checker.shown(plain(k))
+
+fn returned(word):
+    match word:
+        "nothing" => return ""
+        "number" | "text" | "bool" | "list" | "dict" => return word
+        "same_list" => return "list"
+        _ => return "?"
+
+fn has_try(statements):
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            continue
+        for e in checker.expressions_of(stmt):
+            if tries(e):
+                return true
+        for block in checker.blocks_of(stmt):
+            if has_try(block):
+                return true
+    return false
+
+fn tries(e):
+    if kind(e) == "Try":
+        return true
+    for part in checker.parts_of(e):
+        if tries(part):
+            return true
+    return false
+
+# What something said to be of this kind holds: `price: number`.
+fn said(word, unit):
+    if word == nothing:
+        return "?"
+    if parser.kind_words(word) != nothing:
+        return "text"
+    let item = parser.list_of(word)
+    if item != nothing:
+        return list_of_kind(said(item, unit))
+    match word:
+        "number" | "text" | "bool" | "list" | "dict" | "function" => return word
+        _ => nothing
+    if unit != nothing:
+        return "?"
+    var found = "?"
+    var times = 0
+    for k in info.types.keys():
+        if info.types[k].name == word:
+            times += 1
+            found = if info.types[k].is_dict: "dict" else: checker.record_ty(k, word)
+    return if times == 1: found else: "?"
+
+fn said_by(label) = if label == nothing: "?" else: said(label.text, info.kind_units.get(checker.key(label.span), nothing))
+
+fn type_of(k) = if checker.is_record(k): info.types.get(checker.record_key(k), nothing) else: nothing
+
+fn holds(name):
+    if not loose.contains(name):
+        var i = scopes.length - 1
+        while i >= 0:
+            if scopes[i].contains(name):
+                return scopes[i][name]
+            i -= 1
+    return "?"
+
+# Start a new scope with these values and the names made in these lines.
+fn enter(params, statements):
+    scopes.add({})
+    for p in params:
+        scopes[-1][p.name.text] = said_by(p.kind)
+    for _ in 1...12:
+        if not names_in(statements):
+            return
+    for name in scopes[-1].keys():
+        scopes[-1][name] = "?"
+
+fn put(name, k):
+    let held = scopes[-1].get(name, "")
+    let now = either(held, k)
+    scopes[-1][name] = now
+    return now != held
+
+# Note what each name made in these lines holds. True if that's news.
+fn names_in(statements):
+    var new = false
+    for stmt in statements:
+        match kind(stmt):
+            "Function" =>
+                if put(stmt.name.text, "function"):
+                    new = true
+                continue
+            "Test" => continue
+            "Let" =>
+                let held = if stmt.kind == nothing: kind_of(stmt.value) else: said_by(stmt.kind)
+                # What's added to a list later could be anything.
+                if put(stmt.name.text, if stmt.can_change: plain(held) else: held):
+                    new = true
+            "For" =>
+                let items = kind_of(stmt.items)
+                var item = "?"
+                if is_list(items):
+                    item = item_of(items)
+                else if items == "text" or items == "":
+                    item = items
+                if put(stmt.name.text, item):
+                    new = true
+            "Assign" =>
+                if kind(stmt.target) == "Var":
+                    let name = stmt.target.name
+                    var k = kind_of(stmt.value)
+                    let op = checker.op_of(stmt.op)
+                    if op != nothing:
+                        k = worked_out(op, holds(name), k)
+                    if scopes[-1].contains(name) and put(name, plain(k)):
+                        new = true
+            "Match" =>
+                for arm in stmt.arms:
+                    for name in parser.pattern_names(arm.pattern):
+                        if put(name.text, "?"):
+                            new = true
+            _ => nothing
+        for block in checker.blocks_of(stmt):
+            if names_in(block):
+                new = true
+    return new
+
+# Work out what every function made in these lines gives back.
+fn inside(statements):
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            enter(stmt.params, stmt.body)
+            inside(stmt.body)
+            let k = checker.key(stmt.name.span)
+            let fails = not info.functions.contains(k) or info.functions[k].can_fail or has_try(stmt.body)
+            gives[k] = if fails: "?" else: given_back(stmt.body)
+            scopes.pop()
+        else if kind(stmt) != "Test":
+            for block in checker.blocks_of(stmt):
+                inside(block)
+
+fn given_back(statements):
+    var out = ""
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            continue
+        if kind(stmt) == "Return" and stmt.value != nothing:
+            out = either(out, kind_of(checker.before_promises(stmt.value)))
+        for block in checker.blocks_of(stmt):
+            out = either(out, given_back(block))
+    return out
+
+fn is_number(k) = k == "number" or not info.operators
+
+fn worked_out(op, left, right):
+    match op:
+        "+" =>
+            if left == "" or right == "":
+                return ""
+            if is_list(left) and is_list(right) or left == right and (left == "number" or left == "text"):
+                return either(left, right)
+            return "?"
+        "-" | "*" | "/" | "%" => return if is_number(left) and is_number(right): "number" else: "?"
+        "and" | "or" | "or else" => return either(left, right)
+        _ => return "bool"
+
+# What a value is, apart from `nothing`.
+fn kind_of(e):
+    match kind(e):
+        "Whole" | "Decimal" => return "number"
+        "Text" | "TextWithSlots" => return "text"
+        "Bool" => return "bool"
+        "NothingValue" => return ""
+        "Var" => return holds(e.name)
+        "ListValue" =>
+            var all = ""
+            for item in e.items:
+                all = either(all, kind_of(item))
+            return list_of_kind(all)
+        "DictValue" => return "dict"
+        "Lambda" => return "function"
+        "Range" => return "list of number"
+        "Unary" =>
+            if e.op == "not":
+                return "bool"
+            return if info.operators: "?" else: "number"
+        "Binary" => return worked_out(e.op, kind_of(e.left), kind_of(e.right))
+        "IfValue" => return either(kind_of(e.yes), kind_of(e.no))
+        "Tagged" =>
+            # A setting can change what a built-in gives back.
+            let callee = info.calls.get(checker.key(e.expr.span), nothing)
+            return if callee != nothing and (callee.kind == "user" or callee.kind == "module"): kind_of(e.expr) else: "?"
+        "Index" =>
+            let target = kind_of(e.target)
+            if kind_of(e.index) != "number":
+                return "?"
+            if is_list(target):
+                return item_of(target)
+            return if target == "text": "text" else: "?"
+        "Field" =>
+            if loose.contains(e.name.text):
+                return "?"
+            let target = kind_of(e.target)
+            let made = type_of(target)
+            if made != nothing:
+                let field = checker.field_of(made, e.name.text)
+                return if field == nothing: "?" else: said(field.kind, field.unit)
+            return if e.name.text == "length" and (is_list(target) or target == "text"): "number" else: "?"
+        "Call" => return call_kind(e)
+        _ => return "?"
+
+fn call_kind(call):
+    let callee = info.calls.get(checker.key(call.span), nothing)
+    if callee == nothing:
+        if kind(call.func) == "Field":
+            for m in methods_of(plain(kind_of(call.func.target))):
+                if m.name == call.func.name.text:
+                    return returned(m.returns)
+        return "?"
+    if info.stand_ins.length > 0 and info.stand_ins.contains(checker.stand_in_id(callee)):
+        return "?"
+    match callee.kind:
+        "user" => return gives.get(callee.key, "")
+        "module" =>
+            let f = checker.function_of(callee)
+            if f.can_fail:
+                return "?"
+            match f.gives:
+                "number" | "text" | "bool" | "list" => return f.gives
+                _ => return "?"
+        "type" => return checker.record_ty(callee.key, info.types[callee.key].name)
+        "builtin" =>
+            let b = callee.builtin
+            if b.module != nothing:
+                return returned(b.returns)
+            let first = if call.args.length > 0: kind_of(call.args[0]) else: "?"
+            if b.name == "map":
+                return list_of_kind(if call.args.length > 1: made_by(call.args[1], item_of(first)) else: "?")
+            if b.returns == "same_list" and is_list(first) or b.returns == "same_kind":
+                return first
+            if b.returns == "item_of_first" and call.args.length == 1:
+                return item_of(first)
+            return returned(b.returns)
+        _ => return "?"
+
+# What `map` gets from this function, given items of this kind.
+fn made_by(f, item):
+    if kind(f) == "Lambda" and f.params.length == 1:
+        scopes.add({f.params[0].name.text: item})
+        let made = kind_of(f.body)
+        scopes.pop()
+        return made
+    let named = function_named(f)
+    return if named == nothing: "?" else: gives.get(checker.key(named.name.span), "")
+
+# The function this names, when it can only be that one.
+fn function_named(e):
+    if kind(e) == "Var" and holds(e.name) == "function":
+        return functions.get(e.name, nothing)
+    return nothing
+
+fn tell(message, at, fix = nothing, pointer = nothing):
+    let k = checker.key(at)
+    if not told.contains(k):
+        told[k] = true
+        var p = problems.problem(message, at)
+        if fix != nothing:
+            p = problems.with_fix(p, fix)
+        if pointer != nothing:
+            p = problems.with_pointer(p, pointer)
+        notes.add(p)
+
+fn look_at(statements):
+    for stmt in statements:
+        if kind(stmt) == "Function":
+            enter(stmt.params, stmt.body)
+            look_at(stmt.body)
+            scopes.pop()
+            continue
+        if kind(stmt) == "Test":
+            continue
+        for e in checker.expressions_of(stmt):
+            look(e)
+        for block in checker.blocks_of(stmt):
+            look_at(block)
+
+fn look(e):
+    match kind(e):
+        "Binary" => binary(e.op, e.left, e.right, e.span)
+        "Field" => field(e.target, e.name)
+        "Index" =>
+            let k = kind_of(e.target)
+            if is_sure(k) and not (is_list(k) or k == "text" or k == "dict"):
+                tell("only lists, text and dictionaries can be looked into with [ ], but this is {shown(k)}.", e.target.span)
+            missing(e.target)
+        "Call" =>
+            let callee = info.calls.get(checker.key(e.span), nothing)
+            if callee != nothing:
+                call(callee, e.func, e.args)
+            else if kind(e.func) == "Field":
+                method(e.func.target, e.func.name)
+            else:
+                look(e.func)
+            for arg in e.args:
+                look(arg)
+            return
+        _ => nothing
+    for part in checker.parts_of(e):
+        look(part)
+
+# A call that can give back nothing, used at once as if it couldn't.
+fn missing(value):
+    let k = checker.key(value.span)
+    if (kind(value) == "Call" or kind(value) == "Tagged") and checker.can_be_nothing(value) and not told.contains(k):
+        told[k] = true
+        let from = checker.called(value)
+        notes.add(checker.note_at("{from} can give back nothing, and nothing here checks.", value.span, "say what to use then:\n    {from}(...) or else ...\nor check first:\n    let found = {from}(...)\n    if found == nothing:\n        return ..."))
+
+fn words_for(op):
+    match op:
+        "+" => return "add"
+        "-" => return "subtract"
+        "*" => return "multiply"
+        "/" => return "divide"
+        "%" => return "find the remainder of"
+        "<" | "<=" | ">" | ">=" => return "compare"
+        _ => return nothing
+
+fn binary(op, left, right, span):
+    let words = words_for(op)
+    if words == nothing:
+        return
+    let a = plain(kind_of(left))
+    let b = plain(kind_of(right))
+    # A type can say what `+` does to its values.
+    if info.operators and (checker.is_record(a) or checker.is_record(b)):
+        return
+    let differ = is_sure(a) and is_sure(b) and a != b
+    let at = problems.Span(span.line, span.col, op.length)
+    let texts = a == "text" or b == "text"
+    let to_number = "turn text into a number first, like: number(age)"
+    if words == "add":
+        if differ:
+            tell("I can't add {shown(a)} and {shown(b)}.", at, if texts: "put the value inside the text with curly braces, like \"Total: \{total\}\"" else: nothing)
+    else if words == "compare":
+        if differ:
+            tell("I can't compare {shown(a)} with {shown(b)} using {op}.", at, if texts and (a == "number" or b == "number"): to_number else: nothing)
+    else:
+        let bad = filter([a, b], fn(k) = is_sure(k) and k != "number")
+        if bad.length > 0:
+            tell("I can only {words} numbers, but this is {shown(bad[0])}.", at, if texts: to_number else: nothing)
+    if words != "compare":
+        missing(left)
+        missing(right)
+
+fn no_field(made, name):
+    let names = map(made.fields, fn(f) = f.name)
+    let guess = problems.did_you_mean(name.text, names)
+    let fix = if guess == nothing: "the fields of {made.name} are: {join(names) <with: ", ">}" else: nothing
+    tell("{made.name} doesn't have a field called \"{name.text}\".", name.span, fix, if guess == nothing: nothing else: "did you mean \"{guess}\"?")
+
+fn field(target, name):
+    let k = kind_of(target)
+    let made = type_of(k)
+    if made != nothing:
+        if checker.field_of(made, name.text) == nothing:
+            no_field(made, name)
+    else if (k == "number" or k == "bool" or k == "text") and not (name.text == "length" and k == "text"):
+        tell("{shown(k)} doesn't have anything called \".{name.text}\".", name.span)
+    missing(target)
+
+fn method(target, name):
+    let k = kind_of(target)
+    let made = type_of(k)
+    if made != nothing:
+        if checker.field_of(made, name.text) == nothing:
+            no_field(made, name)
+    else if is_list(k) or k == "number" or k == "bool" or k == "text":
+        let names = map(methods_of(plain(k)), fn(m) = m.name)
+        if not names.contains(name.text):
+            let guess = problems.did_you_mean(name.text, names)
+            tell("{shown(k)} doesn't have an action called \".{name.text}()\".", name.span, nothing, if guess == nothing: nothing else: "did you mean \".{guess}()\"?")
+    missing(target)
+    look(target)
+
+fn call(callee, func, args):
+    if kind(func) != "Var" and kind(func) != "Field":
+        return
+    let name = if kind(func) == "Var": func.name else: func.name.text
+    if over_items(callee):
+        if args.length == 2 and kind(args[1]) == "Lambda" and args[1].params.length == 1:
+            scopes.add({args[1].params[0].name.text: item_of(kind_of(args[0]))})
+            look(args[1].body)
+            scopes.pop()
+        return
+    if callee.kind != "user" and callee.kind != "type":
+        return
+    let wants = if callee.kind == "user": info.functions[callee.key].kinds else: info.types[callee.key].fields
+    let slots = checker.slots_of(callee, args)
+    for i in 0...args.length - 1:
+        if slots[i] == nothing or slots[i] >= wants.length:
+            continue
+        let param = wants[slots[i]]
+        let arg = checker.without_name(args[i])
+        let want = said(param.kind, param.unit)
+        let got = kind_of(arg)
+        if is_sure(want) and is_sure(got) and plain(want) != plain(got):
+            if callee.kind == "user":
+                tell("{name} needs {shown(want)} for {param.name}, but this is {shown(got)}.", arg.span)
+            else:
+                tell("{name}'s {param.name} should be {shown(want)}, but this is {shown(got)}.", arg.span)
+        if callee.kind == "user":
+            handed(name, param.name, hands.get("{callee.key} {slots[i]}", -1), arg)
+
+# A function given to one that calls it with `count` values.
+fn handed(name, param, count, arg):
+    if count < 0:
+        return
+    var params = nothing
+    if kind(arg) == "Lambda":
+        params = arg.params
+    else:
+        let f = function_named(arg)
+        if f != nothing:
+            params = f.params
+    if params == nothing:
+        return
+    let takes = checker.lambda_arity(params)
+    if count < takes[0] or count > takes[1]:
+        let needs = if count < takes[0]: takes[0] else: takes[1]
+        tell("{name} gives {param} {checker.values("{count}", count)} each time it calls it, but this function takes {needs}.", arg.span)
+
+fn methods_of(k):
+    match k:
+        "list" => return catalog.LIST_METHODS
+        "text" => return catalog.TEXT_METHODS
+        "dict" => return catalog.DICT_METHODS
+        _ => return []

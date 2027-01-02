@@ -20,7 +20,8 @@ function rg_open(title, wide, high) {
   G.float = !!gl.getExtension("EXT_color_buffer_float");
   if (!G.float) G.half = !!gl.getExtension("EXT_color_buffer_half_float");
   gl.getExtension("OES_texture_float_linear");
-  Object.assign(G, { gl, canvas, over, pen: over.getContext("2d"), empty: gl.createVertexArray() });
+  const who = gl.getExtension("WEBGL_debug_renderer_info"), by_hand = /swiftshader|llvmpipe|softpipe|basic render|software/i.test(who ? gl.getParameter(who.UNMASKED_RENDERER_WEBGL) : "");
+  Object.assign(G, { by_hand, gl, canvas, over, pen: over.getContext("2d"), empty: gl.createVertexArray() });
   fit();
   addEventListener("resize", fit);
   listen(box);
@@ -59,7 +60,13 @@ function listen(box) {
   addEventListener("keyup", (e) => K.down.delete(key_name(e)));
   addEventListener("blur", () => { K.down.clear(); });
   const at = (e) => { K.mouse[0] = e.clientX; K.mouse[1] = e.clientY; };
-  box.addEventListener("mousemove", (e) => { at(e); K.mouse[2] += e.movementX; K.mouse[3] += e.movementY; });
+  box.addEventListener("mousemove", (e) => {
+    at(e);
+    // Just after the mouse is caught, browsers can report one huge jump.
+    const caught = !!document.pointerLockElement, jump = Math.hypot(e.movementX, e.movementY) > 150 && caught;
+    if (jump || caught !== K.caught) { K.caught = caught; return; }
+    K.mouse[2] += e.movementX; K.mouse[3] += e.movementY;
+  });
   box.addEventListener("mousedown", (e) => { at(e); go_down(["mouse", "middle", "mouse2"][e.button] || "mouse"); if (K.wants && !document.pointerLockElement && box.requestPointerLock) { const p = box.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } });
   addEventListener("mouseup", (e) => K.down.delete(["mouse", "middle", "mouse2"][e.button] || "mouse"));
   box.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -102,9 +109,14 @@ function pads() {
 }
 function rg_down(name) { return K.down.has(name); }
 function rg_pressed(name) { return K.pressed.has(name); }
-function rg_axis(i) { if (i === 5) K.sticky = 4; return i < 2 ? K.mouse[i] : i < 5 ? (K.moved || [0, 0, 0])[i - 2] : i < 7 ? K.stick[i - 5] || (K.pad || [0, 0, 0, 0])[i - 5] : i < 9 ? (K.turned || [0, 0])[i - 7] : i < 11 ? (K.pad || [0, 0, 0, 0])[i - 7] : i === 12 ? (matchMedia("(pointer: coarse)").matches ? 1 : 0) : K.touchy || matchMedia("(pointer: coarse)").matches ? 1 : 0; }
+function rg_axis(i) { if (i === 5) K.sticky = 4; return i < 2 ? K.mouse[i] : i < 5 ? (K.moved || [0, 0, 0])[i - 2] : i < 7 ? K.stick[i - 5] || (K.pad || [0, 0, 0, 0])[i - 5] : i < 9 ? (K.turned || [0, 0])[i - 7] : i < 11 ? (K.pad || [0, 0, 0, 0])[i - 7] : i === 13 ? (G.by_hand ? 1 : 0) : i === 12 ? (matchMedia("(pointer: coarse)").matches ? 1 : 0) : K.touchy || matchMedia("(pointer: coarse)").matches ? 1 : 0; }
 function rg_button(key, label) { if (!K.buttons.some((b) => b.key === key)) K.buttons.push({ key, label }); else K.buttons.find((b) => b.key === key).label = label; }
-function rg_grab(on) { K.wants = on; if (!on && document.pointerLockElement) document.exitPointerLock(); }
+function rg_grab(on) {
+  // Given up for a moment, for a list to click in, and wanted again: no new click is needed.
+  if (!on && document.pointerLockElement) { K.again = document.pointerLockElement; document.exitPointerLock(); }
+  if (on && !K.wants && K.again) { const p = K.again.requestPointerLock(); if (p && p.catch) p.catch(() => {}); K.again = null; }
+  K.wants = on;
+}
 function spots() {
   const r = Math.min(38, G.w * .085);
   return K.buttons.filter((b) => b.label).map((b, i) => ({ ...b, r, x: G.w - r * 1.5 - (i % 2) * r * 2.4, y: G.h - r * 1.7 - Math.floor(i / 2) * r * 2.4 - (i % 2) * r * .6 }));
@@ -126,7 +138,7 @@ function draw_touch() {
 
 // ---- Shaders ----
 function rg_program(vs, fs) {
-  const gl = G.gl, head = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler2DShadow;\n";
+  const gl = G.gl, head = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler2DShadow;\nprecision highp sampler2DArray;\n";
   const p = gl.createProgram(), made = [];
   for (const [kind, text] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
     const s = gl.createShader(kind); gl.shaderSource(s, head + text); gl.compileShader(s); gl.attachShader(p, s); made.push(s);
@@ -145,7 +157,7 @@ function rg_built(i) {
   const n = gl.getProgramParameter(q.p, gl.ACTIVE_UNIFORMS);
   for (let k = 0; k < n; k++) {
     const u = gl.getActiveUniform(q.p, k), name = u.name.replace("[0]", "");
-    if (u.type === gl.SAMPLER_2D || u.type === gl.SAMPLER_2D_SHADOW) { gl.uniform1i(gl.getUniformLocation(q.p, u.name), unit); q.places.push({ kind: 2, name, unit: unit++ }); }
+    if (u.type === gl.SAMPLER_2D || u.type === gl.SAMPLER_2D_SHADOW || u.type === gl.SAMPLER_2D_ARRAY) { gl.uniform1i(gl.getUniformLocation(q.p, u.name), unit); q.places.push({ kind: u.type === gl.SAMPLER_2D_ARRAY ? 3 : 2, name, unit: unit++ }); }
     else if (u.type === gl.FLOAT_MAT4) q.places.push({ kind: 1, name, at: gl.getUniformLocation(q.p, u.name) });
     else for (let j = 0; j < u.size; j++) q.places.push({ kind: 0, name: u.size > 1 ? `${name}[${j}]` : name, at: gl.getUniformLocation(q.p, u.size > 1 ? `${name}[${j}]` : name) });
   }
@@ -157,7 +169,7 @@ function rg_use(i) {
   for (const u of q.places) {
     if (u.kind === 0) { const v = G.shared.get(u.name); if (v) gl.uniform4f(u.at, v[0], v[1], v[2], v[3]); }
     else if (u.kind === 1) { const m = G.sharedMats.get(u.name); if (m !== undefined) gl.uniformMatrix4fv(u.at, false, G.mats[m]); }
-    else { const t = G.sharedTex.get(u.name); if (t) { gl.activeTexture(gl.TEXTURE0 + u.unit); gl.bindTexture(gl.TEXTURE_2D, G.textures[t]); } }
+    else { const t = G.sharedTex.get(u.name); if (t) { gl.activeTexture(gl.TEXTURE0 + u.unit); gl.bindTexture(u.kind === 3 ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D, G.textures[t]); } }
   }
 }
 function rg_share(name, a, b, c, d) { const v = G.shared.get(name); if (v) { v[0] = a; v[1] = b; v[2] = c; v[3] = d; } else G.shared.set(name, [a, b, c, d]); }
@@ -223,6 +235,7 @@ function rg_drop_target(i) {
 function rg_color_of(i) { return G.targets[i].color; }
 function rg_depth_of(i) { return G.targets[i].depth; }
 function rg_into(i) { const gl = G.gl, t = G.targets[i]; gl.bindFramebuffer(gl.FRAMEBUFFER, t ? t.f : null); gl.viewport(0, 0, t ? t.w : G.canvas.width, t ? t.h : G.canvas.height); }
+function rg_strip(i, from, to) { const gl = G.gl, t = G.targets[i]; if (from <= 0 && to >= 1) { gl.disable(gl.SCISSOR_TEST); return; } gl.enable(gl.SCISSOR_TEST); const y = Math.floor(from * t.h); gl.scissor(0, y, t.w, Math.ceil(to * t.h) - y); }
 function rg_copy(a, b, color, depth) { const gl = G.gl, s = G.targets[a], d = G.targets[b]; gl.bindFramebuffer(gl.READ_FRAMEBUFFER, s.f); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, d.f); if (color) gl.blitFramebuffer(0, 0, s.w, s.h, 0, 0, d.w, d.h, gl.COLOR_BUFFER_BIT, gl.NEAREST); if (depth) gl.blitFramebuffer(0, 0, s.w, s.h, 0, 0, d.w, d.h, gl.DEPTH_BUFFER_BIT, gl.NEAREST); }
 function rg_clear(r, g, b) { const gl = G.gl; gl.depthMask(true); gl.clearColor(r, g, b, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); }
 function rg_rules(test, write, blend, side) { // blend: 0 none, 1 over (colours already times how solid), side: 0 both, 1 front, 2 back
@@ -251,13 +264,64 @@ function rg_corner(x, y, z, nx, ny, nz) {
   return S.v.length / 11 - 1;
 }
 function rg_three(a, b, c) { S.i.push(a, b, c); }
-function rg_mesh() {
-  const gl = G.gl, vao = gl.createVertexArray(); gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(S.v), gl.STATIC_DRAW);
+function rg_mesh(from = 0, v = S.v, i = S.i, r = S.r) {
+  const gl = G.gl, old = G.meshes[from], vao = old ? old.vao : gl.createVertexArray(), at = old ? old.at : [gl.createBuffer(), gl.createBuffer()]; gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, at[0]); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
   [[0, 3, 0], [1, 3, 12], [2, 4, 24], [3, 1, 40]].forEach(([at, n, from]) => { gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, n, gl.FLOAT, false, 44, from); });
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(S.i), gl.STATIC_DRAW);
-  G.meshes.push({ vao, n: S.i.length, r: S.r }); S.v = []; S.i = [];
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, at[1]); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(i), gl.STATIC_DRAW);
+  const made = { vao, at, n: i.length, r }; S.v = []; S.i = [];
+  if (old) { G.meshes[from] = made; return from; }
+  G.meshes.push(made);
   return G.meshes.length - 1;
+}
+// Puts the corners rb_mesh just made into mesh `from`, instead of what it was; 0 makes a new one.
+function rg_mesh_blocks(from, reach) {
+  const [v, n, i, k] = globalThis.rove_blocks;
+  return rg_mesh(from, v ? v.subarray(0, n) : [], i ? i.subarray(0, k) : [], reach);
+}
+// ---- Models from files: see game.h ----
+function rg_mesh_model(model, reach) {
+  const { MV, MI, ends } = globalThis.rove_models(), gl = G.gl, [first, end, from, last] = ends(model), n = end - first, m = last - from;
+  const plain = new Float32Array(n * 11), worn = new Float32Array(n * 16);
+  for (let i = 0; i < n; i++) { const o = (first + i) * 27; for (let k = 0; k < 11; k++) plain[i * 11 + k] = MV[o + k]; for (let k = 0; k < 16; k++) worn[i * 16 + k] = MV[o + 11 + k]; }
+  const mesh = rg_mesh(0, plain, MI.subarray(from, from + m), reach);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, worn, gl.STATIC_DRAW);
+  for (let i = 0; i < 4; i++) { gl.enableVertexAttribArray(8 + i); gl.vertexAttribPointer(8 + i, 4, gl.FLOAT, false, 64, i * 16); }
+  return mesh;
+}
+function rg_pile(size, many) {
+  const gl = G.gl, x = gl.createTexture(), T = gl.TEXTURE_2D_ARRAY; gl.activeTexture(gl.TEXTURE0); gl.bindTexture(T, x);
+  gl.texStorage3D(T, Math.log2(size) + 1, gl.RGBA8, size, size, many);
+  gl.texParameteri(T, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  const more = gl.getExtension("EXT_texture_filter_anisotropic"); if (more) gl.texParameteri(T, more.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(more.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, G.gray = G.gray || gl.createFramebuffer()); // grey until the pictures are unpacked
+  for (let i = 0; i < many; i++) { gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, x, 0, i); gl.disable(gl.SCISSOR_TEST); gl.clearColor(.5, .5, i ? 1 : .5, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.generateMipmap(T);
+  G.textures.push(x); return G.textures.length - 1;
+}
+// A browser unpacks pictures on the side: each is there a moment later.
+function rg_pile_picture(pile, size, spot, file, at, n) {
+  const all = globalThis.rove_models().file(file).slice(at, at + n), gl = G.gl, x = G.textures[pile], T = gl.TEXTURE_2D_ARRAY;
+  createImageBitmap(new Blob([all], { type: all[0] === 137 ? "image/png" : "image/jpeg" }), { resizeWidth: size, resizeHeight: size, resizeQuality: "high", premultiplyAlpha: "none", colorSpaceConversion: "none" }).then((dots) => {
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(T, x); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texSubImage3D(T, 0, 0, 0, spot, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, dots); gl.generateMipmap(T); dots.close();
+  }, () => console.error("a picture in a model couldn't be read"));
+  return true;
+}
+function rg_pile_done(pile) {}
+function rg_wear(i, pile) { const gl = G.gl; for (const u of G.programs[i].places) if (u.kind === 3) { gl.activeTexture(gl.TEXTURE0 + u.unit); gl.bindTexture(gl.TEXTURE_2D_ARRAY, G.textures[pile]); } }
+function rg_poses(t, bones) {
+  const gl = G.gl, T = gl.TEXTURE_2D, need = Math.floor(bones / 341) + 1;
+  gl.activeTexture(gl.TEXTURE0);
+  const room = (rows) => { gl.texImage2D(T, 0, gl.RGBA32F, 1023, rows, 0, gl.RGBA, gl.FLOAT, null); G.rows = rows; };
+  if (!t) { const x = gl.createTexture(); gl.bindTexture(T, x); room(1); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(T, k, gl.NEAREST); G.textures.push(x); t = G.textures.length - 1; }
+  if (!bones) return t;
+  const { MP } = globalThis.rove_models();
+  gl.bindTexture(T, G.textures[t]);
+  if (need > G.rows) room(need * 2);
+  if (need > 1) gl.texSubImage2D(T, 0, 0, 0, 1023, need - 1, gl.RGBA, gl.FLOAT, MP, 0);
+  if (bones % 341) gl.texSubImage2D(T, 0, 0, need - 1, bones % 341 * 3, 1, gl.RGBA, gl.FLOAT, MP, (need - 1) * 341 * 12);
+  return t;
 }
 function rg_batch() { const gl = G.gl; G.batches.push({ data: new Float32Array(16 * 16), n: 0, dirty: true, buffer: gl ? gl.createBuffer() : null, shown: new Float32Array(16 * 16), size: 0 }); return G.batches.length - 1; }
 function rg_batch_clear(i) { G.batches[i].n = 0; G.batches[i].dirty = true; }
@@ -287,7 +351,7 @@ function rg_put_puff(i, x, y, z, size, kind, turn, r, g, b, a) {
 function rg_draw(mesh, batch, m, ex, ez, least, most) {
   const gl = G.gl, s = G.meshes[mesh], q = G.batches[batch];
   let n = q.n, data = q.data;
-  if (!n) return 0;
+  if (!n || !s.n) return 0;
   if (m >= 0) {
     const v = mat(m), P = [];
     for (const [k, f] of [[0, 1], [0, -1], [1, 1], [1, -1], [2, 1], [2, -1]]) { const a = v[3] + f * v[k], b = v[7] + f * v[4 + k], c = v[11] + f * v[8 + k], d = v[15] + f * v[12 + k], l = 1 / (Math.hypot(a, b, c) || 1); P.push(a * l, b * l, c * l, d * l); }
@@ -335,11 +399,12 @@ function rg_line(x, y, X, Y, wide, r, g, b, a) { const p = G.pen; p.beginPath();
 function rg_wedge(x, y, X, Y, q, w, r, g, b, a) { const p = G.pen; p.beginPath(); p.moveTo(x, y); p.lineTo(X, Y); p.lineTo(q, w); p.closePath(); p.fillStyle = paint(r, g, b, a); p.fill(); }
 
 // ---- Sound, made from nothing ----
-const A = { on: null, hums: new Map(), loud: 1 };
+const A = { on: null, hums: new Map(), loud: 1, clips: [], voices: [] };
 function wake_sound() {
   if (!A.on) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; A.on = new C(); A.out = A.on.createGain(); const c = A.on.createDynamicsCompressor(); A.out.connect(c); c.connect(A.on.destination); A.out.gain.value = A.loud;
     const n = A.on.sampleRate * 2, b = A.on.createBuffer(1, n, A.on.sampleRate), d = b.getChannelData(0); for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1; A.noise = b; }
   if (A.on.state === "suspended") A.on.resume();
+  for (const v of A.voices) if (v && v.loop && !v.s) start_voice(v);
 }
 const WAVES = ["sine", "triangle", "sawtooth", "square"];
 function source(shape, pitch) { if (shape < 4) { const o = A.on.createOscillator(); o.type = WAVES[shape]; o.frequency.value = pitch; return [o, o]; } const s = A.on.createBufferSource(); s.buffer = A.noise; s.loop = true; const f = A.on.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = pitch; s.connect(f); return [s, f]; }
@@ -356,6 +421,34 @@ function rg_hum(id, pitch, loud, shape) {
   if (!h) { const [s, out] = source(shape, pitch), g = A.on.createGain(); g.gain.value = 0; let last = out; if (shape < 4) { last = A.on.createBiquadFilter(); last.type = "lowpass"; last.frequency.value = 900; out.connect(last); } last.connect(g); g.connect(A.out); s.start(); h = { f: out.frequency, g: g.gain }; A.hums.set(id, h); }
   const t = A.on.currentTime; h.f.setTargetAtTime(pitch, t, .05); h.g.setTargetAtTime(loud, t, .08);
 }
+// Sound files: the browser unpacks them, any kind it knows.
+function rg_clip(path) {
+  const clip = { all: null, made: null };
+  clip.there = fetch(path).then((r) => { if (!r.ok) throw new Error(`the sound ${path} isn't there`); return r.arrayBuffer(); }).then((all) => { clip.all = all; });
+  clip.there.catch((e) => console.error(e.message));
+  A.clips.push(clip); return A.clips.length - 1;
+}
+function start_voice(v) {
+  const clip = A.clips[v.clip];
+  if (!A.on || v.over || v.s) return;
+  if (!clip.made) {
+    if (!clip.opening) clip.opening = clip.there.then(() => A.on.decodeAudioData(clip.all)).then((made) => { clip.made = made; clip.all = null; });
+    clip.opening.then(() => { if (v.loop || performance.now() - v.asked < 1000) start_voice(v); }, () => console.error("a sound couldn't be read"));
+    return;
+  }
+  const s = v.s = A.on.createBufferSource(), g = A.on.createGain(), t = A.on.currentTime;
+  s.buffer = clip.made; s.loop = v.loop; s.playbackRate.value = v.pitch; s.connect(g); g.connect(A.out);
+  g.gain.setValueAtTime(v.loop ? 0 : v.loud, t); if (v.loop) g.gain.linearRampToValueAtTime(v.loud, t + .6);
+  s.start();
+}
+function rg_play(clip, loud, pitch, loop) {
+  const v = { clip, loud, pitch: Math.max(pitch, .01), loop, asked: performance.now() };
+  let at = 0;
+  if (loop) { at = A.voices.length; A.voices.push(v); }
+  if (A.on && (loop || A.on.state === "running")) start_voice(v);
+  return at;
+}
+function rg_stop(at) { const v = A.voices[at]; if (v) { v.over = true; if (v.s) v.s.stop(); A.voices[at] = null; } }
 function rg_loud(v) { A.loud = v; if (A.out) A.out.gain.value = v; }
 
 // ---- Kept between plays ----

@@ -433,8 +433,13 @@ var unshown = false
 var for_test = false
 # The test can stop somewhere, or go on forever, or expect what isn't so.
 var stuck = false
+# The names that were given a kind, like `let n: number`, and whether they can
+# be nothing.
+var kinds = {}
 # An expect in the test was reached.
 var reached = false
+# What `?` handed straight back on the line being followed.
+var passed_up = []
 var notes = []
 
 # A function that's sure to keep its promises. `lists`: it takes a list,
@@ -466,7 +471,7 @@ fn find_proofs(statements, checked):
                 constants[stmt.name.text] = Val("whole", just(n))
     var says = filter(functions, says_something)
     if says.length == 0:
-        return [[], []]
+        return [[], [], []]
     # Believe that they all leave lists alone, and cross out those that
     # don't, until the rest stand.
     quiet_ones = map(functions, fn(f) = f.name.text)
@@ -495,11 +500,15 @@ fn find_proofs(statements, checked):
             break
     telling = true
     var proved = []
+    var unproved = []
     for f in says:
         let rule = checker.is_rule(f)
+        let told = notes.length
         if if rule: always_passes(f) else: keeps_promises(f):
             proved.add(Proof(f.name.text, takes(f).contains("list"), rule))
-    return [notes, proved]
+        else if not rule and makes_promises(f) and notes.length == told:
+            unproved.add(f.name.text)
+    return [notes, proved, unproved]
 
 # A whole number written out, like `12` or `-3`.
 fn written_out(e):
@@ -618,6 +627,8 @@ fn open_number():
 fn takes(f):
     let checks = promises_of(f)
     fn one(param):
+        if checker.takes_nothing(param):
+            return "other"
         let written = if param.kind == nothing: "any" else: param.kind.text
         if written == "number":
             return "whole"
@@ -748,16 +759,40 @@ fn some_list(way, most, held):
 # With a new name, and what that holds: `let` takes a copy unless it's
 # locked, and `var` takes one when it is.
 fn named(way, name, value, can_change):
+    let made = copied(way, value, can_change)
+    return naming(made[0], name, made[1])
+
+# The way after it, and the value.
+fn copied(way, value, can_change):
     if value.what == "ok" and is_list(value.of):
-        return naming(way, name, Val("ok", UNKNOWN))
+        return [way, Val("ok", UNKNOWN)]
     if not is_list(value):
-        return naming(way, name, value)
+        return [way, value]
     let it = way.lists[value.of]
     if it.held == (if can_change: "here" else: "locked"):
-        return naming(way, name, value)
+        return [way, value]
     let held = if not can_change: "locked" else if it.held == "locked": "here" else: "outside"
-    let made = with_held(way, Held(it.length, held, it.sure))
-    return naming(made[0], name, made[1])
+    return with_held(way, Held(it.length, held, it.sure))
+
+# A value goes in a name that may say what kind it holds, which stops for
+# any other.
+fn keeping_kind(name, value, way):
+    let said = kinds.get(name, nothing)
+    if said == nothing:
+        return way
+    let fits = match_kind(said, value)
+    if fits:
+        return way
+    stuck = true
+    return vaguely(way)
+
+fn match_kind(said, value):
+    match value.what:
+        "whole" => return said[0] == "number"
+        "list" => return said[0] == "list"
+        "bool" => return said[0] == "bool"
+        "nothing" => return said[1]
+        _ => return false
 
 # The lists that a loop's lines may change.
 fn changed_lists(body, start):
@@ -800,6 +835,7 @@ fn names_made(statements, out):
 fn ways_of(f):
     met = 0
     steps = 0
+    passed_up = []
     var names = []
     var lists = []
     let taken = takes(f)
@@ -857,7 +893,7 @@ fn expected_so(stmt, way):
             let numbers = solve(one[0].facts)
             if kind(numbers) == "list":
                 let values_met = when(numbers)
-                note(
+                goes_wrong(
                     "this {if values_met == "": "always fails" else: "fails{values_met}"}.",
                     stmt.span,
                     "change the code it calls, or add a needs line that rules those values out.",
@@ -936,12 +972,17 @@ fn broken(f, promise, way, result, numbers):
         "nothing" => back = "nothing"
         "list" => back = "a list with {items(worth(way.lists[result.of].length, numbers))}"
         _ => return nothing
-    note(
+    goes_wrong(
         "{f.name.text} doesn't keep this promise{when(numbers)}: it gives back {back}.",
         promise.span,
         "change what it gives back, or add a needs line that rules those values out.",
     )
 
+# Something that's wrong, with values that show it.
+fn goes_wrong(message, at, fix):
+    notes.add(checker.sure_at(message, at, fix))
+
+# Something that can go wrong, when a caller lets it.
 fn note(message, at, fix):
     notes.add(checker.note_at(message, at, fix))
 
@@ -966,8 +1007,20 @@ fn lines(statements, ways):
 fn block(statements, way) = forgetting(lines(statements, [way]), way.names.length)
 
 fn line(stmt, way):
+    let ends = line_itself(stmt, way)
+    let gives = ends.gives + passed_up
+    passed_up = []
+    return Ends(ends.next, gives, ends.breaks, ends.again)
+
+fn line_itself(stmt, way):
     match kind(stmt):
-        "Let" => return past(map(value_of(stmt.value, way), fn(one) = named(one[0], stmt.name.text, one[1], stmt.can_change)))
+        "Let" =>
+            let name = stmt.name.text
+            if checker.checks_kind(stmt):
+                kinds[name] = [stmt.kind.text, stmt.maybe]
+            else if kinds.contains(name):
+                kinds.remove(name)
+            return past(map(value_of(stmt.value, way), fn(one) = named(keeping_kind(name, one[1], one[0]), name, one[1], stmt.can_change)))
         "Assign" => return past(assigned(stmt, way))
         "If" =>
             var ends = no_ends()
@@ -1004,10 +1057,33 @@ fn line(stmt, way):
                 return block(stmt.body, unfollowed(map(stmt.settings, fn(s) = s.value), way))
             return past([loosen(vaguely(way), not_locked)])
 
+# `seen[id] = true` where `seen` could be a dictionary, which gets a new
+# key when it hasn't this one. Nothing when it's a list for sure.
+fn new_key(target, way):
+    var out = []
+    for one in value_of(target.target, way):
+        if not is_list(one[1]) or one[0].lists[one[1].of].sure:
+            return nothing
+        let at = one[1].of
+        for pair in value_of(target.index, one[0]):
+            let outside = pair[0].lists[at].held == "outside"
+            out.add(loosen(pair[0], fn(other, held) = other == at or (outside and held == "outside")))
+    return out
+
 fn assigned(stmt, way):
     if kind(stmt.target) == "Index":
         var after = []
         for one in value_of(stmt.value, way):
+            if kind(stmt.target.target) == "Var":
+                let at = place_of(one[0], stmt.target.target.name)
+                if at != nothing and is_list(one[0].names[at][1]) and one[0].lists[one[0].names[at][1].of].held == "locked":
+                    stuck = true
+                    continue
+            if stmt.op == "=":
+                let ways = new_key(stmt.target, one[0])
+                if ways != nothing:
+                    after = after + ways
+                    continue
             # It has to be there to change, and that leaves the list as long
             # as it was.
             for there in value_of(stmt.target, one[0]):
@@ -1022,10 +1098,11 @@ fn assigned(stmt, way):
             # It's outside the function.
             out.add(one[0])
         else if stmt.op == "=":
-            out.add(setting(one[0], at, one[1]))
+            let made = copied(one[0], one[1], true)
+            out.add(setting(keeping_kind(stmt.target.name, one[1], made[0]), at, made[1]))
         else:
             for new in worked_out(stmt.op.slice(0, 1), one[0].names[at][1], one[1], one[0]):
-                out.add(setting(new[0], at, new[1]))
+                out.add(setting(keeping_kind(stmt.target.name, new[1], new[0]), at, new[1]))
     return out
 
 # Where the newest name like this one is.
@@ -1399,10 +1476,15 @@ fn value_of(e, way):
             var out = []
             for one in value_of(e.inner, way):
                 match one[1].what:
-                    # It goes straight back, held to nothing.
-                    "err" => stuck = true
+                    # These end the function here. In a test, they end that.
+                    "err" | "nothing" =>
+                        stuck = stuck or one[1].what == "err" or inside.length == 1
+                        passed_up = passed_up + [one]
                     "ok" => out.add([one[0], one[1].of])
-                    "unknown" => out.add([vaguely(one[0]), UNKNOWN])
+                    "unknown" =>
+                        let after = [vaguely(one[0]), UNKNOWN]
+                        passed_up = passed_up + [after]
+                        out.add(after)
                     _ => out.add(one)
             return out
         "Call" => return call(e, way)
@@ -1837,6 +1919,9 @@ fn called(e, f, handed, way):
                     able.add(vaguely(answer[0]))
         ways = able
     var out = []
+    # What the caller's line passed up is the caller's.
+    let of_caller = passed_up
+    passed_up = []
     inside.add(f)
     if (trying or for_test and not around) and (makes_promises(f) or around) and not deep:
         # What it really gives back, when that keeps its promises.
@@ -1872,6 +1957,7 @@ fn called(e, f, handed, way):
             var ends = lines(f.body, [Way(names, one.lists, one.facts, one.products, one.exact and not kinds, one.certain and not kinds)])
             out = out + ends.gives + map(ends.next, fn(end) = [end, NOTHING])
     inside.pop()
+    passed_up = of_caller
     return map(out, fn(one) = [with_names(one[0], way.names), one[1]])
 
 # The ways on which this result keeps what the function promises.

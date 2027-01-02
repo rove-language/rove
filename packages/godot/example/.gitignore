@@ -1,0 +1,5 @@
+/.godot/
+/rove/
+/rove_packages/
+/*.gdextension
+*.uid

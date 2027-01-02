@@ -355,7 +355,7 @@ Put two tables side by side, matching rows that have the same value in the `on` 
 data.combine(orders, customers, "customer_id")
 ```
 
-<keep: matching> (the usual) keeps only rows of `a` that have a match in `b`; <keep: all> keeps every row of `a`, with nothing in b's columns where there's no match. If both tables have another column with the same name, b's is called NAME_2.
+<keep: matching> (the usual) keeps only rows of `a` that have a match in `b`; <keep: all> keeps every row of `a`, with nothing in b's columns where there's no match. If both tables have another column with the same name, b's is called NAME_2 (or NAME_3, if that's taken too).
 
 ### `data.stack(a, b)`
 

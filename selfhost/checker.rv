@@ -412,7 +412,7 @@ type Entry:
     second_name = nothing
     # For a `let` made from a list written out in full that mixes values
     # that can't be put in order together, like [1, "a"].
-    mixed_list: bool = false
+    no_order = nothing
     # For a `type`: where its name is written.
     type_key = nothing
     # What it says it holds, like `m: Message` or `state: writing | done`:
@@ -525,6 +525,11 @@ let FIELD_KINDS = parser.VALUE_KINDS
 var imports = {}
 # The line each library's `use` is on.
 var use_lines = {}
+# The `using` lines and blocks the code being checked may be under:
+# [callee, settings, line], the callee nothing for how text shows values.
+var usings_on = []
+# The line each name was made on, by its block.
+var made_lines = {}
 # Names that get a whole new value somewhere with a plain =. A `var` with
 # one of these names could hold anything, so its kind is unknown.
 var reassigned = {}
@@ -641,6 +646,8 @@ fn with_guess(p, guess, before, after):
 fn check(statements, given, library = false):
     imports = given
     use_lines = {}
+    usings_on = []
+    made_lines = {}
     scopes = []
     block_ids = []
     opened = 0
@@ -759,6 +766,9 @@ fn never_used():
 fn note(message, name) = note_at(message, name.span, "use it, or remove it. To keep it anyway, start its name with _, like _{name.text}")
 
 fn note_at(message, at, fix) = problems.Problem(message, at, nothing, fix, "Note")
+
+# The same for what's sure to go wrong, which counts as a mistake.
+fn sure_at(message, at, fix) = problems.with_fix(problems.problem(message, at), fix)
 
 # ---- Failures nobody looks at ----
 #
@@ -1944,7 +1954,7 @@ fn wrong_place(names, top, inside, given, call, callee):
     for i in 0...last:
         let wanted = item_or_none(to.takes, slots[i])
         if shapes_differ(shapes[i], wanted):
-            let told = note_at("{name} needs {SHAPE_WORDS[wanted]} for {params[i]}, but {words[i] or "this"} is {SHAPE_WORDS[shapes[i]]}.", args[i].span, order)
+            let told = sure_at("{name} needs {SHAPE_WORDS[wanted]} for {params[i]}, but {words[i] or "this"} is {SHAPE_WORDS[shapes[i]]}.", args[i].span, order)
             for j in 0...last:
                 let there = item_or_none(to.takes, slots[j])
                 if j != i and not shapes_differ(shapes[i], there) and not shapes_differ(shapes[j], wanted) and (shapes_same(shapes[i], there) or shapes_same(shapes[j], wanted)):
@@ -2028,6 +2038,11 @@ fn expects_something(body):
 
 # Could this line, a call on its own, throw away an err(...) that the
 # checker couldn't know about? Then it's looked at while running.
+# Is this a `map(...)`, whose list may hold an `err(...)` for each item?
+fn maps(checked, e):
+    let callee = checked.calls.get(key(e.span), nothing)
+    return callee != nothing and callee.kind == "builtin" and callee.builtin.module == nothing and callee.builtin.name == "map"
+
 fn result_unseen(checked, e):
     if kind(e) == "Tagged":
         return result_unseen(checked, e.expr)
@@ -2156,12 +2171,12 @@ fn number_value(e):
 
 # A list that's certain to mix values with no order between them, like
 # [1, "a"]: written out in full, or a `let` made from one.
-fn is_mixed_list(e):
+fn no_order(e):
     if kind(e) == "Var":
         let entry = find(e.name)
-        return entry != nothing and entry.mixed_list
+        return if entry == nothing: nothing else: entry.no_order
     if kind(e) != "ListValue":
-        return false
+        return nothing
     var seen = nothing
     for item in e.items:
         var ty = ""
@@ -2171,13 +2186,11 @@ fn is_mixed_list(e):
             "Bool" => ty = "bool"
             "NothingValue" => ty = "nothing"
             "ListValue" => ty = "list"
-            _ => return false
-        if (ty == "bool" or ty == "nothing") and e.items.length > 1:
-            return true
+            _ => return nothing
         if seen != nothing and seen != ty:
-            return true
+            return "unknown"
         seen = ty
-    return false
+    return if (seen == "bool" or seen == "nothing") and e.items.length > 1: seen else: nothing
 
 fn lambda_arity(params):
     var required = 0
@@ -2237,6 +2250,8 @@ fn module_arg_types(module, name, arg_types, args):
         let want = wanted[i]
         if known(ty) and known(want) and ty != want:
             let p = error("{module}.{name} needs {shown(want)} here, but this is {shown(ty)}.", args[i].span)
+            if want == "text" and module == "files" and (ty == "dict" or ty == "list"):
+                fail(problems.with_fix(p, "to save it and read it back later, put use json at the top and write json.text(...)"))
             if want == "text":
                 fail(problems.with_fix(p, "turn it into text first with text(...)"))
             fail(p)
@@ -2435,7 +2450,11 @@ fn word_from_other_languages(name, called):
         return "Rove writes false in small letters."
     if called and ["str", "String", "string", "toString"].contains(name):
         return "text(value) turns any value into text."
-    if called and ["int", "float", "parseInt", "parseFloat", "Number", "atoi"].contains(name):
+    if called and (name == "int" or name == "parseInt"):
+        return "number(\"42\") turns text into a number. To round a number down, put use math at the top and write math.floor(x)."
+    if called and name == "sorted":
+        return "sort(items) gives the items in order, or sort(items) <order: high_first>. It changes the list itself when that's a var, and gives a copy when it's a let."
+    if called and ["float", "parseFloat", "Number", "atoi"].contains(name):
         return "number(\"42\") turns text into a number."
     if ["println", "printf", "puts", "echo", "console", "printLn"].contains(name):
         return "Rove shows values with print(...), like: print(\"hi\")"
@@ -2518,7 +2537,11 @@ fn block(statements, first):
     push_scope()
     for pair in first:
         scope_define(pair[0], pair[1])
+        made_lines["{block_ids[-1]} {pair[0]}"] = pair[2]
+    let usings_before = usings_on.length
     block_in_scope(statements)
+    while usings_on.length > usings_before:
+        let _ = usings_on.pop()
     pop_scope()
 
 fn block_in_scope(statements):
@@ -2623,6 +2646,48 @@ fn define_if_allowed(name, entry):
             fail_with_fix("{name.text.slice(8)} is already pretended here.", name.span, "put what both do in one pretend, or in two tests.")
         fail_with_fix("there is already something called \"{name.text}\" here.", name.span, "to change it, write {name.text} = ... (without let or var),\nor pick a different name.")
     scope_define(name.text, entry)
+    made_lines["{block_ids[-1]} {name.text}"] = name.span.line
+
+# The line the name that's meant here was made on.
+fn line_of(name):
+    var i = scopes.length - 1
+    while i >= 0:
+        if scopes[i].contains(name):
+            return made_lines.get("{block_ids[i]} {name}", nothing)
+        i -= 1
+    return nothing
+
+# `using join <with: word>` puts `word` in every call after it. A call where
+# `word` is something newer would use that one.
+fn using_means_the_same(callee, declared, tag, at):
+    for setting in declared:
+        if setting.kind == "choice" or filter(tag, fn(s) = s.name.text == setting.name).length > 0:
+            continue
+        var i = usings_on.length - 1
+        while i >= 0:
+            let on = usings_on[i]
+            i -= 1
+            if on[2] >= at.line or on[0] != callee:
+                continue
+            let written = filter(on[1], fn(s) = s.name.text == setting.name)
+            if written.length == 0:
+                continue
+            newer_names(written[0].value, on[2], setting.name, at)
+            break
+
+fn newer_names(e, from, setting, at):
+    var inside = [e]
+    while inside.length > 0:
+        let one = inside.pop()
+        for part in parts_of(one):
+            inside.add(part)
+        let k = kind(one)
+        if k != "Var" and k != "Word":
+            continue
+        let name = if k == "Var": one.name else: one.word
+        let line = line_of(name)
+        if line != nothing and line > from:
+            fail_with_fix("the using on line {from} gives this the setting {setting}: {name}, but \"{name}\" is something else here.", at, "give one of the two another name, or write the setting here too.")
 
 fn statement(stmt):
     match kind(stmt):
@@ -2647,7 +2712,7 @@ fn statement(stmt):
                 if kind(stmt.value) == "Lambda":
                     arity = lambda_arity(stmt.value.params)
                 var entry = Entry("let", ty, nothing, nothing, arity, said: said, keeps: keeps)
-                entry.mixed_list = is_mixed_list(stmt.value)
+                entry.no_order = no_order(stmt.value)
                 entry.second_name = function_named(stmt.value)
                 define(stmt.name, entry)
             var from = nothing
@@ -2679,7 +2744,7 @@ fn statement(stmt):
                 item_ty = held_ty(named_field(item, stmt.name.text))
             loop_depth += 1
             not_saved_for_later(stmt.name)
-            block(stmt.body, [[stmt.name.text, Entry("var", item_ty, said: item)]])
+            block(stmt.body, [[stmt.name.text, Entry("var", item_ty, said: item), stmt.name.span.line]])
             loop_depth -= 1
         "While" =>
             keep(fn() = expr(stmt.condition), "unknown")
@@ -2740,8 +2805,11 @@ fn statement(stmt):
             else:
                 check_tag("text formatting", format_settings(), stmt.settings)
             usings[key(stmt.span)] = callee
+            if stmt.section == nothing:
+                usings_on.add([callee, stmt.settings, stmt.span.line])
             if stmt.body != nothing:
                 block(stmt.body, [])
+                let _ = usings_on.pop()
         "Use" =>
             let module = stmt.module
             if in_function or depth() > 1:
@@ -2999,6 +3067,11 @@ fn match_statement(subject, arms):
         if catch_all != nothing:
             fail_with_fix("this case can never be reached: the case on line {catch_all} above fits everything.", p.span, "move this case above it, or remove it.")
         keep(fn() = case_fits(p, subject, subject_ty), nothing)
+        if kind(p) == "PBind" and arm.guard == nothing:
+            let listed = lists_words(subject)
+            let n = p.name.text
+            if listed != nothing and parser.kind_words(listed[0]).contains(n):
+                fail_with_fix("{n} without quotes is a new name, which fits everything, not the word.", p.name.span, "put quotes round it:  \"{n}\" => ...")
         let names = parser.pattern_names(p)
         var i = 0
         while i < names.length:
@@ -3120,6 +3193,7 @@ fn expr(e):
                 if kind(part) == "Slot":
                     let ty = expr(part.expr)
                     check_tag("text formatting", format_settings(), part.format)
+                    using_means_the_same(nothing, format_settings(), part.format, part.expr.span)
                     if known(ty) and ty != "number":
                         for s in part.format:
                             if s.name.text == "digits" or s.name.text == "commas":
@@ -3168,6 +3242,7 @@ fn expr(e):
             if e.op == "==" or e.op == "!=":
                 compared_words(e.left, e.right)
                 compared_words(e.right, e.left)
+                never_equal(e, left, right)
             return binary_types(e.op, left, right, e.span, e.right)
         "Range" =>
             for side in [e.start, e.end]:
@@ -3243,10 +3318,22 @@ fn name_ty(name, at):
             _ =>
                 if entry.function != nothing:
                     passed_around[entry.function] = true
+                    handed_over(name, Callee("user", nothing, entry.function), at)
                 return entry.ty
-    if catalog.builtin(name) != nothing:
+    let b = catalog.builtin(name)
+    if b != nothing:
+        handed_over(name, Callee("builtin", b), at)
         return "function"
     fail(unknown_name(name, at, false))
+
+# `map(rows, sort)` after a `using sort <...>`, which is for the calls written
+# after it: map's own calls don't have those settings.
+fn handed_over(name, callee, at):
+    for on in sort(0...usings_on.length - 1) <order: high_first>:
+        let u = usings_on[on]
+        if u[2] < at.line and u[0] == callee:
+            found_notes.add(note_at("{name} doesn't have the settings of the using on line {u[2]} when it's handed over like this.", at, "hand over a function that calls it, like: fn(x) = {name}(x)"))
+            return
 
 # `called`: the name is used like a function, as in name(...).
 fn unknown_name(name, at, called):
@@ -3411,9 +3498,23 @@ fn binary_types(op, left, right, at, right_expr):
         return "bool"
     if op == "or else":
         if known(left) and left != "nothing":
-            fail_with_fix("or else is for a value that can be an err(...) or nothing, but this is always {shown(left)}.", op_span, "take the or else part out; the value is always there.")
+            fail_with_fix("or else is for a value that can be an err(...) or nothing, but this is always {shown(left)}.", op_span, if left == "number": "the value is always there, so take the or else part out. number(...) stops when the text isn't a number: for that case, write attempt(fn() = number(t)) or else 0" else: "take the or else part out; the value is always there.")
         return "unknown"
     return join_ty(left, right)
+
+# `guess == 7` where guess is text: it's legal, and never true. Two values
+# written out say what they mean, as in `expect 1 != "1"`.
+fn never_equal(e, left, right):
+    let plain = ["number", "text", "bool", "list", "dict"]
+    let written = ["Whole", "Decimal", "Text", "Bool", "ListValue", "DictValue"]
+    if not plain.contains(left) or not plain.contains(right) or left == right:
+        return
+    if written.contains(kind(e.left)) and written.contains(kind(e.right)):
+        return
+    let always = if e.op == "==": "false" else: "true"
+    let words = ["number", "text"]
+    let fix = if words.contains(left) and words.contains(right): "turn text into a number first, like: number(age)" else: "compare two values of the same kind."
+    found_notes.add(note_at("this is always {always}, because it compares {shown(left)} with {shown(right)}.", e.span, fix))
 
 # ---- Calls ----
 
@@ -3461,6 +3562,9 @@ fn call(c, func, args, tag):
     if kind(func) == "Var":
         own = find(func.name)
     if own == nothing or (own.second_name == nothing and (own.made_with != "fn" or own.function == nothing)):
+        # A function that isn't there is the first thing to say.
+        if kind(func) == "Var" and own == nothing and catalog.builtin(func.name) == nothing:
+            fail(unknown_name(func.name, func.span, true))
         no_names(args)
 
     # A method, like scores.add(5) or name.upper()
@@ -3475,6 +3579,11 @@ fn call(c, func, args, tag):
                 if name.text == "add":
                     what = "nothing can be added to it"
                 fail_with_fix("\"{locked_name}\" was made with let, so {what}.", target.span, "if it needs to change, make it with var instead of let:\n    var {locked_name} = ...")
+        # xs.add("a") to a list of number, like xs[0] = "a".
+        if name.text == "add" and args.length == 1:
+            let item = items_of(target)
+            if item != nothing:
+                keeps_kind(named_field(item, "this"), args[0], arg_types[0])
         if tag != nothing:
             fail_with_fix(".{name.text}() doesn't have any settings.", tag[1], "remove this tag.")
         # A function kept in a field, like button.on_click(3)
@@ -3534,6 +3643,8 @@ fn finish_call(c, callee, name, name_span, args, arg_types, tag):
     if callee.kind != "user" and callee.kind != "module":
         no_names(args)
     calls[key(c.span)] = callee
+    if usings_on.length > 0:
+        using_means_the_same(callee, settings_of(callee), if tag == nothing: [] else: tag[0], name_span)
     var returns = "unknown"
     if callee.kind == "builtin":
         let b = callee.builtin
@@ -3662,10 +3773,12 @@ fn places_for(callee, name, name_span, args):
 
 # Catch the argument mistakes we can be sure of, like sum("hello").
 fn builtin_arg_types(name, arg_types, args, name_span):
-    if args.length > 0 and ["sort", "min", "max"].contains(name) and is_mixed_list(args[0]):
-        var message = "{name} can't compare the items in this list, because they are different kinds of values."
+    let orderless = if args.length > 0 and ["sort", "min", "max"].contains(name): no_order(args[0]) else: nothing
+    if orderless != nothing:
+        let mixed = orderless == "unknown"
+        var message = if mixed: "{name} can't compare the items in this list, because they are different kinds of values." else: "{name} can't compare the items in this list, because there's no order for {shown(orderless)}."
         if name == "sort":
-            message = "I can't sort this list, because it mixes kinds of values (like text and numbers)."
+            message = if mixed: "I can't sort this list, because it mixes kinds of values (like text and numbers)." else: "I can't sort this list, because there's no order for {shown(orderless)}."
         fail_at(message, problems.span(name_span.line, name_span.col, name.length))
     let needs_list = ["sort", "average", "sum", "min", "max", "filter", "map", "join"]
     if arg_types.length > 0 and args.length > 0:
@@ -3674,6 +3787,8 @@ fn builtin_arg_types(name, arg_types, args, name_span):
             fail_at("{name} needs a list, but got {shown(first)}.", args[0].span)
         if name == "take" and known(first) and first != "list" and first != "text":
             fail_at("take needs a list or text, but got {shown(first)}.", args[0].span)
+        if name == "attempt" and known(first) and first != "function":
+            fail_with_fix("attempt needs a function to run, but got {shown(first)}.", args[0].span, "put fn() = in front, so attempt is what runs it, like: attempt(fn() = number(t))")
         if name == "round" and known(first) and first != "number":
             fail_at("round needs a number, but got {shown(first)}.", args[0].span)
     if arg_types.length > 1 and args.length > 1:
@@ -3703,6 +3818,8 @@ fn method(target, name, arg_count):
         let p = error("{shown(target)} doesn't have an action called \".{name.text}()\".", name.span)
         if name.text == "length":
             fail(problems.with_fix(p, "length is a value, not an action: write .length, without ()"))
+        if name.text == "join" and target == "text":
+            fail(problems.with_fix(p, "join is a built-in that takes the list: join(list) <with: \", \">, with the text that goes in between as with"))
         # .filter(), .sum(), .sort(): built-ins you give the value to.
         let b = catalog.builtin(name.text)
         if b != nothing and b.params.length > 0:
@@ -4181,6 +4298,8 @@ fn type_operators(decl):
 
 fn type_fields(decl):
     for f in decl.fields:
+        if decl.is_dict and f.name.text == "length":
+            fail_with_fix("a dictionary's .length is how many keys it has, so a key can't be called that here.", f.name.span, "leave this line out, and read and write that key as d[\"length\"].")
         kind_and_default(f, "field")
         define(f.name, value_entry("var", held_ty(held_info(f))))
 
@@ -4288,6 +4407,9 @@ fn assign(target, op, value):
         "Field" =>
             let record = target.target
             let name = target.name
+            let of = if kind(record) == "Var": find(record.name) else: nothing
+            if of != nothing and of.made_with == "settings":
+                fail_with_fix("settings can't be changed inside the function.", target.span, "keep it in a name of its own first:\n    var {name.text} = settings.{name.text}")
             if kind(record) == "Var" and is_module(record.name):
                 fail_at("{record.name}.{name.text} belongs to the {record.name} library, so it can't be changed here.", target.span)
             let locked_name = locked(record)
@@ -4324,6 +4446,9 @@ fn locked(e):
 # sort(xs) on its own line sorts xs in place, which a let list can't
 # allow. (Used as a value, it gives back a sorted copy instead.)
 fn sort_in_place(e):
+    if kind(e) == "Tagged":
+        sort_in_place(e.expr)
+        return
     if kind(e) != "Call":
         return
     let callee = calls.get(key(e.span), nothing)
@@ -4363,25 +4488,36 @@ fn check_tag(owner, declared, settings):
             fail(unknown_setting(owner, declared, name.text, name.span))
         setting_value(owner, info, setting)
 
+# One of the setting's words, or an `if` that picks one.
+fn choice_value(owner, info, value, inside):
+    let name = info.name
+    if kind(value) == "IfValue":
+        expr(value.condition)
+        choice_value(owner, info, value.yes, true)
+        choice_value(owner, info, value.no, true)
+        return
+    var word = nothing
+    if kind(value) == "Word":
+        word = value.word
+    else if kind(value) == "Text":
+        word = value.value
+    else if kind(value) == "Var" and inside:
+        word = value.name
+    if word == nothing:
+        fail_with_fix("the {name} setting needs one of its choice words, like <{name}: {info.choices[0]}>.", value.span, "choices for {name}: {list_choices(info)}")
+    if not info.choices.contains(word):
+        var article = "a"
+        if "aeiou".contains(name.slice(0, 1)) and name.length > 0:
+            article = "an"
+        let at = problems.span(value.span.line, value.span.col, word.length)
+        let p = problems.with_fix(error("\"{word}\" isn't {article} {name} that {owner} knows.", at), "choices for {name}: {list_choices(info)}")
+        fail(with_guess(p, problems.did_you_mean(word, info.choices), "\"", "\""))
+
 fn setting_value(owner, info, setting):
     let value = setting.value
     let name = info.name
     match info.kind:
-        "choice" =>
-            var word = nothing
-            if kind(value) == "Word":
-                word = value.word
-            else if kind(value) == "Text":
-                word = value.value
-            if word == nothing:
-                fail_with_fix("the {name} setting needs one of its choice words, like <{name}: {info.choices[0]}>.", value.span, "choices for {name}: {list_choices(info)}")
-            if not info.choices.contains(word):
-                var article = "a"
-                if "aeiou".contains(name.slice(0, 1)) and name.length > 0:
-                    article = "an"
-                let at = problems.span(value.span.line, value.span.col, word.length)
-                let p = problems.with_fix(error("\"{word}\" isn't {article} {name} that {owner} knows.", at), "choices for {name}: {list_choices(info)}")
-                fail(with_guess(p, problems.did_you_mean(word, info.choices), "\"", "\""))
+        "choice" => choice_value(owner, info, value, false)
         "number" => value_of_type(value, "number", "the {name} setting needs a number, like <{name}: 30>.")
         "count" =>
             let needs = "the {name} setting needs a whole number that is 0 or more, like <{name}: 2>."

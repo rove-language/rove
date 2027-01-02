@@ -4,7 +4,7 @@ So far, we've focused on writing Rove. This chapter looks underneath: how a
 Rove program becomes a real program, how to build it for sharing, how to
 find the slow parts, and how Rove handles numbers and memory. None of this
 is needed for everyday programming, but knowing it helps you write fast
-programs, and makes the "runs like C" half of Rove's promise concrete.
+programs, and makes the "compiles to C" half of Rove's promise concrete.
 
 ## From `.rv` to a running program
 

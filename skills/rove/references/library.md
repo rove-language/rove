@@ -98,7 +98,8 @@ a.b.c.
 ```
 
 Text never changes: every action gives back new text. In patterns, there's no
-`.*?` (use `[^x]*`), and a real `)` is written `[)]`. `"".split(...)` needs
+`.*?` (use `[^x]*`), a real `)` is written `[)]`, and `.` stops at the end of a
+line. `"".split(...)` needs
 something to split at; go through letters with `for`.
 
 ## Dictionaries

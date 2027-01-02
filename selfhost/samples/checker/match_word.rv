@@ -1,0 +1,9 @@
+type Shape:
+    kind: circle | square
+
+fn name(s: Shape):
+    match s.kind:
+        circle => return "round"
+    return "other"
+
+print(name(Shape(kind: "square")))

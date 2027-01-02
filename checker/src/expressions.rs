@@ -15,6 +15,7 @@ impl Checker {
                         let declared: Vec<SettingInfo> =
                             FORMAT_SETTINGS.iter().map(SettingInfo::from_builtin).collect();
                         self.check_tag("text formatting", &declared, format)?;
+                        self.using_means_the_same(None, &declared, format, expr.span)?;
                         let for_numbers = format.iter().find(|s| ["digits", "commas"].contains(&s.name.text.as_str()));
                         if let (true, Some(setting)) = (ty.is_known() && ty != Ty::Number, for_numbers) {
                             return Err(error(
@@ -87,6 +88,7 @@ impl Checker {
                             self.known_words(Some(&kind), &name, other)?;
                         }
                     }
+                    self.never_equal(*op, (left, left_ty), (right, right_ty), expr.span);
                 }
                 self.binary_types(*op, left_ty, right_ty, expr.span, right)?
             }
@@ -197,13 +199,27 @@ impl Checker {
             }
             if let Some(k) = entry.function {
                 self.passed_around.insert(k);
+                let ty = entry.ty;
+                self.handed_over(name, &Callee::User(k), span);
+                return Ok(ty);
             }
             return Ok(entry.ty);
         }
-        if builtin(name).is_some() {
+        if let Some(b) = builtin(name) {
+            self.handed_over(name, &Callee::Builtin(b), span);
             return Ok(Ty::Function);
         }
         Err(self.unknown_name(name, span, false))
+    }
+
+    /// `map(rows, sort)` after a `using sort <...>`, which is for the calls
+    /// written after it: map's own calls don't have those settings.
+    fn handed_over(&mut self, name: &str, callee: &Callee, at: Span) {
+        let Some(on) = self.usings_on.iter().rev().find(|on| on.line < at.line && on.callee.as_ref() == Some(callee)) else {
+            return;
+        };
+        let message = format!("{name} doesn't have the settings of the using on line {} when it's handed over like this.", on.line);
+        self.notes.push(crate::note(message, at, format!("hand over a function that calls it, like: fn(x) = {name}(x)")));
     }
 
     /// `called`: the name is used like a function, as in `name(...)`.
@@ -351,6 +367,27 @@ impl Checker {
         if known || !self.info.operators { Ty::Number } else { Ty::Unknown }
     }
 
+    /// `guess == 7` where guess is text: it's legal, and never true. Two
+    /// values written out say what they mean, as in `expect 1 != "1"`.
+    fn never_equal(&mut self, op: BinaryOp, left: (&Expr, Ty), right: (&Expr, Ty), at: Span) {
+        let plain = |ty: Ty| matches!(ty, Ty::Number | Ty::Text | Ty::Bool | Ty::List | Ty::Dict);
+        let written = |e: &Expr| {
+            matches!(e.kind, ExprKind::Whole(_) | ExprKind::Decimal(_) | ExprKind::Text(_) | ExprKind::Bool(_) | ExprKind::List(_) | ExprKind::Dict(_))
+        };
+        if !plain(left.1) || !plain(right.1) || left.1 == right.1 || written(left.0) && written(right.0) {
+            return;
+        }
+        let always = if op == BinaryOp::Equal { "false" } else { "true" };
+        let words = |ty: Ty| ty == Ty::Number || ty == Ty::Text;
+        let fix = if words(left.1) && words(right.1) {
+            "turn text into a number first, like: number(age)"
+        } else {
+            "compare two values of the same kind."
+        };
+        let message = format!("this is always {always}, because it compares {} with {}.", left.1, right.1);
+        self.notes.push(crate::note(message, at, fix.to_string()));
+    }
+
     /// The type of `left op right`, or an error if it can't work.
     pub(super) fn binary_types(
         &self,
@@ -426,7 +463,13 @@ impl Checker {
             BinaryOp::OrElse if left.is_known() && left != Ty::Nothing => fail(format!(
                 "or else is for a value that can be an err(...) or nothing, but this is always {left}."
             ))
-            .map_err(|e| e.with_fix("take the or else part out; the value is always there.")),
+            .map_err(|e| {
+                e.with_fix(if left == Ty::Number {
+                    "the value is always there, so take the or else part out. number(...) stops when the text isn't a number: for that case, write attempt(fn() = number(t)) or else 0"
+                } else {
+                    "take the or else part out; the value is always there."
+                })
+            }),
             BinaryOp::OrElse => Ok(Ty::Unknown),
         }
     }

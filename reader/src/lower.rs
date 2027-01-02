@@ -184,7 +184,8 @@ fn lower_block(statements: &mut Vec<Stmt>) {
                 vec![Param {
                     kind: None,
                     maybe: false,
-                    name: Name { text: "it".into(), span: name.span },
+                    // A place of its own, as what's made is told apart by it.
+                    name: Name { text: "it".into(), span: crate::Span::new(name.span.line, name.span.col + 1, 1) },
                     default: Some(Expr { kind: ExprKind::Nothing, span: name.span }),
                 }]
             } else {

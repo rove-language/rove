@@ -1,0 +1,5 @@
+let flags = 6
+if flags & 1:
+    print("the last bit is on")
+else:
+    print("the last bit is off")

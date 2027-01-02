@@ -1,0 +1,78 @@
+# Nothing here is a mistake, though some of it looks like one.
+type Item:
+    name: text
+    price: number
+    note = nothing
+
+fn either_way(n):
+    if n > 1:
+        return "many"
+    return n
+
+fn show(x):
+    if kind(x) == "text":
+        return x.upper()
+    return x + 1
+
+fn result(n):
+    if n < 0:
+        return err("below zero")
+    return "fine"
+
+fn never(n):
+    stop("no")
+
+fn pick(f, wide):
+    if wide:
+        return f(1, 2)
+    return f(1)
+
+fn nest(n):
+    if n == 0:
+        return []
+    return [nest(n - 1)]
+
+fn swap(xs: list):
+    return map(xs, fn(x) = if x == 1: "one" else: x)
+
+var total = 0
+fn reset():
+    total = "none"
+
+fn even(n) = if n == 0: true else: odd(n - 1)
+
+fn odd(n) = if n == 0: false else: even(n - 1)
+
+let words = ["a"]
+var grows = [1]
+grows.add("two")
+print(grows[1].upper())
+print(show(words[0]), show(2))
+print(either_way(3).length)
+print(either_way(1) + 1)
+print(result(-1) or else "bad")
+print(attempt(fn() = label_of(Item("tea", 3)) + 1))
+print(pick(fn(a, b = 0) = a + b, true))
+print(nest(3)[0][0][0].length)
+print(swap([1, 2])[1] + 1)
+reset()
+print(total.upper())
+print(even(4), odd(3))
+
+fn label_of(i: Item) = "{i.name}"
+
+var held = Item("tea", 3)
+held = {"cost": 4}
+print(held.cost)
+if total == "never":
+    print(never(1) + 1)
+
+var it = 3
+if it == 4:
+    it = "four"
+print(it)
+
+test "a pretend answer":
+    pretend label_of(i):
+        return 4
+    expect label_of(Item("tea", 3)) + 1 == 5

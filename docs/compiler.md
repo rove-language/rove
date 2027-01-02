@@ -459,7 +459,13 @@ lines 1 to 49 run.
 - `sort` is stable unless you say `<stable: no>`. `<method: radix>` works on
   whole numbers, decimals and text.
 - Memory is cleaned up automatically by a conservative garbage collector
-  (the design's `memory: auto`). The `owned` and `manual` choices
+  (the design's `memory: auto`). The program
+  waits while it looks. A program compiled with `-DRV_BESIDE`, on 64-bit
+  Linux, doesn't: with 48 MB or more in use, a copy of the process (`clone`,
+  so the pages are shared until they change) marks what's in use while the
+  program goes on, and the program then sweeps a page at a time
+  (`rv_shot_...` in `rove.c`). That's new, and not the default yet.
+  `tests/collector_check.sh` checks that nothing in use is swept. The `owned` and `manual` choices
   are still to come.
 
 ## Adding a built-in

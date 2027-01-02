@@ -114,8 +114,11 @@ static void cellar_finish(sqlite3_stmt *statement) {
     cellar_kept[place] = statement;
 }
 
+static void cellar_end_turn(sqlite3 *db);
+
 static int cellar_close(sqlite3 *db) {
     if (!cellar_is_open(db)) return 0; /* closed already */
+    cellar_end_turn(db);
     for (int i = 0; i < cellar_opened_count; i++)
         if (cellar_opened[i] == db) {
             cellar_opened[i] = cellar_opened[--cellar_opened_count];
@@ -129,8 +132,54 @@ static int cellar_close(sqlite3 *db) {
     return sqlite3_close(db);
 }
 
-/* Put text in a statement's nth ?. SQLITE_TRANSIENT makes SQLite keep
- * its own copy, so Rove can tidy its text away whenever it likes. */
-static int cellar_bind_text(sqlite3_stmt *statement, int n, const char *text) {
-    return sqlite3_bind_text(statement, n, text, -1, SQLITE_TRANSIENT);
+/* Put text of so many bytes in a statement's nth ?. SQLITE_TRANSIENT makes
+ * SQLite keep its own copy, so Rove can tidy its text away whenever it
+ * likes. */
+static int cellar_bind_text(sqlite3_stmt *statement, int n, const char *text, int64_t size) {
+    return sqlite3_bind_text64(statement, n, text, (sqlite3_uint64)size, SQLITE_TRANSIENT, SQLITE_UTF8);
+}
+
+/* A column's text from a byte on, up to its end or the next zero byte. */
+static const char *cellar_text_from(sqlite3_stmt *statement, int n, int from) {
+    return (const char *)sqlite3_column_text(statement, n) + from;
+}
+
+/* While a task is in `together`, another task's changes would be part of
+ * them, and be undone with them. So each waits for its turn. */
+typedef struct {
+    sqlite3 *db;
+    int64_t owner, after; /* see rv_task_within */
+} CellarTurn;
+static CellarTurn *cellar_turns;
+static int cellar_turn_count;
+
+/* 1 when the task going on now may use the database, and 0 when another one
+ * is in `together`. */
+static int cellar_my_turn(sqlite3 *db) {
+    for (int i = 0; i < cellar_turn_count; i++) {
+        if (cellar_turns[i].db != db) continue;
+        if (rv_task_within(cellar_turns[i].owner, cellar_turns[i].after)) return 1;
+        if (rv_task_going(cellar_turns[i].owner)) return 0;
+        /* It was cancelled half way, so none of it happened. */
+        cellar_turns[i] = cellar_turns[--cellar_turn_count];
+        if (!sqlite3_get_autocommit(db)) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+        return 1;
+    }
+    return 1;
+}
+
+static int cellar_take_turn(sqlite3 *db) {
+    CellarTurn *more = realloc(cellar_turns, (size_t)(cellar_turn_count + 1) * sizeof *more);
+    if (!more) return 0;
+    cellar_turns = more;
+    cellar_turns[cellar_turn_count++] = (CellarTurn){db, rv_task_now(), rv_task_number};
+    return 1;
+}
+
+static void cellar_end_turn(sqlite3 *db) {
+    for (int i = 0; i < cellar_turn_count; i++)
+        if (cellar_turns[i].db == db) {
+            cellar_turns[i] = cellar_turns[--cellar_turn_count];
+            return;
+        }
 }

@@ -1,0 +1,7 @@
+# A promise isn't checked (and is still "proved") when ? gives back nothing.
+fn first_at(name: text):
+    promises result == 50
+    let _at = name.find("@")?
+    return 50
+
+print(first_at("no at sign"))

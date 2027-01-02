@@ -190,7 +190,7 @@ fn search_entries(page, words, source):
 #
 #   web.write_page("index.html", [
 #       web.top_bar("Rove", "logo.svg", [["Docs", "docs/"], ["Blog", "blog/"]]),
-#       web.hero("Reads like Python.", "Runs like C.", "A **free** language...", [], ""),
+#       web.hero("Reads like Python.", "Compiles to C.", "A **free** language...", [], ""),
 #       web.section("Why Rove", "", [web.cards([web.card("Simple", "Short, clean code.")])]),
 #   ]) <title: "Rove", style: "home.css">
 #

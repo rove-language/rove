@@ -204,6 +204,10 @@ impl Checker {
 
     pub(super) fn type_fields(&mut self, decl: &TypeDecl) -> CheckResult<()> {
         for field in &decl.fields {
+            if decl.dict && field.name.text == "length" {
+                return Err(error("a dictionary's .length is how many keys it has, so a key can't be called that here.", field.name.span)
+                    .with_fix("leave this line out, and read and write that key as d[\"length\"]."));
+            }
             if let Some(kind) = &field.kind {
                 self.kind_exists(kind, "field")?;
             }
@@ -456,6 +460,10 @@ impl Checker {
             }
             ExprKind::Field { target: record, name } => {
                 if let ExprKind::Name(module) = &record.kind {
+                    if matches!(self.scopes.find(module), Some(Entry { made_with: MadeWith::Settings, .. })) {
+                        return Err(error("settings can't be changed inside the function.", target.span)
+                            .with_fix(format!("keep it in a name of its own first:\n    var {0} = settings.{0}", name.text)));
+                    }
                     if self.is_module(module) {
                         return Err(error(
                             format!("{module}.{} belongs to the {module} library, so it can't be changed here.", name.text),
@@ -508,6 +516,9 @@ impl Checker {
     /// `sort(xs)` on its own line sorts xs in place, which a let list can't
     /// allow. (Used as a value, it gives back a sorted copy instead.)
     pub(super) fn sort_in_place(&self, expr: &Expr) -> CheckResult<()> {
+        if let ExprKind::Tagged { expr, .. } = &expr.kind {
+            return self.sort_in_place(expr);
+        }
         let ExprKind::Call { args, .. } = &expr.kind else { return Ok(()) };
         // random.shuffle works the same way.
         let (shown, copy) = match self.info.calls.get(&key(expr.span)) {

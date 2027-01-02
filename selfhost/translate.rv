@@ -99,6 +99,9 @@ type Context:
     section
     gives: text = "anything"
     tasks: bool = false
+    # [the function that checks its promises, its parameters' names], or
+    # nothing when it makes none.
+    promises: any = nothing
 
 # A C expression, and how careful we must be about when it's worked out.
 # `constant` can be worked out at any time; `simple` reads a variable or
@@ -147,6 +150,8 @@ var type_forward = []
 var type_defs = []
 # The kinds of the names that say what they hold, as code.
 var keeps = {}
+# The next call is a line of its own that changes its list.
+var in_place = false
 var scopes = []
 var bindings = {}
 var contexts = []
@@ -317,6 +322,14 @@ fn read_name(name, at):
         # Text that grows in place must not grow under anyone else.
         return simple("rv_shared({read})")
     return simple(read)
+
+# The code for a value that's only looked into, like xs in xs.length and
+# xs[0]. Nobody else gets hold of it, so it can go on growing in place.
+fn looked_into(e):
+    let read = expr(e)
+    if kind(e) == "Var" and read.code.starts_with("rv_shared("):
+        return simple(read.code.slice("rv_shared(".length, read.code.length - 1))
+    return read
 
 fn has_builtin_value(v):
     for pair in builtin_values:
@@ -549,7 +562,7 @@ fn assemble(units, all_tags, parts, runtime):
     # On a board the Arduino sketch has main, and starts the program from
     # its setup().
     let n = units.length
-    out.add("#ifndef RV_BOARD\nint main(int argc, char **argv) \{\n    rv_setup(rv_all_files, {n}, argc, argv);\n    return rv_run(rove_main);\n\}\n#else\nvoid rove_board_start(void) \{\n    rv_setup(rv_all_files, {n}, 0, NULL);\n    rv_run(rove_main);\n\}\n#endif\n")
+    out.add("#ifdef RV_LIBRARY\nstatic bool rove_library_start(void) \{ return rv_host_start(rv_all_files, {n}, rove_main); \}\n#elif !defined(RV_BOARD)\nint main(int argc, char **argv) \{\n    rv_setup(rv_all_files, {n}, argc, argv);\n    return rv_run(rove_main);\n\}\n#else\nvoid rove_board_start(void) \{\n    rv_setup(rv_all_files, {n}, 0, NULL);\n    rv_run(rove_main);\n\}\n#endif\n")
     # Built for a web browser, the page starts the program instead. It
     # also gets every type, so records that went to the page come back.
     var types = ""
@@ -599,6 +612,38 @@ fn certainly_new(e):
     match kind(e):
         "Whole" | "Decimal" | "Text" | "TextWithSlots" | "Bool" | "NothingValue" | "Binary" | "Unary" | "Lambda" => return true
         _ => return false
+
+# The code of a call, or only what it's given when there's nothing to call.
+fn called(name, code) = if name == "": code else: "{name}({code})"
+
+# What a `var` does with a value of `e`, so that it can change all the way
+# down: a let list becomes a copy. "" if it can already.
+fn unlock_for(e):
+    # `var t = Team(s)`: the record is new, but s may have been made with let.
+    match kind(e):
+        "ListValue" => return if e.items.length == 0: "" else: "rv_unlock_parts"
+        "DictValue" => return if e.entries.length == 0: "" else: "rv_unlock_parts"
+        "Call" =>
+            let callee = checked.calls.get(key(e.span), nothing)
+            if callee != nothing and (callee.kind == "type" or callee.kind == "module_type"):
+                return "rv_unlock_parts"
+        _ => nothing
+    if certainly_new(e):
+        return ""
+    return "rv_unlocked"
+
+# Is this line only a `sort` or `random.shuffle`, which is there to change
+# the list itself? What it gives back is thrown away.
+fn changes_in_place(e):
+    if kind(e) == "Tagged":
+        return changes_in_place(e.expr)
+    if kind(e) != "Call":
+        return false
+    let callee = checked.calls.get(key(e.span), nothing)
+    if callee == nothing or callee.kind != "builtin":
+        return false
+    let b = callee.builtin
+    return (b.module == nothing and b.name == "sort") or (b.module == "random" and b.name == "shuffle")
 
 # How a `let` keeps a value of `e`, so that nothing else can change it and
 # nothing else that holds it stops being able to. A value read from a name
@@ -832,6 +877,10 @@ fn statement(stmt, out, early):
             ccode.open(out, "if (rv_testing && rv_test_begin({ccode.string(stmt.name)})) \{")
             ccode.open(out, "if (setjmp(rv_test_jump) == 0) \{")
             block(stmt.body, out)
+            # A test that never got to an expect tested nothing.
+            let expected = first_expect(stmt.body)
+            if expected != nothing:
+                ccode.line(out, "rv_test_expected({rw_len(expected, 6)});")
             ccode.line(out, "rv_test_pass();")
             ccode.close(out, "\}")
             ccode.close(out, "\}")
@@ -870,9 +919,13 @@ fn statement(stmt, out, early):
             let unseen = checker.result_unseen(checked, stmt.expr)
             let w = rw(stmt.expr.span)
             let waits = kind(stmt.expr) == "Call" and kind(stmt.expr.func) == "Var" and ["await", "await first"].contains(stmt.expr.func.name)
+            in_place = changes_in_place(stmt.expr)
             let e = expr(stmt.expr)
+            let maps = checker.maps(checked, stmt.expr)
             if waits:
                 ccode.line(out, "rv_await_line({e.code}, {w});")
+            else if maps:
+                ccode.line(out, "rv_heard_each({e.code}, {w});")
             else if unseen:
                 ccode.line(out, "rv_heard({e.code}, {w});")
             else:
@@ -884,10 +937,6 @@ fn statement(stmt, out, early):
 
 fn let_statement(stmt, out, early):
     let name = stmt.name
-    # A value that might also be held somewhere else: read from a name,
-    # or given back by a call (sort(xs) gives back xs). Only values made
-    # right here are certainly new.
-    let shared = not certainly_new(stmt.value)
     # A list or dictionary written out here is new, but what's inside it
     # may be held elsewhere.
     let vk = kind(stmt.value)
@@ -897,17 +946,13 @@ fn let_statement(stmt, out, early):
         value = container(stmt.value, not stmt.can_change).code
     else:
         value = expr(stmt.value).code
-    if stmt.can_change and is_literal:
-        # var of [a_let_list]: the let parts become copies that can change.
-        value = "rv_unlock_parts({value})"
-    else if not stmt.can_change and is_literal:
+    if stmt.can_change:
+        value = called(unlock_for(stmt.value), value)
+    else if is_literal:
         # Its parts are already copies where needed.
         value = "rv_lock({value})"
-    else if not stmt.can_change:
+    else:
         value = "{lock_for(stmt.value)}({value})"
-    else if shared:
-        # var of a let list: a copy that can change.
-        value = "rv_unlocked({value})"
     let decl = key(name.span)
     if checker.checks_kind(stmt):
         let held = kind_c(stmt.kind.text, checked.kind_units.get(key(stmt.kind.span), nothing), stmt.maybe)
@@ -947,10 +992,12 @@ fn assign(target, op, value_expr, out):
             let decl = lookup(target.name)
             let p = place(decl)
             let held = keeps.get(decl, nothing)
+            # Like var of the same value.
+            let new = if op == "=": called(unlock_for(value_expr), value.code) else: ""
             if op == "=" and held != nothing:
-                ccode.line(out, "{p} = rv_keeps_kind({value.code}, {held}, {w});")
+                ccode.line(out, "{p} = rv_keeps_kind({new}, {held}, {w});")
             else if op == "=":
-                ccode.line(out, "{p} = {value.code};")
+                ccode.line(out, "{p} = {new};")
             else:
                 let total = running_total(target.name, op, value_expr, out)
                 ccode.open(out, "\{")
@@ -1610,7 +1657,7 @@ fn index(e):
         if own != nothing:
             kept = look(own[0], own[1])
         view = view_of(e.target)
-    let o = in_order([expr(e.target), expr(e.index)])
+    let o = in_order([looked_into(e.target), expr(e.index)])
     let read = if view == nothing: "rv_index(" else: "rv_look({view.view}, "
     let all = done(o, "{read}{o[0][0]}, {o[0][1]}, {rw(e.span)})")
     if kept == nothing:
@@ -1681,6 +1728,17 @@ fn closure(code, name, params, required, id):
     let names = join(params) <with: ", ">
     return "rv_closure({code}, {ccode.string(name)}, {ccode.string(names)}, {params.length}, {required}, {cells.length}, {cells_code})"
 
+# The function that checks what this one promises, which everything it gives
+# back goes through, and its parameters. Nothing when it promises nothing.
+fn promises_of(f):
+    if f.body.length == 0:
+        return nothing
+    let last = f.body[-1]
+    let name = "{f.name.text}'s promises"
+    if kind(last) == "Return" and last.value != nothing and kind(last.value) == "Call" and kind(last.value.func) == "Var" and last.value.func.name == name:
+        return [name, map(f.params, fn(p) = p.name.text)]
+    return nothing
+
 fn function(f, code):
     let id = key(f.name.span)
     var section = nothing
@@ -1689,7 +1747,7 @@ fn function(f, code):
         type_defs.add("static RvSection {section} = \{{ccode.string(f.name.text)}, {file_id}, {f.name.span.line}, 0, 0, 0, 0, false, NULL\};")
     let as_plain = plain.get(id, nothing)
     let gives = if as_plain == nothing: "anything" else: as_plain.gives
-    contexts.add(Context(captures.of(caps, id), section, gives, checker.starts_tasks(f.body)))
+    contexts.add(Context(captures.of(caps, id), section, gives, checker.starts_tasks(f.body), promises_of(f)))
     scopes.add({})
     var body = ccode.code(1)
     if as_plain == nothing:
@@ -1780,8 +1838,20 @@ fn side(e):
         return "NULL"
     return ccode.string(show.show_expr(e))
 
+# Where the first `expect` in a test is, or nothing.
+fn first_expect(body):
+    for stmt in body:
+        if kind(stmt) == "Expect":
+            return stmt.span
+        for inside in parser.blocks(stmt):
+            let found = first_expect(inside)
+            if found != nothing:
+                return found
+    return nothing
+
 # `expect condition`. For a comparison, a failure shows both sides.
 fn expect_statement(condition, at, out):
+    ccode.line(out, "rv_expects++;")
     condition_line(condition, Failing("rv_expect_compare_failed", "rv_expect_check", "", rw_len(at, 6)), out)
 
 # A `needs` or `promises` line. The report about a `needs` points at the
@@ -1896,6 +1966,10 @@ fn lambda(list, body, at):
 # are used directly; the rest go through temporaries so C can't reorder
 # them. Gives back [the C for each, the setup to put first]; done() puts
 # the finished C together with the setup.
+# How the code for a choice's place in the list begins when an `if` picks
+# it: a plain C number, where everything else is an RV.
+let PICKED = "(int)"
+
 fn in_order(parts):
     # C may work out a call's arguments in any order. That only matters
     # when something with side effects sits next to anything that isn't
@@ -1916,7 +1990,8 @@ fn in_order(parts):
             names.add(p.code)
         else:
             let t = fresh("_t")
-            setup += "RV {t} = {p.code}; "
+            let c_kind = if p.code.starts_with(PICKED): "int" else: "RV"
+            setup += "{c_kind} {t} = {p.code}; "
             names.add(t)
     return [names, setup]
 
@@ -1926,6 +2001,44 @@ fn done(ordered, code):
     return complex("(\{ {ordered[1]}{code}; \})")
 
 fn joined(list) = join(list) <with: ", ">
+
+let LONG_LIST = 200
+
+# Nothing but numbers, text and the like, so it can be made anywhere.
+fn written_out(e):
+    match kind(e):
+        "Whole" | "Decimal" | "Text" | "Bool" | "NothingValue" => return true
+        "ListValue" => return all_written_out(e.items)
+        "DictValue" =>
+            for entry in e.entries:
+                if not written_out(entry[0]) or not written_out(entry[1]):
+                    return false
+            return true
+        _ => return false
+
+fn all_written_out(items):
+    for item in items:
+        if not written_out(item):
+            return false
+    return true
+
+# A long table of data gets functions of its own, each adding some of it: C
+# compilers slow right down on one very long function.
+fn long_list(parts):
+    let list = fresh("_t")
+    var calls = ""
+    let size = LONG_LIST / 8
+    var from = 0
+    while from < parts.length:
+        let name = fresh("list_")
+        var lines = ""
+        for p in parts.slice(from, from + size):
+            lines += "    rv_list_push(to, {p.code});\n"
+        prototypes.add("static void {name}(RvList *to);")
+        functions.add("static RV_LONG_TOP RV_SLOW void {name}(RvList *to) \{\n{lines}\}\n")
+        calls += "{name}({list}); "
+        from += size
+    return complex("(\{ RvList *{list} = rv_list_new({parts.length}); {calls}rv_list_value({list}); \})")
 
 # A list or dictionary written out. For a `let`, each part that may be
 # held elsewhere is copied; the parts written out right here are new, so
@@ -1937,6 +2050,8 @@ fn container(e, for_let):
         var parts = []
         for item in e.items:
             parts.add(part(item, for_let))
+        if parts.length >= LONG_LIST and all_written_out(e.items):
+            return long_list(parts)
         let o = in_order(parts)
         return done(o, "rv_list_of({parts.length}, (RV[])\{{joined(o[0])}\})")
     let w = rw(e.span)
@@ -1983,7 +2098,15 @@ fn expr(e):
                 # Outside any function, an err(...) stops the program.
                 return complex("rv_try_top({value}, {w})")
             let t = fresh("try_")
-            return complex("(\{ RV {t} = {value}; if (rv_passes_up({t})) \{ {leave()} return {t}; \} rv_try_value({t}, {w}); \})")
+            # Handing back nothing has to keep the promises too.
+            var kept = ""
+            let own = contexts[-1].promises
+            if own != nothing:
+                let wait = if contexts[-1].tasks: "rv_tasks_end(_tasks); " else: ""
+                let checks = read_name(own[0], e.span).code
+                let values = [t] + map(own[1], fn(p) = read_name(p, e.span).code)
+                kept = "if ({t}.kind == RV_NOTHING) \{ {wait}rv_call_with({checks}, {values.length}, (RV[])\{{joined(values)}\}, NULL, {w}); \} "
+            return complex("(\{ RV {t} = {value}; if (rv_passes_up({t})) \{ {kept}{leave()} return {t}; \} rv_try_value({t}, {w}); \})")
         "Unary" =>
             let operand = expr(e.operand)
             if e.op == "-":
@@ -2088,10 +2211,23 @@ fn field(target, name):
             if bindings[decl].depth < depth():
                 return simple("rv_list_at((*self->cells[{capture_index(decl)}]), {index})")
             return simple("S[{index}]")
-    let t = expr(target)
     if name.text == "length":
-        return complex("rv_length({t.code}, {rw(name.span)})")
+        return complex("rv_length({looked_into(target).code}, {rw(name.span)})")
+    let t = expr(target)
     return complex(read_field(target, t.code, name))
+
+# The settings of a slot that only mean something for numbers and come from a
+# `using`, so that text and lists are shown as they are: 1 for digits, 2 for
+# commas.
+fn numbers_only(chosen):
+    var found = 0
+    for c in chosen:
+        if c.from != "tag" and c.from != "default":
+            if c.name == "digits":
+                found += 1
+            if c.name == "commas":
+                found += 2
+    return found
 
 fn text_with_slots(parts):
     let b = fresh("_b")
@@ -2109,8 +2245,10 @@ fn text_with_slots(parts):
             if defaults:
                 code += "rv_show_into(&{b}, {value.code}, false); "
             else:
-                let s = settings_args(chosen, catalog.FORMAT_SETTINGS, p.expr.span)
-                code += "rv_buf_slot(&{b}, {value.code}, {s[0]}, {s[1]}, {s[2]}, {s[3]}, {rw(p.expr.span)}); "
+                let given = [value] + settings_args(chosen, catalog.FORMAT_SETTINGS, p.expr.span)
+                let w = rw(p.expr.span)
+                let o = in_order(given)
+                code += done(o, "rv_buf_slot(&{b}, {joined(o[0])}, {numbers_only(chosen)}, {w})").code + "; "
     code += "rv_buf_done(&{b}); \})"
     return complex(code)
 
@@ -2128,27 +2266,38 @@ fn index_of(list, item):
         i += 1
     stop("translator bug: {item} isn't one of the choices")
 
+# An `if` that picks a choice word, with the code for each word.
+fn picked(value, code):
+    if kind(value) != "IfValue":
+        return constant(code(settings.choice_word(value)))
+    let condition = expr(value.condition).code
+    let yes = picked(value.yes, code).code
+    let no = picked(value.no, code).code
+    return complex("(rv_truthy({condition}) ? {yes} : {no})")
+
 # The C arguments for a list of settings: a number for each choice (its
 # place in the list of choices), an RV for anything else.
 fn settings_args(chosen, specs, at):
     var out = []
     for spec in specs:
         let c = chosen_named(chosen, spec.name)
-        if spec.kind == "choice":
+        if spec.kind == "choice" and settings.picks(c):
+            out.add(complex(PICKED + picked(c.value.expr, fn(w) = "{index_of(spec.choices, w)}").code))
+        else if spec.kind == "choice":
             var w = nothing
             if c != nothing:
                 w = settings.word(c)
             if w == nothing:
                 w = spec.default
-            out.add("{index_of(spec.choices, w)}")
+            out.add(constant("{index_of(spec.choices, w)}"))
         else if c != nothing and c.value.kind == "word":
-            out.add(read_name(c.value.word, at).code)
+            out.add(read_name(c.value.word, at))
         else if c != nothing and c.value.kind == "expr":
-            out.add(expr(c.value.expr).code)
+            out.add(expr(c.value.expr))
         else if (c == nothing or c.value.default != nothing) and spec.default != nothing:
-            out.add(default_value(spec, default_or(c, spec)))
+            out.add(constant(default_value(spec, default_or(c, spec))))
         else:
-            out.add("rv_nothing()")
+            out.add(constant("rv_nothing()"))
     return out
 
 fn default_or(c, spec):
@@ -2187,27 +2336,29 @@ fn is_whole_text(t):
 
 # The value for one setting of a function written in Rove.
 fn user_setting(setting, c, at):
+    if setting.kind == "choice" and settings.picks(c):
+        return picked(c.value.expr, literal)
     if setting.kind == "choice":
-        return literal(settings.word(c))
+        return constant(literal(settings.word(c)))
     let v = c.value
     if v.kind == "word":
-        return read_name(v.word, at).code
+        return read_name(v.word, at)
     if v.kind == "expr":
-        return expr(v.expr).code
+        return expr(v.expr)
     if v.default == nothing:
-        return "rv_nothing()"
+        return constant("rv_nothing()")
     # Defaults are written out, like 8000, -1.5 or "localhost".
     if setting.kind == "text":
         var t = v.default
         if t.length >= 2 and t.starts_with("\"") and t.ends_with("\""):
             t = t.slice(1, t.length - 1)
-        return literal(t)
+        return constant(literal(t))
     if is_whole_text(v.default):
         let n = number(v.default)
         if n == 0:
-            return "rv_whole(0LL)"
-        return "rv_whole({n}LL)"
-    return "rv_decimal({ccode.with_point(v.default)})"
+            return constant("rv_whole(0LL)")
+        return constant("rv_whole({n}LL)")
+    return constant("rv_decimal({ccode.with_point(v.default)})")
 
 # ---- Calls (calls.rs) ----
 
@@ -2251,6 +2402,8 @@ fn call(c, func, args):
                 if b.module == "math" and ["floor", "ceil"].contains(b.name) and is_division(args):
                     let o = in_order([expr(args[0].left), expr(args[0].right)])
                     return done(o, "rv_math_{b.name}_of({o[0][0]}, {o[0][1]}, {rw_len(args[0].span, 1)}, {w})")
+                let here = in_place
+                in_place = false
                 var parts = []
                 for a in args:
                     parts.add(expr(a))
@@ -2258,10 +2411,12 @@ fn call(c, func, args):
                 # Its settings, if it has any, come after the values:
                 # rv_files_list(path, deep, w).
                 let chosen = settings.call_settings(resolved, key(c.span))
-                let s = settings_args(chosen, b.settings, func.span)
-                let o = in_order(parts)
-                let values = o[0] + s + [w]
-                return done(o, may_pretend(b, o[0], w, "{f}({joined(values)})"))
+                let n = parts.length
+                let o = in_order(parts + settings_args(chosen, b.settings, func.span))
+                var values = o[0] + [w]
+                if here:
+                    values[0] = "rv_in_place({values[0]}, \"random.shuffle\", \"shuffled\", {w})"
+                return done(o, may_pretend(b, o[0].slice(0, n), w, "{f}({joined(values)})"))
             return builtin_call(b, args, key(c.span), func.span, w)
         "c" => return c_call(callee, args, w)
         _ => return user_call(c, callee, func, args, shown, w)
@@ -2315,6 +2470,8 @@ fn c_call(callee, args, w):
         var into = "rv_c_{param[1]}"
         if gives_up:
             into = "rv_c_give_up"
+        else if param[1] == "text" and i + 1 < info.params.length and is_size(info.params[i + 1][0]):
+            into = "rv_c_sized_text"
         converted.add("{into}({o[0][i]}, {what}, {wheres[i]})")
         i += 1
     # What was printed so far is sent out before C runs, so it isn't lost
@@ -2338,15 +2495,6 @@ fn c_call(callee, args, w):
 
 fn user_call(c, callee, func, args, shown, w):
     let info = settings.function_of(checked, callee)
-    var setting_values = "NULL"
-    if info.settings.length > 0:
-        let chosen = settings.call_settings(resolved, key(c.span))
-        var values = []
-        var i = 0
-        while i < info.settings.length and i < chosen.length:
-            values.add(user_setting(info.settings[i], chosen[i], c.span))
-            i += 1
-        setting_values = "(RV[])\{{joined(values)}\}"
     # Functions at the top of a file are called straight away; others
     # through the value that holds them.
     var direct = nothing
@@ -2361,12 +2509,28 @@ fn user_call(c, callee, func, args, shown, w):
     var parts = []
     for a in args:
         parts.add(expr(a))
+    # What a function promises is about how things are once the tasks it
+    # started are done.
+    let own = contexts[-1].promises
+    if contexts[-1].tasks and own != nothing and own[0] == shown:
+        parts[0] = complex("(\{ RV _given = {parts[0].code}; rv_tasks_end(_tasks); _given; \})")
     # Values given by name go where the function has them; one left out
     # before another is filled in by the function.
     let slots = checker.slots_among(info.params, args)
     let n = if slots.length == 0: 0 else: max(slots) + 1
+    # Settings are worked out after the values, as written.
+    let count = parts.length
+    if info.settings.length > 0:
+        let chosen = settings.call_settings(resolved, key(c.span))
+        var i = 0
+        while i < info.settings.length and i < chosen.length:
+            parts.add(user_setting(info.settings[i], chosen[i], c.span))
+            i += 1
     let o = in_order(parts)
-    let values = in_places(o[0], slots, n)
+    var setting_values = "NULL"
+    if parts.length > count:
+        setting_values = "(RV[])\{{joined(o[0].slice(count, parts.length))}\}"
+    let values = in_places(o[0].slice(0, count), slots, n)
     if callee.kind == "user" and direct != nothing and plain.contains(callee.key):
         let as_plain = plain[callee.key]
         var given = []
@@ -2415,6 +2579,14 @@ fn is_known_method(name):
             return true
     return false
 
+# Is this one of the actions values have, with that many values? If not, but
+# the name is, it's a function in a field of that name, like cart.add(a, b).
+fn is_action(name, count):
+    for m in catalog.LIST_METHODS + catalog.TEXT_METHODS + catalog.DICT_METHODS:
+        if m.name == name and (m.args == count or (catalog.TO_THE_END.contains(name) and m.args == count + 1)):
+            return true
+    return false
+
 fn method(target, name, args):
     var parts = [expr(target)]
     for a in args:
@@ -2422,7 +2594,7 @@ fn method(target, name, args):
     let w = rw(name.span)
     let o = in_order(parts)
     let c = o[0]
-    if is_known_method(name.text):
+    if is_action(name.text, args.length):
         # xs.add(5) is rv_m_add(xs, 5, where) in the runtime.
         let to_the_end = if catalog.TO_THE_END.contains(name.text) and args.length == 1: "_from" else: ""
         return done(o, "rv_m_{name.text}{to_the_end}({joined(c + [w])})")
@@ -2430,25 +2602,37 @@ fn method(target, name, args):
     var argv = "NULL"
     if c.length > 1:
         argv = "(RV[])\{{joined(c.slice(1, c.length))}\}"
-    return done(o, "rv_call(rv_field_get({c[0]}, {ccode.string(name.text)}, {w}), {c.length - 1}, {argv}, {w})")
+    let get = if is_known_method(name.text): "rv_action_field" else: "rv_field_get"
+    return done(o, "rv_call({get}({c[0]}, {ccode.string(name.text)}, {w}), {c.length - 1}, {argv}, {w})")
 
 fn builtin_call(b, args, call_key, at, w):
     let chosen = settings.call_settings(resolved, call_key)
+    let here = in_place
+    in_place = false
     var parts = []
+    # min([a, b]) needs no list, only its items.
+    if ["min", "max"].contains(b.name) and args.length == 1 and kind(args[0]) == "ListValue" and args[0].items.length > 0 and args[0].items.length < LONG_LIST:
+        for item in args[0].items:
+            parts.add(part(item, false))
+        let o = in_order(parts)
+        return done(o, "rv_{b.name}_of({parts.length}, (RV[])\{{joined(o[0])}\}, {w})")
     for a in args:
         parts.add(expr(a))
     let n = parts.length
     # Settings are worked out after the values, as written.
-    let s = settings_args(chosen, b.settings, at)
-    let o = in_order(parts)
-    let a = o[0]
+    let o = in_order(parts + settings_args(chosen, b.settings, at))
+    let a = o[0].slice(0, n)
+    let s = o[0].slice(n, o[0].length)
     match b.name:
         "print" =>
             var argv = "NULL"
             if n > 0:
                 argv = "(RV[])\{{joined(a)}\}"
             return done(o, "rv_print({n}, {argv}, {s[0]}, {s[1]})")
-        "sort" => return done(o, "rv_sort({a[0]}, {s[0]}, {s[1]}, {s[2]}, {s[3]}, {w})")
+        "sort" =>
+            if here:
+                return done(o, "rv_sort(rv_in_place({a[0]}, \"sort\", \"sorted\", {w}), {s[0]}, {s[1]}, {s[2]}, {s[3]}, {w})")
+            return done(o, "rv_sort({a[0]}, {s[0]}, {s[1]}, {s[2]}, {s[3]}, {w})")
         "average" => return done(o, "rv_average({a[0]}, {w})")
         "sum" => return done(o, "rv_sum({a[0]}, {w})")
         "min" => return done(o, "rv_min({a[0]}, {w})")
@@ -2578,3 +2762,6 @@ fn prelude(headers):
     return out + "\n"
 
 let CPP_PRELUDE = "#include <stdint.h>\n#include <string>\n#include <utility>\n#include <type_traits>\n#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)\n#include <exception>\n#define ROVE_TRY try\n#define ROVE_CATCH                                                  \\\n    catch (const std::exception &e) \{ rv_cpp_trouble_note(1, e.what()); \} \\\n    catch (...) \{ rv_cpp_trouble_note(1, nullptr); \}\n#else /* built without exceptions, as for most boards */\n#define ROVE_TRY\n#define ROVE_CATCH\n#endif\n\n/* In the Rove runtime: tells the Rove code that called that C++ failed. */\nextern \"C\" void rv_cpp_trouble_note(int trouble, const char *said);\n\nnamespace rove_bridge \{\n\n/* A C++ object Rove holds as a pointer value. It turns into whichever\n * pointer or reference the C++ function takes. */\nstruct Object \{\n    void *p;\n    template <class T> operator T *() const \{ return static_cast<T *>(p); \}\n    template <class T, class = typename std::enable_if<!std::is_pointer<T>::value>::type>\n    operator T &() const \{ return *static_cast<T *>(p); \}\n\};\n\n/* Text going back to Rove: Rove copies it straight away, so a string that\n * lives until the next call is enough. */\ninline const char *text_out(const char *s) \{ return s; \}\ninline const char *text_out(const std::string &s) \{\n    static std::string kept;\n    kept = s;\n    return kept.c_str();\n\}\n\n/* An object going back to Rove. A pointer stays as it is; an object given\n * back by value is moved to a new one Rove can hold, to free with .delete. */\ntemplate <class T> void *object_out(T *p) \{ return const_cast<void *>(static_cast<const void *>(p)); \}\ninline void *object_out(std::nullptr_t) \{ return nullptr; \}\ntemplate <class T, class = typename std::enable_if<!std::is_pointer<typename std::decay<T>::type>::value>::type>\nvoid *object_out(T &&value) \{\n    return new typename std::decay<T>::type(std::forward<T>(value));\n\}\n\n\} // namespace rove_bridge\n"
+
+# Is this what a C function calls the size of the text before it?
+fn is_size(name) = filter(["size", "length", "len", "bytes"], fn(word) = name == word or name.ends_with("_" + word)).length > 0

@@ -31,3 +31,32 @@ fn a_project_says_only_what_matters() {
     assert!(rove(&["test", "rove_packages/tea"]).contains("tea.rv (1 test)\n"));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A program's ordinary lines run before its tests, so they mustn't change
+/// a file for real. Inside a test they may, because the test asked for it.
+#[test]
+fn the_ordinary_lines_change_nothing_for_real() {
+    let dir = std::env::temp_dir().join(format!("rove-for-real-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let test = |name: &str, text: &str| {
+        fs::write(dir.join(name), text).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_rove")).args(["test", name]).current_dir(&dir).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
+    };
+    let sums = "test \"sums\":\n    expect 1 + 1 == 2\n";
+
+    let (fine, said) = test("sends.rv", &format!("use files\n\nfiles.append(\"sent.txt\", \"one\")\n\n{sums}"));
+    assert!(!fine && said.contains("is outside the tests here"), "{said}");
+    assert!(!dir.join("sent.txt").exists());
+
+    let (fine, said) = test(
+        "asks.rv",
+        &format!("use files\nuse system\n\nif not system.is_testing():\n    files.append(\"sent.txt\", \"one\")\n\n{sums}"),
+    );
+    assert!(fine, "{said}");
+    assert!(!dir.join("sent.txt").exists());
+
+    let (fine, said) = test("inside.rv", "use files\n\ntest \"writes\":\n    files.append(\"kept.txt\", \"one\")\n    expect files.read(\"kept.txt\") == \"one\"\n");
+    assert!(fine, "{said}");
+    fs::remove_dir_all(&dir).unwrap();
+}

@@ -761,3 +761,44 @@ fn a_dictionary_from_outside() {
     let said = with_lib(lib, "use geo\nfn f(x):\n    return ok(geo.Part.from(x)?.sze)\nprint(f(1))").expect_err("expected a mistake");
     assert_eq!(said.message, "a Part doesn't have a key called \"sze\".");
 }
+
+#[test]
+fn attempt_given_a_value_instead_of_a_function() {
+    assert!(report("let port = attempt(number(\"8080\")) or else 3000\nprint(port)").contains("attempt needs a function to run, but got"));
+    ok("let port = attempt(fn() = number(\"8080\")) or else 3000\nprint(port)");
+    ok("fn go() = 1\nprint(attempt(go))");
+}
+
+#[test]
+fn a_listed_word_without_quotes_in_match() {
+    let shape = "type Shape:\n    kind: circle | square\n\nfn name(s: Shape):\n    match s.kind:\n        ";
+    let after = " => return \"round\"\n    return \"other\"\nprint(name(Shape(kind: \"square\")))";
+    assert!(report(&format!("{shape}circle{after}")).contains("circle without quotes is a new name, which fits everything, not the word."));
+    ok(&format!("{shape}\"circle\"{after}"));
+}
+
+#[test]
+fn fixes_that_say_what_was_meant() {
+    assert!(report("print(\"\\n\".join([\"a\"]))").contains("join(list) <with: "));
+    assert!(report("use files\nfiles.write(\"a.json\", {\"a\": 1})").contains("json.text(...)"));
+    assert!(report("use files\nfiles.write(\"a.txt\", 5)").contains("with text(...)"));
+}
+
+#[test]
+fn what_functions_give_back() {
+    fn told(source: &str) -> String {
+        let checked = checked(source).expect("no other mistakes");
+        checked.notes.iter().map(|n| n.message.clone()).collect::<Vec<_>>().join("\n")
+    }
+    let item = "type Item:\n    name: text\n    price: number\nfn label(i: Item) = \"{i.name}\"\nlet tea = Item(\"tea\", 3)\n";
+    let with = |line: &str| told(&format!("{item}{line}"));
+    assert_eq!(with("print(label(tea) + 1)"), "I can't add text and a number.");
+    assert_eq!(with("fn first(all: list of Item) = all[0]\nprint(first([tea]).cost)"), "Item doesn't have a field called \"cost\".");
+    assert_eq!(with("fn prices(all: list of Item) = map(all, fn(i) = i.price)\nprint(prices([tea])[0].upper())"), "a number doesn't have an action called \".upper()\".");
+    assert_eq!(told("fn go(f: function) = f(1)\nprint(go(fn(a, b) = a + b))"), "go gives f 1 value each time it calls it, but this function takes 2.");
+    assert_eq!(told("fn find(n):\n    if n == 1:\n        return 5\n    return nothing\nprint(find(2) + 1)"), "find can give back nothing, and nothing here checks.");
+    // Nothing is said when it could be fine.
+    assert_eq!(with("print(attempt(fn() = label(tea) + 1))"), "");
+    assert_eq!(told("fn f(n):\n    if n > 1:\n        return \"many\"\n    return n\nprint(f(3).upper(), f(1) + 1)"), "");
+    assert_eq!(told("fn f(x):\n    if kind(x) == \"text\":\n        return x.upper()\n    return x + 1\nlet a = \"b\"\nprint(f(a), f(1))"), "");
+}

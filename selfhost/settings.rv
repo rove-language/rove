@@ -57,6 +57,16 @@ fn word(chosen):
                 return v.expr.value
             return nothing
 
+# Whether it's an `if` that picks a choice word.
+fn picks(chosen) = chosen != nothing and chosen.value.kind == "expr" and kind(chosen.value.expr) == "IfValue"
+
+# The choice word this is, in a setting with choices.
+fn choice_word(value):
+    match kind(value):
+        "Word" => return value.word
+        "Text" => return value.value
+        _ => return value.name
+
 fn call_settings(resolved, k) = resolved.calls.get(k, [])
 
 fn slot_settings(resolved, k) = resolved.slots.get(k, [])

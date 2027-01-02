@@ -157,7 +157,7 @@ test "sorting again changes nothing" for any xs: list of number:
 ```output
 main.rv
   ok      boxes works with what it needs (tried 200 calls)
-  ok      every egg has a box (proved)
+  ok      every egg has a box (proved for whole numbers)
   FAILED  no box is empty
           when eggs is 0:
           expected ((boxes(eggs, 6) - 1) * 6) <= (eggs - 1)
@@ -185,6 +185,8 @@ end: one with a `while` in it, or that calls a function with one, is tried
 instead. Numbers so big that a sum no longer fits a whole number (over nine
 quintillion) are left out of the proof: there the program stops and says so.
 
+- A function with [settings](../reference/settings.md) is called with its
+  usual ones.
 - `needs` lines at the start leave values out.
 - Up to four names. Say the kind of one that isn't a number: `text`, `bool`,
   `list of number` or `list of text`. Without a kind, Rove looks for one that
@@ -227,6 +229,9 @@ A function is skipped, with the reason, if it or anything it calls can
 reach outside the program (any library but `math` and `json`, `input`, C),
 uses a top-level `var`, or takes more than four values.
 
+Only the usual settings are tried: a promise that breaks with `<n: 0>` needs
+a test of its own.
+
 Trying values can miss some. [`rove check`](rove-command.md#proved-promises)
 proves the promises of many functions on whole numbers and lists instead, and
 shows the exact values that break one.
@@ -235,6 +240,40 @@ shows the exact values that break one.
 
 `NAME.out` next to `NAME.rv` makes `rove test` run the program and check
 that it prints exactly what the `.out` file holds.
+
+## Keep tests and a running program apart
+
+`rove test FILE.rv` runs the lines at the top level of the file first, as the
+tests may use the names made there. Those lines can't do anything for real
+while it does: writing, moving or deleting a file, starting a program or opening
+a connection outside a test stops the run, and says which line it was. Nothing
+is sent twice because a file was tested, and a server doesn't start.
+
+Put such lines under `if not system.is_testing():`
+
+```rove test
+use system
+
+fn total(prices) = sum(prices)
+
+test "adds up the prices":
+    expect total([3, 4]) == 7
+
+if not system.is_testing():
+    let sent = system.run(["echo", "Invoice sent"], {})
+    print(sent.output)
+```
+
+Or keep the functions and their tests in one file, and `use` it from a short
+file that does the sending:
+
+```text
+invoices.rv     functions, and their tests
+main.rv         use invoices, and send them
+```
+
+What a test itself does is up to the test. Use [`pretend`](#pretend)
+there for what shouldn't happen for real.
 
 ## Running tests
 

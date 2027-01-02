@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use rove_reader::token::TokenKind;
 use rove_reader::{lexer, read, show::show_program, RoveError};
 
 const USAGE: &str = "usage: rove-read [--tokens | --lowered] <file.rv>";
@@ -41,7 +42,7 @@ fn main() -> ExitCode {
         return match lexer::tokenize(&source) {
             Ok(tokens) => {
                 for token in tokens {
-                    println!("{:>4}:{:<4} {:?}", token.span.line, token.span.col, token.kind);
+                    println!("{:>4}:{:<4} {}", token.span.line, token.span.col, shown(&token.kind));
                 }
                 ExitCode::SUCCESS
             }
@@ -61,5 +62,26 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(err) => fail(err),
+    }
+}
+
+/// A token with its text as it's written, and only what can't be seen as
+/// \u{...}: Rust's own way does that to accents that stand alone too.
+fn shown(kind: &TokenKind) -> String {
+    let quoted = |t: &str| {
+        let mut out = String::new();
+        for c in t.chars() {
+            match c {
+                '"' | '\\' | '\t' | '\r' | '\n' => out.extend(c.escape_default()),
+                _ if c < ' ' || c == '\u{7f}' => out.extend(c.escape_unicode()),
+                _ => out.push(c),
+            }
+        }
+        out
+    };
+    match kind {
+        TokenKind::Text(t) => format!("Text(\"{}\")", quoted(t)),
+        TokenKind::Name(t) => format!("Name(\"{}\")", quoted(t)),
+        _ => format!("{kind:?}"),
     }
 }

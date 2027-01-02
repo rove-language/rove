@@ -159,3 +159,38 @@ test "a missing key and repeated questions stop at once":
         ok(_) => stop("the same question was asked twice")
         err(why) => expect why.contains("exactly the same thing")
     files.delete_folder(folder)
+
+test "answers from another server aren't used":
+    let one = serve()
+    let two = serve()
+    let rows = sums(3)
+    let _ = evals.run("a", rows, evals.claude("m") <url: one.url>, is_right) <folder: one.folder>
+    let other = evals.run("a", rows, evals.claude("m") <url: two.url>, is_right) <folder: one.folder>
+    expect other.saved == 0 and stats(two)["asked"] == 3
+    expect evals.run("a", rows, evals.claude("m") <url: one.url>, is_right) <folder: one.folder>.saved == 3
+    # Answers saved before the server was count as this one's.
+    let path = "{one.folder}/a.jsonl"
+    files.write(path, files.read(path).replace("\"url\":\"{one.url}\",", ""))
+    expect evals.run("a", rows, evals.claude("m") <url: one.url>, is_right) <folder: one.folder>.saved == 3
+    done(one)
+    done(two)
+
+test "a program's answer is saved as soon as it ends":
+    let folder = files.temp_folder()
+    let rows = [{"prompt": "echo 1"}, {"prompt": "sleep 1; wc -l < {folder}/a.jsonl"}]
+    let run = evals.run("a", rows, evals.program("sh", ["sh"]), fn(row, answer) = answer == "1") <folder: folder>
+    expect average_of(run) == 1
+    files.delete_folder(folder)
+
+test "asking nobody at once is refused":
+    fn go() = evals.run("a", [{"prompt": "hi"}], evals.program("cat", ["cat"]), fn(row, a) = true) <at_once: 0, folder: files.temp_folder()>
+    match attempt(go):
+        ok(_) => expect false
+        err(why) => expect why.contains("has to be 1 or more")
+
+test "tokens from a cache have a price of their own":
+    let answer = evals.Answer("a", 1, {}, "", "end", 1000000, 1000000, 1, 1, "", 400000, 200000)
+    let run = fn(price) = evals.cost(evals.Run("r", evals.claude("a") <price: price>, [answer], 0))
+    expect run("4 20") == 24
+    expect round(run("4 20 0.4 5")) <digits: 9> == 22.76
+    expect "{attempt(fn() = evals.claude("a") <price: "4">)}".contains("a price is two numbers")

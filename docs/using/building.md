@@ -19,6 +19,9 @@ like the one it was built on.
   C compiler named in `ROVE_CC`.
 - `--web` makes a folder for web browsers instead: see
   [Apps in the browser](web.md).
+- `--godot` makes a part of a game made in Godot, and puts it in the Godot
+  project the file is in, or the one `-o` names: see
+  [the package `godot`](../packages/godot.md).
 
 ## How a program is made
 

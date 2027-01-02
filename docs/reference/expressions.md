@@ -95,7 +95,8 @@ stops the program (use `.get(key, default)`).
 ## Calls
 
 *f*`(`*a*`, `*b*`, ...)` [*settings*] calls a function with values given in
-order. Only records can be made with named values (`Point(x: 1, y: 2)`).
+order. Records and functions made with `fn` also take them by name
+(`Point(x: 1, y: 2)`).
 The number of values is checked before running: too many is an error, too
 few is an error unless the rest have defaults.
 

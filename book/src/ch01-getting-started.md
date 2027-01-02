@@ -154,6 +154,9 @@ item 9 of a list of three. `rove run`
 looks for the mistakes too, but `rove check` is handy when a program is slow to
 run, or does something you don't want to happen yet, like deleting files.
 
+Used to Python or JavaScript? `rove check --fix` rewrites what your fingers
+still type, like `None`, `elif` or `len(names)`, and shows you the new lines.
+
 ### `rove build`: make a program you can share
 
 ```console

@@ -23,8 +23,7 @@
 # shows everyone's data. (That trick is called SQL injection.)
 #
 # Rove's whole numbers are SQL INTEGERs, decimals are REALs, text is TEXT,
-# true and false are 1 and 0, and nothing is NULL. Text ends at a
-# \u{0} character, if it has one, because C ends text there.
+# true and false are 1 and 0, and nothing is NULL.
 #
 # cellar needs SQLite's library, which comes with macOS. On Linux,
 # install it with:  sudo apt install libsqlite3-dev  (or your system's
@@ -37,13 +36,15 @@ use c "cellar.h" <link: sqlite3>
 use files
 use json
 use math
+use net
 use random
+use time
 
 c fn cellar_open(path: text) -> pointer
 c fn cellar_open_error() -> text
 c fn cellar_script(db: pointer, sql: text) -> int
 c fn cellar_prepare(db: pointer, sql: text) -> pointer
-c fn cellar_bind_text(statement: pointer, n: int, value: text) -> int
+c fn cellar_bind_text(statement: pointer, n: int, value: text, size: int64) -> int
 c fn sqlite3_bind_int64(statement: pointer, n: int, value: int64) -> int
 c fn sqlite3_bind_double(statement: pointer, n: int, value: double) -> int
 c fn sqlite3_bind_null(statement: pointer, n: int) -> int
@@ -55,6 +56,8 @@ c fn sqlite3_column_type(statement: pointer, n: int) -> int
 c fn sqlite3_column_int64(statement: pointer, n: int) -> int64
 c fn sqlite3_column_double(statement: pointer, n: int) -> double
 c fn sqlite3_column_text(statement: pointer, n: int) -> text
+c fn sqlite3_column_bytes(statement: pointer, n: int) -> int
+c fn cellar_text_from(statement: pointer, n: int, from: int) -> text
 c fn cellar_finish(statement: pointer)
 c fn sqlite3_errmsg(db: pointer) -> text
 c fn sqlite3_changes(db: pointer) -> int
@@ -62,6 +65,12 @@ c fn sqlite3_last_insert_rowid(db: pointer) -> int64
 c fn cellar_close(db: pointer) -> int
 c fn cellar_is_open(db: pointer) -> int
 c fn sqlite3_get_autocommit(db: pointer) -> int
+c fn cellar_my_turn(db: pointer) -> int
+c fn cellar_take_turn(db: pointer) -> int
+c fn cellar_end_turn(db: pointer)
+
+# The most seconds to wait for another task's `together`.
+let PATIENCE = 10
 
 # SQLite's answers from sqlite3_step: here's a row, or there are no more.
 let ROW = 100
@@ -256,12 +265,17 @@ fn delete(db, table: text, where: text, values: list = []):
 # When two programs share a database, like a website and its nightly jobs,
 # the second waits for its turn before changes() reads anything. So it's
 # safe to look first and then change: "is this seat free?", then book it.
+# Tasks of one program do the same: while one is in together, the others
+# wait before they use the database, for 10 seconds at most. Tasks started
+# inside changes() are part of it.
 fn together(db, changes: function):
     if cellar_is_open(db) == 0:
         stop("cellar: this database was closed, with cellar.close")
+    wait_turn(db)
     if sqlite3_get_autocommit(db) == 0:
         return part_of(db, changes)
     run(db, "BEGIN IMMEDIATE")
+    cellar_take_turn(db)
     # In a list, so an err the function gives back isn't taken for a stop.
     match attempt(fn() = [changes()]):
         ok(given) =>
@@ -269,10 +283,22 @@ fn together(db, changes: function):
                 undo_all(db)
             else:
                 commit(db)
+            cellar_end_turn(db)
             return given[0]
         err(why) =>
             undo_all(db)
+            cellar_end_turn(db)
             stop(why)
+
+# Another task may be in the middle of `together`.
+fn wait_turn(db):
+    if cellar_my_turn(db) == 1:
+        return
+    let until = time.now() + PATIENCE
+    while cellar_my_turn(db) == 0:
+        if time.now() > until:
+            stop("cellar: another task has been changing this database, in together, for over {PATIENCE} seconds. Do slow things, like asking another server, before or after together")
+        time.sleep(0.001)
 
 # Saying yes can fail too: a row may point at one that never came. Then
 # nothing happened, and the next changes start afresh.
@@ -281,6 +307,7 @@ fn commit(db):
         ok(_) => return
         err(why) =>
             undo_all(db)
+            cellar_end_turn(db)
             stop(why)
 
 fn failed(given):
@@ -322,6 +349,7 @@ fn names_list(names) = join(map(names, plain_name))
 
 # Get SQL ready and put the values into its ?s, in order.
 fn prepared(db, sql, values):
+    wait_turn(db)
     let statement = cellar_prepare(db, sql)
     if statement == nothing:
         stop("cellar: {cellar_open_error()}\n  in: {sql}")
@@ -343,14 +371,14 @@ fn prepared(db, sql, values):
 
 fn is_whole(v) = v != nothing and kind(v) != "bool"
 
-fn is_a_question(sql) = sql.trim().lower().matches("(select|with|delete)[^a-z].*") and not sql.contains("json")
+fn is_a_question(sql) = sql.trim().lower().find_all("^(select|with|delete)[^a-z]").length > 0 and not sql.contains("json")
 
 # Put one Rove value into the nth ?, in the SQL kind that fits it.
 fn bind(statement, n, v):
     match kind(v):
         "nothing" => sqlite3_bind_null(statement, n)
         "bool" => sqlite3_bind_int64(statement, n, if_true(v))
-        "text" => cellar_bind_text(statement, n, v)
+        "text" => cellar_bind_text(statement, n, v, net.byte_size(v))
         "number" =>
             # A whole number too big for an INTEGER is kept as a REAL.
             if v == math.floor(v) and v >= -9223372036854775807 and v <= 9223372036854775807:
@@ -358,7 +386,9 @@ fn bind(statement, n, v):
             else:
                 sqlite3_bind_double(statement, n, v)
         # Lists, dictionaries and records are kept as JSON text.
-        _ => cellar_bind_text(statement, n, json.text(v))
+        _ =>
+            let written = json.text(v)
+            cellar_bind_text(statement, n, written, net.byte_size(written))
 
 fn if_true(v):
     if v:
@@ -372,7 +402,21 @@ fn column(statement, n):
         1 => return sqlite3_column_int64(statement, n)
         2 => return sqlite3_column_double(statement, n)
         5 => return nothing
-        _ => return sqlite3_column_text(statement, n)
+        _ => return whole_text(statement, n)
+
+# C ends text at a zero byte, so what has one comes in parts.
+fn whole_text(statement, n):
+    let start = sqlite3_column_text(statement, n)
+    let size = sqlite3_column_bytes(statement, n)
+    var at = if start == nothing: 0 else: net.byte_size(start)
+    if at >= size:
+        return start or else ""
+    var parts = [start]
+    while at < size:
+        let part = cellar_text_from(statement, n, at + 1)
+        parts.add(part)
+        at += net.byte_size(part) + 1
+    return join(parts) <with: "\u{0}">
 
 test "a database in memory":
     let db = open(":memory:")
@@ -579,3 +623,54 @@ test "a change that can't be finished is undone, and the next one is kept":
     expect value(db, "SELECT count(*) FROM pets") == 0
     together(db, fn() = insert(db, "people", {"id": 9}))
     expect sqlite3_get_autocommit(db) == 1
+
+test "tasks take turns":
+    let db = open(":memory:")
+    run(db, "CREATE TABLE orders (who TEXT)")
+    fn order(who, seconds, works):
+        insert(db, "orders", {"who": who})
+        time.sleep(seconds)
+        return if works: ok(who) else: err("declined")
+    fn ben():
+        time.sleep(0.02)
+        return together(db, fn() = order("Ben", 0, true))
+    fn cat():
+        time.sleep(0.02)
+        insert(db, "orders", {"who": "Cat"})
+    let answers = await [spawn together(db, fn() = order("Ann", 0.1, false)), spawn ben(), spawn cat()]
+    expect answers[0] == err("declined")
+    expect answers[1] == ok("Ben")
+    expect map(query(db, "SELECT who FROM orders ORDER BY who"), fn(r) = r["who"]) == ["Ben", "Cat"]
+
+test "tasks started inside together are part of it":
+    let db = open(":memory:")
+    run(db, "CREATE TABLE numbers (n INTEGER)")
+    fn all_of_them():
+        let _ = await map(1...3, fn(n) = spawn insert(db, "numbers", {"n": n}))
+        return err("no")
+    expect together(db, all_of_them) == err("no")
+    expect value(db, "SELECT count(*) FROM numbers") == 0
+
+test "together in a task that's cancelled never happened":
+    let db = open(":memory:")
+    run(db, "CREATE TABLE numbers (n INTEGER)")
+    fn slowly():
+        insert(db, "numbers", {"n": 1})
+        time.sleep(5)
+    let _ = await first([spawn together(db, slowly), spawn time.sleep(0.05)])
+    insert(db, "numbers", {"n": 2})
+    expect query(db, "SELECT n FROM numbers") == [{"n": 2}]
+
+test "text with a zero in it":
+    let db = open(":memory:")
+    run(db, "CREATE TABLE photos (content BLOB)")
+    for content in ["abc\u{0}def\u{0}", "\u{0}", "\u{0}\u{0}a", ""]:
+        let _ = delete(db, "photos", "1 = 1")
+        insert(db, "photos", {"content": content})
+        expect value(db, "SELECT length(CAST(content AS BLOB)) FROM photos") == content.length
+        expect value(db, "SELECT content FROM photos") == content
+
+test "a whole list isn't something to look for, in SQL on several lines either":
+    let db = open(":memory:")
+    run(db, "CREATE TABLE notes (id INTEGER)")
+    expect why_not(fn() = query(db, "SELECT id\nFROM notes\nWHERE id = ?", [[1, 2]])).contains("is a whole list")

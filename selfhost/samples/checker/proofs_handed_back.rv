@@ -1,0 +1,20 @@
+# ? on nothing ends the function early, but the prover goes on past it.
+fn room(guest: number):
+    if guest > 1000:
+        return nothing
+    return guest
+
+fn price(guest: number):
+    promises result == 50
+    let _room = room(guest)?
+    return 50
+
+fn plain_price(guest: number):
+    let _room = room(guest)?
+    return 50
+
+test "everyone pays 50" for any guest:
+    expect plain_price(guest) == 50
+
+print(plain_price(1001))
+print(price(1001))

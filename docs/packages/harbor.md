@@ -197,7 +197,7 @@ Add a route: when a request with this method asks for this path, call handler wi
 
 ### `harbor.folder(app: App, prefix: text, path: text)`
 
-Serve the files in a folder as they are, for pictures, CSS and the like: folder(app, "/static", "public") answers /static/logo.png with public/logo.png.
+Serve the files in a folder as they are, for pictures, CSS and the like: folder(app, "/static", "public") answers /static/logo.png with public/logo.png. Files and folders whose names start with a dot, like .env, are left out (but for .well-known).
 
 ### `harbor.when_missing(app: App, handler: function)`
 
@@ -349,6 +349,14 @@ fn sign(request):
     let sent = harbor.fields(request, ["name", "words"])?
     messages.add(Message(sent["name"], sent["words"]))
     return messages
+```
+
+### `harbor.choices(request: Request, name: text)`
+
+Everything chosen in a field that can be sent several times, like boxes to tick that share a name: always a list, and [] if none was. It looks in the form, and in the address (?tag=red&tag=blue) if the form has no such field:
+
+```text
+fn order(request) = "With {join(harbor.choices(request, "topping")) <with: ", ">}"
 ```
 
 ### `harbor.set_cookie(request: Request, name: text, value, days = 0)`

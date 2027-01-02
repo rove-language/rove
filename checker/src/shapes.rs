@@ -733,7 +733,7 @@ fn wrong_place(
     };
     // It can only stop.
     if let Some(i) = (0..args.len()).find(|i| differ(is[*i], wanted[*i])) {
-        let told = note(
+        let told = RoveError::new(
             format!(
                 "{name} needs {} for {}, but {} is {}.",
                 wanted[i]?.described(),
@@ -742,8 +742,8 @@ fn wrong_place(
                 is[i]?.described()
             ),
             args[i].span,
-            order,
-        );
+        )
+        .with_fix(order);
         let other = (0..args.len()).find(|j| {
             *j != i
                 && !differ(is[i], wanted[*j])

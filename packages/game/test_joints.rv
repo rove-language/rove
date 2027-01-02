@@ -1,0 +1,122 @@
+use game
+use math
+
+fn flat():
+    game.clear()
+    game.sky(12)
+    game.land(200, fn(x, z) = 0)
+
+fn run(seconds, each = fn(dt) = nothing):
+    let _ = game.try_out(each, seconds)
+
+test "a door turns on its hinge, and its motor stops where it may":
+    flat()
+    var door = game.add(game.model([game.box(1, 2, 0.1, 0.5)]), 0, 0) <weight: 20, y: 0.05>
+    var hinge = game.joint(door, nothing, 0, 1, 0) <axis: y, motor: 2, low: 0, high: 1.5>
+    run(3)
+    expect math.abs(hinge.angle - 1.5) < 0.05
+    expect math.hypot(door.x, door.z) < 0.03
+    expect math.abs(door.turn - 1.5) < 0.05
+    hinge.motor = -2
+    run(3)
+    expect math.abs(hinge.angle) < 0.05
+
+test "a bridge of planks on hinges hangs and carries a crate":
+    flat()
+    var planks = []
+    for i in 0...7:
+        planks.add(game.add(game.model([game.box(1.6, 0.1, 0.9)]), 0, i) <weight: 12, y: 4>)
+    for i in 1...7:
+        let _ = game.joint(planks[i - 1], planks[i], 0, 4.05, i - 0.5) <axis: x>
+    let _ = game.joint(planks[0], nothing, 0, 4.05, -0.5) <axis: x>
+    let _ = game.joint(planks[7], nothing, 0, 4.05, 7.5) <axis: x>
+    var crate = game.add(game.crate(0.6), 0, 3.5) <y: 4.3, weight: 15>
+    run(5)
+    expect crate.y > 2
+    expect planks[3].y < 4
+    expect math.hypot(planks[0].z, planks[0].x) < 0.3
+
+test "a fixed joint holds, until it's too much":
+    flat()
+    var arm = game.add(game.model([game.box(0.3, 0.3, 1)]), 0, 0) <weight: 10, y: 3>
+    let _ = game.joint(arm, nothing, 0, 3.15, -0.5) <kind: fixed, breaks: 200>
+    run(1)
+    expect math.abs(arm.y - 3) < 0.05
+    var j = game.joint(game.add(game.crate(), 5, 0) <y: 3, weight: 30>, nothing, 5, 3.5, 0) <kind: fixed, breaks: 20>
+    run(1)
+    expect j.broken
+
+test "a lift on a slide goes up and holds":
+    flat()
+    var lift = game.add(game.model([game.box(2, 0.2, 2)]), 0, 0) <weight: 50, y: 0.1>
+    var crate = game.add(game.crate(0.6), 0, 0) <y: 0.35, weight: 10>
+    var j = game.joint(lift, nothing, 0, 0.2, 0) <kind: slide, axis: y, motor: 1, power: 300, low: 0, high: 3>
+    run(5)
+    expect math.abs(j.angle - 3) < 0.1
+    expect crate.y > 3
+
+test "a spring holds a weight up and comes to rest":
+    flat()
+    var ball = game.add(game.model([game.ball(0.3)]), 0, 0) <weight: 10, y: 3>
+    let _ = game.spring(ball, [0, 6, 0]) <long: 1.5, stiff: 40>
+    run(8)
+    # 10 kilos pull it a quarter of a metre longer.
+    expect math.abs(6 - 1.75 - (ball.y + 0.6)) < 0.1
+    expect math.abs(ball.vy) < 0.05
+
+test "what's held carries a person and a crate along":
+    flat()
+    var raft = game.add(game.model([game.box(3, 0.5, 3)]), 0, 0) <held: yes, y: 1>
+    var crate = game.add(game.crate(0.6), 0.8, 0) <y: 1.52, weight: 10>
+    var who = game.add(game.person(), -0.5, 0) <y: 1.5>
+    fn sail(dt):
+        raft.x += dt
+        raft.y += dt * 0.3
+        game.move(who, 0, 0, dt)
+    run(4, sail)
+    expect math.abs(raft.x - 4) < 0.1
+    expect math.abs(crate.x - raft.x - 0.8) < 0.4
+    expect math.abs(who.x - raft.x + 0.5) < 0.2
+    expect who.y > 2.5
+
+test "a limp person falls down in one piece and gets up":
+    flat()
+    var who = game.add(game.person(), 0, 0)
+    game.push(who, 0, 0, 4)
+    game.limp(who) <seconds: 1>
+    run(1)
+    expect who.limp
+    expect who.y < 0.6
+    run(4)
+    expect not who.limp
+    expect math.abs(who.y) < 0.05
+    expect math.abs(who.z) < 8
+
+test "a car knocks a person limp":
+    flat()
+    var car = game.add(game.car(), 0, -30)
+    var who = game.add(game.person(), 0, 0)
+    game.push(car, 0, 0, 15)
+    var fell = [false]
+    fn ahead(dt):
+        game.drive_by(car, 1, 0, dt)
+        if who.limp:
+            fell[0] = true
+    run(4, ahead)
+    expect fell[0]
+
+test "a ray finds the first thing in the way":
+    flat()
+    game.put(game.model([game.box(2, 2, 2)]), 0, 10)
+    var crate = game.add(game.crate(), 0, 5)
+    run(0.1)
+    let hit = game.ray(0, 0.5, 0, 0, 0.5, 20)
+    expect hit.thing.id == crate.id
+    expect math.abs(hit.far - 4.5) < 0.05
+    expect hit.nz < -0.9
+    let past = game.ray(0, 0.5, 0, 0, 0.5, 20, crate)
+    expect math.abs(past.z - 9) < 0.01
+    expect past.thing == nothing
+    let down = game.ray(3, 5, 0, 3, -5, 0)
+    expect math.abs(down.y) < 0.01
+    expect game.ray(3, 5, 0, 3, 9, 0) == nothing

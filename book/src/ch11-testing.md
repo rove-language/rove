@@ -71,6 +71,11 @@ write an ordinary comparison, and `rove test` explains it.
 `rove test` ends with exit code 1 when any test fails, so it works in
 scripts and continuous integration servers.
 
+The lines around your tests run too, since tests may use the names made there.
+But they can't do anything for real: `rove test` stops at a line outside a test
+that writes a file, runs a program or starts a server. Put those under
+`if not system.is_testing():`, and they only happen with `rove run`.
+
 ## What goes in a test
 
 A test body is ordinary Rove code. It can make names, call functions, loop
@@ -330,7 +335,7 @@ fn larger(x, y):
 
 ```output
 main.rv
-  ok      larger keeps its promises (proved)
+  ok      larger keeps its promises (proved for whole numbers)
 
 1 passed, 0 failed
 ```
@@ -340,7 +345,7 @@ millions. For functions that work with whole numbers, `rove check` can do
 better. It doesn't try values at all: it follows every way through the
 function and works out what has to be true on each.
 
-```rove check file=main.rv
+```rove error file=main.rv
 fn bonus(points):
     promises result >= 0
     if points == 4096:
@@ -357,16 +362,20 @@ print(bonus(3), larger(2, 5))
 ```
 
 ```output
-Note: bonus doesn't keep this promise when points is 4096: it gives back -1.
+Error: bonus doesn't keep this promise when points is 4096: it gives back -1.
   --> main.rv, line 2
    |
  2 |     promises result >= 0
    |     ^^^^^^^^
 
   Fix: change what it gives back, or add a needs line that rules those values out.
+```
 
+Take the two lines about 4096 out, and it says:
+
+```text
 No mistakes found in main.rv.
-larger keeps its promises, whatever whole numbers it's given.
+bonus and larger keep their promises, whatever whole numbers they're given.
 ```
 
 No test would have picked 4096, but `rove check` showed it before the
@@ -378,7 +387,8 @@ back more items than it was given, and shows when `xs[i]` can be past the end
 of a list.
 
 It can't work everything out. Text, decimals and what's in a list are beyond
-it, and so is some arithmetic. When it isn't sure it says nothing, and `rove test`
+it, and so is some arithmetic. When it isn't sure it says which
+functions it couldn't prove, and `rove test`
 tries values as before. A few more things to know:
 
 - Made-up values are whole numbers, text, `true` or `false`, and lists of
@@ -415,7 +425,7 @@ test "a line comes back together" for any line: text:
 
 ```output
 main.rv
-  ok      the order doesn't matter (proved)
+  ok      the order doesn't matter (proved for whole numbers)
   ok      a line comes back together (tried 200 times)
 
 2 passed, 0 failed

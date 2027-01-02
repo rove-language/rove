@@ -11,7 +11,9 @@
 //   tried, and have to.
 //
 // Tests for any values are made too. One that passes "whatever it's given"
-// may not stop either, so it's also run as a function that stops.
+// may not stop either, so it's also run as a function that stops. Numbers too
+// big for a whole number are left out of the proof, as docs/using/testing.md
+// says, so stopping over one of those is fine.
 //
 // With target/selfhost-check built, it also has to say exactly the same.
 // The seed is printed, so a file that goes wrong can be made again.
@@ -368,12 +370,16 @@ for (let i = 0; i < files; i++) {
     const [a, b] = [run(rove, ['check', file]), run(twin, [file])];
     if (a.stdout !== b.stdout || a.stderr !== b.stderr) problem(start, 'the two checkers say different things');
   }
-  if (!found.ok) {
+  // What's sure to go wrong is a mistake, though the program can be built:
+  // those are what's tried below.
+  const shown = [...found.mistakes, ...found.notes];
+  const SURE = /doesn't keep this promise|which isn't so when|there's no item at|^this (fails when|always fails)|so this (can stop|always stops)/;
+  if (found.mistakes.some(m => !SURE.test(m.message))) {
     count.refused++;
     continue;
   }
   const tries = ['fn some(n):', '    var out = []', '    for i in 1...n:', '        out.add(i - 2)', '    return out', 'fn told(name, why):', '    if "{why}".contains("promises"):', '        print("BROKEN {name} {why}")', ...rules.map(f => f.run),
-    'fn passed(name, why):', '    if not "{why}".starts_with("{name} needs"):', '        print("STUCK {name} {why}")'];
+    'fn passed(name, why):', '    if not "{why}".starts_with("{name} needs") and not "{why}".contains("too big for a whole number"):', '        print("STUCK {name} {why}")'];
   for (const proved of found.proved) {
     const isTest = proved.startsWith('"');
     count[isTest ? 'tests' : 'proved']++;
@@ -398,7 +404,7 @@ for (let i = 0; i < files; i++) {
   }
   // What each example should stop with.
   const expected = [];
-  for (const note of found.notes) {
+  for (const note of shown) {
     const isPromise = /^(\w+) doesn't keep this promise when (.*): it gives back/.exec(note.message);
     const isCall = /^(\w+) needs .*, which isn't so when (.*), so this call/.exec(note.message);
     const isPlace = /^(there's no item) at .* when (.*), so this can stop/.exec(note.message);
@@ -433,5 +439,9 @@ for (let i = 0; i < files; i++) {
   });
 }
 fs.rmSync(folder, { recursive: true });
+if (count.proved === 0 || count.broken === 0) {
+  console.log('Nothing was proved, or nothing broken, so this tried nothing.');
+  problems++;
+}
 console.log(`from seed ${first}: ${JSON.stringify(count)}, ${problems} problems`);
 process.exit(problems > 0 ? 1 : 0);

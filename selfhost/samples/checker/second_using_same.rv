@@ -1,0 +1,4 @@
+let word = "-"
+using join <with: word>
+fn line(words) = join(words)
+print(line(["a", "b"]))

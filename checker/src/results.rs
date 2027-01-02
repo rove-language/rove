@@ -80,7 +80,7 @@ fn gives_failure(statements: &[Stmt], info: &Checked, held: &mut HashSet<String>
 /// A function with a `promises` line gives its value to the function that
 /// checks them, which hands back what it got (see the reader's
 /// promises.rs). This is the value itself.
-fn before_promises(value: &Expr) -> &Expr {
+pub(super) fn before_promises(value: &Expr) -> &Expr {
     match &value.kind {
         ExprKind::Call { func, args } if matches!(&func.kind, ExprKind::Name(name) if name.contains('\'')) => {
             args.first().unwrap_or(value)
@@ -252,6 +252,12 @@ pub(super) fn expects_something(body: &[Stmt]) -> bool {
 }
 
 impl Checked {
+    /// Is this a `map(...)`, whose list may hold an `err(...)` for each item?
+    pub fn maps(&self, expr: &Expr) -> bool {
+        let callee = self.calls.get(&key(expr.span));
+        matches!(callee, Some(Callee::Builtin(b)) if module_of(b).is_none() && b.name == "map")
+    }
+
     /// Could this line, a call on its own, throw away an `err(...)` that
     /// the checker couldn't know about? Then it's looked at while running.
     pub fn result_unseen(&self, expr: &Expr) -> bool {

@@ -69,8 +69,8 @@ Text is immutable: methods give back new text. Positions count
 ## Truth
 
 Where a condition is needed (`if`, `while`, `and`, `or`, `not`), the values
-`false`, `nothing`, `0`, `""` and `[]` count as false. Every other value
-counts as true.
+`false`, `nothing`, `0`, `""`, `[]`, `{}` and every `err(...)` count as false.
+Every other value counts as true, also `ok(0)`.
 
 ## Equality and order
 
@@ -100,11 +100,13 @@ can change. Rove passes containers around without copying them, and uses
 3. `let b = a`, where `a` is a `var` container, makes `b` a locked copy of
    `a` as it is now. Later changes to `a` don't reach `b`.
 4. `var b = a`, where `a` is a `let` container, makes `b` a new, unlocked
-   copy, all the way down.
+   copy, all the way down. So does `b = a`, and making a record straight
+   into a `var`, like `var team = Team(a)`.
 5. Passing a container to a function shares it. The function can change it
    only if it was `var`.
 6. `sort` changes a `var` list in place, and gives back a sorted copy of a
-   `let` list.
+   `let` list. On a line of its own it can only mean the first, so there a
+   `let` list stops the program.
 
 ```rove
 var live = [1, [2]]
@@ -124,6 +126,10 @@ print(fixed, mine)
 [1, [2, 9], 3] [1, [2]] [1, [2, 9], 3]
 [[1], [2]] [[1, 7], [2]]
 ```
+
+A copy takes longer the bigger the container is. To put a big list aside and
+take it back later, over and over, hold it with `var` (`var saved = live`):
+then nothing is copied.
 
 ## Memory
 

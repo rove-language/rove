@@ -1,0 +1,107 @@
+# Models and sounds from files. testing/ is made by tools/testing.py.
+use game
+use glb
+use math
+
+fn near(a, b) = math.abs(a - b) < 0.01
+
+fn why(f):
+    match attempt(f):
+        err(e) => return text(e)
+        ok(_) => return "nothing went wrong"
+
+test "a model from a file is as tall as asked, and stands on the ground":
+    let m = game.model("testing/walker.glb") <tall: 1.8>
+    expect near(m.tall, 1.8)
+    expect near(m.low[1], 0)
+    expect near(m.low[0], 0 - m.high[0])
+    expect near(m.high[0], 0.36)
+    expect m.moves == ["Idle", "Walk", "Run", "Bow"]
+
+test "a file is read once":
+    let a = game.model("testing/walker.glb") <tall: 1.8>
+    expect game.model("testing/walker.glb") <tall: 1.8> .id == a.id
+    expect game.model("testing/walker.glb") <tall: 1> .id != a.id
+
+test "its own size when none is asked for":
+    let gate = game.model("testing/gate.glb")
+    expect near(gate.tall, 3.5)
+    expect near(gate.high[0], 2.25)
+
+test "a gate with solid parts can be walked through, a whole one can't":
+    game.clear()
+    game.put(game.model("testing/gate.glb") <solid: parts>, 0, 10)
+    game.put(game.model("testing/gate.glb"), 20, 10)
+    var a = game.add(game.person(), 0, 5)
+    var b = game.add(game.person(), 20, 5)
+    fn frame(dt):
+        let _ = game.go(a, 0, 15, dt)
+        let _ = game.go(b, 20, 15, dt)
+    let _ = game.try_out(frame, 8)
+    expect a.z > 14
+    expect b.z < 10
+
+test "standing, walking and running come by themselves":
+    game.clear()
+    var w = game.add(game.model("testing/walker.glb") <tall: 1.8>, 50, 0)
+    var speed = 0
+    fn frame(dt):
+        if speed > 0:
+            game.move(w, 0, speed, dt)
+    let _ = game.try_out(frame, 0.5)
+    expect w.plays == "Idle"
+    speed = 1.5
+    let _ = game.try_out(frame, 1)
+    expect w.plays == "Walk"
+    speed = 6
+    let _ = game.try_out(frame, 1)
+    expect w.plays == "Run"
+
+test "a movement plays once, or stays at its end":
+    game.clear()
+    var w = game.add(game.model("testing/walker.glb") <tall: 1.8>, 60, 0)
+    fn frame(dt):
+        return nothing
+    game.act(w, "bow")
+    let _ = game.try_out(frame, 0.5)
+    expect w.plays == "Bow"
+    let _ = game.try_out(frame, 1)
+    expect w.plays == "Idle"
+    expect w.act == ""
+    game.act(w, "bow") <how: stay>
+    let _ = game.try_out(frame, 2)
+    expect w.plays == "Bow" and near(w.plays_at, 1)
+    game.act(w, "")
+    let _ = game.try_out(frame, 0.1)
+    expect w.plays == "Idle"
+
+test "the legs really swing":
+    let f = glb.read("testing/walker.glb", 2)
+    let walk = f["clips"]["Walk"][0]
+    fn front(at):
+        glb.pose(f["model"], walk, at, -1, 0, 0, 0)
+        return glb.reach_of(f["model"])[5]
+    expect near(front(0), 0.2)
+    expect front(0.25) > 0.5
+    # Half of the way from walking back to where it began.
+    glb.pose(f["model"], walk, 0, walk, 0.25, 0.5, 0)
+    let between = glb.reach_of(f["model"])[5]
+    expect between > 0.3 and between < front(0.25)
+
+test "what's wrong with a file is said plainly":
+    expect why(fn() = game.model("testing/none.glb")).contains("isn't there")
+    expect why(fn() = game.model("testing/cut.glb")).contains("cut off")
+    expect why(fn() = game.model("testing/knock.wav")).contains("isn't a .glb file")
+    expect why(fn() = game.model("house.fbx")).contains("Blender")
+
+test "a movement it doesn't have":
+    var w = game.add(game.model("testing/walker.glb") <tall: 1.8>, 0, 0)
+    expect why(fn() = game.act(w, "swim")).contains("Idle, Walk, Run, Bow")
+    var p = game.add(game.person(), 3, 0)
+    expect why(fn() = game.act(p, "swim")).contains("no movements")
+
+test "sound files":
+    game.sound_file("testing/knock.wav")
+    expect game.sounds_heard().contains("testing/knock.wav")
+    expect why(fn() = game.sound_file("testing/none.wav")).contains("isn't there")
+    expect why(fn() = game.music("none.wav")).contains("isn't there")

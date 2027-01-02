@@ -29,7 +29,7 @@ cmd = ["pandoc", "-f", "markdown-implicit_figures", "-t", "html5", "--standalone
        "--syntax-definition", os.path.join(here, "html", "rove.xml"),
        "--highlight-style", "pygments",
        "--metadata", "title=The Rove Programming Language",
-       "--metadata", "subtitle=Reads like Python, runs like C",
+       "--metadata", "subtitle=Reads like Python, compiles to C",
        "--metadata", "author=Akshaj Singhal and the Rove contributors",
        "--metadata", "pagetitle=The Rove Programming Language",
        "--variable", "css-inline=" + open(os.path.join(here, "html", "book.css")).read(),

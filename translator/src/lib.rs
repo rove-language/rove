@@ -42,7 +42,7 @@ pub use js::{js_string, translate_all_js, translate_all_js_mapped, Problem as Js
 use std::collections::{HashMap, HashSet};
 
 use rove_checker::{key, Callee, Checked, Key, Kind, SettingInfo, TypeInfo};
-use rove_library::catalog::{DICT_METHODS, LIST_METHODS, TEXT_METHODS, TO_THE_END};
+use rove_library::catalog::{TO_THE_END};
 use rove_library::{SettingKind, SettingSpec, FORMAT_SETTINGS, RUNTIME_C};
 use rove_reader::ast::*;
 use rove_reader::Span;
@@ -176,10 +176,11 @@ pub fn translate_all_with(units: &[Unit], tests: Tests) -> String {
             functions: Vec::new(),
             type_forward: Vec::new(),
             keeps: HashMap::new(),
+            in_place: false,
             type_defs: Vec::new(),
             scopes: Vec::new(),
             bindings: HashMap::new(),
-            contexts: vec![Context { captures: Vec::new(), section: None, gives: Holds::Anything, tasks: false }],
+            contexts: vec![Context { captures: Vec::new(), section: None, gives: Holds::Anything, tasks: false, promises: None }],
             counter: 0,
             operators: units.iter().any(|u| u.checked.operators),
             looks: Vec::new(),
@@ -250,6 +251,19 @@ struct Binding {
 }
 
 /// The function being written.
+/// The function that checks what this one promises, which everything it gives
+/// back goes through, and its parameters. None when it promises nothing.
+fn promises_of(function: &Function) -> Option<(String, Vec<String>)> {
+    let Some(StmtKind::Return { value: Some(last) }) = function.body.last().map(|s| &s.kind) else { return None };
+    let ExprKind::Call { func, .. } = &last.kind else { return None };
+    match &func.kind {
+        ExprKind::Name(name) if *name == format!("{}'s promises", function.name.text) => {
+            Some((name.clone(), function.params.iter().map(|p| p.name.text.clone()).collect()))
+        }
+        _ => None,
+    }
+}
+
 struct Context {
     /// The cells it was handed, in the order `self->cells` holds them.
     captures: Vec<DeclId>,
@@ -259,6 +273,8 @@ struct Context {
     gives: Holds,
     /// It starts tasks, so it waits for them before it ends.
     tasks: bool,
+    /// The function that checks its promises, and its parameters.
+    promises: Option<(String, Vec<String>)>,
 }
 
 struct Gen<'a> {
@@ -294,6 +310,8 @@ struct Gen<'a> {
     type_forward: Vec<String>,
     /// The kinds of the names that say what they hold, as code.
     keeps: HashMap<DeclId, String>,
+    /// The next call is a line of its own that changes its list.
+    in_place: bool,
     type_defs: Vec<String>,
     scopes: Vec<HashMap<String, DeclId>>,
     bindings: HashMap<DeclId, Binding>,
@@ -437,6 +455,19 @@ impl<'a> Gen<'a> {
         } else {
             CExpr::simple(read)
         }
+    }
+
+    /// The code for a value that's only looked into, like `xs` in `xs.length`
+    /// and `xs[0]`. Nobody else gets hold of it, so it can go on growing in
+    /// place.
+    pub(crate) fn looked_into(&mut self, expr: &Expr) -> CExpr {
+        let mut read = self.expr(expr);
+        if matches!(expr.kind, ExprKind::Name(_)) {
+            if let Some(alone) = read.code.strip_prefix("rv_shared(").and_then(|c| c.strip_suffix(')')) {
+                read.code = alone.to_string();
+            }
+        }
+        read
     }
 
     fn builtin_value(&mut self, name: &str) -> String {
@@ -658,7 +689,8 @@ fn assemble(units: &[Unit], tags: &[String], parts: Vec<Part>) -> String {
     // On a board the Arduino sketch has main, and starts the program from
     // its setup().
     out.push_str(&format!(
-        "#ifndef RV_BOARD\nint main(int argc, char **argv) {{\n    rv_setup(rv_all_files, {}, argc, argv);\n    return rv_run(rove_main);\n}}\n#else\nvoid rove_board_start(void) {{\n    rv_setup(rv_all_files, {}, 0, NULL);\n    rv_run(rove_main);\n}}\n#endif\n",
+        "#ifdef RV_LIBRARY\nstatic bool rove_library_start(void) {{ return rv_host_start(rv_all_files, {}, rove_main); }}\n#elif !defined(RV_BOARD)\nint main(int argc, char **argv) {{\n    rv_setup(rv_all_files, {}, argc, argv);\n    return rv_run(rove_main);\n}}\n#else\nvoid rove_board_start(void) {{\n    rv_setup(rv_all_files, {}, 0, NULL);\n    rv_run(rove_main);\n}}\n#endif\n",
+        units.len(),
         units.len(),
         units.len()
     ));
@@ -728,6 +760,42 @@ fn certainly_new(expr: &Expr) -> bool {
             | ExprKind::Unary { .. }
             | ExprKind::Lambda { .. }
     )
+}
+
+/// The code of a call, or only what it's given when there's nothing to call.
+pub(crate) fn called(function: &str, code: String) -> String {
+    if function.is_empty() { code } else { format!("{function}({code})") }
+}
+
+/// What a `var` does with a value of `expr`, so that it can change all the way
+/// down: a let list becomes a copy. "" if it can already.
+pub(crate) fn unlock_for(expr: &Expr, checked: &Checked) -> &'static str {
+    // `var t = Team(s)`: the record is new, but s may have been made with let.
+    let makes = matches!(checked.calls.get(&key(expr.span)), Some(Callee::Type(_) | Callee::ModuleType { .. }));
+    match &expr.kind {
+        ExprKind::List(items) if items.is_empty() => "",
+        ExprKind::Dict(pairs) if pairs.is_empty() => "",
+        ExprKind::List(_) | ExprKind::Dict(_) => "rv_unlock_parts",
+        ExprKind::Call { .. } if makes => "rv_unlock_parts",
+        _ if certainly_new(expr) => "",
+        _ => "rv_unlocked",
+    }
+}
+
+/// Is this line only a `sort` or `random.shuffle`, which is there to change
+/// the list itself? What it gives back is thrown away.
+pub(crate) fn changes_in_place(expr: &Expr, checked: &Checked) -> bool {
+    match &expr.kind {
+        ExprKind::Tagged { expr, .. } => changes_in_place(expr, checked),
+        ExprKind::Call { .. } => match checked.calls.get(&key(expr.span)) {
+            Some(Callee::Builtin(b)) => match rove_library::catalog::module_of(b) {
+                None => b.name == "sort",
+                Some(m) => m.name == "random" && b.name == "shuffle",
+            },
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// How a `let` keeps a value of `expr`, so that nothing else can change it
